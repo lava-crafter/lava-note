@@ -107,35 +107,48 @@ class DrawingData {
     private var historyBitmap: Bitmap? = null
     private var historyCanvas: Canvas? = null
 
+    private fun ensureHistoryBitmap() {
+        if (historyBitmap == null || historyBitmap!!.width != viewWidth || historyBitmap!!.height != viewHeight) {
+            historyBitmap?.recycle()
+            historyBitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888)
+            historyCanvas = Canvas(historyBitmap!!)
+            historyCanvas!!.drawColor(Color.WHITE)
+        }
+    }
+
+    private fun flattenStrokeToBitmap(stroke: Stroke, strokePaint: Paint) {
+        val canvas = historyCanvas ?: return
+        val pts = stroke.points
+        for (i in 1 until pts.size) {
+            strokePaint.strokeWidth = 8f * pts[i].pressure
+            canvas.drawLine(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, strokePaint)
+        }
+    }
+
     fun updateHistoryCache(strokePaint: Paint) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         
         synchronized(lock) {
             val node = historyRenderNode ?: return
             
-            // Optimization: If there are too many strokes, we "flatten" older ones into a bitmap
-            // to avoid RenderNode command list growing too large and hitting GPU limits.
-            // Reduced limit from 50 to 15 to prevent UI lag and GPU overdraw.
+            // Optimization 1: Incremental flattening of oldest strokes to keep vector list short
             if (undoStack.size > 15) {
-                if (historyBitmap == null || historyBitmap!!.width != viewWidth || historyBitmap!!.height != viewHeight) {
-                    historyBitmap?.recycle()
-                    historyBitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888)
-                    historyCanvas = Canvas(historyBitmap!!)
-                    historyCanvas!!.drawColor(Color.WHITE)
-                }
-                
-                val canvas = historyCanvas!!
-                // Flatten only the oldest stroke to make the process incremental and avoid frame drops
-                val stroke = undoStack.removeAt(0)
-                val pts = stroke.points
-                for (i in 1 until pts.size) {
-                    strokePaint.strokeWidth = 8f * pts[i].pressure
-                    canvas.drawLine(pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, strokePaint)
+                ensureHistoryBitmap()
+                flattenStrokeToBitmap(undoStack.removeAt(0), strokePaint)
+            }
+
+            // Optimization 2: Immediately flatten exceptionally long strokes to prevent GPU lag
+            val iterator = undoStack.iterator()
+            while (iterator.hasNext()) {
+                val stroke = iterator.next()
+                if (stroke.points.size > 800) {
+                    ensureHistoryBitmap()
+                    flattenStrokeToBitmap(stroke, strokePaint)
+                    iterator.remove() // Clear from memory and vector list
                 }
             }
 
             val canvas = node.beginRecording()
-            // No need to drawColor(WHITE) here if historyBitmap already has it
             if (historyBitmap == null) {
                 canvas.drawColor(Color.WHITE)
             }
