@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceView
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,8 +50,13 @@ class DrawingData {
     // GPU Cache for historical strokes
     var historyRenderNode: RenderNode? = null
     
+    // Cache for the part of the current stroke already rendered to multi-buffer
+    var activeStrokeBitmap: Bitmap? = null
+    var activeStrokeCanvas: Canvas? = null
+    
     class DrawingPoint(val x: Float, val y: Float, val pressure: Float)
     val currentStrokePoints = mutableListOf<DrawingPoint>()
+    val allPointsOfCurrentStroke = mutableListOf<DrawingPoint>()
     
     var viewWidth: Int = 0
     var viewHeight: Int = 0
@@ -60,12 +66,29 @@ class DrawingData {
             if (width > 0 && height > 0 && (viewWidth != width || viewHeight != height)) {
                 viewWidth = width
                 viewHeight = height
+                
+                // Clear active cache
+                activeStrokeBitmap?.recycle()
+                activeStrokeBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                activeStrokeCanvas = Canvas(activeStrokeBitmap!!)
+                
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     historyRenderNode = RenderNode("VectorHistory").apply {
                         setPosition(0, 0, width, height)
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Clear the bitmap cache for the current active stroke.
+     */
+    fun clearActiveStrokeCache() {
+        synchronized(lock) {
+            activeStrokeBitmap?.eraseColor(Color.TRANSPARENT)
+            currentStrokePoints.clear()
+            allPointsOfCurrentStroke.clear()
         }
     }
 
@@ -155,6 +178,16 @@ fun CanvasScreen() {
                 param: StrokeSegment
             ) {
                 synchronized(drawingData.lock) {
+                    // Critical: Draw history in the front buffer layer as well.
+                    // This prevents the background from "disappearing" when drawing.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        drawingData.historyRenderNode?.let { canvas.drawRenderNode(it) }
+                    } else {
+                        canvas.drawColor(Color.WHITE)
+                        drawingData.undoStack.forEach { drawPoints(canvas, it.points, strokePaint) }
+                    }
+
+                    drawingData.activeStrokeBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
                     drawPoints(canvas, drawingData.currentStrokePoints, strokePaint)
                 }
                 
@@ -189,6 +222,7 @@ fun CanvasScreen() {
                     } else {
                         drawingData.undoStack.forEach { drawPoints(canvas, it.points, strokePaint) }
                     }
+                    drawingData.activeStrokeBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
                     drawPoints(canvas, drawingData.currentStrokePoints, strokePaint)
                 }
             }
@@ -201,6 +235,7 @@ fun CanvasScreen() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 drawingData.historyRenderNode?.discardDisplayList()
             }
+            drawingData.activeStrokeBitmap?.recycle()
         }
     }
 
@@ -226,6 +261,17 @@ fun CanvasScreen() {
                         }
                     }
 
+                    // Handle screen rotation and size changes
+                    addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                        val w = right - left
+                        val h = bottom - top
+                        if (w > 0 && h > 0) {
+                            drawingData.initResources(w, h)
+                            drawingData.updateHistoryCache(strokePaint)
+                            r.renderMultiBufferedLayer(emptyList())
+                        }
+                    }
+
                     post {
                         if (width > 0 && height > 0) {
                             drawingData.initResources(width, height)
@@ -243,9 +289,11 @@ fun CanvasScreen() {
                             MotionEvent.ACTION_DOWN -> {
                                 setHighRefreshRate(true)
                                 drawingData.initResources(width, height)
+                                drawingData.clearActiveStrokeCache()
                                 synchronized(drawingData.lock) {
-                                    drawingData.currentStrokePoints.clear()
-                                    drawingData.currentStrokePoints.add(DrawingData.DrawingPoint(event.x, event.y, pressure))
+                                    val firstPoint = DrawingData.DrawingPoint(event.x, event.y, pressure)
+                                    drawingData.currentStrokePoints.add(firstPoint)
+                                    drawingData.allPointsOfCurrentStroke.add(firstPoint)
                                 }
                                 moveCount = 0
                                 r.renderMultiBufferedLayer(emptyList())
@@ -253,14 +301,38 @@ fun CanvasScreen() {
                             MotionEvent.ACTION_MOVE -> {
                                 synchronized(drawingData.lock) {
                                     val points = drawingData.currentStrokePoints
+                                    val allPoints = drawingData.allPointsOfCurrentStroke
+                                    
                                     for (i in 0 until event.historySize) {
-                                        points.add(DrawingData.DrawingPoint(
+                                        val p = DrawingData.DrawingPoint(
                                             event.getHistoricalX(i),
                                             event.getHistoricalY(i),
                                             event.getHistoricalPressure(i).coerceIn(0.1f, 1.0f)
-                                        ))
+                                        )
+                                        points.add(p)
+                                        allPoints.add(p)
                                     }
-                                    points.add(DrawingData.DrawingPoint(event.x, event.y, pressure))
+                                    val currentPoint = DrawingData.DrawingPoint(event.x, event.y, pressure)
+                                    points.add(currentPoint)
+                                    allPoints.add(currentPoint)
+                                    
+                                    // Optimization: Bake old segments of current stroke into a bitmap cache
+                                    // to keep the "live" drawing list short and avoid O(N^2) redraws.
+                                    if (points.size > 60) {
+                                        val canvas = drawingData.activeStrokeCanvas
+                                        if (canvas != null) {
+                                            // Bake everything except the last 20 points
+                                            val bakeCount = points.size - 20
+                                            for (i in 1 until bakeCount) {
+                                                val p1 = points[i - 1]
+                                                val p2 = points[i]
+                                                strokePaint.strokeWidth = 8f * p2.pressure
+                                                canvas.drawLine(p1.x, p1.y, p2.x, p2.y, strokePaint)
+                                            }
+                                            // Remove baked points from the live list
+                                            repeat(bakeCount - 1) { points.removeAt(0) }
+                                        }
+                                    }
                                 }
                                 
                                 val predictedPoints = mutableListOf<Triple<Float, Float, Float>>()
@@ -273,7 +345,7 @@ fun CanvasScreen() {
                                     pEvent.recycle()
                                 }
 
-                                if (moveCount++ % 2 == 0) {
+                                if (moveCount++ % 5 == 0) {
                                     r.renderMultiBufferedLayer(emptyList())
                                 }
                                 r.renderFrontBufferedLayer(StrokeSegment(event.x, event.y, pressure, predictedPoints))
@@ -281,12 +353,12 @@ fun CanvasScreen() {
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                 setHighRefreshRate(false)
                                 synchronized(drawingData.lock) {
-                                    if (drawingData.currentStrokePoints.size >= 2) {
-                                        drawingData.undoStack.add(Stroke(ArrayList(drawingData.currentStrokePoints)))
+                                    if (drawingData.allPointsOfCurrentStroke.size >= 2) {
+                                        drawingData.undoStack.add(Stroke(ArrayList(drawingData.allPointsOfCurrentStroke)))
                                         drawingData.redoStack.clear()
                                         drawingData.updateHistoryCache(strokePaint)
                                     }
-                                    drawingData.currentStrokePoints.clear()
+                                    drawingData.clearActiveStrokeCache()
                                 }
                                 r.renderMultiBufferedLayer(emptyList())
                             }
