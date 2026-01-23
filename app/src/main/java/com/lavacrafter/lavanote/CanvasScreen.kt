@@ -10,6 +10,7 @@ import android.graphics.RenderNode
 import android.os.Build
 import android.util.Log
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceView
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
@@ -54,6 +55,9 @@ class DrawingData {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     renderNode = RenderNode("DrawingHistory").apply {
                         setPosition(0, 0, width, height)
+                        val recordingCanvas = beginRecording()
+                        recordingCanvas.drawBitmap(newBitmap, 0f, 0f, null)
+                        endRecording()
                     }
                 }
             }
@@ -131,6 +135,8 @@ fun CanvasScreen() {
                 params: Collection<StrokeSegment>
             ) {
                 synchronized(drawingData.lock) {
+                    canvas.drawColor(Color.WHITE) // Always ensure a base white color
+                    
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         drawingData.renderNode?.let { node ->
                             if (canvas.isHardwareAccelerated) {
@@ -173,7 +179,6 @@ fun CanvasScreen() {
     AndroidView(
         factory = { context ->
             SurfaceView(context).apply {
-                // Ensure the surface is set up for high-performance hardware rendering
                 holder.setFormat(PixelFormat.RGBA_8888)
                 
                 var moveCount = 0
@@ -181,12 +186,33 @@ fun CanvasScreen() {
                 val r = CanvasFrontBufferedRenderer(this, callback)
                 rendererRef.value = r
 
+                fun setHighRefreshRate(enabled: Boolean) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        try {
+                            val frameRate = if (enabled) 120f else 0f
+                            // Request frame rate on the holder's surface
+                            holder.surface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to set frame rate", e)
+                        }
+                    }
+                }
+
+                // Fix startup glitch: Initialize view when surface is ready
+                post {
+                    if (width > 0 && height > 0) {
+                        drawingData.createBitmapIfNeeded(width, height)
+                        r.renderMultiBufferedLayer(emptyList())
+                    }
+                }
+
                 setOnTouchListener { _, event ->
                     val predictor = motionPredictor.value ?: return@setOnTouchListener false
                     predictor.record(event)
 
                     when (event.action) {
                         MotionEvent.ACTION_DOWN -> {
+                            setHighRefreshRate(true)
                             drawingData.createBitmapIfNeeded(width, height)
                             synchronized(drawingData.lock) {
                                 drawingData.currentPath = Path().apply { moveTo(event.x, event.y) }
@@ -242,6 +268,7 @@ fun CanvasScreen() {
                             r.renderFrontBufferedLayer(StrokeSegment(event.x, event.y, predictedPoints))
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            setHighRefreshRate(false)
                             synchronized(drawingData.lock) {
                                 drawingData.currentPath?.let { path ->
                                     drawingData.historyCanvas?.drawPath(path, strokePaint)
