@@ -131,20 +131,22 @@ class DrawingData {
         synchronized(lock) {
             val node = historyRenderNode ?: return
             
-            // Optimization 1: Incremental flattening of oldest strokes to keep vector list short
-            if (undoStack.size > 15) {
+            // Optimization 1: Increased undo capacity to 30.
+            // Incremental flattening of the oldest stroke only when exceeding the limit.
+            if (undoStack.size > 30) {
                 ensureHistoryBitmap()
                 flattenStrokeToBitmap(undoStack.removeAt(0), strokePaint)
             }
 
-            // Optimization 2: Immediately flatten exceptionally long strokes to prevent GPU lag
+            // Optimization 2: Immediately flatten exceptionally long strokes.
+            // Using 1500 points as a balance between undo-ability and GPU safety.
             val iterator = undoStack.iterator()
             while (iterator.hasNext()) {
                 val stroke = iterator.next()
-                if (stroke.points.size > 800) {
+                if (stroke.points.size > 1500) {
                     ensureHistoryBitmap()
                     flattenStrokeToBitmap(stroke, strokePaint)
-                    iterator.remove() // Clear from memory and vector list
+                    iterator.remove() 
                 }
             }
 
