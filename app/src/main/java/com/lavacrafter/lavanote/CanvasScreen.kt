@@ -96,17 +96,45 @@ class DrawingData {
      * Re-records all strokes in the undoStack into the GPU RenderNode.
      * This is called after Undo/Redo or when a stroke is finished.
      */
+    private var historyBitmap: Bitmap? = null
+    private var historyCanvas: Canvas? = null
+
     fun updateHistoryCache(strokePaint: Paint) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         
         synchronized(lock) {
             val node = historyRenderNode ?: return
-            val canvas = node.beginRecording()
             
-            // Clear background
+            // Optimization: If there are too many strokes, we "flatten" older ones into a bitmap
+            // to avoid RenderNode command list growing too large and hitting GPU limits.
+            if (undoStack.size > 50) {
+                if (historyBitmap == null || historyBitmap!!.width != viewWidth || historyBitmap!!.height != viewHeight) {
+                    historyBitmap?.recycle()
+                    historyBitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888)
+                    historyCanvas = Canvas(historyBitmap!!)
+                }
+                
+                val canvas = historyCanvas!!
+                // Flatten the oldest 40 strokes
+                val toFlatten = undoStack.subList(0, 40)
+                toFlatten.forEach { stroke ->
+                    val pts = stroke.points
+                    for (i in 1 until pts.size) {
+                        strokePaint.strokeWidth = 8f * pts[i].pressure
+                        canvas.drawLine(pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, strokePaint)
+                    }
+                }
+                // Remove flattened strokes from memory
+                repeat(40) { undoStack.removeAt(0) }
+            }
+
+            val canvas = node.beginRecording()
             canvas.drawColor(Color.WHITE)
             
-            // Draw all strokes in history
+            // 1. Draw the flattened bitmap background if it exists
+            historyBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+            
+            // 2. Draw remaining vector strokes
             undoStack.forEach { stroke ->
                 val pts = stroke.points
                 if (pts.size >= 2) {
