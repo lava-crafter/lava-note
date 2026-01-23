@@ -29,10 +29,11 @@ class DrawingData {
     var historyBitmap: Bitmap? = null
     var historyCanvas: Canvas? = null
     var renderNode: RenderNode? = null
-    var currentPath: Path? = null
-    var lastX: Float = 0f
-    var lastY: Float = 0f
-    var pointsInPath: Int = 0
+    
+    // Use points instead of Path to support variable width per segment
+    class DrawingPoint(val x: Float, val y: Float, val pressure: Float)
+    val currentStrokePoints = mutableListOf<DrawingPoint>()
+    
     var viewWidth: Int = 0
     var viewHeight: Int = 0
 
@@ -106,6 +107,16 @@ fun CanvasScreen() {
 
     val callback = remember {
         object : CanvasFrontBufferedRenderer.Callback<StrokeSegment> {
+            private fun drawStrokeSegments(canvas: Canvas, points: List<DrawingData.DrawingPoint>, paint: Paint) {
+                if (points.size < 2) return
+                for (i in 1 until points.size) {
+                    val p1 = points[i - 1]
+                    val p2 = points[i]
+                    paint.strokeWidth = 8f * p2.pressure
+                    canvas.drawLine(p1.x, p1.y, p2.x, p2.y, paint)
+                }
+            }
+
             override fun onDrawFrontBufferedLayer(
                 canvas: Canvas,
                 bufferWidth: Int,
@@ -113,10 +124,7 @@ fun CanvasScreen() {
                 param: StrokeSegment
             ) {
                 synchronized(drawingData.lock) {
-                    // GPU accelerated path drawing (if canvas is hardware accelerated)
-                    drawingData.currentPath?.let {
-                        canvas.drawPath(it, strokePaint)
-                    }
+                    drawStrokeSegments(canvas, drawingData.currentStrokePoints, strokePaint)
                 }
                 
                 // Draw prediction with pressure-aware strokes (Optimized for S-Pen)
@@ -129,7 +137,6 @@ fun CanvasScreen() {
                         val currY = point.second
                         val currPressure = point.third
                         
-                        // S-Pen optimization: Scale stroke width by pressure for a natural feel
                         predictionPaint.strokeWidth = 6f * currPressure
                         canvas.drawLine(prevX, prevY, currX, currY, predictionPaint)
                         
@@ -153,7 +160,6 @@ fun CanvasScreen() {
                             if (canvas.isHardwareAccelerated) {
                                 canvas.drawRenderNode(node)
                             } else {
-                                // Fallback for software canvas
                                 drawingData.historyBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
                             }
                         }
@@ -166,9 +172,8 @@ fun CanvasScreen() {
                         }
                     }
                     
-                    drawingData.currentPath?.let {
-                        canvas.drawPath(it, strokePaint)
-                    }
+                    // Draw the currently active stroke segments on top of the history
+                    drawStrokeSegments(canvas, drawingData.currentStrokePoints, strokePaint)
                 }
             }
         }
@@ -228,33 +233,36 @@ fun CanvasScreen() {
                             setHighRefreshRate(true)
                             drawingData.createBitmapIfNeeded(width, height)
                             synchronized(drawingData.lock) {
-                                drawingData.currentPath = Path().apply { moveTo(event.x, event.y) }
-                                drawingData.pointsInPath = 0
+                                drawingData.currentStrokePoints.clear()
+                                drawingData.currentStrokePoints.add(DrawingData.DrawingPoint(event.x, event.y, pressure))
                             }
                             moveCount = 0
                             r.renderMultiBufferedLayer(emptyList())
                         }
                         MotionEvent.ACTION_MOVE -> {
                             synchronized(drawingData.lock) {
-                                val path = drawingData.currentPath
-                                if (path != null) {
-                                    val newPoints = event.historySize + 1
-                                    drawingData.pointsInPath += newPoints
-                                    
-                                    for (i in 0 until event.historySize) {
-                                        // S-Pen Optimization: Use historical pressure for varying thickness
-                                        val histPressure = event.getHistoricalPressure(i)
-                                        strokePaint.strokeWidth = 8f * histPressure
-                                        path.lineTo(event.getHistoricalX(i), event.getHistoricalY(i))
-                                    }
-                                    strokePaint.strokeWidth = 8f * pressure
-                                    path.lineTo(event.x, event.y)
-                                    
-                                    // Optimization: Bake very long paths into the bitmap incrementally
-                                    if (drawingData.pointsInPath > 150) {
-                                        drawingData.historyCanvas?.drawPath(path, strokePaint)
+                                val points = drawingData.currentStrokePoints
+                                for (i in 0 until event.historySize) {
+                                    points.add(DrawingData.DrawingPoint(
+                                        event.getHistoricalX(i),
+                                        event.getHistoricalY(i),
+                                        event.getHistoricalPressure(i).coerceIn(0.1f, 1.0f)
+                                    ))
+                                }
+                                points.add(DrawingData.DrawingPoint(event.x, event.y, pressure))
+                                
+                                // Optimization: Bake into bitmap if single stroke has too many points
+                                if (points.size > 100) {
+                                    val canvas = drawingData.historyCanvas
+                                    if (canvas != null) {
+                                        for (i in 1 until 80) {
+                                            val p1 = points[i - 1]
+                                            val p2 = points[i]
+                                            strokePaint.strokeWidth = 8f * p2.pressure
+                                            canvas.drawLine(p1.x, p1.y, p2.x, p2.y, strokePaint)
+                                        }
                                         
-                                        // Update GPU RenderNode if supported
+                                        // Update GPU RenderNode
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                             drawingData.renderNode?.let { node ->
                                                 val recordingCanvas = node.beginRecording()
@@ -262,9 +270,9 @@ fun CanvasScreen() {
                                                 node.endRecording()
                                             }
                                         }
-
-                                        drawingData.currentPath = Path().apply { moveTo(event.x, event.y) }
-                                        drawingData.pointsInPath = 0
+                                        
+                                        // Remove baked points
+                                        repeat(79) { points.removeAt(0) }
                                     }
                                 }
                             }
@@ -287,8 +295,15 @@ fun CanvasScreen() {
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                             setHighRefreshRate(false)
                             synchronized(drawingData.lock) {
-                                drawingData.currentPath?.let { path ->
-                                    drawingData.historyCanvas?.drawPath(path, strokePaint)
+                                val canvas = drawingData.historyCanvas
+                                val points = drawingData.currentStrokePoints
+                                if (canvas != null && points.size >= 2) {
+                                    for (i in 1 until points.size) {
+                                        val p1 = points[i - 1]
+                                        val p2 = points[i]
+                                        strokePaint.strokeWidth = 8f * p2.pressure
+                                        canvas.drawLine(p1.x, p1.y, p2.x, p2.y, strokePaint)
+                                    }
                                     
                                     // Update GPU RenderNode for persistent history
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -299,7 +314,7 @@ fun CanvasScreen() {
                                         }
                                     }
                                 }
-                                drawingData.currentPath = null
+                                points.clear()
                             }
                             r.renderMultiBufferedLayer(emptyList())
                         }
