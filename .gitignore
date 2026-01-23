@@ -12,6 +12,9 @@ captures/
 *.apk
 *.aar
 *.ap_
+*.jks
+*.keystore
+secrets.properties
 
 # IDE
 .idea/
@@ -21,6 +24,7 @@ captures/
 # System
 .DS_Store
 Thumbs.db
+*.hprof
 
 # Kotlin
 .kotlin/
