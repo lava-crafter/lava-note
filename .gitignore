@@ -1,6 +1,7 @@
 # Gradle
 .gradle/
 build/
+*.log
 
 # Android
 local.properties
