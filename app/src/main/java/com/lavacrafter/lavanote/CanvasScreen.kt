@@ -18,6 +18,40 @@ import androidx.input.motionprediction.MotionEventPredictor
 private const val TAG = "LavaCanvas"
 
 /**
+ * Data holder for drawing state to avoid thread-safety and recomposition issues.
+ */
+class DrawingData {
+    val lock = Any()
+    var historyBitmap: Bitmap? = null
+    var historyCanvas: Canvas? = null
+    var currentPath: Path? = null
+    var pointsInPath: Int = 0
+    var viewWidth: Int = 0
+    var viewHeight: Int = 0
+
+    fun createBitmapIfNeeded(width: Int, height: Int) {
+        synchronized(lock) {
+            if (width > 0 && height > 0 && (historyBitmap == null || viewWidth != width || viewHeight != height)) {
+                val oldBitmap = historyBitmap
+                val newBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(newBitmap)
+                canvas.drawColor(Color.WHITE)
+                
+                oldBitmap?.let {
+                    canvas.drawBitmap(it, 0f, 0f, null)
+                    it.recycle()
+                }
+                
+                historyBitmap = newBitmap
+                historyCanvas = canvas
+                viewWidth = width
+                viewHeight = height
+            }
+        }
+    }
+}
+
+/**
  * A segment for rendering. Front buffer holds prediction, Multi-buffer holds history.
  */
 data class StrokeSegment(
@@ -28,11 +62,7 @@ data class StrokeSegment(
 
 @Composable
 fun CanvasScreen() {
-    var currentPath by remember { mutableStateOf<Path?>(null) }
-    
-    // History cache to avoid expensive redrawing of thousands of points
-    var historyBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var historyCanvas by remember { mutableStateOf<Canvas?>(null) }
+    val drawingData = remember { DrawingData() }
     
     val strokePaint = remember {
         Paint().apply {
@@ -47,12 +77,14 @@ fun CanvasScreen() {
 
     val predictionPaint = remember {
         Paint(strokePaint).apply {
-            color = Color.RED // Use a different color to verify prediction is working
-            alpha = 100
+            color = Color.BLUE
+            alpha = 80
+            strokeWidth = 6f
         }
     }
 
-    var renderer by remember { mutableStateOf<CanvasFrontBufferedRenderer<StrokeSegment>?>(null) }
+    // Use a Ref or just a plain variable since we don't need recomposition when renderer is set
+    val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<StrokeSegment>?>(null) }
     val motionPredictor = remember { mutableStateOf<MotionEventPredictor?>(null) }
 
     val callback = remember {
@@ -63,7 +95,14 @@ fun CanvasScreen() {
                 bufferHeight: Int,
                 param: StrokeSegment
             ) {
-                // Front buffer ONLY draws the prediction
+                synchronized(drawingData.lock) {
+                    // Draw the current stroke in real-time
+                    drawingData.currentPath?.let {
+                        canvas.drawPath(it, strokePaint)
+                    }
+                }
+                
+                // Draw prediction
                 if (param.predictedPoints.isNotEmpty()) {
                     var prevX = param.x
                     var prevY = param.y
@@ -81,17 +120,17 @@ fun CanvasScreen() {
                 bufferHeight: Int,
                 params: Collection<StrokeSegment>
             ) {
-                // Clear with history
-                val bitmap = historyBitmap
-                if (bitmap != null) {
-                    canvas.drawBitmap(bitmap, 0f, 0f, null)
-                } else {
-                    canvas.drawColor(Color.WHITE)
-                }
-                
-                // Draw current active stroke
-                currentPath?.let {
-                    canvas.drawPath(it, strokePaint)
+                synchronized(drawingData.lock) {
+                    val bitmap = drawingData.historyBitmap
+                    if (bitmap != null) {
+                        canvas.drawBitmap(bitmap, 0f, 0f, null)
+                    } else {
+                        canvas.drawColor(Color.WHITE)
+                    }
+                    
+                    drawingData.currentPath?.let {
+                        canvas.drawPath(it, strokePaint)
+                    }
                 }
             }
         }
@@ -99,16 +138,21 @@ fun CanvasScreen() {
 
     DisposableEffect(Unit) {
         onDispose {
-            renderer?.release(true)
-            historyBitmap?.recycle()
+            rendererRef.value?.release(true)
+            synchronized(drawingData.lock) {
+                drawingData.historyBitmap?.recycle()
+                drawingData.historyBitmap = null
+            }
         }
     }
 
     AndroidView(
         factory = { context ->
             SurfaceView(context).apply {
+                var moveCount = 0
                 motionPredictor.value = MotionEventPredictor.newInstance(this)
-                renderer = CanvasFrontBufferedRenderer(this, callback)
+                val r = CanvasFrontBufferedRenderer(this, callback)
+                rendererRef.value = r
 
                 setOnTouchListener { _, event ->
                     val predictor = motionPredictor.value ?: return@setOnTouchListener false
@@ -116,42 +160,61 @@ fun CanvasScreen() {
 
                     when (event.action) {
                         MotionEvent.ACTION_DOWN -> {
-                            Log.d(TAG, "ACTION_DOWN")
-                            if (historyBitmap == null) {
-                                historyBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
-                                    val c = Canvas(this)
-                                    c.drawColor(Color.WHITE)
-                                    historyCanvas = c
-                                }
+                            drawingData.createBitmapIfNeeded(width, height)
+                            synchronized(drawingData.lock) {
+                                drawingData.currentPath = Path().apply { moveTo(event.x, event.y) }
+                                drawingData.pointsInPath = 0
                             }
-                            currentPath = Path().apply { moveTo(event.x, event.y) }
+                            moveCount = 0
+                            r.renderMultiBufferedLayer(emptyList())
                         }
                         MotionEvent.ACTION_MOVE -> {
-                            currentPath?.lineTo(event.x, event.y)
-                            
-                            // Get prediction points
-                            val predictedPoints = mutableListOf<Pair<Float, Float>>()
-                            predictor.predict()?.let { predictedEvent ->
-                                for (i in 0 until predictedEvent.historySize) {
-                                    predictedPoints.add(Pair(predictedEvent.getHistoricalX(i), predictedEvent.getHistoricalY(i)))
+                            synchronized(drawingData.lock) {
+                                val path = drawingData.currentPath
+                                if (path != null) {
+                                    val newPoints = event.historySize + 1
+                                    drawingData.pointsInPath += newPoints
+                                    
+                                    for (i in 0 until event.historySize) {
+                                        path.lineTo(event.getHistoricalX(i), event.getHistoricalY(i))
+                                    }
+                                    path.lineTo(event.x, event.y)
+                                    
+                                    // Optimization: Bake very long paths into the bitmap incrementally
+                                    // to keep rendering performance O(1).
+                                    if (drawingData.pointsInPath > 150) {
+                                        drawingData.historyCanvas?.drawPath(path, strokePaint)
+                                        drawingData.currentPath = Path().apply { moveTo(event.x, event.y) }
+                                        drawingData.pointsInPath = 0
+                                    }
                                 }
-                                predictedPoints.add(Pair(predictedEvent.x, predictedEvent.y))
-                                predictedEvent.recycle()
+                            }
+                            
+                            val predictedPoints = mutableListOf<Pair<Float, Float>>()
+                            val pEvent = predictor.predict()
+                            if (pEvent != null) {
+                                for (i in 0 until pEvent.historySize) {
+                                    predictedPoints.add(Pair(pEvent.getHistoricalX(i), pEvent.getHistoricalY(i)))
+                                }
+                                predictedPoints.add(Pair(pEvent.x, pEvent.y))
+                                pEvent.recycle()
                             }
 
-                            // 1. Commit currentPath to multi-buffer (and clear front buffer)
-                            renderer?.renderMultiBufferedLayer(emptyList())
-                            
-                            // 2. Draw prediction to front buffer
-                            renderer?.renderFrontBufferedLayer(StrokeSegment(event.x, event.y, predictedPoints))
+                            // Only update multi-buffer occasionally to avoid queue congestion.
+                            // The front buffer callback will handle the real-time feedback.
+                            if (moveCount++ % 2 == 0) {
+                                r.renderMultiBufferedLayer(emptyList())
+                            }
+                            r.renderFrontBufferedLayer(StrokeSegment(event.x, event.y, predictedPoints))
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            Log.d(TAG, "ACTION_UP")
-                            currentPath?.let { path ->
-                                historyCanvas?.drawPath(path, strokePaint)
+                            synchronized(drawingData.lock) {
+                                drawingData.currentPath?.let { path ->
+                                    drawingData.historyCanvas?.drawPath(path, strokePaint)
+                                }
+                                drawingData.currentPath = null
                             }
-                            currentPath = null
-                            renderer?.renderMultiBufferedLayer(emptyList())
+                            r.renderMultiBufferedLayer(emptyList())
                         }
                     }
                     true
