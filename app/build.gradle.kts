@@ -54,6 +54,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.11.0")
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.android.material:material:1.11.0")
     implementation("androidx.graphics:graphics-core:1.0.0-rc01")
     implementation("androidx.input:input-motionprediction:1.0.0-beta03")

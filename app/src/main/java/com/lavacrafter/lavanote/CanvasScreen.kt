@@ -15,8 +15,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Redo
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
@@ -315,7 +315,7 @@ fun CanvasScreen() {
                 }
                 rendererRef.value?.renderMultiBufferedLayer(emptyList())
             }) {
-                Icon(Icons.Default.Undo, contentDescription = "Undo")
+                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
             }
             IconButton(onClick = {
                 synchronized(drawingData.lock) {
@@ -326,7 +326,7 @@ fun CanvasScreen() {
                 }
                 rendererRef.value?.renderMultiBufferedLayer(emptyList())
             }) {
-                Icon(Icons.Default.Redo, contentDescription = "Redo")
+                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
             }
         }
     }
