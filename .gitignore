@@ -1,7 +1,9 @@
 # Gradle
 .gradle/
 build/
+**/build/
 *.log
+.navigation/
 
 # Android
 local.properties
@@ -9,6 +11,8 @@ android-sdk/
 captures/
 .externalNativeBuild
 .cxx
+**/androidTestResults/
+**/testResults/
 *.apk
 *.aar
 *.ap_
@@ -20,11 +24,22 @@ secrets.properties
 .idea/
 *.iml
 .vscode/
+*.ipr
+*.iws
 
 # System
 .DS_Store
 Thumbs.db
 *.hprof
+*.swp
+*.bak
+*~
 
 # Kotlin
 .kotlin/
+.scripts/
+
+# Build
+bin/
+gen/
+out/
