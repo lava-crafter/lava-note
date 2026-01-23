@@ -1,4 +1,4 @@
-package com.lavanote
+package com.lavacrafter.lavanote
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background

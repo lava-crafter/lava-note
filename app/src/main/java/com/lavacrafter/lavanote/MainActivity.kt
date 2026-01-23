@@ -1,4 +1,4 @@
-package com.lavanote
+package com.lavacrafter.lavanote
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
