@@ -5,6 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RenderNode
+import android.os.Build
 import android.util.Log
 import android.view.MotionEvent
 import android.view.SurfaceView
@@ -24,6 +27,7 @@ class DrawingData {
     val lock = Any()
     var historyBitmap: Bitmap? = null
     var historyCanvas: Canvas? = null
+    var renderNode: RenderNode? = null // For GPU acceleration on API 29+
     var currentPath: Path? = null
     var pointsInPath: Int = 0
     var viewWidth: Int = 0
@@ -46,6 +50,12 @@ class DrawingData {
                 historyCanvas = canvas
                 viewWidth = width
                 viewHeight = height
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    renderNode = RenderNode("DrawingHistory").apply {
+                        setPosition(0, 0, width, height)
+                    }
+                }
             }
         }
     }
@@ -96,7 +106,7 @@ fun CanvasScreen() {
                 param: StrokeSegment
             ) {
                 synchronized(drawingData.lock) {
-                    // Draw the current stroke in real-time
+                    // GPU accelerated path drawing (if canvas is hardware accelerated)
                     drawingData.currentPath?.let {
                         canvas.drawPath(it, strokePaint)
                     }
@@ -121,11 +131,22 @@ fun CanvasScreen() {
                 params: Collection<StrokeSegment>
             ) {
                 synchronized(drawingData.lock) {
-                    val bitmap = drawingData.historyBitmap
-                    if (bitmap != null) {
-                        canvas.drawBitmap(bitmap, 0f, 0f, null)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        drawingData.renderNode?.let { node ->
+                            if (canvas.isHardwareAccelerated) {
+                                canvas.drawRenderNode(node)
+                            } else {
+                                // Fallback for software canvas
+                                drawingData.historyBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+                            }
+                        }
                     } else {
-                        canvas.drawColor(Color.WHITE)
+                        val bitmap = drawingData.historyBitmap
+                        if (bitmap != null) {
+                            canvas.drawBitmap(bitmap, 0f, 0f, null)
+                        } else {
+                            canvas.drawColor(Color.WHITE)
+                        }
                     }
                     
                     drawingData.currentPath?.let {
@@ -142,6 +163,9 @@ fun CanvasScreen() {
             synchronized(drawingData.lock) {
                 drawingData.historyBitmap?.recycle()
                 drawingData.historyBitmap = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    drawingData.renderNode?.discardDisplayList()
+                }
             }
         }
     }
@@ -149,6 +173,9 @@ fun CanvasScreen() {
     AndroidView(
         factory = { context ->
             SurfaceView(context).apply {
+                // Ensure the surface is set up for high-performance hardware rendering
+                holder.setFormat(PixelFormat.RGBA_8888)
+                
                 var moveCount = 0
                 motionPredictor.value = MotionEventPredictor.newInstance(this)
                 val r = CanvasFrontBufferedRenderer(this, callback)
@@ -181,9 +208,18 @@ fun CanvasScreen() {
                                     path.lineTo(event.x, event.y)
                                     
                                     // Optimization: Bake very long paths into the bitmap incrementally
-                                    // to keep rendering performance O(1).
                                     if (drawingData.pointsInPath > 150) {
                                         drawingData.historyCanvas?.drawPath(path, strokePaint)
+                                        
+                                        // Update GPU RenderNode if supported
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                            drawingData.renderNode?.let { node ->
+                                                val recordingCanvas = node.beginRecording()
+                                                drawingData.historyBitmap?.let { recordingCanvas.drawBitmap(it, 0f, 0f, null) }
+                                                node.endRecording()
+                                            }
+                                        }
+
                                         drawingData.currentPath = Path().apply { moveTo(event.x, event.y) }
                                         drawingData.pointsInPath = 0
                                     }
@@ -200,8 +236,6 @@ fun CanvasScreen() {
                                 pEvent.recycle()
                             }
 
-                            // Only update multi-buffer occasionally to avoid queue congestion.
-                            // The front buffer callback will handle the real-time feedback.
                             if (moveCount++ % 2 == 0) {
                                 r.renderMultiBufferedLayer(emptyList())
                             }
@@ -211,6 +245,15 @@ fun CanvasScreen() {
                             synchronized(drawingData.lock) {
                                 drawingData.currentPath?.let { path ->
                                     drawingData.historyCanvas?.drawPath(path, strokePaint)
+                                    
+                                    // Update GPU RenderNode for persistent history
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        drawingData.renderNode?.let { node ->
+                                            val recordingCanvas = node.beginRecording()
+                                            drawingData.historyBitmap?.let { recordingCanvas.drawBitmap(it, 0f, 0f, null) }
+                                            node.endRecording()
+                                        }
+                                    }
                                 }
                                 drawingData.currentPath = null
                             }
