@@ -28,8 +28,10 @@ class DrawingData {
     val lock = Any()
     var historyBitmap: Bitmap? = null
     var historyCanvas: Canvas? = null
-    var renderNode: RenderNode? = null // For GPU acceleration on API 29+
+    var renderNode: RenderNode? = null
     var currentPath: Path? = null
+    var lastX: Float = 0f
+    var lastY: Float = 0f
     var pointsInPath: Int = 0
     var viewWidth: Int = 0
     var viewHeight: Int = 0
@@ -71,7 +73,8 @@ class DrawingData {
 data class StrokeSegment(
     val x: Float,
     val y: Float,
-    val predictedPoints: List<Pair<Float, Float>> = emptyList()
+    val pressure: Float = 1f,
+    val predictedPoints: List<Triple<Float, Float, Float>> = emptyList() // x, y, pressure
 )
 
 @Composable
@@ -116,14 +119,22 @@ fun CanvasScreen() {
                     }
                 }
                 
-                // Draw prediction
+                // Draw prediction with pressure-aware strokes (Optimized for S-Pen)
                 if (param.predictedPoints.isNotEmpty()) {
                     var prevX = param.x
                     var prevY = param.y
+                    
                     for (point in param.predictedPoints) {
-                        canvas.drawLine(prevX, prevY, point.first, point.second, predictionPaint)
-                        prevX = point.first
-                        prevY = point.second
+                        val currX = point.first
+                        val currY = point.second
+                        val currPressure = point.third
+                        
+                        // S-Pen optimization: Scale stroke width by pressure for a natural feel
+                        predictionPaint.strokeWidth = 6f * currPressure
+                        canvas.drawLine(prevX, prevY, currX, currY, predictionPaint)
+                        
+                        prevX = currX
+                        prevY = currY
                     }
                 }
             }
@@ -209,6 +220,8 @@ fun CanvasScreen() {
                 setOnTouchListener { _, event ->
                     val predictor = motionPredictor.value ?: return@setOnTouchListener false
                     predictor.record(event)
+                    
+                    val pressure = event.getPressure(0).coerceIn(0.1f, 1.0f)
 
                     when (event.action) {
                         MotionEvent.ACTION_DOWN -> {
@@ -229,8 +242,12 @@ fun CanvasScreen() {
                                     drawingData.pointsInPath += newPoints
                                     
                                     for (i in 0 until event.historySize) {
+                                        // S-Pen Optimization: Use historical pressure for varying thickness
+                                        val histPressure = event.getHistoricalPressure(i)
+                                        strokePaint.strokeWidth = 8f * histPressure
                                         path.lineTo(event.getHistoricalX(i), event.getHistoricalY(i))
                                     }
+                                    strokePaint.strokeWidth = 8f * pressure
                                     path.lineTo(event.x, event.y)
                                     
                                     // Optimization: Bake very long paths into the bitmap incrementally
@@ -252,20 +269,20 @@ fun CanvasScreen() {
                                 }
                             }
                             
-                            val predictedPoints = mutableListOf<Pair<Float, Float>>()
+                            val predictedPoints = mutableListOf<Triple<Float, Float, Float>>()
                             val pEvent = predictor.predict()
                             if (pEvent != null) {
                                 for (i in 0 until pEvent.historySize) {
-                                    predictedPoints.add(Pair(pEvent.getHistoricalX(i), pEvent.getHistoricalY(i)))
+                                    predictedPoints.add(Triple(pEvent.getHistoricalX(i), pEvent.getHistoricalY(i), pEvent.getHistoricalPressure(i)))
                                 }
-                                predictedPoints.add(Pair(pEvent.x, pEvent.y))
+                                predictedPoints.add(Triple(pEvent.x, pEvent.y, pEvent.pressure))
                                 pEvent.recycle()
                             }
 
                             if (moveCount++ % 2 == 0) {
                                 r.renderMultiBufferedLayer(emptyList())
                             }
-                            r.renderFrontBufferedLayer(StrokeSegment(event.x, event.y, predictedPoints))
+                            r.renderFrontBufferedLayer(StrokeSegment(event.x, event.y, pressure, predictedPoints))
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                             setHighRefreshRate(false)

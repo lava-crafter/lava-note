@@ -26,14 +26,20 @@ secrets.properties
 .vscode/
 *.ipr
 *.iws
+out/
+.shelf/
 
 # System
 .DS_Store
 Thumbs.db
 *.hprof
 *.swp
+*.swo
+*.swn
 *.bak
 *~
+*.tmp
+*.temp
 
 # Kotlin
 .kotlin/
