@@ -18,6 +18,16 @@ captures/
 *.ap_
 *.jks
 *.keystore
+
+# IntelliJ IDEA
+.idea/
+*.iml
+*.iws
+out/
+
+# OS
+.DS_Store
+Thumbs.db
 secrets.properties
 
 # IDE

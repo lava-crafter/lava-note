@@ -369,6 +369,20 @@ fun CanvasScreen() {
                                     points.add(currentPoint)
                                     allPoints.add(currentPoint)
                                     
+                                    // Robustness Optimization: Auto-commit segment if stroke is too long (over 1200 points)
+                                    // This prevents OOM and GPU command list overflow during continuous drawing.
+                                    if (allPoints.size > 1200) {
+                                        drawingData.undoStack.add(Stroke(ArrayList(allPoints)))
+                                        drawingData.updateHistoryCache(strokePaint)
+                                        
+                                        // Continuous the stroke by starting a new segment from the current point
+                                        allPoints.clear()
+                                        allPoints.add(currentPoint)
+                                        drawingData.clearActiveStrokeCache()
+                                        // Force multi-buffer refresh to show the committed segment
+                                        moveCount = 0 
+                                    }
+
                                     // Optimization: Bake old segments of current stroke into a bitmap cache
                                     // to keep the "live" drawing list short and avoid O(N^2) redraws.
                                     if (points.size > 60) {
