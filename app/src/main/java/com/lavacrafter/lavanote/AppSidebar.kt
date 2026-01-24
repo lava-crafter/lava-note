@@ -28,46 +28,58 @@ fun AppSidebar(
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .padding(vertical = 16.dp, horizontal = if (isExpanded) 16.dp else 8.dp),
-        horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally
+            .width(if (isExpanded) 240.dp else 72.dp)
+            .padding(vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (isExpanded) {
-            Text(
-                text = "Lava Note",
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(bottom = 24.dp)
-            )
-        } else {
-            Icon(
-                Icons.Default.Note,
-                contentDescription = null,
-                modifier = Modifier.padding(bottom = 24.dp).size(32.dp),
-                tint = MaterialTheme.colorScheme.primary
-            )
+        // Logo/Title Area
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp, start = if (isExpanded) 16.dp else 0.dp),
+            contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center
+        ) {
+            if (isExpanded) {
+                Text(
+                    text = "Lava Note",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                Icon(
+                    Icons.Default.Note,
+                    contentDescription = null,
+                    modifier = Modifier.size(28.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
         }
 
+        // Navigation Items
+        val itemsPadding = if (isExpanded) Modifier.padding(horizontal = 8.dp) else Modifier.padding(horizontal = 4.dp)
+        
         NavigationDrawerItem(
             label = { if (isExpanded) Text("All Notes") },
             selected = selectedFolderId == null,
             onClick = { onFolderSelected(null) },
-            icon = { Icon(Icons.Default.Note, contentDescription = null) },
-            modifier = Modifier.padding(horizontal = 4.dp)
+            icon = { Icon(Icons.Default.Note, contentDescription = "All Notes") },
+            modifier = itemsPadding
         )
 
         NavigationDrawerItem(
             label = { if (isExpanded) Text("Recent") },
             selected = selectedFolderId == -1L,
             onClick = { onFolderSelected(-1L) },
-            icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
-            modifier = Modifier.padding(horizontal = 4.dp)
+            icon = { Icon(Icons.Default.Schedule, contentDescription = "Recent") },
+            modifier = itemsPadding
         )
 
         NavigationDrawerItem(
             label = { if (isExpanded) Text("Trash") },
             selected = selectedFolderId == -2L,
             onClick = { onFolderSelected(-2L) },
-            icon = { Icon(Icons.Default.Delete, contentDescription = null) },
-            modifier = Modifier.padding(horizontal = 4.dp)
+            icon = { Icon(Icons.Default.Delete, contentDescription = "Trash") },
+            modifier = itemsPadding
         )
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -77,22 +89,23 @@ fun AppSidebar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp)
+                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)
             ) {
                 Text(
                     text = "Folders",
                     style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = { showAddFolderDialog = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "Add Folder")
+                    Icon(Icons.Default.Add, contentDescription = "Add Folder", modifier = Modifier.size(18.dp))
                 }
             }
         }
 
         LazyColumn(
             modifier = Modifier.weight(1f),
-            horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             items(folders) { folder ->
                 NavigationDrawerItem(
@@ -100,7 +113,7 @@ fun AppSidebar(
                     selected = selectedFolderId == folder.id,
                     onClick = { onFolderSelected(folder.id) },
                     icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                    modifier = Modifier.padding(horizontal = 4.dp)
+                    modifier = itemsPadding
                 )
             }
             if (!isExpanded) {
