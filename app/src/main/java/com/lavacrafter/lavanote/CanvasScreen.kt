@@ -40,9 +40,14 @@ private const val TAG = "LavaCanvas"
 
 // --- 数据模型 ---
 
-data class DrawingPoint(val x: Float, val y: Float)
+data class DrawingPoint(
+    val x: Float, 
+    val y: Float, 
+    val pressure: Float = 1f,
+    val tilt: Float = 0f
+)
 
-class Stroke(val points: List<DrawingPoint>, val color: Int, val width: Float)
+class Stroke(val points: List<DrawingPoint>, val color: Int, val baseWidth: Float)
 
 /**
  * 绘图动作：用于撤回/重做
@@ -120,16 +125,24 @@ class DrawingData {
     }
 
     // 增量绘制一个线段到活跃层
-    fun drawIncrementalSegment(x: Float, y: Float, paint: Paint) {
+    fun drawIncrementalSegment(x: Float, y: Float, pressure: Float, tilt: Float, paint: Paint) {
         val canvas = activeCanvas ?: return
+        
+        // 根据压力调整画笔粗细
+        val originalWidth = paint.strokeWidth
+        paint.strokeWidth = originalWidth * pressure
+
         segmentPath.reset()
         segmentPath.moveTo(lastX, lastY)
         segmentPath.lineTo(x, y)
         canvas.drawPath(segmentPath, paint)
 
+        // 恢复原始粗细
+        paint.strokeWidth = originalWidth
+
         lastX = x
         lastY = y
-        currentStrokePoints.add(DrawingPoint(x, y))
+        currentStrokePoints.add(DrawingPoint(x, y, pressure, tilt))
     }
 
     // 将活跃层合并到历史层（在 ACTION_UP 时调用）
@@ -147,15 +160,23 @@ class DrawingData {
         val tempPath = Path()
         val p = Paint(paint)
         for (stroke in visibleStrokes) {
-            if (stroke.points.isEmpty()) continue
-            tempPath.reset()
-            tempPath.moveTo(stroke.points[0].x, stroke.points[0].y)
-            for (i in 1 until stroke.points.size) {
-                tempPath.lineTo(stroke.points[i].x, stroke.points[i].y)
-            }
+            if (stroke.points.size < 2) continue
+            
             p.color = stroke.color
-            p.strokeWidth = stroke.width
-            canvas.drawPath(tempPath, p)
+            val baseWidth = stroke.baseWidth
+            
+            // 每一个线段独立绘制以支持压力感应带来的粗细变化
+            for (i in 1 until stroke.points.size) {
+                val p1 = stroke.points[i - 1]
+                val p2 = stroke.points[i]
+                
+                p.strokeWidth = baseWidth * p2.pressure
+                
+                tempPath.reset()
+                tempPath.moveTo(p1.x, p1.y)
+                tempPath.lineTo(p2.x, p2.y)
+                canvas.drawPath(tempPath, p)
+            }
         }
     }
 }
@@ -167,6 +188,10 @@ fun CanvasScreen() {
     // 状态管理
     val drawingData = remember { DrawingData() }
     val currentTool = remember { mutableStateOf(Tool.PEN) }
+    
+    // 用于记录 S-Pen 按钮按下前的工具，以便松开后切回
+    val toolBeforeButton = remember { mutableStateOf<Tool?>(null) }
+    
     val activity = LocalContext.current as? Activity
     DisposableEffect(activity) {
         val window = activity?.window
@@ -266,6 +291,16 @@ fun CanvasScreen() {
                     setOnTouchListener { v, event ->
                         val currentRenderer = rendererRef.value ?: return@setOnTouchListener false
                         
+                        // S-Pen 按钮逻辑：如果按下了侧边键，强制切换到橡皮擦
+                        val isSideButtonDown = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+                        if (isSideButtonDown && currentTool.value != Tool.STROKE_ERASER) {
+                            toolBeforeButton.value = currentTool.value
+                            currentTool.value = Tool.STROKE_ERASER
+                        } else if (!isSideButtonDown && toolBeforeButton.value != null) {
+                            currentTool.value = toolBeforeButton.value!!
+                            toolBeforeButton.value = null
+                        }
+
                         when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 // 告诉系统我们要高帧率
@@ -277,11 +312,14 @@ fun CanvasScreen() {
                                     drawingData.ensureBitmaps(v.width, v.height, strokePaint)
                                     drawingData.clearInProgressStroke()
 
+                                    val pressure = event.pressure
+                                    val tilt = event.getAxisValue(MotionEvent.AXIS_TILT)
+
                                     if (currentTool.value == Tool.PEN) {
                                         // 记录增量绘制的起始点
                                         drawingData.lastX = event.x
                                         drawingData.lastY = event.y
-                                        drawingData.currentStrokePoints.add(DrawingPoint(event.x, event.y))
+                                        drawingData.currentStrokePoints.add(DrawingPoint(event.x, event.y, pressure, tilt))
                                     } else {
                                         // 橡皮擦模式：设置位置并进行初次命中检测
                                         drawingData.eraserX = event.x
@@ -315,11 +353,19 @@ fun CanvasScreen() {
                                             drawingData.drawIncrementalSegment(
                                                 event.getHistoricalX(i),
                                                 event.getHistoricalY(i),
+                                                event.getHistoricalPressure(i),
+                                                event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i),
                                                 strokePaint
                                             )
                                         }
                                         // 增量绘制当前点
-                                        drawingData.drawIncrementalSegment(event.x, event.y, strokePaint)
+                                        drawingData.drawIncrementalSegment(
+                                            event.x, 
+                                            event.y, 
+                                            event.pressure,
+                                            event.getAxisValue(MotionEvent.AXIS_TILT),
+                                            strokePaint
+                                        )
                                     } else {
                                         // 橡皮擦模式：更新位置并进行持续命中检测
                                         drawingData.eraserX = event.x
@@ -369,7 +415,7 @@ fun CanvasScreen() {
                                             val newStroke = Stroke(
                                                 points = drawingData.currentStrokePoints.toList(),
                                                 color = strokePaint.color,
-                                                width = strokePaint.strokeWidth
+                                                baseWidth = strokePaint.strokeWidth
                                             )
                                             drawingData.visibleStrokes.add(newStroke)
                                             drawingData.undoStack.add(DrawAction.AddStroke(newStroke))
@@ -412,10 +458,10 @@ fun CanvasScreen() {
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 黑色笔
+            // 钢笔
             IconButton(onClick = {
                 currentTool.value = Tool.PEN
-                strokePaint.color = Color.BLACK
+                strokePaint.color = Color.parseColor("#001052")
             }) {
                 Icon(Icons.Filled.Brush, contentDescription = "Pen", tint = ComposeColor.White)
             }
