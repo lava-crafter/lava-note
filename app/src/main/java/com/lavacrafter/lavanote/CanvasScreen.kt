@@ -44,6 +44,14 @@ data class DrawingPoint(val x: Float, val y: Float)
 
 class Stroke(val points: List<DrawingPoint>, val color: Int, val width: Float)
 
+/**
+ * 绘图动作：用于撤回/重做
+ */
+sealed class DrawAction {
+    data class AddStroke(val stroke: Stroke) : DrawAction()
+    data class RemoveStrokes(val strokes: List<Stroke>) : DrawAction()
+}
+
 // 简单的参数类，用于传递给 Renderer
 data class RenderParams(val x: Float, val y: Float)
 
@@ -52,11 +60,21 @@ enum class Tool { PEN, STROKE_ERASER }
 class DrawingData {
     val lock = Any()
 
-    // 历史堆栈
-    val undoStack = mutableListOf<Stroke>()
-    val redoStack = mutableListOf<Stroke>()
+    // 动作栈
+    val undoStack = mutableListOf<DrawAction>()
+    val redoStack = mutableListOf<DrawAction>()
 
-    // 当前这一笔的点（用于结束后生成 Stroke 对象存入 undoStack）
+    // 当前屏幕上可见的笔画列表
+    val visibleStrokes = mutableListOf<Stroke>()
+
+    // 当前正在进行的擦除动作中被删掉的笔画
+    val erasedInCurrentGesture = mutableListOf<Stroke>()
+
+    // 橡皮擦位置（用于绘制笔尖下的圆）
+    var eraserX = -1f
+    var eraserY = -1f
+
+    // 当前这一笔的点
     val currentStrokePoints = mutableListOf<DrawingPoint>()
 
     // ✅ 增量渲染核心：分层缓存
@@ -76,7 +94,10 @@ class DrawingData {
     fun clearInProgressStroke() {
         synchronized(lock) {
             currentStrokePoints.clear()
+            erasedInCurrentGesture.clear()
             activeCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            eraserX = -1f
+            eraserY = -1f
         }
     }
 
@@ -125,7 +146,7 @@ class DrawingData {
 
         val tempPath = Path()
         val p = Paint(paint)
-        for (stroke in undoStack) {
+        for (stroke in visibleStrokes) {
             if (stroke.points.isEmpty()) continue
             tempPath.reset()
             tempPath.moveTo(stroke.points[0].x, stroke.points[0].y)
@@ -172,6 +193,16 @@ fun CanvasScreen() {
     // 用于在 Compose 中引用 SurfaceView 的 Renderer
     val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<RenderParams>?>(null) }
 
+    // 橡皮擦预览圆圈的画笔
+    val eraserPreviewPaint = remember {
+        Paint().apply {
+            color = Color.parseColor("#979797")
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            isAntiAlias = true
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -199,9 +230,14 @@ fun CanvasScreen() {
                             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
                             synchronized(drawingData.lock) {
-                                // 2. ✅ 真正 O(1) 优化：直接绘制缓存的 activeBitmap
+                                // 2. 绘制活跃层 Bitmap
                                 drawingData.activeBitmap?.let {
                                     canvas.drawBitmap(it, 0f, 0f, null)
+                                }
+
+                                // 3. 如果是橡皮擦，绘制预览圆圈
+                                if (currentTool.value == Tool.STROKE_ERASER && drawingData.eraserX != -1f) {
+                                    canvas.drawCircle(drawingData.eraserX, drawingData.eraserY, 20f, eraserPreviewPaint)
                                 }
                             }
                         }
@@ -237,44 +273,43 @@ fun CanvasScreen() {
                                     (v as? SurfaceView)?.holder?.surface?.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                                 }
                                 
-                                if (currentTool.value == Tool.PEN) {
-                                    synchronized(drawingData.lock) {
-                                        drawingData.ensureBitmaps(v.width, v.height, strokePaint)
-                                        drawingData.clearInProgressStroke()
+                                synchronized(drawingData.lock) {
+                                    drawingData.ensureBitmaps(v.width, v.height, strokePaint)
+                                    drawingData.clearInProgressStroke()
+
+                                    if (currentTool.value == Tool.PEN) {
                                         // 记录增量绘制的起始点
                                         drawingData.lastX = event.x
                                         drawingData.lastY = event.y
                                         drawingData.currentStrokePoints.add(DrawingPoint(event.x, event.y))
-                                    }
-                                    // 请求前台渲染
-                                    currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
-                                } else {
-                                    // 笔画橡皮擦：点击附近移除最近的笔画
-                                    synchronized(drawingData.lock) {
-                                        val threshold = 24f // px 范围命中
-                                        var removed = false
-                                        for (idx in drawingData.undoStack.size - 1 downTo 0) {
-                                            val stroke = drawingData.undoStack[idx]
-                                            if (stroke.points.any { (it.x - event.x) * (it.x - event.x) + (it.y - event.y) * (it.y - event.y) <= threshold * threshold }) {
-                                                drawingData.undoStack.removeAt(idx)
-                                                removed = true
-                                                break
+                                    } else {
+                                        // 橡皮擦模式：设置位置并进行初次命中检测
+                                        drawingData.eraserX = event.x
+                                        drawingData.eraserY = event.y
+                                        
+                                        val thresholdSq = 30f * 30f // 增大命中半径
+                                        val toRemove = mutableListOf<Stroke>()
+                                        for (i in drawingData.visibleStrokes.size - 1 downTo 0) {
+                                            val s = drawingData.visibleStrokes[i]
+                                            if (s.points.any { (it.x - event.x) * (it.x - event.x) + (it.y - event.y) * (it.y - event.y) <= thresholdSq }) {
+                                                toRemove.add(s)
+                                                drawingData.visibleStrokes.removeAt(i)
                                             }
                                         }
-                                        if (removed) {
-                                            drawingData.redoStack.clear()
-                                            drawingData.ensureBitmaps(v.width, v.height, strokePaint)
+                                        if (toRemove.isNotEmpty()) {
+                                            drawingData.erasedInCurrentGesture.addAll(toRemove)
                                             drawingData.redrawAllToHistory(strokePaint)
-                                            drawingData.clearInProgressStroke()
                                         }
                                     }
-                                    currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
+                                    Unit
                                 }
+                                // 请求前台渲染
+                                currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
                             }
                             
                             MotionEvent.ACTION_MOVE -> {
-                                if (currentTool.value == Tool.PEN) {
-                                    synchronized(drawingData.lock) {
+                                synchronized(drawingData.lock) {
+                                    if (currentTool.value == Tool.PEN) {
                                         // 增量绘制历史点 (History Points)
                                         for (i in 0 until event.historySize) {
                                             drawingData.drawIncrementalSegment(
@@ -285,13 +320,41 @@ fun CanvasScreen() {
                                         }
                                         // 增量绘制当前点
                                         drawingData.drawIncrementalSegment(event.x, event.y, strokePaint)
+                                    } else {
+                                        // 橡皮擦模式：更新位置并进行持续命中检测
+                                        drawingData.eraserX = event.x
+                                        drawingData.eraserY = event.y
+                                        
+                                        val thresholdSq = 30f * 30f
+                                        var changed = false
+                                        
+                                        // 检测当前点及其历史采样点
+                                        val pointsToCheck = mutableListOf<DrawingPoint>()
+                                        for (i in 0 until event.historySize) {
+                                            pointsToCheck.add(DrawingPoint(event.getHistoricalX(i), event.getHistoricalY(i)))
+                                        }
+                                        pointsToCheck.add(DrawingPoint(event.x, event.y))
+
+                                        for (pt in pointsToCheck) {
+                                            for (i in drawingData.visibleStrokes.size - 1 downTo 0) {
+                                                val s = drawingData.visibleStrokes[i]
+                                                if (s.points.any { (it.x - pt.x) * (it.x - pt.x) + (it.y - pt.y) * (it.y - pt.y) <= thresholdSq }) {
+                                                    drawingData.erasedInCurrentGesture.add(s)
+                                                    drawingData.visibleStrokes.removeAt(i)
+                                                    changed = true
+                                                }
+                                            }
+                                        }
+
+                                        if (changed) {
+                                            drawingData.redrawAllToHistory(strokePaint)
+                                        }
                                     }
-                                    
-                                    // ✅ 移动时只刷新前台层，速度极快
-                                    currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
-                                } else {
-                                    // 橡皮擦模式不需要在 MOVE 中操作
+                                    Unit
                                 }
+                                
+                                // ✅ 移动时刷新前台层
+                                currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
                             }
                             
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -299,30 +362,36 @@ fun CanvasScreen() {
                                     (v as? SurfaceView)?.holder?.surface?.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                                 }
 
-                                if (currentTool.value == Tool.PEN) {
-                                    synchronized(drawingData.lock) {
+                                synchronized(drawingData.lock) {
+                                    if (currentTool.value == Tool.PEN) {
                                         if (drawingData.currentStrokePoints.isNotEmpty()) {
-                                            // 1. 保存这一笔数据到历史堆栈
+                                            // 1. 保存这一笔数据
                                             val newStroke = Stroke(
                                                 points = drawingData.currentStrokePoints.toList(),
                                                 color = strokePaint.color,
                                                 width = strokePaint.strokeWidth
                                             )
-                                            drawingData.undoStack.add(newStroke)
+                                            drawingData.visibleStrokes.add(newStroke)
+                                            drawingData.undoStack.add(DrawAction.AddStroke(newStroke))
                                             drawingData.redoStack.clear()
                                             
-                                            // 2. 增量提交：将活跃层合并到历史层，避免重绘所有笔迹
+                                            // 2. 增量提交
                                             drawingData.commitActiveToHistory()
                                         }
-                                        // 3. 清理活跃层
-                                        drawingData.clearInProgressStroke()
+                                    } else {
+                                        // 橡皮擦结束
+                                        if (drawingData.erasedInCurrentGesture.isNotEmpty()) {
+                                            drawingData.undoStack.add(DrawAction.RemoveStrokes(drawingData.erasedInCurrentGesture.toList()))
+                                            drawingData.redoStack.clear()
+                                        }
                                     }
-                                    
-                                    // ✅ 笔画结束后，请求刷新全层内容
-                                    currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
-                                } else {
-                                    // 橡皮擦模式在 UP 时无需额外处理
+                                    // 清理状态
+                                    drawingData.clearInProgressStroke()
+                                    Unit
                                 }
+                                
+                                // ✅ 笔画结束后，请求刷新全层内容
+                                currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                             }
                         }
                         true
@@ -361,7 +430,19 @@ fun CanvasScreen() {
             IconButton(onClick = {
                 synchronized(drawingData.lock) {
                     if (drawingData.undoStack.isNotEmpty()) {
-                        drawingData.redoStack.add(drawingData.undoStack.removeAt(drawingData.undoStack.size - 1))
+                        val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
+                        drawingData.redoStack.add(action)
+                        
+                        when (action) {
+                            is DrawAction.AddStroke -> {
+                                drawingData.visibleStrokes.remove(action.stroke)
+                            }
+                            is DrawAction.RemoveStrokes -> {
+                                drawingData.visibleStrokes.addAll(action.strokes)
+                            }
+                        }
+                        
+                        // 撤销动作后重绘历史层
                         drawingData.redrawAllToHistory(strokePaint)
                         drawingData.activeCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     }
@@ -374,7 +455,18 @@ fun CanvasScreen() {
             IconButton(onClick = {
                 synchronized(drawingData.lock) {
                     if (drawingData.redoStack.isNotEmpty()) {
-                        drawingData.undoStack.add(drawingData.redoStack.removeAt(drawingData.redoStack.size - 1))
+                        val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
+                        drawingData.undoStack.add(action)
+                        
+                        when (action) {
+                            is DrawAction.AddStroke -> {
+                                drawingData.visibleStrokes.add(action.stroke)
+                            }
+                            is DrawAction.RemoveStrokes -> {
+                                drawingData.visibleStrokes.removeAll(action.strokes)
+                            }
+                        }
+                        
                         drawingData.redrawAllToHistory(strokePaint)
                         drawingData.activeCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     }
