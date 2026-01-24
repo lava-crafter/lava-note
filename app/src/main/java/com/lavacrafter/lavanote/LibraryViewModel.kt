@@ -49,4 +49,30 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val id = dao.insertNote(NoteEntity(title = title, folderId = folderId))
         emit(id)
     }
+
+    fun deleteNote(note: NoteEntity) {
+        viewModelScope.launch {
+            dao.deleteNote(note)
+        }
+    }
+
+    fun duplicateNote(note: NoteEntity) {
+        viewModelScope.launch {
+            val newNote = note.copy(id = 0, title = "${note.title} (Copy)", createdAt = System.currentTimeMillis())
+            dao.insertNote(newNote)
+        }
+    }
+
+    fun moveNote(note: NoteEntity, targetFolderId: Long?) {
+        viewModelScope.launch {
+            dao.updateNote(note.copy(folderId = targetFolderId))
+        }
+    }
+
+    fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
+        viewModelScope.launch {
+            val newNote = note.copy(id = 0, folderId = targetFolderId, createdAt = System.currentTimeMillis())
+            dao.insertNote(newNote)
+        }
+    }
 }
