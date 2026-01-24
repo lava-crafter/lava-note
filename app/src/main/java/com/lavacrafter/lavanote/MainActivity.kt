@@ -24,8 +24,14 @@ class MainActivity : ComponentActivity() {
                             onNavigateToCanvas = { noteId ->
                                 Log.d("LavaNote", "Navigating to canvas: $noteId")
                                 navController.navigate("canvas/$noteId")
+                            },
+                            onNavigateToSettings = {
+                                navController.navigate("settings")
                             }
                         )
+                    }
+                    composable("settings") {
+                        SettingsScreen(onNavigateBack = { navController.popBackStack() })
                     }
                     composable(
                         route = "canvas/{noteId}",

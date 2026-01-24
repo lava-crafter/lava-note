@@ -20,7 +20,8 @@ fun AppSidebar(
     selectedFolderId: Long?,
     isExpanded: Boolean,
     onFolderSelected: (Long?) -> Unit,
-    onAddFolder: (String) -> Unit
+    onAddFolder: (String) -> Unit,
+    onSettingsClick: () -> Unit
 ) {
     var showAddFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
@@ -124,6 +125,16 @@ fun AppSidebar(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        NavigationDrawerItem(
+            label = { if (isExpanded) Text("Settings") },
+            selected = false,
+            onClick = onSettingsClick,
+            icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+            modifier = itemsPadding.padding(bottom = 8.dp)
+        )
 
         if (showAddFolderDialog) {
             AlertDialog(

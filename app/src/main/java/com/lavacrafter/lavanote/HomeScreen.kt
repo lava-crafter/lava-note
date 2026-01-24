@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     onNavigateToCanvas: (Long) -> Unit,
+    onNavigateToSettings: () -> Unit,
     viewModel: LibraryViewModel = viewModel()
 ) {
     val folders by viewModel.folders.collectAsState()
@@ -52,7 +53,8 @@ fun HomeScreen(
                     selectedFolderId = selectedFolderId,
                     isExpanded = isSidebarExpanded,
                     onFolderSelected = { viewModel.selectFolder(it) },
-                    onAddFolder = { viewModel.addFolder(it) }
+                    onAddFolder = { viewModel.addFolder(it) },
+                    onSettingsClick = onNavigateToSettings
                 )
             }
         }
