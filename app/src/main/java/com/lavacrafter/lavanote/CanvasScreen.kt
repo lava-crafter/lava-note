@@ -1,5 +1,6 @@
 package com.lavacrafter.lavanote
 
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -14,24 +15,26 @@ import android.view.Surface
 import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Backspace
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
-import java.util.concurrent.Executors
 
 private const val TAG = "LavaCanvas"
 
@@ -143,11 +146,21 @@ fun CanvasScreen() {
     // 状态管理
     val drawingData = remember { DrawingData() }
     val currentTool = remember { mutableStateOf(Tool.PEN) }
+    val activity = LocalContext.current as? Activity
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
     
     // 画笔设置
     val strokePaint = remember {
         Paint().apply {
-            color = Color.BLACK // 黑色笔
+            color = Color.parseColor("#001052") // 默认颜色
             strokeWidth = 5f
             style = Paint.Style.STROKE
             strokeJoin = Paint.Join.ROUND
@@ -159,11 +172,16 @@ fun CanvasScreen() {
     // 用于在 Compose 中引用 SurfaceView 的 Renderer
     val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<RenderParams>?>(null) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ComposeColor(0xFFE7E7E9))
+    ) {
         AndroidView(
             factory = { context ->
                 SurfaceView(context).apply {
                     setZOrderOnTop(true)
+                    setBackgroundColor(Color.WHITE)
                     holder.setFormat(PixelFormat.TRANSPARENT)
 
                     // 定义渲染回调
