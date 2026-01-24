@@ -25,7 +25,7 @@ import com.lavacrafter.lavanote.data.FolderEntity
 import com.lavacrafter.lavanote.data.NoteEntity
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onNavigateToCanvas: (Long) -> Unit,
