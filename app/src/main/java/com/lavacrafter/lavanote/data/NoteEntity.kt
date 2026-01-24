@@ -22,5 +22,6 @@ data class NoteEntity(
     val title: String,
     val folderId: Long?,
     val createdAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null,
     val previewPath: String? = null
 )

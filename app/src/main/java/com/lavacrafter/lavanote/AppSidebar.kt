@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -46,6 +47,13 @@ fun AppSidebar(
             selected = selectedFolderId == -1L,
             onClick = { onFolderSelected(-1L) },
             icon = { Icon(Icons.Default.Schedule, contentDescription = null) }
+        )
+
+        NavigationDrawerItem(
+            label = { Text("Trash") },
+            selected = selectedFolderId == -2L,
+            onClick = { onFolderSelected(-2L) },
+            icon = { Icon(Icons.Default.Delete, contentDescription = null) }
         )
 
         Spacer(modifier = Modifier.height(24.dp))

@@ -20,12 +20,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val notes: StateFlow<List<NoteEntity>> = _selectedFolderId.flatMapLatest { folderId ->
-        if (folderId == null) {
-            dao.getAllNotes()
-        } else if (folderId == -1L) {
-            dao.getRecentNotes()
-        } else {
-            dao.getNotesInFolder(folderId)
+        when (folderId) {
+            null -> dao.getAllNotes()
+            -1L -> dao.getRecentNotes()
+            -2L -> dao.getTrashNotes()
+            else -> dao.getNotesInFolder(folderId)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -52,7 +51,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteNote(note: NoteEntity) {
         viewModelScope.launch {
-            dao.deleteNote(note)
+            if (note.deletedAt == null) {
+                // Move to trash
+                dao.updateNote(note.copy(deletedAt = System.currentTimeMillis()))
+            } else {
+                // Permanent delete
+                dao.deleteNote(note)
+            }
+        }
+    }
+
+    fun restoreNote(note: NoteEntity) {
+        viewModelScope.launch {
+            dao.updateNote(note.copy(deletedAt = null))
         }
     }
 

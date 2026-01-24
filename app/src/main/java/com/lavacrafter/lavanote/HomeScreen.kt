@@ -69,6 +69,7 @@ fun HomeScreen(
                         text = when (selectedFolderId) {
                             null -> "All Notes"
                             -1L -> "Recent"
+                            -2L -> "Trash"
                             else -> folders.find { it.id == selectedFolderId }?.name ?: "Folder"
                         },
                         style = MaterialTheme.typography.headlineLarge,
@@ -80,13 +81,31 @@ fun HomeScreen(
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.weight(1f)
                     ) {
                         items(notes) { note ->
                             NoteCard(
                                 note = note,
-                                onClick = { onNavigateToCanvas(note.id) },
+                                onClick = { 
+                                    if (note.deletedAt == null) {
+                                        onNavigateToCanvas(note.id)
+                                    }
+                                },
                                 onLongClick = { noteForOptions = note }
+                            )
+                        }
+                    }
+
+                    if (selectedFolderId == -2L) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Notes in Trash will be permanently deleted after 7 days.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -94,6 +113,7 @@ fun HomeScreen(
 
                 if (noteForOptions != null) {
                     NoteOptionsDialog(
+                        note = noteForOptions!!,
                         onDismiss = { noteForOptions = null },
                         onDuplicate = {
                             viewModel.duplicateNote(noteForOptions!!)
@@ -101,6 +121,10 @@ fun HomeScreen(
                         },
                         onDelete = {
                             viewModel.deleteNote(noteForOptions!!)
+                            noteForOptions = null
+                        },
+                        onRestore = {
+                            viewModel.restoreNote(noteForOptions!!)
                             noteForOptions = null
                         },
                         onMove = {
@@ -178,33 +202,46 @@ fun NoteCard(note: NoteEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
 
 @Composable
 fun NoteOptionsDialog(
+    note: NoteEntity,
     onDismiss: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    onRestore: () -> Unit,
     onMove: () -> Unit,
     onCopy: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Note Options") },
+        title = { Text(if (note.deletedAt != null) "Trash Options" else "Note Options") },
         text = {
             Column {
-                ListItem(
-                    headlineContent = { Text("Duplicate") },
-                    modifier = Modifier.clickable { onDuplicate() }
-                )
-                ListItem(
-                    headlineContent = { Text("Move") },
-                    modifier = Modifier.clickable { onMove() }
-                )
-                ListItem(
-                    headlineContent = { Text("Copy to folder") },
-                    modifier = Modifier.clickable { onCopy() }
-                )
-                ListItem(
-                    headlineContent = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                    modifier = Modifier.clickable { onDelete() }
-                )
+                if (note.deletedAt == null) {
+                    ListItem(
+                        headlineContent = { Text("Duplicate") },
+                        modifier = Modifier.clickable { onDuplicate() }
+                    )
+                    ListItem(
+                        headlineContent = { Text("Move") },
+                        modifier = Modifier.clickable { onMove() }
+                    )
+                    ListItem(
+                        headlineContent = { Text("Copy to folder") },
+                        modifier = Modifier.clickable { onCopy() }
+                    )
+                    ListItem(
+                        headlineContent = { Text("Move to Trash", color = MaterialTheme.colorScheme.error) },
+                        modifier = Modifier.clickable { onDelete() }
+                    )
+                } else {
+                    ListItem(
+                        headlineContent = { Text("Restore") },
+                        modifier = Modifier.clickable { onRestore() }
+                    )
+                    ListItem(
+                        headlineContent = { Text("Delete Permanently", color = MaterialTheme.colorScheme.error) },
+                        modifier = Modifier.clickable { onDelete() }
+                    )
+                }
             }
         },
         confirmButton = {
