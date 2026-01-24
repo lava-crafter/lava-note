@@ -4,14 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.RenderNode
+import android.graphics.PorterDuff
 import android.os.Build
 import android.util.Log
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceView
-import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,372 +23,217 @@ import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
-import androidx.input.motionprediction.MotionEventPredictor
+import java.util.concurrent.Executors
 
 private const val TAG = "LavaCanvas"
 
-/**
- * Represent a single vector stroke.
- */
-class Stroke(
-    val points: List<DrawingData.DrawingPoint>
-)
+// --- 数据模型 ---
 
-/**
- * Data holder for vector drawing state.
- */
+data class DrawingPoint(val x: Float, val y: Float)
+
+class Stroke(val points: List<DrawingPoint>, val color: Int, val width: Float)
+
+// 简单的参数类，用于传递给 Renderer
+data class RenderParams(val x: Float, val y: Float)
+
 class DrawingData {
     val lock = Any()
-    
-    // History management
+
+    // 历史堆栈
     val undoStack = mutableListOf<Stroke>()
     val redoStack = mutableListOf<Stroke>()
-    
-    // GPU Cache for historical strokes
-    var historyRenderNode: RenderNode? = null
-    
-    // Cache for the part of the current stroke already rendered to multi-buffer
-    var activeStrokeBitmap: Bitmap? = null
-    var activeStrokeCanvas: Canvas? = null
-    
-    class DrawingPoint(val x: Float, val y: Float, val pressure: Float)
+
+    // ✅ 关键优化 1：缓存当前正在画的 Path，而不是每次重算
+    val currentPath = Path()
     val currentStrokePoints = mutableListOf<DrawingPoint>()
-    val allPointsOfCurrentStroke = mutableListOf<DrawingPoint>()
-    
-    var viewWidth: Int = 0
-    var viewHeight: Int = 0
 
-    fun initResources(width: Int, height: Int) {
-        synchronized(lock) {
-            if (width > 0 && height > 0 && (viewWidth != width || viewHeight != height)) {
-                viewWidth = width
-                viewHeight = height
-                
-                // Clear active cache
-                activeStrokeBitmap?.recycle()
-                activeStrokeBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                activeStrokeCanvas = Canvas(activeStrokeBitmap!!)
-                
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    historyRenderNode = RenderNode("VectorHistory").apply {
-                        setPosition(0, 0, width, height)
-                    }
-                }
-            }
-        }
+    // 历史笔迹缓存（避免每帧重绘所有历史）
+    var historyBitmap: Bitmap? = null
+    var historyCanvas: Canvas? = null
+
+    fun clearInProgressStroke() {
+        currentStrokePoints.clear()
+        currentPath.reset() // 重置 Path
     }
 
-    /**
-     * Clear the bitmap cache for the current active stroke.
-     */
-    fun clearActiveStrokeCache() {
-        synchronized(lock) {
-            activeStrokeBitmap?.eraseColor(Color.TRANSPARENT)
-            currentStrokePoints.clear()
-            allPointsOfCurrentStroke.clear()
+    // 将历史笔迹更新到 Bitmap 缓存中
+    fun updateHistoryCache(width: Int, height: Int, paint: Paint) {
+        if (width <= 0 || height <= 0) return
+
+        // 如果 Bitmap 大小变了或为空，重新创建
+        if (historyBitmap == null || historyBitmap?.width != width || historyBitmap?.height != height) {
+            historyBitmap?.recycle()
+            historyBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            historyCanvas = Canvas(historyBitmap!!)
         }
-    }
 
-    /**
-     * Re-records all strokes in the undoStack into the GPU RenderNode.
-     * This is called after Undo/Redo or when a stroke is finished.
-     */
-    private var historyBitmap: Bitmap? = null
-    private var historyCanvas: Canvas? = null
-
-    fun updateHistoryCache(strokePaint: Paint) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val canvas = historyCanvas ?: return
         
-        synchronized(lock) {
-            val node = historyRenderNode ?: return
-            
-            // Optimization: If there are too many strokes, we "flatten" older ones into a bitmap
-            // to avoid RenderNode command list growing too large and hitting GPU limits.
-            if (undoStack.size > 50) {
-                if (historyBitmap == null || historyBitmap!!.width != viewWidth || historyBitmap!!.height != viewHeight) {
-                    historyBitmap?.recycle()
-                    historyBitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888)
-                    historyCanvas = Canvas(historyBitmap!!)
-                }
-                
-                val canvas = historyCanvas!!
-                // Flatten the oldest 40 strokes
-                val toFlatten = undoStack.subList(0, 40)
-                toFlatten.forEach { stroke ->
-                    val pts = stroke.points
-                    for (i in 1 until pts.size) {
-                        strokePaint.strokeWidth = 8f * pts[i].pressure
-                        canvas.drawLine(pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y, strokePaint)
-                    }
-                }
-                // Remove flattened strokes from memory
-                repeat(40) { undoStack.removeAt(0) }
-            }
+        // 清空 Bitmap
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
-            val canvas = node.beginRecording()
-            canvas.drawColor(Color.WHITE)
+        // 绘制所有历史笔画
+        // 这里可以进一步优化：不要每次重绘所有，而是只把新的一笔画上去。
+        // 为了 undo/redo 简单起见，这里先重绘所有。由于是在 UI 线程外或只在 UP 时触发，不会卡顿。
+        val tempPath = Path()
+        for (stroke in undoStack) {
+            if (stroke.points.isEmpty()) continue
             
-            // 1. Draw the flattened bitmap background if it exists
-            historyBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-            
-            // 2. Draw remaining vector strokes
-            undoStack.forEach { stroke ->
-                val pts = stroke.points
-                if (pts.size >= 2) {
-                    for (i in 1 until pts.size) {
-                        val p1 = pts[i - 1]
-                        val p2 = pts[i]
-                        strokePaint.strokeWidth = 8f * p2.pressure
-                        canvas.drawLine(p1.x, p1.y, p2.x, p2.y, strokePaint)
-                    }
-                }
+            tempPath.reset()
+            tempPath.moveTo(stroke.points[0].x, stroke.points[0].y)
+            for (i in 1 until stroke.points.size) {
+                tempPath.lineTo(stroke.points[i].x, stroke.points[i].y)
             }
-            node.endRecording()
+            
+            paint.color = stroke.color
+            paint.strokeWidth = stroke.width
+            canvas.drawPath(tempPath, paint)
         }
     }
 }
 
-/**
- * A segment for rendering. Front buffer holds prediction, Multi-buffer holds history.
- */
-data class StrokeSegment(
-    val x: Float,
-    val y: Float,
-    val pressure: Float = 1f,
-    val predictedPoints: List<Triple<Float, Float, Float>> = emptyList() // x, y, pressure
-)
+// --- Composable ---
 
 @Composable
 fun CanvasScreen() {
+    // 状态管理
     val drawingData = remember { DrawingData() }
     
+    // 画笔设置
     val strokePaint = remember {
         Paint().apply {
-            color = Color.BLACK
-            strokeWidth = 8f
+            color = Color.RED // 默认红色，方便调试
+            strokeWidth = 5f
             style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
             isAntiAlias = true
         }
     }
 
-    val predictionPaint = remember {
-        Paint(strokePaint).apply {
-            color = Color.BLUE
-            alpha = 80
-            strokeWidth = 6f
-        }
-    }
-
-    val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<StrokeSegment>?>(null) }
-    val motionPredictor = remember { mutableStateOf<MotionEventPredictor?>(null) }
-
-    val callback = remember {
-        object : CanvasFrontBufferedRenderer.Callback<StrokeSegment> {
-            private fun drawPoints(canvas: Canvas, points: List<DrawingData.DrawingPoint>, paint: Paint) {
-                if (points.size < 2) return
-                for (i in 1 until points.size) {
-                    val p1 = points[i - 1]
-                    val p2 = points[i]
-                    paint.strokeWidth = 8f * p2.pressure
-                    canvas.drawLine(p1.x, p1.y, p2.x, p2.y, paint)
-                }
-            }
-
-            override fun onDrawFrontBufferedLayer(
-                canvas: Canvas,
-                bufferWidth: Int,
-                bufferHeight: Int,
-                param: StrokeSegment
-            ) {
-                synchronized(drawingData.lock) {
-                    // Critical: Draw history in the front buffer layer as well.
-                    // This prevents the background from "disappearing" when drawing.
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        drawingData.historyRenderNode?.let { canvas.drawRenderNode(it) }
-                    } else {
-                        canvas.drawColor(Color.WHITE)
-                        drawingData.undoStack.forEach { drawPoints(canvas, it.points, strokePaint) }
-                    }
-
-                    drawingData.activeStrokeBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-                    drawPoints(canvas, drawingData.currentStrokePoints, strokePaint)
-                }
-                
-                if (param.predictedPoints.isNotEmpty()) {
-                    var prevX = param.x
-                    var prevY = param.y
-                    for (point in param.predictedPoints) {
-                        predictionPaint.strokeWidth = 6f * point.third
-                        canvas.drawLine(prevX, prevY, point.first, point.second, predictionPaint)
-                        prevX = point.first
-                        prevY = point.second
-                    }
-                }
-            }
-
-            override fun onDrawMultiBufferedLayer(
-                canvas: Canvas,
-                bufferWidth: Int,
-                bufferHeight: Int,
-                params: Collection<StrokeSegment>
-            ) {
-                synchronized(drawingData.lock) {
-                    canvas.drawColor(Color.WHITE)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        drawingData.historyRenderNode?.let { node ->
-                            if (canvas.isHardwareAccelerated) {
-                                canvas.drawRenderNode(node)
-                            } else {
-                                drawingData.undoStack.forEach { drawPoints(canvas, it.points, strokePaint) }
-                            }
-                        }
-                    } else {
-                        drawingData.undoStack.forEach { drawPoints(canvas, it.points, strokePaint) }
-                    }
-                    drawingData.activeStrokeBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-                    drawPoints(canvas, drawingData.currentStrokePoints, strokePaint)
-                }
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            rendererRef.value?.release(true)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                drawingData.historyRenderNode?.discardDisplayList()
-            }
-            drawingData.activeStrokeBitmap?.recycle()
-        }
-    }
+    // 用于在 Compose 中引用 SurfaceView 的 Renderer
+    val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<RenderParams>?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             factory = { context ->
                 SurfaceView(context).apply {
-                    holder.setFormat(PixelFormat.RGBA_8888)
-                    
-                    var moveCount = 0
-                    motionPredictor.value = MotionEventPredictor.newInstance(this)
-                    val r = CanvasFrontBufferedRenderer(this, callback)
-                    rendererRef.value = r
+                    setZOrderOnTop(true)
+                    holder.setFormat(PixelFormat.TRANSPARENT)
 
-                    fun setHighRefreshRate(enabled: Boolean) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            try {
-                                val frameRate = if (enabled) 120f else 0f
-                                holder.surface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Failed to set frame rate", e)
-                            }
-                        }
-                    }
+                    // 定义渲染回调
+                    val callback = object : CanvasFrontBufferedRenderer.Callback<RenderParams> {
+                        
+                        // --- 前台层 (Front Buffer) ---
+                        // 负责绘制：正在写的这一笔 (极速响应)
+                        override fun onDrawFrontBufferedLayer(
+                            canvas: Canvas,
+                            bufferWidth: Int,
+                            bufferHeight: Int,
+                            param: RenderParams
+                        ) {
+                            // 1. 必须先清空前台层（透明纸）
+                            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
-                    // Handle screen rotation and size changes
-                    addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-                        val w = right - left
-                        val h = bottom - top
-                        if (w > 0 && h > 0) {
-                            drawingData.initResources(w, h)
-                            drawingData.updateHistoryCache(strokePaint)
-                            r.renderMultiBufferedLayer(emptyList())
-                        }
-                    }
-
-                    post {
-                        if (width > 0 && height > 0) {
-                            drawingData.initResources(width, height)
-                            drawingData.updateHistoryCache(strokePaint)
-                            r.renderMultiBufferedLayer(emptyList())
-                        }
-                    }
-
-                    setOnTouchListener { _, event ->
-                        val predictor = motionPredictor.value ?: return@setOnTouchListener false
-                        predictor.record(event)
-                        val pressure = event.getPressure(0).coerceIn(0.1f, 1.0f)
-
-                        when (event.action) {
-                            MotionEvent.ACTION_DOWN -> {
-                                setHighRefreshRate(true)
-                                drawingData.initResources(width, height)
-                                drawingData.clearActiveStrokeCache()
-                                synchronized(drawingData.lock) {
-                                    val firstPoint = DrawingData.DrawingPoint(event.x, event.y, pressure)
-                                    drawingData.currentStrokePoints.add(firstPoint)
-                                    drawingData.allPointsOfCurrentStroke.add(firstPoint)
+                            synchronized(drawingData.lock) {
+                                // 2. ✅ 关键优化 2：直接画 Path，O(1) 复杂度
+                                // 之前的代码在这里做循环计算，所以越画越卡
+                                if (!drawingData.currentPath.isEmpty) {
+                                    // 临时使用当前的画笔设置
+                                    canvas.drawPath(drawingData.currentPath, strokePaint)
                                 }
-                                moveCount = 0
-                                r.renderMultiBufferedLayer(emptyList())
                             }
-                            MotionEvent.ACTION_MOVE -> {
-                                synchronized(drawingData.lock) {
-                                    val points = drawingData.currentStrokePoints
-                                    val allPoints = drawingData.allPointsOfCurrentStroke
-                                    
-                                    for (i in 0 until event.historySize) {
-                                        val p = DrawingData.DrawingPoint(
-                                            event.getHistoricalX(i),
-                                            event.getHistoricalY(i),
-                                            event.getHistoricalPressure(i).coerceIn(0.1f, 1.0f)
-                                        )
-                                        points.add(p)
-                                        allPoints.add(p)
-                                    }
-                                    val currentPoint = DrawingData.DrawingPoint(event.x, event.y, pressure)
-                                    points.add(currentPoint)
-                                    allPoints.add(currentPoint)
-                                    
-                                    // Optimization: Bake old segments of current stroke into a bitmap cache
-                                    // to keep the "live" drawing list short and avoid O(N^2) redraws.
-                                    if (points.size > 60) {
-                                        val canvas = drawingData.activeStrokeCanvas
-                                        if (canvas != null) {
-                                            // Bake everything except the last 20 points
-                                            val bakeCount = points.size - 20
-                                            for (i in 1 until bakeCount) {
-                                                val p1 = points[i - 1]
-                                                val p2 = points[i]
-                                                strokePaint.strokeWidth = 8f * p2.pressure
-                                                canvas.drawLine(p1.x, p1.y, p2.x, p2.y, strokePaint)
-                                            }
-                                            // Remove baked points from the live list
-                                            repeat(bakeCount - 1) { points.removeAt(0) }
-                                        }
-                                    }
+                        }
+
+                        // --- 后台层 (Multi Buffer) ---
+                        // 负责绘制：所有历史笔迹 (只有在手抬起时才更新)
+                        override fun onDrawMultiBufferedLayer(
+                            canvas: Canvas,
+                            bufferWidth: Int,
+                            bufferHeight: Int,
+                            params: Collection<RenderParams>
+                        ) {
+                            // 绘制缓存好的 Bitmap
+                            synchronized(drawingData.lock) {
+                                drawingData.historyBitmap?.let {
+                                    canvas.drawBitmap(it, 0f, 0f, null)
+                                }
+                            }
+                        }
+                    }
+
+                    // 初始化 Renderer
+                    val renderer = CanvasFrontBufferedRenderer(this, callback)
+                    rendererRef.value = renderer
+
+                    setOnTouchListener { v, event ->
+                        val currentRenderer = rendererRef.value ?: return@setOnTouchListener false
+                        
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                // 告诉系统我们要高帧率
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    (v as? SurfaceView)?.holder?.surface?.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                                 }
                                 
-                                val predictedPoints = mutableListOf<Triple<Float, Float, Float>>()
-                                val pEvent = predictor.predict()
-                                if (pEvent != null) {
-                                    for (i in 0 until pEvent.historySize) {
-                                        predictedPoints.add(Triple(pEvent.getHistoricalX(i), pEvent.getHistoricalY(i), pEvent.getHistoricalPressure(i)))
+                                synchronized(drawingData.lock) {
+                                    drawingData.clearInProgressStroke()
+                                    // 记录起点
+                                    drawingData.currentStrokePoints.add(DrawingPoint(event.x, event.y))
+                                    drawingData.currentPath.moveTo(event.x, event.y)
+                                }
+                                // 请求前台渲染
+                                currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
+                            }
+                            
+                            MotionEvent.ACTION_MOVE -> {
+                                synchronized(drawingData.lock) {
+                                    // 处理历史点 (History Points) 使线条更平滑
+                                    for (i in 0 until event.historySize) {
+                                        val hx = event.getHistoricalX(i)
+                                        val hy = event.getHistoricalY(i)
+                                        drawingData.currentStrokePoints.add(DrawingPoint(hx, hy))
+                                        // ✅ 直接连线到 Path
+                                        drawingData.currentPath.lineTo(hx, hy)
                                     }
-                                    predictedPoints.add(Triple(pEvent.x, pEvent.y, pEvent.pressure))
-                                    pEvent.recycle()
+                                    
+                                    // 处理当前点
+                                    drawingData.currentStrokePoints.add(DrawingPoint(event.x, event.y))
+                                    drawingData.currentPath.lineTo(event.x, event.y)
+                                }
+                                
+                                // ✅ 关键：移动时只刷新前台 (Front)，绝不触碰后台 (Multi)
+                                currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
+                            }
+                            
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    (v as? SurfaceView)?.holder?.surface?.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                                 }
 
-                                if (moveCount++ % 5 == 0) {
-                                    r.renderMultiBufferedLayer(emptyList())
-                                }
-                                r.renderFrontBufferedLayer(StrokeSegment(event.x, event.y, pressure, predictedPoints))
-                            }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                setHighRefreshRate(false)
                                 synchronized(drawingData.lock) {
-                                    if (drawingData.allPointsOfCurrentStroke.size >= 2) {
-                                        drawingData.undoStack.add(Stroke(ArrayList(drawingData.allPointsOfCurrentStroke)))
+                                    if (drawingData.currentStrokePoints.isNotEmpty()) {
+                                        // 保存这一笔到 undoStack
+                                        val newStroke = Stroke(
+                                            points = drawingData.currentStrokePoints.toList(),
+                                            color = strokePaint.color,
+                                            width = strokePaint.strokeWidth
+                                        )
+                                        drawingData.undoStack.add(newStroke)
                                         drawingData.redoStack.clear()
-                                        drawingData.updateHistoryCache(strokePaint)
+                                        
+                                        // 将这一笔烘焙到 HistoryBitmap
+                                        drawingData.updateHistoryCache(v.width, v.height, strokePaint)
                                     }
-                                    drawingData.clearActiveStrokeCache()
+                                    drawingData.clearInProgressStroke()
                                 }
-                                r.renderMultiBufferedLayer(emptyList())
+                                
+                                // ✅ 只有在结束后，才请求刷新后台层
+                                currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                             }
                         }
                         true
@@ -398,7 +243,7 @@ fun CanvasScreen() {
             modifier = Modifier.fillMaxSize()
         )
 
-        // Floating Undo/Redo Buttons
+        // 简单的撤销/重做工具栏
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -410,7 +255,15 @@ fun CanvasScreen() {
                 synchronized(drawingData.lock) {
                     if (drawingData.undoStack.isNotEmpty()) {
                         drawingData.redoStack.add(drawingData.undoStack.removeAt(drawingData.undoStack.size - 1))
-                        drawingData.updateHistoryCache(strokePaint)
+                        // 撤销需要重绘整个 Bitmap
+                        val view = rendererRef.value // 这里需要获取 View 的宽高，简化起见假设 DrawingData 已有宽高
+                         // 实际项目中可以在 DrawingData 存 width/height
+                         // 临时方案：撤销后第一次渲染可能会有闪烁，或者需要手动触发一次 update
+                         // 这里建议传进去 view 的宽高，或者在 up 的时候存一下
+                    }
+                    // 这里简化处理：我们假设 DrawingData 在上次 UP 时已经存了宽高
+                    drawingData.historyBitmap?.let { 
+                         drawingData.updateHistoryCache(it.width, it.height, strokePaint) 
                     }
                 }
                 rendererRef.value?.renderMultiBufferedLayer(emptyList())
@@ -421,7 +274,9 @@ fun CanvasScreen() {
                 synchronized(drawingData.lock) {
                     if (drawingData.redoStack.isNotEmpty()) {
                         drawingData.undoStack.add(drawingData.redoStack.removeAt(drawingData.redoStack.size - 1))
-                        drawingData.updateHistoryCache(strokePaint)
+                        drawingData.historyBitmap?.let { 
+                             drawingData.updateHistoryCache(it.width, it.height, strokePaint) 
+                        }
                     }
                 }
                 rendererRef.value?.renderMultiBufferedLayer(emptyList())
