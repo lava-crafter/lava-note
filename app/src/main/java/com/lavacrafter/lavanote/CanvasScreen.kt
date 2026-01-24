@@ -47,51 +47,85 @@ class DrawingData {
     val undoStack = mutableListOf<Stroke>()
     val redoStack = mutableListOf<Stroke>()
 
-    // ✅ 关键优化 1：缓存当前正在画的 Path，而不是每次重算
-    val currentPath = Path()
+    // 当前这一笔的点（用于结束后生成 Stroke 对象存入 undoStack）
     val currentStrokePoints = mutableListOf<DrawingPoint>()
 
-    // 历史笔迹缓存（避免每帧重绘所有历史）
+    // ✅ 增量渲染核心：分层缓存
+    // 1. 历史层：存已抬手的笔迹
     var historyBitmap: Bitmap? = null
     var historyCanvas: Canvas? = null
 
+    // 2. 活跃层：存当前正在画的这一笔
+    var activeBitmap: Bitmap? = null
+    var activeCanvas: Canvas? = null
+
+    // 辅助变量：记录上一个点的位置和路径段
+    var lastX = 0f
+    var lastY = 0f
+    private val segmentPath = Path()
+
     fun clearInProgressStroke() {
-        currentStrokePoints.clear()
-        currentPath.reset() // 重置 Path
+        synchronized(lock) {
+            currentStrokePoints.clear()
+            activeCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        }
     }
 
-    // 将历史笔迹更新到 Bitmap 缓存中
-    fun updateHistoryCache(width: Int, height: Int, paint: Paint) {
+    // 确保 Bitmap 尺寸正确并进行初始化
+    fun ensureBitmaps(width: Int, height: Int, paint: Paint) {
         if (width <= 0 || height <= 0) return
-
-        // 如果 Bitmap 大小变了或为空，重新创建
-        if (historyBitmap == null || historyBitmap?.width != width || historyBitmap?.height != height) {
-            historyBitmap?.recycle()
-            historyBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            historyCanvas = Canvas(historyBitmap!!)
+        synchronized(lock) {
+            if (historyBitmap == null || historyBitmap?.width != width || historyBitmap?.height != height) {
+                historyBitmap?.recycle()
+                historyBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                historyCanvas = Canvas(historyBitmap!!)
+                redrawAllToHistory(paint)
+            }
+            if (activeBitmap == null || activeBitmap?.width != width || activeBitmap?.height != height) {
+                activeBitmap?.recycle()
+                activeBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                activeCanvas = Canvas(activeBitmap!!)
+            }
         }
+    }
 
+    // 增量绘制一个线段到活跃层
+    fun drawIncrementalSegment(x: Float, y: Float, paint: Paint) {
+        val canvas = activeCanvas ?: return
+        segmentPath.reset()
+        segmentPath.moveTo(lastX, lastY)
+        segmentPath.lineTo(x, y)
+        canvas.drawPath(segmentPath, paint)
+
+        lastX = x
+        lastY = y
+        currentStrokePoints.add(DrawingPoint(x, y))
+    }
+
+    // 将活跃层合并到历史层（在 ACTION_UP 时调用）
+    fun commitActiveToHistory() {
+        val hCanvas = historyCanvas ?: return
+        val aBitmap = activeBitmap ?: return
+        hCanvas.drawBitmap(aBitmap, 0f, 0f, null)
+    }
+
+    // 重新绘制所有历史到 historyBitmap (用于撤销/重做/尺寸变化)
+    fun redrawAllToHistory(paint: Paint) {
         val canvas = historyCanvas ?: return
-        
-        // 清空 Bitmap
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
-        // 绘制所有历史笔画
-        // 这里可以进一步优化：不要每次重绘所有，而是只把新的一笔画上去。
-        // 为了 undo/redo 简单起见，这里先重绘所有。由于是在 UI 线程外或只在 UP 时触发，不会卡顿。
         val tempPath = Path()
+        val p = Paint(paint)
         for (stroke in undoStack) {
             if (stroke.points.isEmpty()) continue
-            
             tempPath.reset()
             tempPath.moveTo(stroke.points[0].x, stroke.points[0].y)
             for (i in 1 until stroke.points.size) {
                 tempPath.lineTo(stroke.points[i].x, stroke.points[i].y)
             }
-            
-            paint.color = stroke.color
-            paint.strokeWidth = stroke.width
-            canvas.drawPath(tempPath, paint)
+            p.color = stroke.color
+            p.strokeWidth = stroke.width
+            canvas.drawPath(tempPath, p)
         }
     }
 }
@@ -129,7 +163,7 @@ fun CanvasScreen() {
                     val callback = object : CanvasFrontBufferedRenderer.Callback<RenderParams> {
                         
                         // --- 前台层 (Front Buffer) ---
-                        // 负责绘制：正在写的这一笔 (极速响应)
+                        // 负责绘制：活跃图层（当前正在画的这一笔）
                         override fun onDrawFrontBufferedLayer(
                             canvas: Canvas,
                             bufferWidth: Int,
@@ -140,24 +174,22 @@ fun CanvasScreen() {
                             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
                             synchronized(drawingData.lock) {
-                                // 2. ✅ 关键优化 2：直接画 Path，O(1) 复杂度
-                                // 之前的代码在这里做循环计算，所以越画越卡
-                                if (!drawingData.currentPath.isEmpty) {
-                                    // 临时使用当前的画笔设置
-                                    canvas.drawPath(drawingData.currentPath, strokePaint)
+                                // 2. ✅ 真正 O(1) 优化：直接绘制缓存的 activeBitmap
+                                drawingData.activeBitmap?.let {
+                                    canvas.drawBitmap(it, 0f, 0f, null)
                                 }
                             }
                         }
 
                         // --- 后台层 (Multi Buffer) ---
-                        // 负责绘制：所有历史笔迹 (只有在手抬起时才更新)
+                        // 负责绘制：所有已完成的历史笔迹
                         override fun onDrawMultiBufferedLayer(
                             canvas: Canvas,
                             bufferWidth: Int,
                             bufferHeight: Int,
                             params: Collection<RenderParams>
                         ) {
-                            // 绘制缓存好的 Bitmap
+                            // 绘制缓存好的历史层 Bitmap
                             synchronized(drawingData.lock) {
                                 drawingData.historyBitmap?.let {
                                     canvas.drawBitmap(it, 0f, 0f, null)
@@ -181,10 +213,12 @@ fun CanvasScreen() {
                                 }
                                 
                                 synchronized(drawingData.lock) {
+                                    drawingData.ensureBitmaps(v.width, v.height, strokePaint)
                                     drawingData.clearInProgressStroke()
-                                    // 记录起点
+                                    // 记录增量绘制的起始点
+                                    drawingData.lastX = event.x
+                                    drawingData.lastY = event.y
                                     drawingData.currentStrokePoints.add(DrawingPoint(event.x, event.y))
-                                    drawingData.currentPath.moveTo(event.x, event.y)
                                 }
                                 // 请求前台渲染
                                 currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
@@ -192,21 +226,19 @@ fun CanvasScreen() {
                             
                             MotionEvent.ACTION_MOVE -> {
                                 synchronized(drawingData.lock) {
-                                    // 处理历史点 (History Points) 使线条更平滑
+                                    // 增量绘制历史点 (History Points)
                                     for (i in 0 until event.historySize) {
-                                        val hx = event.getHistoricalX(i)
-                                        val hy = event.getHistoricalY(i)
-                                        drawingData.currentStrokePoints.add(DrawingPoint(hx, hy))
-                                        // ✅ 直接连线到 Path
-                                        drawingData.currentPath.lineTo(hx, hy)
+                                        drawingData.drawIncrementalSegment(
+                                            event.getHistoricalX(i),
+                                            event.getHistoricalY(i),
+                                            strokePaint
+                                        )
                                     }
-                                    
-                                    // 处理当前点
-                                    drawingData.currentStrokePoints.add(DrawingPoint(event.x, event.y))
-                                    drawingData.currentPath.lineTo(event.x, event.y)
+                                    // 增量绘制当前点
+                                    drawingData.drawIncrementalSegment(event.x, event.y, strokePaint)
                                 }
                                 
-                                // ✅ 关键：移动时只刷新前台 (Front)，绝不触碰后台 (Multi)
+                                // ✅ 移动时只刷新前台层，速度极快
                                 currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
                             }
                             
@@ -217,7 +249,7 @@ fun CanvasScreen() {
 
                                 synchronized(drawingData.lock) {
                                     if (drawingData.currentStrokePoints.isNotEmpty()) {
-                                        // 保存这一笔到 undoStack
+                                        // 1. 保存这一笔数据到历史堆栈
                                         val newStroke = Stroke(
                                             points = drawingData.currentStrokePoints.toList(),
                                             color = strokePaint.color,
@@ -226,13 +258,14 @@ fun CanvasScreen() {
                                         drawingData.undoStack.add(newStroke)
                                         drawingData.redoStack.clear()
                                         
-                                        // 将这一笔烘焙到 HistoryBitmap
-                                        drawingData.updateHistoryCache(v.width, v.height, strokePaint)
+                                        // 2. 增量提交：将活跃层合并到历史层，避免重绘所有笔迹
+                                        drawingData.commitActiveToHistory()
                                     }
+                                    // 3. 清理活跃层
                                     drawingData.clearInProgressStroke()
                                 }
                                 
-                                // ✅ 只有在结束后，才请求刷新后台层
+                                // ✅ 笔画结束后，请求刷新全层内容
                                 currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                             }
                         }
@@ -255,15 +288,8 @@ fun CanvasScreen() {
                 synchronized(drawingData.lock) {
                     if (drawingData.undoStack.isNotEmpty()) {
                         drawingData.redoStack.add(drawingData.undoStack.removeAt(drawingData.undoStack.size - 1))
-                        // 撤销需要重绘整个 Bitmap
-                        val view = rendererRef.value // 这里需要获取 View 的宽高，简化起见假设 DrawingData 已有宽高
-                         // 实际项目中可以在 DrawingData 存 width/height
-                         // 临时方案：撤销后第一次渲染可能会有闪烁，或者需要手动触发一次 update
-                         // 这里建议传进去 view 的宽高，或者在 up 的时候存一下
-                    }
-                    // 这里简化处理：我们假设 DrawingData 在上次 UP 时已经存了宽高
-                    drawingData.historyBitmap?.let { 
-                         drawingData.updateHistoryCache(it.width, it.height, strokePaint) 
+                        // 撤销需要重绘整个历史层 Bitmap
+                        drawingData.redrawAllToHistory(strokePaint)
                     }
                 }
                 rendererRef.value?.renderMultiBufferedLayer(emptyList())
@@ -274,9 +300,8 @@ fun CanvasScreen() {
                 synchronized(drawingData.lock) {
                     if (drawingData.redoStack.isNotEmpty()) {
                         drawingData.undoStack.add(drawingData.redoStack.removeAt(drawingData.redoStack.size - 1))
-                        drawingData.historyBitmap?.let { 
-                             drawingData.updateHistoryCache(it.width, it.height, strokePaint) 
-                        }
+                        // 重做也需要重绘历史层
+                        drawingData.redrawAllToHistory(strokePaint)
                     }
                 }
                 rendererRef.value?.renderMultiBufferedLayer(emptyList())
