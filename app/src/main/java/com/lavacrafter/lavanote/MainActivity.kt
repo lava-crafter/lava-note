@@ -9,26 +9,34 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 
+import android.util.Log
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            val navController = rememberNavController()
-            NavHost(navController = navController, startDestination = "home") {
-                composable("home") {
-                    HomeScreen(
-                        onNavigateToCanvas = { noteId ->
-                            navController.navigate("canvas/$noteId")
-                        }
-                    )
-                }
-                composable(
-                    route = "canvas/{noteId}",
-                    arguments = listOf(navArgument("noteId") { type = NavType.LongType })
-                ) {
-                    CanvasScreen()
+        Log.d("LavaNote", "MainActivity: onCreate")
+        try {
+            setContent {
+                val navController = rememberNavController()
+                NavHost(navController = navController, startDestination = "home") {
+                    composable("home") {
+                        HomeScreen(
+                            onNavigateToCanvas = { noteId ->
+                                Log.d("LavaNote", "Navigating to canvas: $noteId")
+                                navController.navigate("canvas/$noteId")
+                            }
+                        )
+                    }
+                    composable(
+                        route = "canvas/{noteId}",
+                        arguments = listOf(navArgument("noteId") { type = NavType.LongType })
+                    ) {
+                        CanvasScreen()
+                    }
                 }
             }
+        } catch (e: Exception) {
+            Log.e("LavaNote", "Error in setContent", e)
         }
     }
 }
