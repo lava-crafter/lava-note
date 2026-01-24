@@ -10,6 +10,7 @@ import android.graphics.PorterDuff
 import android.os.Build
 import android.util.Log
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -133,7 +134,7 @@ fun CanvasScreen() {
                             canvas: Canvas,
                             bufferWidth: Int,
                             bufferHeight: Int,
-                            param: RenderParams?
+                            param: RenderParams
                         ) {
                             // 1. 必须先清空前台层（透明纸）
                             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
@@ -154,7 +155,7 @@ fun CanvasScreen() {
                             canvas: Canvas,
                             bufferWidth: Int,
                             bufferHeight: Int,
-                            params: MutableCollection<RenderParams>
+                            params: Collection<RenderParams>
                         ) {
                             // 绘制缓存好的 Bitmap
                             synchronized(drawingData.lock) {
@@ -176,7 +177,7 @@ fun CanvasScreen() {
                             MotionEvent.ACTION_DOWN -> {
                                 // 告诉系统我们要高帧率
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    v.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                                    (v as? SurfaceView)?.holder?.surface?.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                                 }
                                 
                                 synchronized(drawingData.lock) {
@@ -211,7 +212,7 @@ fun CanvasScreen() {
                             
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    v.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                                    (v as? SurfaceView)?.holder?.surface?.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                                 }
 
                                 synchronized(drawingData.lock) {
