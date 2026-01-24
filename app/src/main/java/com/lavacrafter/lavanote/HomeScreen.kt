@@ -10,10 +10,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,16 +36,21 @@ fun HomeScreen(
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val scope = rememberCoroutineScope()
 
+    var isSidebarExpanded by remember { mutableStateOf(true) }
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf<PickerMode>(PickerMode.Move) }
 
     PermanentNavigationDrawer(
         drawerContent = {
-            PermanentDrawerSheet(modifier = Modifier.width(300.dp)) {
+            PermanentDrawerSheet(
+                modifier = Modifier.width(if (isSidebarExpanded) 300.dp else 80.dp),
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            ) {
                 AppSidebar(
                     folders = folders,
                     selectedFolderId = selectedFolderId,
+                    isExpanded = isSidebarExpanded,
                     onFolderSelected = { viewModel.selectFolder(it) },
                     onAddFolder = { viewModel.addFolder(it) }
                 )
@@ -51,6 +58,19 @@ fun HomeScreen(
         }
     ) {
         Scaffold(
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = { },
+                    navigationIcon = {
+                        IconButton(onClick = { isSidebarExpanded = !isSidebarExpanded }) {
+                            Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar")
+                        }
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = Color.Transparent
+                    )
+                )
+            },
             floatingActionButton = {
                 FloatingActionButton(onClick = {
                     scope.launch {

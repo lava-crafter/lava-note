@@ -18,6 +18,7 @@ import com.lavacrafter.lavanote.data.FolderEntity
 fun AppSidebar(
     folders: List<FolderEntity>,
     selectedFolderId: Long?,
+    isExpanded: Boolean,
     onFolderSelected: (Long?) -> Unit,
     onAddFolder: (String) -> Unit
 ) {
@@ -27,61 +28,87 @@ fun AppSidebar(
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .padding(16.dp)
+            .padding(vertical = 16.dp, horizontal = if (isExpanded) 16.dp else 8.dp),
+        horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally
     ) {
-        Text(
-            text = "Lava Note",
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(bottom = 24.dp)
-        )
+        if (isExpanded) {
+            Text(
+                text = "Lava Note",
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.padding(bottom = 24.dp)
+            )
+        } else {
+            Icon(
+                Icons.Default.Note,
+                contentDescription = null,
+                modifier = Modifier.padding(bottom = 24.dp).size(32.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
 
         NavigationDrawerItem(
-            label = { Text("All Notes") },
+            label = { if (isExpanded) Text("All Notes") },
             selected = selectedFolderId == null,
             onClick = { onFolderSelected(null) },
-            icon = { Icon(Icons.Default.Note, contentDescription = null) }
+            icon = { Icon(Icons.Default.Note, contentDescription = null) },
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
 
         NavigationDrawerItem(
-            label = { Text("Recent") },
+            label = { if (isExpanded) Text("Recent") },
             selected = selectedFolderId == -1L,
             onClick = { onFolderSelected(-1L) },
-            icon = { Icon(Icons.Default.Schedule, contentDescription = null) }
+            icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
 
         NavigationDrawerItem(
-            label = { Text("Trash") },
+            label = { if (isExpanded) Text("Trash") },
             selected = selectedFolderId == -2L,
             onClick = { onFolderSelected(-2L) },
-            icon = { Icon(Icons.Default.Delete, contentDescription = null) }
+            icon = { Icon(Icons.Default.Delete, contentDescription = null) },
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp)
-        ) {
-            Text(
-                text = "Folders",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = { showAddFolderDialog = true }) {
-                Icon(Icons.Default.Add, contentDescription = "Add Folder")
+        if (isExpanded) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Folders",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { showAddFolderDialog = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Folder")
+                }
             }
         }
 
-        LazyColumn(modifier = Modifier.weight(1f)) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = if (isExpanded) Alignment.Start else Alignment.CenterHorizontally
+        ) {
             items(folders) { folder ->
                 NavigationDrawerItem(
-                    label = { Text(folder.name) },
+                    label = { if (isExpanded) Text(folder.name) },
                     selected = selectedFolderId == folder.id,
                     onClick = { onFolderSelected(folder.id) },
-                    icon = { Icon(Icons.Default.Folder, contentDescription = null) }
+                    icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 )
+            }
+            if (!isExpanded) {
+                item {
+                    IconButton(onClick = { showAddFolderDialog = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "Add Folder")
+                    }
+                }
             }
         }
 
