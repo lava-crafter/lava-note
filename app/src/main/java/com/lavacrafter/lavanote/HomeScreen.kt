@@ -45,7 +45,7 @@ fun HomeScreen(
         drawerContent = {
             PermanentDrawerSheet(
                 modifier = Modifier.width(if (isSidebarExpanded) 300.dp else 80.dp),
-                drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
             ) {
                 AppSidebar(
                     folders = folders,
