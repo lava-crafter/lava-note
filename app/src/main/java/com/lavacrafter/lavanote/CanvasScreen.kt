@@ -38,7 +38,9 @@ import androidx.input.motionprediction.MotionEventPredictor
 
 // 导入项目自定义类
 import com.lavacrafter.lavanote.data.DrawingData
+import com.lavacrafter.lavanote.data.HistoryAction
 import com.lavacrafter.lavanote.manager.StrokeManager
+import com.lavacrafter.lavanote.manager.Stroke
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -51,6 +53,10 @@ fun CanvasScreen(
     
     // 笔迹预测器，用于降低感官延迟
     val predictorRef = remember { mutableStateOf<MotionEventPredictor?>(null) }
+
+    // 橡皮擦当前位置和在当前会话中删除的笔迹
+    var eraserPosition by remember { mutableStateOf<android.graphics.PointF?>(null) }
+    val erasedStrokesInSession = remember { mutableListOf<com.lavacrafter.lavanote.manager.Stroke>() }
 
     // 页面销毁时释放资源
     DisposableEffect(Unit) {
@@ -76,13 +82,13 @@ fun CanvasScreen(
     val currentBrush = remember(selectedTool) {
         val color = when (selectedTool) {
             Tool.HIGHLIGHTER -> Color.argb(128, 255, 255, 0) // 半透明黄
-            Tool.ERASER -> Color.parseColor("#FCFCFC") // 与背景色一致实现擦除
+            Tool.ERASER -> Color.TRANSPARENT // 笔画橡皮擦逻辑处理
             else -> Color.BLACK
         }
         val size = when (selectedTool) {
             Tool.PEN -> 5f
             Tool.HIGHLIGHTER -> 35f
-            Tool.ERASER -> 100f // 橡皮擦更大
+            Tool.ERASER -> 40f // 橡皮擦圆圈半径
             else -> 10f
         }
         
@@ -106,19 +112,22 @@ fun CanvasScreen(
 
                     // 处理 S Pen 侧键：如果按住则临时切换为橡皮擦
                     val isStylusButtonDown = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                    val effectiveBrush = if (isStylusButtonDown) {
-                        // 临时创建一个橡皮擦画笔
-                        com.lavacrafter.lavanote.model.Brush.createWithColorInt(
-                            colorInt = Color.parseColor("#FCFCFC"),
-                            size = 100f,
-                            epsilon = 0.5f
-                        )
+                    val activeTool = if (isStylusButtonDown) Tool.ERASER else selectedTool
+                    
+                    val effectiveBrush = if (activeTool == Tool.ERASER) {
+                        // 橡皮擦画笔参数（Size 用于检测半径）
+                        com.lavacrafter.lavanote.model.Brush.createWithColorInt(Color.TRANSPARENT, 40f, 0.5f)
                     } else {
                         currentBrush
                     }
 
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
+                            if (activeTool == Tool.ERASER) {
+                                eraserPosition = android.graphics.PointF(event.x, event.y)
+                                erasedStrokesInSession.clear()
+                            }
+                            
                             val id = strokeManager.startStroke(event.x, event.y, event.eventTime, effectiveBrush, event.pressure)
                             inProgressStrokeId = id
                             renderer.renderFrontBufferedLayer(id)
@@ -127,6 +136,23 @@ fun CanvasScreen(
                         MotionEvent.ACTION_MOVE -> {
                             inProgressStrokeId?.let { id ->
                                 strokeManager.addToStroke(id, event)
+                                
+                                if (activeTool == Tool.ERASER) {
+                                    eraserPosition = android.graphics.PointF(event.x, event.y)
+                                    val toErase = strokeManager.pickStrokes(event.x, event.y, effectiveBrush.size, drawingData.strokes)
+                                    if (toErase.isNotEmpty()) {
+                                        synchronized(drawingData.lock) {
+                                            toErase.forEach {
+                                                drawingData.strokes.remove(it)
+                                                if (!erasedStrokesInSession.any { s -> s.id == it.id }) {
+                                                    erasedStrokesInSession.add(it)
+                                                }
+                                            }
+                                        }
+                                        renderer.renderMultiBufferedLayer(emptyList())
+                                    }
+                                }
+                                
                                 renderer.renderFrontBufferedLayer(id)
                             }
                             true
@@ -134,9 +160,17 @@ fun CanvasScreen(
                         MotionEvent.ACTION_UP -> {
                             inProgressStrokeId?.let { id ->
                                 val finishedStroke = strokeManager.finishStroke(id, event)
-                                if (finishedStroke != null) {
-                                    synchronized(drawingData.lock) {
-                                        drawingData.undoStack.add(finishedStroke)
+                                
+                                synchronized(drawingData.lock) {
+                                    if (activeTool == Tool.ERASER) {
+                                        if (erasedStrokesInSession.isNotEmpty()) {
+                                            drawingData.undoStack.add(com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes(erasedStrokesInSession.toList()))
+                                            drawingData.redoStack.clear()
+                                        }
+                                        eraserPosition = null
+                                    } else if (finishedStroke != null) {
+                                        drawingData.strokes.add(finishedStroke)
+                                        drawingData.undoStack.add(com.lavacrafter.lavanote.data.HistoryAction.AddStroke(finishedStroke))
                                         drawingData.redoStack.clear()
                                     }
                                 }
@@ -148,6 +182,7 @@ fun CanvasScreen(
                         MotionEvent.ACTION_CANCEL -> {
                             inProgressStrokeId?.let { id -> strokeManager.cancelStroke(id) }
                             inProgressStrokeId = null
+                            eraserPosition = null
                             renderer.renderMultiBufferedLayer(emptyList()) 
                             true
                         }
@@ -194,11 +229,16 @@ fun CanvasScreen(
                             val stroke = strokeManager.getInProgressStroke(param)
                             val predictor = predictorRef.value
                             if (stroke != null) {
-                                // 使用笔迹自带的画笔（支持侧键临时切换的橡皮擦）
-                                strokeManager.drawStroke(canvas, stroke, null)
+                                // 绘制当前笔迹（增量通过 Path 已经预计算在 stroke 对象中，此处直接绘制 path）
+                                strokeManager.drawInProgressStroke(canvas, stroke)
                                 
-                                // 绘制预测部分，进一步降低感官延迟
-                                if (predictor != null) {
+                                // 绘制橡皮擦提示圆
+                                eraserPosition?.let { pos ->
+                                    strokeManager.drawEraserCircle(canvas, pos.x, pos.y, stroke.brush.size)
+                                }
+
+                                // 只有非橡皮擦模式绘制预测
+                                if (predictor != null && stroke.brush.colorInt != Color.TRANSPARENT) {
                                     strokeManager.drawPrediction(canvas, param, predictor)
                                 }
                             }
@@ -210,9 +250,8 @@ fun CanvasScreen(
                             
                             synchronized(drawingData.lock) {
                                 // 绘制已保存的所有笔迹
-                                drawingData.undoStack.forEach { stroke ->
-                                    // 使用笔迹自带的画笔属性，不再强制使用 currentBrush
-                                    strokeManager.drawStroke(canvas, stroke, null)
+                                drawingData.strokes.forEach { stroke ->
+                                    strokeManager.drawStroke(canvas, stroke)
                                 }
                             }
                         }
@@ -253,7 +292,16 @@ fun CanvasScreen(
                     IconButton(onClick = {
                         synchronized(drawingData.lock) {
                             if (drawingData.undoStack.isNotEmpty()) {
-                                drawingData.redoStack.add(drawingData.undoStack.removeAt(drawingData.undoStack.size - 1))
+                                val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
+                                drawingData.redoStack.add(action)
+                                when (action) {
+                                    is com.lavacrafter.lavanote.data.HistoryAction.AddStroke -> {
+                                        drawingData.strokes.remove(action.stroke)
+                                    }
+                                    is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> {
+                                        drawingData.strokes.addAll(action.strokes)
+                                    }
+                                }
                             }
                         }
                         rendererRef.value?.renderMultiBufferedLayer(emptyList())
@@ -264,7 +312,16 @@ fun CanvasScreen(
                     IconButton(onClick = {
                         synchronized(drawingData.lock) {
                             if (drawingData.redoStack.isNotEmpty()) {
-                                drawingData.undoStack.add(drawingData.redoStack.removeAt(drawingData.redoStack.size - 1))
+                                val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
+                                drawingData.undoStack.add(action)
+                                when (action) {
+                                    is com.lavacrafter.lavanote.data.HistoryAction.AddStroke -> {
+                                        drawingData.strokes.add(action.stroke)
+                                    }
+                                    is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> {
+                                        drawingData.strokes.removeAll(action.strokes)
+                                    }
+                                }
                             }
                         }
                         rendererRef.value?.renderMultiBufferedLayer(emptyList())

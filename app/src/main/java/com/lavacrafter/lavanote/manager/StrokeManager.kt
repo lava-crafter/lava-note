@@ -16,49 +16,51 @@ class StrokeManager {
     private val nextId = AtomicInteger(1)
     private val activeStrokes = mutableMapOf<Int, InProgressStroke>()
 
+    // 用于橡皮擦绘制的画笔
+    private val eraserCirclePaint = Paint().apply {
+        color = android.graphics.Color.parseColor("#979797")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        isAntiAlias = true
+    }
+
     fun startStroke(x: Float, y: Float, eventTime: Long, brush: Brush, pressure: Float = 1f): Int {
         val id = nextId.getAndIncrement()
-        activeStrokes[id] = InProgressStroke(id, brush, brush.toPaint(), mutableListOf(TimedPoint(x, y, eventTime, pressure)))
+        val points = mutableListOf(TimedPoint(x, y, eventTime, pressure))
+        val path = Path().apply { moveTo(x, y) }
+        activeStrokes[id] = InProgressStroke(id, brush, brush.toPaint(), points, path)
         return id
     }
 
     fun addToStroke(id: Int, event: MotionEvent) {
-        activeStrokes[id]?.points?.add(TimedPoint(event.x, event.y, event.eventTime, event.getPressure()))
+        val stroke = activeStrokes[id] ?: return
+        val newPoint = TimedPoint(event.x, event.y, event.eventTime, event.getPressure())
+        stroke.points.add(newPoint)
+        stroke.path.lineTo(newPoint.x, newPoint.y)
     }
 
     fun finishStroke(id: Int, event: MotionEvent): Stroke? {
         val stroke = activeStrokes.remove(id) ?: return null
-        stroke.points.add(TimedPoint(event.x, event.y, event.eventTime, event.getPressure()))
-        return Stroke(id, stroke.points.toList(), stroke.paint, stroke.brush)
+        val newPoint = TimedPoint(event.x, event.y, event.eventTime, event.getPressure())
+        stroke.points.add(newPoint)
+        stroke.path.lineTo(newPoint.x, newPoint.y)
+        return Stroke(id, stroke.points.toList(), stroke.paint, stroke.brush, stroke.path)
     }
 
     fun cancelStroke(id: Int) {
         activeStrokes.remove(id)
     }
 
-    fun getInProgressStroke(id: Int): Stroke? {
-        return activeStrokes[id]?.let { inProgress ->
-            Stroke(inProgress.id, inProgress.points.toList(), inProgress.paint, inProgress.brush)
-        }
+    fun getInProgressStroke(id: Int): InProgressStroke? {
+        return activeStrokes[id]
     }
 
-    fun drawStroke(canvas: Canvas, stroke: Stroke?, overrideBrush: Brush? = null) {
-        if (stroke == null || stroke.points.size < 2) {
-            return
-        }
-        val paint = overrideBrush?.toPaint() ?: stroke.paint
-        val path = Path().apply {
-            val iterator = stroke.points.iterator()
-            if (iterator.hasNext()) {
-                val first = iterator.next()
-                moveTo(first.x, first.y)
-            }
-            while (iterator.hasNext()) {
-                val point = iterator.next()
-                lineTo(point.x, point.y)
-            }
-        }
-        canvas.drawPath(path, paint)
+    fun drawStroke(canvas: Canvas, stroke: Stroke) {
+        canvas.drawPath(stroke.path, stroke.paint)
+    }
+
+    fun drawInProgressStroke(canvas: Canvas, stroke: InProgressStroke) {
+        canvas.drawPath(stroke.path, stroke.paint)
     }
 
     fun drawPrediction(canvas: Canvas, strokeId: Int, predictor: MotionEventPredictor) {
@@ -78,23 +80,41 @@ class StrokeManager {
         path.lineTo(predictedEvent.x, predictedEvent.y)
         
         canvas.drawPath(path, paint)
-        
-        // 关键：预测事件是系统复用的，使用完最好不要持有引用（虽然此处是局部变量）
+    }
+
+    fun drawEraserCircle(canvas: Canvas, x: Float, y: Float, radius: Float) {
+        canvas.drawCircle(x, y, radius, eraserCirclePaint)
+    }
+
+    /**
+     * 笔画橡皮擦检测：找出所有与圆（橡皮擦）相交的笔迹
+     */
+    fun pickStrokes(x: Float, y: Float, radius: Float, strokes: List<Stroke>): List<Stroke> {
+        val radiusSq = radius * radius
+        return strokes.filter { stroke ->
+            stroke.points.any { pt ->
+                val dx = pt.x - x
+                val dy = pt.y - y
+                (dx * dx + dy * dy) <= radiusSq
+            }
+        }
     }
 }
 
 data class TimedPoint(val x: Float, val y: Float, val time: Long, val pressure: Float = 1.0f)
 
-private data class InProgressStroke(
+data class InProgressStroke(
     val id: Int,
     val brush: Brush,
     val paint: Paint,
-    val points: MutableList<TimedPoint>
+    val points: MutableList<TimedPoint>,
+    val path: Path
 )
 
 data class Stroke(
     val id: Int,
     val points: List<TimedPoint>,
     val paint: Paint,
-    val brush: Brush
+    val brush: Brush,
+    val path: Path
 )
