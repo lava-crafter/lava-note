@@ -324,6 +324,16 @@ fun CanvasScreen() {
 
     // 用于在 Compose 中引用 SurfaceView 的 Renderer
     val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<RenderParams>?>(null) }
+    
+    // 获取当前设备支持的最高帧率
+    val context = LocalContext.current
+    val maxFrameRate = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display?.supportedModes?.maxByOrNull { it.refreshRate }?.refreshRate ?: 120f
+        } else {
+            60f
+        }
+    }
 
     // 橡皮擦预览圆圈的画笔
     val eraserPreviewPaint = remember {
@@ -395,6 +405,21 @@ fun CanvasScreen() {
                     val renderer = CanvasFrontBufferedRenderer(this, callback)
                     rendererRef.value = renderer
 
+                    // S-Pen 悬浮检测：靠近屏幕即开启高刷
+                    setOnHoverListener { v, event ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                                    (v as? SurfaceView)?.holder?.surface?.setFrameRate(maxFrameRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                                }
+                                MotionEvent.ACTION_HOVER_EXIT -> {
+                                    (v as? SurfaceView)?.holder?.surface?.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                                }
+                            }
+                        }
+                        false
+                    }
+
                     setOnTouchListener { v, event ->
                         val currentRenderer = rendererRef.value ?: return@setOnTouchListener false
                         
@@ -415,9 +440,9 @@ fun CanvasScreen() {
 
                         when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
-                                // 告诉系统我们要高帧率
+                                // 告诉系统我们要最高帧率
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    (v as? SurfaceView)?.holder?.surface?.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                                    (v as? SurfaceView)?.holder?.surface?.setFrameRate(maxFrameRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                                 }
                                 
                                 synchronized(drawingData.lock) {
