@@ -164,6 +164,7 @@ class DrawingData {
             currentStrokePoints.clear()
             erasedInCurrentGesture.clear()
             activeCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            predictedPath.reset()
             eraserX = -1f
             eraserY = -1f
             lastTime = 0L
@@ -383,19 +384,45 @@ fun CanvasScreen() {
                                     canvas.drawBitmap(it, 0f, 0f, null)
                                 }
 
-                                // 3. 绘制运动预测路径
-                                if (currentTool.value != Tool.STROKE_ERASER) {
+                                // 3. 绘制运动预测路径 (Smoothing with Quadratic Bezier)
+                                if (currentTool.value != Tool.STROKE_ERASER && drawingData.currentStrokePoints.isNotEmpty()) {
                                     predictorRef.value?.predict()?.let { predictedEvent ->
-                                        drawingData.predictedPath.reset()
                                         if (predictedEvent.historySize > 0) {
-                                            drawingData.predictedPath.moveTo(drawingData.lastX, drawingData.lastY)
+                                            drawingData.predictedPath.reset()
+                                            
+                                            // 记录原始 Paint 状态以实现视觉淡化
+                                            val oldAlpha = strokePaint.alpha
+                                            val oldWidth = strokePaint.strokeWidth
+                                            strokePaint.alpha = (oldAlpha * 0.5f).toInt() // 50% 虚化
+                                            strokePaint.strokeWidth = oldWidth * 0.9f    // 稍微变细
+
+                                            var prevX = drawingData.lastX
+                                            var prevY = drawingData.lastY
+                                            drawingData.predictedPath.moveTo(prevX, prevY)
+
+                                            // 使用二阶贝塞尔曲线平滑预测路径
                                             for (i in 0 until predictedEvent.historySize) {
-                                                drawingData.predictedPath.lineTo(
-                                                    predictedEvent.getHistoricalX(i),
-                                                    predictedEvent.getHistoricalY(i)
-                                                )
+                                                val nextX = predictedEvent.getHistoricalX(i)
+                                                val nextY = predictedEvent.getHistoricalY(i)
+                                                
+                                                // 取中点作为曲线终点，前一个预测点作为控制点
+                                                val midX = (prevX + nextX) / 2
+                                                val midY = (prevY + nextY) / 2
+                                                
+                                                drawingData.predictedPath.quadTo(prevX, prevY, midX, midY)
+                                                
+                                                prevX = nextX
+                                                prevY = nextY
                                             }
+                                            
+                                            // 最后补一段连到最后一个预测点
+                                            drawingData.predictedPath.lineTo(prevX, prevY)
+                                            
                                             canvas.drawPath(drawingData.predictedPath, strokePaint)
+                                            
+                                            // 还原 Paint
+                                            strokePaint.alpha = oldAlpha
+                                            strokePaint.strokeWidth = oldWidth
                                         }
                                     }
                                 }
