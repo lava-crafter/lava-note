@@ -10,11 +10,13 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 
 import android.util.Log
+import androidx.ink.nativeloader.NativeLoader
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
+        NativeLoader.load()
         try {
             setContent {
                 val navController = rememberNavController()

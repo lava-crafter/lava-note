@@ -76,6 +76,7 @@ class DrawingData {
         .setFamily(StockBrushes.pressurePenV1)
         .setColorIntArgb(Color.parseColor("#001052"))
         .setSize(5f)
+        .setEpsilon(0.1f)
         .build()
 }
 
@@ -331,6 +332,7 @@ fun CanvasScreen() {
                             .setFamily(StockBrushes.pressurePenV1)
                             .setColorIntArgb(Color.parseColor("#001052"))
                             .setSize(5f)
+                            .setEpsilon(0.1f)
                             .build()
                     }
                 ) {
@@ -349,6 +351,7 @@ fun CanvasScreen() {
                             .setFamily(StockBrushes.pressurePenV1)
                             .setColorIntArgb(Color.parseColor("#001052"))
                             .setSize(3f)
+                            .setEpsilon(0.1f)
                             .build()
                     }
                 ) {
@@ -367,6 +370,7 @@ fun CanvasScreen() {
                             .setFamily(StockBrushes.markerV1)
                             .setColorIntArgb(Color.parseColor("#FFFF00"))
                             .setSize(40f)
+                            .setEpsilon(0.1f)
                             .build()
                     }
                 ) {
@@ -385,6 +389,7 @@ fun CanvasScreen() {
                             .setFamily(StockBrushes.markerV1)
                             .setColorIntArgb(Color.parseColor("#2E7D32"))
                             .setSize(10f)
+                            .setEpsilon(0.1f)
                             .build()
                     }
                 ) {
