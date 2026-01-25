@@ -44,6 +44,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
+import androidx.input.motionprediction.MotionEventPredictor
 import kotlinx.coroutines.delay
 
 private const val TAG = "LavaCanvas"
@@ -126,6 +127,7 @@ class DrawingData {
     var lastY = 0f
     var lastTime = 0L
     private val segmentPath = Path()
+    val predictedPath = Path()
 
     // 物理算法：计算当前笔触宽度
     private fun calculateStrokeWidth(
@@ -324,7 +326,8 @@ fun CanvasScreen() {
 
     // 用于在 Compose 中引用 SurfaceView 的 Renderer
     val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<RenderParams>?>(null) }
-    
+    val predictorRef = remember { mutableStateOf<MotionEventPredictor?>(null) }
+
     // 获取当前设备支持的最高帧率
     val context = LocalContext.current
     val maxFrameRate = remember {
@@ -357,6 +360,9 @@ fun CanvasScreen() {
                     setBackgroundColor(Color.WHITE)
                     holder.setFormat(PixelFormat.TRANSPARENT)
 
+                    // 初始化运动预测器
+                    predictorRef.value = MotionEventPredictor.newInstance(this)
+
                     // 定义渲染回调
                     val callback = object : CanvasFrontBufferedRenderer.Callback<RenderParams> {
                         
@@ -377,7 +383,24 @@ fun CanvasScreen() {
                                     canvas.drawBitmap(it, 0f, 0f, null)
                                 }
 
-                                // 3. 如果是橡皮擦，绘制预览圆圈
+                                // 3. 绘制运动预测路径
+                                if (currentTool.value != Tool.STROKE_ERASER) {
+                                    predictorRef.value?.predict()?.let { predictedEvent ->
+                                        drawingData.predictedPath.reset()
+                                        if (predictedEvent.historySize > 0) {
+                                            drawingData.predictedPath.moveTo(drawingData.lastX, drawingData.lastY)
+                                            for (i in 0 until predictedEvent.historySize) {
+                                                drawingData.predictedPath.lineTo(
+                                                    predictedEvent.getHistoricalX(i),
+                                                    predictedEvent.getHistoricalY(i)
+                                                )
+                                            }
+                                            canvas.drawPath(drawingData.predictedPath, strokePaint)
+                                        }
+                                    }
+                                }
+
+                                // 4. 如果是橡皮擦，绘制预览圆圈
                                 if (currentTool.value == Tool.STROKE_ERASER && drawingData.eraserX != -1f) {
                                     canvas.drawCircle(drawingData.eraserX, drawingData.eraserY, 20f, eraserPreviewPaint)
                                 }
@@ -423,6 +446,9 @@ fun CanvasScreen() {
                     setOnTouchListener { v, event ->
                         val currentRenderer = rendererRef.value ?: return@setOnTouchListener false
                         
+                        // 记录运动预测数据
+                        predictorRef.value?.record(event)
+
                         // 1. 检查“仅手写笔”模式
                         if (drawingData.isStylusOnly && event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
                             return@setOnTouchListener false
