@@ -26,19 +26,24 @@ import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
+import kotlinx.coroutines.delay
 
 private const val TAG = "LavaCanvas"
 
@@ -545,137 +550,210 @@ fun CanvasScreen() {
             modifier = Modifier.fillMaxSize()
         )
 
-        // 顶部工具栏：高度为屏幕宽度的 5%
+        // 顶部工具栏高度：调整为原来的 0.75 倍 (5% -> 3.75%)
         val screenWidthDp = LocalConfiguration.current.screenWidthDp
-        Row(
+        val toolbarHeight = (screenWidthDp * 0.0375f).dp
+        
+        var hoveredToolName by remember { mutableStateOf<String?>(null) }
+        var showTooltip by remember { mutableStateOf(false) }
+
+        LaunchedEffect(hoveredToolName) {
+            if (hoveredToolName != null) {
+                delay(1000) // 悬浮 1s
+                showTooltip = true
+            } else {
+                showTooltip = false
+            }
+        }
+
+        fun Modifier.toolHover(name: String): Modifier = this
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        when (event.type) {
+                            PointerEventType.Enter -> hoveredToolName = name
+                            PointerEventType.Exit -> hoveredToolName = null
+                        }
+                    }
+                }
+            }
+
+        Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height((screenWidthDp * 0.05f).dp)
-                .background(ComposeColor(0xFF252525))
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .height(toolbarHeight)
         ) {
-            // 钢笔 (Pressure)
-            IconButton(onClick = {
-                currentTool.value = Tool.PEN
-                strokePaint.color = Color.parseColor("#001052")
-                strokePaint.strokeWidth = 5f
-            }) {
-                Icon(
-                    Icons.Filled.Brush, 
-                    contentDescription = "Pen", 
-                    tint = if (currentTool.value == Tool.PEN) ComposeColor.Cyan else ComposeColor.White
-                )
-            }
-            // 圆珠笔 (Velocity)
-            IconButton(onClick = {
-                currentTool.value = Tool.BALLPOINT
-                strokePaint.color = Color.parseColor("#001052")
-                strokePaint.strokeWidth = 3f
-            }) {
-                Icon(
-                    Icons.Filled.Edit, 
-                    contentDescription = "Ballpoint", 
-                    tint = if (currentTool.value == Tool.BALLPOINT) ComposeColor.Cyan else ComposeColor.White
-                )
-            }
-            // 铅笔 (Low Alpha)
-            IconButton(onClick = {
-                currentTool.value = Tool.PENCIL
-                strokePaint.color = Color.parseColor("#757575")
-                strokePaint.strokeWidth = 4f
-            }) {
-                Icon(
-                    Icons.Filled.HistoryEdu, 
-                    contentDescription = "Pencil", 
-                    tint = if (currentTool.value == Tool.PENCIL) ComposeColor.Cyan else ComposeColor.White
-                )
-            }
-            // 马克笔 (Multiply)
-            IconButton(onClick = {
-                currentTool.value = Tool.MARKER
-                strokePaint.color = Color.parseColor("#FFFF00") // 黄色荧光
-                strokePaint.strokeWidth = 40f
-            }) {
-                Icon(
-                    Icons.Filled.Brush, 
-                    contentDescription = "Marker", 
-                    tint = if (currentTool.value == Tool.MARKER) ComposeColor.Cyan else ComposeColor.White
-                )
-            }
-            // 笔画橡皮擦
-            IconButton(onClick = {
-                currentTool.value = Tool.STROKE_ERASER
-            }) {
-                Icon(
-                    Icons.Filled.Backspace, 
-                    contentDescription = "Stroke Eraser", 
-                    tint = if (currentTool.value == Tool.STROKE_ERASER) ComposeColor.Cyan else ComposeColor.White
-                )
-            }
-            
-            // 仅手写笔模式切换
-            IconButton(onClick = {
-                drawingData.isStylusOnly = !drawingData.isStylusOnly
-            }) {
-                Icon(
-                    Icons.Filled.PanTool, 
-                    contentDescription = "Stylus Only", 
-                    tint = if (drawingData.isStylusOnly) ComposeColor.Green else ComposeColor.White
-                )
-            }
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ComposeColor(0xFF252525))
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // 钢笔 (Pressure)
+                IconButton(
+                    modifier = Modifier.toolHover("Pen"),
+                    onClick = {
+                        currentTool.value = Tool.PEN
+                        strokePaint.color = Color.parseColor("#001052")
+                        strokePaint.strokeWidth = 5f
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.Brush, 
+                        contentDescription = "Pen", 
+                        tint = if (currentTool.value == Tool.PEN) ComposeColor.Cyan else ComposeColor.White
+                    )
+                }
+                // 圆珠笔 (Velocity)
+                IconButton(
+                    modifier = Modifier.toolHover("Ballpoint"),
+                    onClick = {
+                        currentTool.value = Tool.BALLPOINT
+                        strokePaint.color = Color.parseColor("#001052")
+                        strokePaint.strokeWidth = 3f
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.Edit, 
+                        contentDescription = "Ballpoint", 
+                        tint = if (currentTool.value == Tool.BALLPOINT) ComposeColor.Cyan else ComposeColor.White
+                    )
+                }
+                // 铅笔 (Low Alpha)
+                IconButton(
+                    modifier = Modifier.toolHover("Pencil"),
+                    onClick = {
+                        currentTool.value = Tool.PENCIL
+                        strokePaint.color = Color.parseColor("#757575")
+                        strokePaint.strokeWidth = 4f
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.HistoryEdu, 
+                        contentDescription = "Pencil", 
+                        tint = if (currentTool.value == Tool.PENCIL) ComposeColor.Cyan else ComposeColor.White
+                    )
+                }
+                // 马克笔 (Multiply)
+                IconButton(
+                    modifier = Modifier.toolHover("Marker"),
+                    onClick = {
+                        currentTool.value = Tool.MARKER
+                        strokePaint.color = Color.parseColor("#FFFF00") // 黄色荧光
+                        strokePaint.strokeWidth = 40f
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.Brush, 
+                        contentDescription = "Marker", 
+                        tint = if (currentTool.value == Tool.MARKER) ComposeColor.Cyan else ComposeColor.White
+                    )
+                }
+                // 笔画橡皮擦
+                IconButton(
+                    modifier = Modifier.toolHover("Stroke Eraser"),
+                    onClick = {
+                        currentTool.value = Tool.STROKE_ERASER
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.Backspace, 
+                        contentDescription = "Stroke Eraser", 
+                        tint = if (currentTool.value == Tool.STROKE_ERASER) ComposeColor.Cyan else ComposeColor.White
+                    )
+                }
+                
+                // 仅手写笔模式切换
+                IconButton(
+                    modifier = Modifier.toolHover("Stylus Only Mode"),
+                    onClick = {
+                        drawingData.isStylusOnly = !drawingData.isStylusOnly
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.PanTool, 
+                        contentDescription = "Stylus Only", 
+                        tint = if (drawingData.isStylusOnly) ComposeColor.Green else ComposeColor.White
+                    )
+                }
 
-            Spacer(modifier = Modifier.weight(1f))
-            
-            // 撤销
-            IconButton(onClick = {
-                synchronized(drawingData.lock) {
-                    if (drawingData.undoStack.isNotEmpty()) {
-                        val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
-                        drawingData.redoStack.add(action)
-                        
-                        when (action) {
-                            is DrawAction.AddStroke -> {
-                                drawingData.visibleStrokes.remove(action.stroke)
-                            }
-                            is DrawAction.RemoveStrokes -> {
-                                drawingData.visibleStrokes.addAll(action.strokes)
+                Spacer(modifier = Modifier.weight(1f))
+                
+                // 撤销
+                IconButton(
+                    modifier = Modifier.toolHover("Undo"),
+                    onClick = {
+                        synchronized(drawingData.lock) {
+                            if (drawingData.undoStack.isNotEmpty()) {
+                                val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
+                                drawingData.redoStack.add(action)
+                                
+                                when (action) {
+                                    is DrawAction.AddStroke -> {
+                                        drawingData.visibleStrokes.remove(action.stroke)
+                                    }
+                                    is DrawAction.RemoveStrokes -> {
+                                        drawingData.visibleStrokes.addAll(action.strokes)
+                                    }
+                                }
+                                
+                                // 撤销动作后重绘历史层
+                                drawingData.redrawAllToHistory(strokePaint)
+                                drawingData.activeCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                             }
                         }
-                        
-                        // 撤销动作后重绘历史层
-                        drawingData.redrawAllToHistory(strokePaint)
-                        drawingData.activeCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                        rendererRef.value?.renderMultiBufferedLayer(emptyList())
                     }
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
                 }
-                rendererRef.value?.renderMultiBufferedLayer(emptyList())
-            }) {
-                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
+                // 重做
+                IconButton(
+                    modifier = Modifier.toolHover("Redo"),
+                    onClick = {
+                        synchronized(drawingData.lock) {
+                            if (drawingData.redoStack.isNotEmpty()) {
+                                val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
+                                drawingData.undoStack.add(action)
+                                
+                                when (action) {
+                                    is DrawAction.AddStroke -> {
+                                        drawingData.visibleStrokes.add(action.stroke)
+                                    }
+                                    is DrawAction.RemoveStrokes -> {
+                                        drawingData.visibleStrokes.removeAll(action.strokes)
+                                    }
+                                }
+                                
+                                drawingData.redrawAllToHistory(strokePaint)
+                                drawingData.activeCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                            }
+                        }
+                        rendererRef.value?.renderMultiBufferedLayer(emptyList())
+                    }
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
+                }
             }
-            // 重做
-            IconButton(onClick = {
-                synchronized(drawingData.lock) {
-                    if (drawingData.redoStack.isNotEmpty()) {
-                        val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
-                        drawingData.undoStack.add(action)
-                        
-                        when (action) {
-                            is DrawAction.AddStroke -> {
-                                drawingData.visibleStrokes.add(action.stroke)
-                            }
-                            is DrawAction.RemoveStrokes -> {
-                                drawingData.visibleStrokes.removeAll(action.strokes)
-                            }
-                        }
-                        
-                        drawingData.redrawAllToHistory(strokePaint)
-                        drawingData.activeCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                    }
+            
+            // 悬浮显示的名字 (Tooltip)
+            if (showTooltip && hoveredToolName != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .offset(y = 20.dp) // 在工具栏下方显示
+                        .background(ComposeColor(0xAA000000), shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = hoveredToolName!!,
+                        color = ComposeColor.White,
+                        fontSize = 12.sp
+                    )
                 }
-                rendererRef.value?.renderMultiBufferedLayer(emptyList())
-            }) {
-                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
             }
         }
     }
