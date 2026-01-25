@@ -3,11 +3,14 @@ package com.lavacrafter.lavanote
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.remember
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.lavacrafter.lavanote.data.DrawingData
+import com.lavacrafter.lavanote.manager.StrokeManager
 
 import android.util.Log
 import androidx.ink.nativeloader.NativeLoader
@@ -19,6 +22,8 @@ class MainActivity : ComponentActivity() {
         NativeLoader.load()
         try {
             setContent {
+                val drawingData = remember { DrawingData() }
+                val strokeManager = remember { StrokeManager() }
                 val navController = rememberNavController()
                 NavHost(navController = navController, startDestination = "home") {
                     composable("home") {
@@ -39,7 +44,7 @@ class MainActivity : ComponentActivity() {
                         route = "canvas/{noteId}",
                         arguments = listOf(navArgument("noteId") { type = NavType.LongType })
                     ) {
-                        CanvasScreen()
+                        CanvasScreen(drawingData, strokeManager)
                     }
                 }
             }
