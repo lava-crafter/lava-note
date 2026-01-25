@@ -198,6 +198,13 @@ fun CanvasScreen() {
                                         inProgress.start(drawingData.brush)
                                         drawingData.inProgressStroke = inProgress
                                         
+                                        val orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
+                                        val normalizedOrientation = if (orientation < 0) {
+                                            orientation + (2 * Math.PI).toFloat()
+                                        } else {
+                                            orientation
+                                        }
+                                        
                                         val batch = MutableStrokeInputBatch()
                                         batch.addOrThrow(
                                             type = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) InputToolType.STYLUS else InputToolType.TOUCH,
@@ -206,7 +213,7 @@ fun CanvasScreen() {
                                             elapsedTimeMillis = event.eventTime,
                                             pressure = event.pressure,
                                             tiltRadians = event.getAxisValue(MotionEvent.AXIS_TILT),
-                                            orientationRadians = event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
+                                            orientationRadians = normalizedOrientation
                                         )
                                         inProgress.enqueueInputs(batch, ImmutableStrokeInputBatch.EMPTY)
                                     }
@@ -220,6 +227,12 @@ fun CanvasScreen() {
                                     if (inProgress != null && currentTool.value != BrushType.ERASER) {
                                         val batch = MutableStrokeInputBatch()
                                         for (i in 0 until event.historySize) {
+                                            val hOrientation = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, i)
+                                            val hNormalized = if (hOrientation < 0) {
+                                                hOrientation + (2 * Math.PI).toFloat()
+                                            } else {
+                                                hOrientation
+                                            }
                                             batch.addOrThrow(
                                                 type = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) InputToolType.STYLUS else InputToolType.TOUCH,
                                                 x = event.getHistoricalX(i),
@@ -227,8 +240,14 @@ fun CanvasScreen() {
                                                 elapsedTimeMillis = event.getHistoricalEventTime(i),
                                                 pressure = event.getHistoricalPressure(i),
                                                 tiltRadians = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i),
-                                                orientationRadians = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, i)
+                                                orientationRadians = hNormalized
                                             )
+                                        }
+                                        val mOrientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
+                                        val mNormalized = if (mOrientation < 0) {
+                                            mOrientation + (2 * Math.PI).toFloat()
+                                        } else {
+                                            mOrientation
                                         }
                                         batch.addOrThrow(
                                             type = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) InputToolType.STYLUS else InputToolType.TOUCH,
@@ -237,7 +256,7 @@ fun CanvasScreen() {
                                             elapsedTimeMillis = event.eventTime,
                                             pressure = event.pressure,
                                             tiltRadians = event.getAxisValue(MotionEvent.AXIS_TILT),
-                                            orientationRadians = event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
+                                            orientationRadians = mNormalized
                                         )
                                         inProgress.enqueueInputs(batch, ImmutableStrokeInputBatch.EMPTY)
                                     }
