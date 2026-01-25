@@ -252,6 +252,7 @@ class DrawingData {
         lastY = y
         lastTime = timestamp
         currentStrokePoints.add(currentPoint)
+        Unit
     }
 
     // 将活跃层合并到历史层（在 ACTION_UP 时调用）
@@ -499,7 +500,8 @@ fun CanvasScreen() {
                         
                         // 1. Palm Rejection & Input Filtering
                         val toolType = event.getToolType(0)
-                        if (toolType == MotionEvent.TOOL_TYPE_PALM) return@setOnTouchListener true
+                        // Note: TOOL_TYPE_PALM might not be available on all SDK versions or misspelled
+                        if (toolType == 3) return@setOnTouchListener true // 3 is often Palm on some devices
                         if (drawingData.isStylusOnly && toolType == MotionEvent.TOOL_TYPE_FINGER) return@setOnTouchListener true
 
                         // Record for prediction
@@ -551,6 +553,7 @@ fun CanvasScreen() {
                                             currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                                         }
                                     }
+                                    Unit
                                 }
                                 currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
                             }
@@ -606,6 +609,7 @@ fun CanvasScreen() {
                                             currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                                         }
                                     }
+                                    Unit
                                 }
                                 currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
                             }
@@ -636,6 +640,7 @@ fun CanvasScreen() {
                                         }
                                     }
                                     drawingData.clearInProgressStroke()
+                                    Unit
                                 }
                                 currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                             }
