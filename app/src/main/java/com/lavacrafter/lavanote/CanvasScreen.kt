@@ -58,13 +58,13 @@ data class DrawingPoint(
     val timestamp: Long = 0L
 )
 
-enum class Tool { PEN, BALLPOINT, PENCIL, MARKER, STROKE_ERASER }
+enum class BrushType { FOUNTAIN_PEN, BALLPOINT, HIGHLIGHTER, MARKER, ERASER }
 
 class Stroke(
     val points: List<DrawingPoint>, 
     val color: Int, 
     val baseWidth: Float,
-    val tool: Tool
+    val brush: BrushType
 ) {
     val bounds: RectF = RectF().apply {
         if (points.isNotEmpty()) {
@@ -73,7 +73,7 @@ class Stroke(
                 union(p.x, p.y)
             }
             // 包含线宽的扩边，确保命中检测准确
-            val padding = baseWidth / 2f + 10f
+            val padding = baseWidth + 20f
             inset(-padding, -padding)
         }
     }
@@ -131,23 +131,23 @@ class DrawingData {
 
     // 物理算法：计算当前笔触宽度
     private fun calculateStrokeWidth(
-        type: Tool, 
+        type: BrushType, 
         baseWidth: Float, 
         pressure: Float, 
         velocity: Float
     ): Float {
         return when (type) {
-            Tool.PEN -> {
-                // 压力感应，使用 1.5 次方曲线让手感更自然
-                baseWidth * Math.pow(pressure.toDouble(), 1.5).toFloat()
+            BrushType.FOUNTAIN_PEN -> {
+                // width = baseWidth * (0.2f + 0.8f * pressure^1.5)
+                baseWidth * (0.2f + 0.8f * Math.pow(pressure.toDouble(), 1.5).toFloat())
             }
-            Tool.BALLPOINT -> {
-                // 速度感应：越快越细，越慢越粗
-                // 这里的 velocity 单位是 像素/毫秒
-                val speedFactor = (1.2f - (velocity * 0.2f)).coerceIn(0.5f, 1.2f)
+            BrushType.BALLPOINT -> {
+                // Faster = Thinner. Clamp width (e.g., 0.5x to 1.0x).
+                // velocity is px/ms. Assuming typical speed 0-10 px/ms.
+                val speedFactor = (1.0f - (velocity * 0.05f)).coerceIn(0.5f, 1.0f)
                 baseWidth * speedFactor
             }
-            Tool.MARKER, Tool.PENCIL, Tool.STROKE_ERASER -> baseWidth
+            BrushType.MARKER, BrushType.HIGHLIGHTER, BrushType.ERASER -> baseWidth
         }
     }
 
@@ -195,7 +195,7 @@ class DrawingData {
         y: Float, 
         pressure: Float, 
         timestamp: Long, 
-        tool: Tool,
+        brush: BrushType,
         paint: Paint
     ) {
         val canvas = activeCanvas ?: return
@@ -203,35 +203,50 @@ class DrawingData {
         val currentPoint = DrawingPoint(x, y, pressure, timestamp)
         val lastPoint = currentStrokePoints.lastOrNull() ?: currentPoint
         
-        val velocity = calculateVelocity(lastPoint, currentPoint)
-        val targetWidth = calculateStrokeWidth(tool, paint.strokeWidth, pressure, velocity)
+        val dist = Math.hypot((x - lastPoint.x).toDouble(), (y - lastPoint.y).toDouble()).toFloat()
+        val dt = timestamp - lastPoint.timestamp
+        val velocity = if (dt > 0) dist / dt else 0f
 
         // 配置 Paint
         val originalAlpha = paint.alpha
         val originalXfermode = paint.xfermode
         val originalWidth = paint.strokeWidth
+        val originalStyle = paint.style
 
-        when (tool) {
-            Tool.PENCIL -> paint.alpha = 50 // 低透明度
-            Tool.MARKER -> {
-                paint.alpha = 150
+        if (brush == BrushType.FOUNTAIN_PEN || brush == BrushType.BALLPOINT) {
+            // Strategy B: Variable Width (Interpolated Circles)
+            paint.style = Paint.Style.FILL
+            
+            val w1 = calculateStrokeWidth(brush, originalWidth, lastPoint.pressure, velocity)
+            val w2 = calculateStrokeWidth(brush, originalWidth, pressure, velocity)
+
+            // Interpolation: draw overlapping circles to fill the gap smoothly
+            val steps = (dist / 1.5f).toInt().coerceAtLeast(1)
+            for (i in 0..steps) {
+                val t = i.toFloat() / steps
+                val tx = lastPoint.x + (x - lastPoint.x) * t
+                val ty = lastPoint.y + (y - lastPoint.y) * t
+                val tw = w1 + (w2 - w1) * t
+                canvas.drawCircle(tx, ty, tw / 2f, paint)
+            }
+        } else {
+            // Strategy A: Fixed Width (Marker, Highlighter)
+            if (brush == BrushType.HIGHLIGHTER) {
+                paint.alpha = 128
                 paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
             }
-            else -> {}
+
+            segmentPath.reset()
+            segmentPath.moveTo(lastPoint.x, lastPoint.y)
+            segmentPath.lineTo(x, y)
+            canvas.drawPath(segmentPath, paint)
         }
-
-        paint.strokeWidth = targetWidth
-
-        // 绘制线段
-        segmentPath.reset()
-        segmentPath.moveTo(lastPoint.x, lastPoint.y)
-        segmentPath.lineTo(x, y)
-        canvas.drawPath(segmentPath, paint)
 
         // 恢复 Paint 状态
         paint.alpha = originalAlpha
         paint.xfermode = originalXfermode
         paint.strokeWidth = originalWidth
+        paint.style = originalStyle
 
         lastX = x
         lastY = y
@@ -251,41 +266,50 @@ class DrawingData {
         val canvas = historyCanvas ?: return
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
-        val tempPath = Path()
         val p = Paint(defaultPaint)
         
         for (stroke in visibleStrokes) {
-            if (stroke.points.size < 2) continue
+            if (stroke.points.isEmpty()) continue
             
             p.color = stroke.color
             p.strokeWidth = stroke.baseWidth
             
-            when (stroke.tool) {
-                Tool.PENCIL -> p.alpha = 50
-                Tool.MARKER -> {
-                    p.alpha = 150
-                    p.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
-                }
-                else -> {
-                    p.alpha = 255
-                    p.xfermode = null
-                }
+            if (stroke.brush == BrushType.HIGHLIGHTER) {
+                p.alpha = 128
+                p.xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+            } else {
+                p.alpha = 255
+                p.xfermode = null
             }
 
-            // 每一个线段独立绘制以支持物理感应带来的粗细变化
-            for (i in 1 until stroke.points.size) {
-                val p1 = stroke.points[i - 1]
-                val p2 = stroke.points[i]
-                
-                val velocity = calculateVelocity(p1, p2)
-                val segmentWidth = calculateStrokeWidth(stroke.tool, stroke.baseWidth, p2.pressure, velocity)
-                
-                p.strokeWidth = segmentWidth
-                
-                tempPath.reset()
-                tempPath.moveTo(p1.x, p1.y)
-                tempPath.lineTo(p2.x, p2.y)
-                canvas.drawPath(tempPath, p)
+            if (stroke.brush == BrushType.FOUNTAIN_PEN || stroke.brush == BrushType.BALLPOINT) {
+                p.style = Paint.Style.FILL
+                for (i in 1 until stroke.points.size) {
+                    val p1 = stroke.points[i - 1]
+                    val p2 = stroke.points[i]
+                    val dist = Math.hypot((p2.x - p1.x).toDouble(), (p2.y - p1.y).toDouble()).toFloat()
+                    val dt = p2.timestamp - p1.timestamp
+                    val velocity = if (dt > 0) dist / dt else 0f
+                    
+                    val w1 = calculateStrokeWidth(stroke.brush, stroke.baseWidth, p1.pressure, velocity)
+                    val w2 = calculateStrokeWidth(stroke.brush, stroke.baseWidth, p2.pressure, velocity)
+
+                    val steps = (dist / 1.5f).toInt().coerceAtLeast(1)
+                    for (j in 0..steps) {
+                        val t = j.toFloat() / steps
+                        val tx = p1.x + (p2.x - p1.x) * t
+                        val ty = p1.y + (p2.y - p1.y) * t
+                        val tw = w1 + (w2 - w1) * t
+                        canvas.drawCircle(tx, ty, tw / 2f, p)
+                    }
+                }
+            } else {
+                val path = Path()
+                path.moveTo(stroke.points[0].x, stroke.points[0].y)
+                for (i in 1 until stroke.points.size) {
+                    path.lineTo(stroke.points[i].x, stroke.points[i].y)
+                }
+                canvas.drawPath(path, p)
             }
         }
     }
@@ -297,10 +321,10 @@ class DrawingData {
 fun CanvasScreen() {
     // 状态管理
     val drawingData = remember { DrawingData() }
-    val currentTool = remember { mutableStateOf(Tool.PEN) }
+    val currentTool = remember { mutableStateOf(BrushType.FOUNTAIN_PEN) }
     
     // 用于记录 S-Pen 按钮按下前的工具，以便松开后切回
-    val toolBeforeButton = remember { mutableStateOf<Tool?>(null) }
+    val toolBeforeButton = remember { mutableStateOf<BrushType?>(null) }
     
     val activity = LocalContext.current as? Activity
     DisposableEffect(activity) {
@@ -385,7 +409,7 @@ fun CanvasScreen() {
                                 }
 
                                 // 3. 绘制运动预测路径 (Smoothing with Quadratic Bezier)
-                                if (currentTool.value != Tool.STROKE_ERASER && drawingData.currentStrokePoints.isNotEmpty()) {
+                                if (currentTool.value != BrushType.ERASER && drawingData.currentStrokePoints.isNotEmpty()) {
                                     predictorRef.value?.predict()?.let { predictedEvent ->
                                         if (predictedEvent.historySize > 0) {
                                             drawingData.predictedPath.reset()
@@ -428,7 +452,7 @@ fun CanvasScreen() {
                                 }
 
                                 // 4. 如果是橡皮擦，绘制预览圆圈
-                                if (currentTool.value == Tool.STROKE_ERASER && drawingData.eraserX != -1f) {
+                                if (currentTool.value == BrushType.ERASER && drawingData.eraserX != -1f) {
                                     canvas.drawCircle(drawingData.eraserX, drawingData.eraserY, 20f, eraserPreviewPaint)
                                 }
                             }
@@ -473,19 +497,19 @@ fun CanvasScreen() {
                     setOnTouchListener { v, event ->
                         val currentRenderer = rendererRef.value ?: return@setOnTouchListener false
                         
-                        // 记录运动预测数据
+                        // 1. Palm Rejection & Input Filtering
+                        val toolType = event.getToolType(0)
+                        if (toolType == MotionEvent.TOOL_TYPE_PALM) return@setOnTouchListener true
+                        if (drawingData.isStylusOnly && toolType == MotionEvent.TOOL_TYPE_FINGER) return@setOnTouchListener true
+
+                        // Record for prediction
                         predictorRef.value?.record(event)
 
-                        // 1. 检查“仅手写笔”模式
-                        if (drawingData.isStylusOnly && event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
-                            return@setOnTouchListener false
-                        }
-
-                        // 2. S-Pen 侧边按钮逻辑：如果按下了侧边键，强制切换到橡皮擦
+                        // 2. S-Pen Side Button -> Eraser Toggle
                         val isSideButtonDown = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                        if (isSideButtonDown && currentTool.value != Tool.STROKE_ERASER) {
+                        if (isSideButtonDown && currentTool.value != BrushType.ERASER) {
                             toolBeforeButton.value = currentTool.value
-                            currentTool.value = Tool.STROKE_ERASER
+                            currentTool.value = BrushType.ERASER
                         } else if (!isSideButtonDown && toolBeforeButton.value != null) {
                             currentTool.value = toolBeforeButton.value!!
                             toolBeforeButton.value = null
@@ -493,7 +517,6 @@ fun CanvasScreen() {
 
                         when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
-                                // 告诉系统我们要最高帧率
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                     (v as? SurfaceView)?.holder?.surface?.setFrameRate(maxFrameRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                                 }
@@ -502,17 +525,12 @@ fun CanvasScreen() {
                                     drawingData.ensureBitmaps(v.width, v.height, strokePaint)
                                     drawingData.clearInProgressStroke()
 
-                                    val pressure = event.pressure
-                                    val time = event.eventTime
-
-                                    if (currentTool.value != Tool.STROKE_ERASER) {
-                                        // 记录增量绘制的起始点
+                                    if (currentTool.value != BrushType.ERASER) {
                                         drawingData.lastX = event.x
                                         drawingData.lastY = event.y
-                                        drawingData.lastTime = time
-                                        drawingData.currentStrokePoints.add(DrawingPoint(event.x, event.y, pressure, time))
+                                        drawingData.lastTime = event.eventTime
+                                        drawingData.currentStrokePoints.add(DrawingPoint(event.x, event.y, event.pressure, event.eventTime))
                                     } else {
-                                        // 橡皮擦模式：设置位置并进行初次命中检测
                                         drawingData.eraserX = event.x
                                         drawingData.eraserY = event.y
                                         
@@ -520,7 +538,6 @@ fun CanvasScreen() {
                                         val toRemove = mutableListOf<Stroke>()
                                         for (i in drawingData.visibleStrokes.size - 1 downTo 0) {
                                             val s = drawingData.visibleStrokes[i]
-                                            // 先检查边界框，再检查点
                                             if (s.bounds.contains(event.x, event.y)) {
                                                 if (s.points.any { (it.x - event.x) * (it.x - event.x) + (it.y - event.y) * (it.y - event.y) <= thresholdSq }) {
                                                     toRemove.add(s)
@@ -531,20 +548,16 @@ fun CanvasScreen() {
                                         if (toRemove.isNotEmpty()) {
                                             drawingData.erasedInCurrentGesture.addAll(toRemove)
                                             drawingData.redrawAllToHistory(strokePaint)
-                                            // ✅ 关键：立刻刷新后台层以显示擦除效果
                                             currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                                         }
                                     }
-                                    Unit
                                 }
-                                // 请求前台渲染
                                 currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
                             }
                             
                             MotionEvent.ACTION_MOVE -> {
                                 synchronized(drawingData.lock) {
-                                    if (currentTool.value != Tool.STROKE_ERASER) {
-                                        // 增量绘制历史点 (History Points)
+                                    if (currentTool.value != BrushType.ERASER) {
                                         for (i in 0 until event.historySize) {
                                             drawingData.drawIncrementalSegment(
                                                 event.getHistoricalX(i),
@@ -555,7 +568,6 @@ fun CanvasScreen() {
                                                 strokePaint
                                             )
                                         }
-                                        // 增量绘制当前点
                                         drawingData.drawIncrementalSegment(
                                             event.x, 
                                             event.y, 
@@ -565,14 +577,11 @@ fun CanvasScreen() {
                                             strokePaint
                                         )
                                     } else {
-                                        // 橡皮擦模式：更新位置并进行持续命中检测
                                         drawingData.eraserX = event.x
                                         drawingData.eraserY = event.y
                                         
                                         val thresholdSq = 30f * 30f
                                         var changed = false
-                                        
-                                        // 检测当前点及其历史采样点
                                         val pointsToCheck = mutableListOf<DrawingPoint>()
                                         for (i in 0 until event.historySize) {
                                             pointsToCheck.add(DrawingPoint(event.getHistoricalX(i), event.getHistoricalY(i)))
@@ -582,7 +591,6 @@ fun CanvasScreen() {
                                         for (pt in pointsToCheck) {
                                             for (i in drawingData.visibleStrokes.size - 1 downTo 0) {
                                                 val s = drawingData.visibleStrokes[i]
-                                                // 优化：先检查是否在 Bounds 内才进一步遍历点
                                                 if (s.bounds.contains(pt.x, pt.y)) {
                                                     if (s.points.any { (it.x - pt.x) * (it.x - pt.x) + (it.y - pt.y) * (it.y - pt.y) <= thresholdSq }) {
                                                         drawingData.erasedInCurrentGesture.add(s)
@@ -595,14 +603,10 @@ fun CanvasScreen() {
 
                                         if (changed) {
                                             drawingData.redrawAllToHistory(strokePaint)
-                                            // ✅ 关键：立刻刷新后台层以显示擦除效果
                                             currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                                         }
                                     }
-                                    Unit
                                 }
-                                
-                                // 移动时刷新前台层
                                 currentRenderer.renderFrontBufferedLayer(RenderParams(event.x, event.y))
                             }
                             
@@ -612,35 +616,27 @@ fun CanvasScreen() {
                                 }
 
                                 synchronized(drawingData.lock) {
-                                    if (currentTool.value != Tool.STROKE_ERASER) {
+                                    if (currentTool.value != BrushType.ERASER) {
                                         if (drawingData.currentStrokePoints.isNotEmpty()) {
-                                            // 1. 保存这一笔数据
                                             val newStroke = Stroke(
                                                 points = drawingData.currentStrokePoints.toList(),
                                                 color = strokePaint.color,
                                                 baseWidth = strokePaint.strokeWidth,
-                                                tool = currentTool.value
+                                                brush = currentTool.value
                                             )
                                             drawingData.visibleStrokes.add(newStroke)
                                             drawingData.undoStack.add(DrawAction.AddStroke(newStroke))
                                             drawingData.redoStack.clear()
-                                            
-                                            // 2. 增量提交
                                             drawingData.commitActiveToHistory()
                                         }
                                     } else {
-                                        // 橡皮擦结束
                                         if (drawingData.erasedInCurrentGesture.isNotEmpty()) {
                                             drawingData.undoStack.add(DrawAction.RemoveStrokes(drawingData.erasedInCurrentGesture.toList()))
                                             drawingData.redoStack.clear()
                                         }
                                     }
-                                    // 清理状态
                                     drawingData.clearInProgressStroke()
-                                    Unit
                                 }
-                                
-                                // 笔画结束后，请求刷新全层内容
                                 currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                             }
                         }
@@ -693,77 +689,77 @@ fun CanvasScreen() {
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 钢笔 (Pressure)
+                // Fountain Pen (Pressure)
                 IconButton(
-                    modifier = Modifier.toolHover("Pen"),
+                    modifier = Modifier.toolHover("Fountain Pen"),
                     onClick = {
-                        currentTool.value = Tool.PEN
+                        currentTool.value = BrushType.FOUNTAIN_PEN
                         strokePaint.color = Color.parseColor("#001052")
-                        strokePaint.strokeWidth = 5f
+                        strokePaint.strokeWidth = 6f
                     }
                 ) {
                     Icon(
                         Icons.Filled.Brush, 
-                        contentDescription = "Pen", 
-                        tint = if (currentTool.value == Tool.PEN) ComposeColor.Cyan else ComposeColor.White
+                        contentDescription = "Fountain Pen", 
+                        tint = if (currentTool.value == BrushType.FOUNTAIN_PEN) ComposeColor.Cyan else ComposeColor.White
                     )
                 }
-                // 圆珠笔 (Velocity)
+                // Ballpoint Pen (Velocity)
                 IconButton(
-                    modifier = Modifier.toolHover("Ballpoint"),
+                    modifier = Modifier.toolHover("Ballpoint Pen"),
                     onClick = {
-                        currentTool.value = Tool.BALLPOINT
+                        currentTool.value = BrushType.BALLPOINT
                         strokePaint.color = Color.parseColor("#001052")
                         strokePaint.strokeWidth = 3f
                     }
                 ) {
                     Icon(
                         Icons.Filled.Edit, 
-                        contentDescription = "Ballpoint", 
-                        tint = if (currentTool.value == Tool.BALLPOINT) ComposeColor.Cyan else ComposeColor.White
+                        contentDescription = "Ballpoint Pen", 
+                        tint = if (currentTool.value == BrushType.BALLPOINT) ComposeColor.Cyan else ComposeColor.White
                     )
                 }
-                // 铅笔 (Low Alpha)
+                // Highlighter (Multiply)
                 IconButton(
-                    modifier = Modifier.toolHover("Pencil"),
+                    modifier = Modifier.toolHover("Highlighter"),
                     onClick = {
-                        currentTool.value = Tool.PENCIL
-                        strokePaint.color = Color.parseColor("#757575")
-                        strokePaint.strokeWidth = 4f
+                        currentTool.value = BrushType.HIGHLIGHTER
+                        strokePaint.color = Color.parseColor("#FFFF00") // Yellow
+                        strokePaint.strokeWidth = 50f
                     }
                 ) {
                     Icon(
                         Icons.Filled.HistoryEdu, 
-                        contentDescription = "Pencil", 
-                        tint = if (currentTool.value == Tool.PENCIL) ComposeColor.Cyan else ComposeColor.White
+                        contentDescription = "Highlighter", 
+                        tint = if (currentTool.value == BrushType.HIGHLIGHTER) ComposeColor.Cyan else ComposeColor.White
                     )
                 }
-                // 马克笔 (Multiply)
+                // Marker (Fixed)
                 IconButton(
                     modifier = Modifier.toolHover("Marker"),
                     onClick = {
-                        currentTool.value = Tool.MARKER
-                        strokePaint.color = Color.parseColor("#FFFF00") // 黄色荧光
-                        strokePaint.strokeWidth = 40f
+                        currentTool.value = BrushType.MARKER
+                        strokePaint.color = Color.parseColor("#2E7D32") // Green
+                        strokePaint.strokeWidth = 10f
                     }
                 ) {
                     Icon(
                         Icons.Filled.Brush, 
                         contentDescription = "Marker", 
-                        tint = if (currentTool.value == Tool.MARKER) ComposeColor.Cyan else ComposeColor.White
+                        tint = if (currentTool.value == BrushType.MARKER) ComposeColor.Cyan else ComposeColor.White
                     )
                 }
-                // 笔画橡皮擦
+                // Stroke Eraser
                 IconButton(
-                    modifier = Modifier.toolHover("Stroke Eraser"),
+                    modifier = Modifier.toolHover("Eraser"),
                     onClick = {
-                        currentTool.value = Tool.STROKE_ERASER
+                        currentTool.value = BrushType.ERASER
                     }
                 ) {
                     Icon(
                         Icons.Filled.Backspace, 
-                        contentDescription = "Stroke Eraser", 
-                        tint = if (currentTool.value == Tool.STROKE_ERASER) ComposeColor.Cyan else ComposeColor.White
+                        contentDescription = "Eraser", 
+                        tint = if (currentTool.value == BrushType.ERASER) ComposeColor.Cyan else ComposeColor.White
                     )
                 }
                 
