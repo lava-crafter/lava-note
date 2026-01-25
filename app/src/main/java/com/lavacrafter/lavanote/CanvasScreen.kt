@@ -32,12 +32,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
-import kotlin.math.roundToInt
+import com.lavacrafter.lavanote.data.DrawingData
+import com.lavacrafter.lavanote.manager.StrokeManager
+import com.lavacrafter.lavanote.model.Brush
+import android.view.InputDevice
 
-// 假设这些是你项目中的其他类，保留原样引用
-// import com.lavacrafter.lavanote.data.DrawingData
-// import com.lavacrafter.lavanote.manager.StrokeManager
-// import com.lavacrafter.lavanote.model.BrushType
+// 简单的工具枚举
+enum class Tool { PEN, BRUSH, ERASER, SELECTOR, SHAPE }
+data class ToolItem(val name: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val type: Tool)
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -99,7 +101,7 @@ fun CanvasScreen(
 
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
-                            val id = strokeManager.startStroke(event.x, event.y, event.eventTime)
+                            val id = strokeManager.startStroke(event.x, event.y, event.eventTime, itemBrush)
                             inProgressStrokeId = id
                             // 立即渲染前台层，传入 id 作为参数
                             renderer.renderFrontBufferedLayer(id)
@@ -120,9 +122,11 @@ fun CanvasScreen(
                             inProgressStrokeId?.let { id ->
                                 val stroke = strokeManager.finishStroke(id, event)
                                 
-                                synchronized(drawingData.lock) {
-                                    drawingData.undoStack.add(stroke)
-                                    drawingData.redoStack.clear()
+                                if (stroke != null) {
+                                    synchronized(drawingData.lock) {
+                                        drawingData.undoStack.add(stroke)
+                                        drawingData.redoStack.clear()
+                                    }
                                 }
                                 
                                 // 关键修复：提交当前笔迹到持久层
@@ -151,7 +155,7 @@ fun CanvasScreen(
                     holder.setFormat(PixelFormat.TRANSLUCENT)
                     
                     // 2. 针对 S Pen 的低延迟优化：跳过系统缓冲，直接分发
-                    this.requestUnbufferedDispatch(MotionEvent.SOURCE_STYLUS)
+                    this.requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
 
                     // 3. 强制 120Hz 刷新率 (API 30+)
                     // 针对三星设备的关键优化：使用 FIXED_SOURCE 策略
@@ -193,7 +197,7 @@ fun CanvasScreen(
                             // 绘制所有历史笔迹
                             synchronized(drawingData.lock) {
                                 for (stroke in drawingData.undoStack) {
-                                    strokeManager.drawStroke(canvas, stroke, itemBrush)
+                                    strokeManager.drawStroke(canvas, stroke, null)
                                 }
                             }
                         }
