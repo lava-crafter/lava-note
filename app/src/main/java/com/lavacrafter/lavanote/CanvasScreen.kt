@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
 import android.os.Build
 import android.util.Log
 import android.view.MotionEvent
@@ -63,7 +64,19 @@ class Stroke(
     val color: Int, 
     val baseWidth: Float,
     val tool: Tool
-)
+) {
+    val bounds: RectF = RectF().apply {
+        if (points.isNotEmpty()) {
+            set(points[0].x, points[0].y, points[0].x, points[0].y)
+            for (p in points) {
+                union(p.x, p.y)
+            }
+            // 包含线宽的扩边，确保命中检测准确
+            val padding = baseWidth / 2f + 10f
+            inset(-padding, -padding)
+        }
+    }
+}
 
 /**
  * 绘图动作：用于撤回/重做
@@ -429,14 +442,19 @@ fun CanvasScreen() {
                                         val toRemove = mutableListOf<Stroke>()
                                         for (i in drawingData.visibleStrokes.size - 1 downTo 0) {
                                             val s = drawingData.visibleStrokes[i]
-                                            if (s.points.any { (it.x - event.x) * (it.x - event.x) + (it.y - event.y) * (it.y - event.y) <= thresholdSq }) {
-                                                toRemove.add(s)
-                                                drawingData.visibleStrokes.removeAt(i)
+                                            // 先检查边界框，再检查点
+                                            if (s.bounds.contains(event.x, event.y)) {
+                                                if (s.points.any { (it.x - event.x) * (it.x - event.x) + (it.y - event.y) * (it.y - event.y) <= thresholdSq }) {
+                                                    toRemove.add(s)
+                                                    drawingData.visibleStrokes.removeAt(i)
+                                                }
                                             }
                                         }
                                         if (toRemove.isNotEmpty()) {
                                             drawingData.erasedInCurrentGesture.addAll(toRemove)
                                             drawingData.redrawAllToHistory(strokePaint)
+                                            // ✅ 关键：立刻刷新后台层以显示擦除效果
+                                            currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                                         }
                                     }
                                     Unit
@@ -486,16 +504,21 @@ fun CanvasScreen() {
                                         for (pt in pointsToCheck) {
                                             for (i in drawingData.visibleStrokes.size - 1 downTo 0) {
                                                 val s = drawingData.visibleStrokes[i]
-                                                if (s.points.any { (it.x - pt.x) * (it.x - pt.x) + (it.y - pt.y) * (it.y - pt.y) <= thresholdSq }) {
-                                                    drawingData.erasedInCurrentGesture.add(s)
-                                                    drawingData.visibleStrokes.removeAt(i)
-                                                    changed = true
+                                                // 优化：先检查是否在 Bounds 内才进一步遍历点
+                                                if (s.bounds.contains(pt.x, pt.y)) {
+                                                    if (s.points.any { (it.x - pt.x) * (it.x - pt.x) + (it.y - pt.y) * (it.y - pt.y) <= thresholdSq }) {
+                                                        drawingData.erasedInCurrentGesture.add(s)
+                                                        drawingData.visibleStrokes.removeAt(i)
+                                                        changed = true
+                                                    }
                                                 }
                                             }
                                         }
 
                                         if (changed) {
                                             drawingData.redrawAllToHistory(strokePaint)
+                                            // ✅ 关键：立刻刷新后台层以显示擦除效果
+                                            currentRenderer.renderMultiBufferedLayer(listOf(RenderParams(event.x, event.y)))
                                         }
                                     }
                                     Unit
