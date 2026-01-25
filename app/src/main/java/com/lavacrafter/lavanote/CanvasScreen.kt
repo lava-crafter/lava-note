@@ -29,10 +29,12 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
+import androidx.input.motionprediction.MotionEventPredictor
 
 // 导入项目自定义类
 import com.lavacrafter.lavanote.data.DrawingData
@@ -46,12 +48,16 @@ fun CanvasScreen(
 ) {
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<Int>?>(null) }
+    
+    // 笔迹预测器，用于降低感官延迟
+    val predictorRef = remember { mutableStateOf<MotionEventPredictor?>(null) }
 
-    // 页面销毁时释放渲染器资源
+    // 页面销毁时释放资源
     DisposableEffect(Unit) {
         onDispose {
             rendererRef.value?.release(true)
             rendererRef.value = null
+            predictorRef.value = null
         }
     }
 
@@ -60,19 +66,23 @@ fun CanvasScreen(
 
     val tools = listOf(
         ToolItem("钢笔", Icons.Default.Edit, Tool.PEN),
-        ToolItem("画笔", Icons.Default.Brush, Tool.BRUSH),
+        ToolItem("荧光笔", Icons.Default.Brush, Tool.HIGHLIGHTER),
         ToolItem("橡皮", Icons.Default.Backspace, Tool.ERASER),
         ToolItem("选择", Icons.Default.PanTool, Tool.SELECTOR),
         ToolItem("形状", Icons.Default.HistoryEdu, Tool.SHAPE)
     )
 
-    // 创建画笔逻辑 - 确保 epsilon 足够大以避免细微抖动造成的性能开销
+    // 创建画笔逻辑 - 针对不同工具优化参数
     val currentBrush = remember(selectedTool) {
-        val color = if (selectedTool == Tool.ERASER) Color.WHITE else Color.BLACK
+        val color = when (selectedTool) {
+            Tool.HIGHLIGHTER -> Color.argb(128, 255, 255, 0) // 半透明黄
+            Tool.ERASER -> Color.parseColor("#FCFCFC") // 与背景色一致实现擦除
+            else -> Color.BLACK
+        }
         val size = when (selectedTool) {
             Tool.PEN -> 5f
-            Tool.BRUSH -> 15f
-            Tool.ERASER -> 80f // 增加橡皮擦大小
+            Tool.HIGHLIGHTER -> 35f
+            Tool.ERASER -> 100f // 橡皮擦更大
             else -> 10f
         }
         
@@ -89,10 +99,27 @@ fun CanvasScreen(
                 .fillMaxSize()
                 .pointerInteropFilter { event ->
                     val renderer = rendererRef.value ?: return@pointerInteropFilter false
+                    val predictor = predictorRef.value
+                    
+                    // 将事件记录到预测器
+                    predictor?.record(event)
+
+                    // 处理 S Pen 侧键：如果按住则临时切换为橡皮擦
+                    val isStylusButtonDown = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+                    val effectiveBrush = if (isStylusButtonDown) {
+                        // 临时创建一个橡皮擦画笔
+                        com.lavacrafter.lavanote.model.Brush.createWithColorInt(
+                            colorInt = Color.parseColor("#FCFCFC"),
+                            size = 100f,
+                            epsilon = 0.5f
+                        )
+                    } else {
+                        currentBrush
+                    }
 
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
-                            val id = strokeManager.startStroke(event.x, event.y, event.eventTime, currentBrush)
+                            val id = strokeManager.startStroke(event.x, event.y, event.eventTime, effectiveBrush, event.pressure)
                             inProgressStrokeId = id
                             renderer.renderFrontBufferedLayer(id)
                             true
@@ -129,6 +156,9 @@ fun CanvasScreen(
                 },
             factory = { context ->
                 SurfaceView(context).apply {
+                    // 初始化预测器
+                    predictorRef.value = MotionEventPredictor.newInstance(this)
+
                     setZOrderOnTop(false) 
                     holder.setFormat(PixelFormat.TRANSLUCENT)
                     
@@ -154,14 +184,23 @@ fun CanvasScreen(
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
                             rendererRef.value?.release(true)
                             rendererRef.value = null
+                            predictorRef.value = null
                         }
                     })
 
                     val callbacks = object : CanvasFrontBufferedRenderer.Callback<Int> {
                         override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: Int) {
+                            // 这里 param 是 strokeId
                             val stroke = strokeManager.getInProgressStroke(param)
+                            val predictor = predictorRef.value
                             if (stroke != null) {
-                                strokeManager.drawStroke(canvas, stroke, currentBrush)
+                                // 使用笔迹自带的画笔（支持侧键临时切换的橡皮擦）
+                                strokeManager.drawStroke(canvas, stroke, null)
+                                
+                                // 绘制预测部分，进一步降低感官延迟
+                                if (predictor != null) {
+                                    strokeManager.drawPrediction(canvas, param, predictor)
+                                }
                             }
                         }
 
@@ -172,9 +211,8 @@ fun CanvasScreen(
                             synchronized(drawingData.lock) {
                                 // 绘制已保存的所有笔迹
                                 drawingData.undoStack.forEach { stroke ->
-                                    // 注意：理想情况下 stroke 应该携带自己的 brush 信息
-                                    // 这里暂时沿用 currentBrush 渲染，但建议后续给 Stroke 增加 brush 属性
-                                    strokeManager.drawStroke(canvas, stroke, currentBrush)
+                                    // 使用笔迹自带的画笔属性，不再强制使用 currentBrush
+                                    strokeManager.drawStroke(canvas, stroke, null)
                                 }
                             }
                         }
@@ -239,5 +277,5 @@ fun CanvasScreen(
     }
 }
 
-enum class Tool { PEN, BRUSH, ERASER, SELECTOR, SHAPE }
+enum class Tool { PEN, HIGHLIGHTER, ERASER, SELECTOR, SHAPE }
 data class ToolItem(val name: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val type: Tool)
