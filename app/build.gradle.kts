@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "com.lavacrafter.lavanote"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.lavacrafter.lavanote"
         minSdk = 24
-        targetSdk = 34
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0"
     }
@@ -57,9 +57,15 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.android.material:material:1.11.0")
-    implementation("androidx.graphics:graphics-core:1.0.0-rc01")
+    implementation("androidx.graphics:graphics-core:1.0.0")
     implementation("androidx.input:input-motionprediction:1.0.0-beta03")
 
+    implementation("androidx.ink:ink-brush:1.0.0-alpha02")
+    implementation("androidx.ink:ink-geometry:1.0.0-alpha02")
+    implementation("androidx.ink:ink-authoring:1.0.0-alpha02")
+    implementation("androidx.ink:ink-strokes:1.0.0-alpha02")
+    implementation("androidx.ink:ink-rendering:1.0.0-alpha02")
+    implementation("androidx.ink:ink-nativeloader:1.0.0-alpha02")
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
