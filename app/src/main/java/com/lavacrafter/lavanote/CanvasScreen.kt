@@ -20,29 +20,16 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color as ComposeColor
-import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
-import androidx.input.motionprediction.MotionEventPredictor
+import androidx.compose.foundation.Canvas as ComposeCanvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.material3.*
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
+import androidx.compose.foundation.clickable
+import com.lavacrafter.lavanote.model.ToolType
+import com.lavacrafter.lavanote.model.PenMode
+import com.lavacrafter.lavanote.model.Brush
 
-// 导入项目自定义类
-import com.lavacrafter.lavanote.data.DrawingData
-import com.lavacrafter.lavanote.data.HistoryAction
-import com.lavacrafter.lavanote.manager.StrokeManager
-import com.lavacrafter.lavanote.manager.Stroke
-
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun CanvasScreen(
     drawingData: DrawingData,
@@ -50,15 +37,35 @@ fun CanvasScreen(
 ) {
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<Int>?>(null) }
-    
-    // 笔迹预测器，用于降低感官延迟
     val predictorRef = remember { mutableStateOf<MotionEventPredictor?>(null) }
 
-    // 橡皮擦当前位置和在当前会话中删除的笔迹
-    var eraserPosition by remember { mutableStateOf<android.graphics.PointF?>(null) }
+    // Tool Settings States
+    var selectedTool by remember { mutableStateOf(ToolType.PEN) }
+    var penMode by remember { mutableStateOf(PenMode.STANDARD) }
+    var penSize by remember { mutableStateOf(5f) }
+    var penColor by remember { mutableStateOf(Color.BLACK) }
+    
+    var highlighterSize by remember { mutableStateOf(35f) }
+    var highlighterColor by remember { mutableStateOf(0xFFFFFF00.toInt()) } // Yellow
+    var highlighterAlpha by remember { mutableStateOf(0.5f) }
+    
+    var eraserSize by remember { mutableStateOf(40f) }
+    var isPalmRejectionEnabled by remember { mutableStateOf(true) }
+
+    // UI States
+    var showSettingsPopup by remember { mutableStateOf(false) }
+    var cursorPosition by remember { mutableStateOf<Offset?>(null) }
     val erasedStrokesInSession = remember { mutableListOf<com.lavacrafter.lavanote.manager.Stroke>() }
 
-    // 页面销毁时释放资源
+    // Calculated Brush
+    val currentBrush = remember(selectedTool, penMode, penSize, penColor, highlighterSize, highlighterColor, highlighterAlpha, eraserSize) {
+        when (selectedTool) {
+            ToolType.PEN -> Brush(ToolType.PEN, penColor, penSize, 1.0f, penMode)
+            ToolType.HIGHLIGHTER -> Brush(ToolType.HIGHLIGHTER, highlighterColor, highlighterSize, highlighterAlpha, PenMode.STANDARD)
+            ToolType.ERASER -> Brush(ToolType.ERASER, Color.TRANSPARENT, eraserSize, 1.0f, PenMode.STANDARD)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             rendererRef.value?.release(true)
@@ -67,68 +74,43 @@ fun CanvasScreen(
         }
     }
 
-    // 工具栏状态
-    var selectedTool by remember { mutableStateOf(Tool.PEN) }
-
-    val tools = listOf(
-        ToolItem("钢笔", Icons.Default.Edit, Tool.PEN),
-        ToolItem("荧光笔", Icons.Default.Brush, Tool.HIGHLIGHTER),
-        ToolItem("橡皮", Icons.Default.Backspace, Tool.ERASER),
-        ToolItem("选择", Icons.Default.PanTool, Tool.SELECTOR),
-        ToolItem("形状", Icons.Default.HistoryEdu, Tool.SHAPE)
-    )
-
-    // 创建画笔逻辑 - 针对不同工具优化参数
-    val currentBrush = remember(selectedTool) {
-        val color = when (selectedTool) {
-            Tool.HIGHLIGHTER -> Color.argb(128, 255, 255, 0) // 半透明黄
-            Tool.ERASER -> Color.TRANSPARENT // 笔画橡皮擦逻辑处理
-            else -> Color.BLACK
-        }
-        val size = when (selectedTool) {
-            Tool.PEN -> 5f
-            Tool.HIGHLIGHTER -> 35f
-            Tool.ERASER -> 40f // 橡皮擦圆圈半径
-            else -> 10f
-        }
-        
-        com.lavacrafter.lavanote.model.Brush.createWithColorInt(
-            colorInt = color,
-            size = size,
-            epsilon = 0.5f
-        )
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInteropFilter { event ->
+                    // Palm Rejection
+                    if (isPalmRejectionEnabled && event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
+                        return@pointerInteropFilter true // Consume but ignore
+                    }
+
                     val renderer = rendererRef.value ?: return@pointerInteropFilter false
                     val predictor = predictorRef.value
                     
-                    // 将事件记录到预测器
                     predictor?.record(event)
 
-                    // 处理 S Pen 侧键：如果按住则临时切换为橡皮擦
+                    // S Pen Side Button handling
                     val isStylusButtonDown = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                    val activeTool = if (isStylusButtonDown) Tool.ERASER else selectedTool
+                    val activeTool = if (isStylusButtonDown) ToolType.ERASER else selectedTool
                     
-                    val effectiveBrush = if (activeTool == Tool.ERASER) {
-                        // 橡皮擦画笔参数（Size 用于检测半径）
-                        com.lavacrafter.lavanote.model.Brush.createWithColorInt(Color.TRANSPARENT, 40f, 0.5f)
+                    val effectiveBrush = if (activeTool == ToolType.ERASER && selectedTool != ToolType.ERASER) {
+                        Brush(ToolType.ERASER, Color.TRANSPARENT, 40f)
                     } else {
                         currentBrush
                     }
 
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
-                            if (activeTool == Tool.ERASER) {
-                                eraserPosition = android.graphics.PointF(event.x, event.y)
+                            if (activeTool == ToolType.ERASER) {
                                 erasedStrokesInSession.clear()
+                                cursorPosition = Offset(event.x, event.y)
                             }
                             
-                            val id = strokeManager.startStroke(event.x, event.y, event.eventTime, effectiveBrush, event.pressure)
+                            val id = strokeManager.startStroke(
+                                event.x, event.y, event.eventTime, 
+                                effectiveBrush, event.pressure, 
+                                event.getAxisValue(MotionEvent.AXIS_TILT)
+                            )
                             inProgressStrokeId = id
                             renderer.renderFrontBufferedLayer(id)
                             true
@@ -137,8 +119,8 @@ fun CanvasScreen(
                             inProgressStrokeId?.let { id ->
                                 strokeManager.addToStroke(id, event)
                                 
-                                if (activeTool == Tool.ERASER) {
-                                    eraserPosition = android.graphics.PointF(event.x, event.y)
+                                if (activeTool == ToolType.ERASER) {
+                                    cursorPosition = Offset(event.x, event.y)
                                     val toErase = strokeManager.pickStrokes(event.x, event.y, effectiveBrush.size, drawingData.strokes)
                                     if (toErase.isNotEmpty()) {
                                         synchronized(drawingData.lock) {
@@ -152,7 +134,6 @@ fun CanvasScreen(
                                         renderer.renderMultiBufferedLayer(emptyList())
                                     }
                                 }
-                                
                                 renderer.renderFrontBufferedLayer(id)
                             }
                             true
@@ -160,14 +141,12 @@ fun CanvasScreen(
                         MotionEvent.ACTION_UP -> {
                             inProgressStrokeId?.let { id ->
                                 val finishedStroke = strokeManager.finishStroke(id, event)
-                                
                                 synchronized(drawingData.lock) {
-                                    if (activeTool == Tool.ERASER) {
+                                    if (activeTool == ToolType.ERASER) {
                                         if (erasedStrokesInSession.isNotEmpty()) {
                                             drawingData.undoStack.add(com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes(erasedStrokesInSession.toList()))
                                             drawingData.redoStack.clear()
                                         }
-                                        eraserPosition = null
                                     } else if (finishedStroke != null) {
                                         drawingData.strokes.add(finishedStroke)
                                         drawingData.undoStack.add(com.lavacrafter.lavanote.data.HistoryAction.AddStroke(finishedStroke))
@@ -177,12 +156,13 @@ fun CanvasScreen(
                                 renderer.commit()
                             }
                             inProgressStrokeId = null
+                            cursorPosition = null
                             true
                         }
                         MotionEvent.ACTION_CANCEL -> {
                             inProgressStrokeId?.let { id -> strokeManager.cancelStroke(id) }
                             inProgressStrokeId = null
-                            eraserPosition = null
+                            cursorPosition = null
                             renderer.renderMultiBufferedLayer(emptyList()) 
                             true
                         }
@@ -191,13 +171,10 @@ fun CanvasScreen(
                 },
             factory = { context ->
                 SurfaceView(context).apply {
-                    // 初始化预测器
                     predictorRef.value = MotionEventPredictor.newInstance(this)
-
                     setZOrderOnTop(false) 
                     holder.setFormat(PixelFormat.TRANSLUCENT)
                     
-                    // 针对手写笔优化，如果支持低延迟分发
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         this.requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
                     }
@@ -210,7 +187,6 @@ fun CanvasScreen(
                                 } catch (e: Exception) {}
                             }
                         }
-
                         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                 systemGestureExclusionRects = listOf(Rect(0, 0, width, height))
@@ -225,34 +201,20 @@ fun CanvasScreen(
 
                     val callbacks = object : CanvasFrontBufferedRenderer.Callback<Int> {
                         override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: Int) {
-                            // 这里 param 是 strokeId
                             val stroke = strokeManager.getInProgressStroke(param)
                             val predictor = predictorRef.value
                             if (stroke != null) {
-                                // 绘制当前笔迹（增量通过 Path 已经预计算在 stroke 对象中，此处直接绘制 path）
                                 strokeManager.drawInProgressStroke(canvas, stroke)
-                                
-                                // 绘制橡皮擦提示圆
-                                eraserPosition?.let { pos ->
-                                    strokeManager.drawEraserCircle(canvas, pos.x, pos.y, stroke.brush.size)
-                                }
-
-                                // 只有非橡皮擦模式绘制预测
-                                if (predictor != null && stroke.brush.colorInt != Color.TRANSPARENT) {
+                                if (predictor != null && stroke.brush.toolType != ToolType.ERASER) {
                                     strokeManager.drawPrediction(canvas, param, predictor)
                                 }
                             }
                         }
 
                         override fun onDrawMultiBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, params: Collection<Int>) {
-                            // 背景色清屏
                             canvas.drawColor(Color.parseColor("#FCFCFC"))
-                            
                             synchronized(drawingData.lock) {
-                                // 绘制已保存的所有笔迹
-                                drawingData.strokes.forEach { stroke ->
-                                    strokeManager.drawStroke(canvas, stroke)
-                                }
+                                drawingData.strokes.forEach { strokeManager.drawStroke(canvas, it) }
                             }
                         }
                     }
@@ -261,12 +223,26 @@ fun CanvasScreen(
             }
         )
 
-        // 工具栏
+        // Eraser Cursor Overlay
+        if (selectedTool == ToolType.ERASER && cursorPosition != null) {
+            ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+                cursorPosition?.let { pos ->
+                    drawCircle(
+                        color = androidx.compose.ui.graphics.Color.Gray,
+                        radius = eraserSize,
+                        center = pos,
+                        style = ComposeStroke(width = 2f)
+                    )
+                }
+            }
+        }
+
+        // Top Toolbar
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(ComposeColor(0xFF333333).copy(alpha = 0.9f))
+                .background(ComposeColor(0xFF333333))
                 .padding(vertical = 4.dp, horizontal = 16.dp)
         ) {
             Row(
@@ -274,20 +250,30 @@ fun CanvasScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 左侧工具图标
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    tools.forEach { toolItem ->
-                        IconButton(onClick = { selectedTool = toolItem.type }) {
-                            Icon(
-                                imageVector = toolItem.icon,
-                                contentDescription = toolItem.name,
-                                tint = if (selectedTool == toolItem.type) ComposeColor.Yellow else ComposeColor.White
-                            )
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolButton("Pen", Icons.Default.Edit, selectedTool == ToolType.PEN) {
+                        if (selectedTool == ToolType.PEN) showSettingsPopup = !showSettingsPopup
+                        else { selectedTool = ToolType.PEN; showSettingsPopup = false }
+                    }
+                    ToolButton("Highlighter", Icons.Default.Brush, selectedTool == ToolType.HIGHLIGHTER) {
+                        if (selectedTool == ToolType.HIGHLIGHTER) showSettingsPopup = !showSettingsPopup
+                        else { selectedTool = ToolType.HIGHLIGHTER; showSettingsPopup = false }
+                    }
+                    ToolButton("Eraser", Icons.Default.Backspace, selectedTool == ToolType.ERASER) {
+                        if (selectedTool == ToolType.ERASER) showSettingsPopup = !showSettingsPopup
+                        else { selectedTool = ToolType.ERASER; showSettingsPopup = false }
+                    }
+                    
+                    // Palm Rejection Toggle
+                    IconButton(onClick = { isPalmRejectionEnabled = !isPalmRejectionEnabled }) {
+                        Icon(
+                            imageVector = if (isPalmRejectionEnabled) Icons.Default.PanTool else Icons.Default.PanTool,
+                            contentDescription = "Palm Rejection",
+                            tint = if (isPalmRejectionEnabled) ComposeColor.Green else ComposeColor.White
+                        )
                     }
                 }
 
-                // 右侧 撤销/重做
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconButton(onClick = {
                         synchronized(drawingData.lock) {
@@ -295,19 +281,101 @@ fun CanvasScreen(
                                 val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
                                 drawingData.redoStack.add(action)
                                 when (action) {
-                                    is com.lavacrafter.lavanote.data.HistoryAction.AddStroke -> {
-                                        drawingData.strokes.remove(action.stroke)
-                                    }
-                                    is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> {
-                                        drawingData.strokes.addAll(action.strokes)
-                                    }
+                                    is com.lavacrafter.lavanote.data.HistoryAction.AddStroke -> drawingData.strokes.remove(action.stroke)
+                                    is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> drawingData.strokes.addAll(action.strokes)
                                 }
                             }
                         }
                         rendererRef.value?.renderMultiBufferedLayer(emptyList())
                     }) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "撤销", tint = ComposeColor.White)
+                        Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = ComposeColor.White)
                     }
+                    IconButton(onClick = {
+                        synchronized(drawingData.lock) {
+                            if (drawingData.redoStack.isNotEmpty()) {
+                                val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
+                                drawingData.undoStack.add(action)
+                                when (action) {
+                                    is com.lavacrafter.lavanote.data.HistoryAction.AddStroke -> drawingData.strokes.add(action.stroke)
+                                    is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> drawingData.strokes.removeAll(action.strokes)
+                                }
+                            }
+                        }
+                        rendererRef.value?.renderMultiBufferedLayer(emptyList())
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = ComposeColor.White)
+                    }
+                }
+            }
+        }
+
+        // Settings Popup
+        if (showSettingsPopup) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ComposeColor.Black.copy(alpha = 0.1f))
+                    .clickable { showSettingsPopup = false }
+            ) {
+                Card(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 60.dp)
+                        .width(300.dp)
+                        .clickable(enabled = false) { },
+                    colors = CardDefaults.cardColors(containerColor = ComposeColor(0xFF444444))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = when(selectedTool) {
+                                ToolType.PEN -> "Pen Settings"
+                                ToolType.HIGHLIGHTER -> "Highlighter Settings"
+                                ToolType.ERASER -> "Eraser Settings"
+                            },
+                            color = ComposeColor.White,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        
+                        when (selectedTool) {
+                            ToolType.PEN -> {
+                                Text("Mode: ${if (penMode == PenMode.STANDARD) "Pressure" else "Ballpoint"}", color = ComposeColor.White)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Standard", color = ComposeColor.White, fontSize = 12.sp)
+                                    Switch(checked = penMode == PenMode.BALLPOINT, onCheckedChange = { penMode = if (it) PenMode.BALLPOINT else PenMode.STANDARD })
+                                    Text("Ballpoint", color = ComposeColor.White, fontSize = 12.sp)
+                                }
+                                Text("Size: ${penSize.toInt()}", color = ComposeColor.White)
+                                Slider(value = penSize, onValueChange = { penSize = it }, valueRange = 1f..50f)
+                            }
+                            ToolType.HIGHLIGHTER -> {
+                                Text("Size: ${highlighterSize.toInt()}", color = ComposeColor.White)
+                                Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..100f)
+                                Text("Opacity: ${(highlighterAlpha * 100).toInt()}%", color = ComposeColor.White)
+                                Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1.0f)
+                            }
+                            ToolType.ERASER -> {
+                                Text("Size: ${eraserSize.toInt()}", color = ComposeColor.White)
+                                Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..200f)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ToolButton(name: String, icon: androidx.compose.ui.graphics.vector.ImageVector, isSelected: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(
+            imageVector = icon,
+            contentDescription = name,
+            tint = if (isSelected) ComposeColor.Yellow else ComposeColor.White
+        )
+    }
+}
 
                     IconButton(onClick = {
                         synchronized(drawingData.lock) {
