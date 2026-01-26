@@ -5,12 +5,12 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.opengl.GLES20
+import android.opengl.Matrix
 import android.os.Build
 import android.view.InputDevice
 import android.view.MotionEvent
-import android.view.Surface
-import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -91,6 +91,7 @@ class InkGLRenderer(
     private var quadPositionHandle = 0
     private var quadTexCoordHandle = 0
     private var quadSamplerHandle = 0
+    private var quadMatrixHandle = 0
 
     private var strokeProgram = 0
     private var strokePositionHandle = 0
@@ -133,7 +134,7 @@ class InkGLRenderer(
 
     private fun onSurfaceChanged(w: Int, h: Int) {
         width = w; height = h
-        android.opengl.Matrix.setOrthoM(projectionMatrix, 0, 0f, w.toFloat(), h.toFloat(), 0f, -1f, 1f)
+        android.opengl.Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), h.toFloat(), 0f, -1f, 1f)
         setupHistoryFbo(w, h)
         redrawHistoryToFbo()
     }
@@ -185,7 +186,7 @@ class InkGLRenderer(
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        strokeManager.drawStrokeGL(strokeProgram, strokePositionHandle, stroke, matrix)
+        strokeManager.drawStrokeGL(strokePositionHandle, stroke)
 
         GLES20.glDisable(GLES20.GL_BLEND)
     }
@@ -205,7 +206,7 @@ class InkGLRenderer(
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        strokeManager.drawInProgressStrokeGL(strokeProgram, strokePositionHandle, id, matrix)
+        strokeManager.drawInProgressStrokeGL(strokePositionHandle, id)
 
         GLES20.glDisable(GLES20.GL_BLEND)
     }
@@ -222,7 +223,7 @@ class InkGLRenderer(
 
         // 2. Draw Active Stroke
         inProgressStrokeId?.let { id ->
-            android.opengl.Matrix.multiplyMM(finalMatrix, 0, transform, 0, projectionMatrix, 0)
+            Matrix.multiplyMM(finalMatrix, 0, transform, 0, projectionMatrix, 0)
             drawInProgressStrokeGeometry(id, finalMatrix)
         }
         
@@ -332,7 +333,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                             GLES20.glViewport(0, 0, w, h); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT); inkGLRenderer.drawLayers(null, transform)
                         }
                     }
-                    rendererRef.value = GLFrontBufferedRenderer(this, callbacks)
+                    rendererRef.value = GLFrontBufferedRenderer(this@apply, callbacks)
                 }
             }
         )

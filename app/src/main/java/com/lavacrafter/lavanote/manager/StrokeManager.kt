@@ -11,6 +11,7 @@ import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.brush.InputToolType
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.ToolType
+import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.ShortBuffer
@@ -149,18 +150,20 @@ class StrokeManager {
         for (c in 0 until inProgress.inProgressStroke.getBrushCoatCount()) {
             for (p in 0 until inProgress.inProgressStroke.getMeshPartitionCount(c)) {
                 val vCount = inProgress.inProgressStroke.getVertexCount(c, p)
-                val tCount = inProgress.inProgressStroke.getTriangleCount(c, p)
-                if (vCount > 0 && tCount > 0) {
-                    val rawV = inProgress.inProgressStroke.getUnsafelyMutableRawVertexData(c, p)
-                    val rawI = inProgress.inProgressStroke.getUnsafelyMutableRawTriangleIndexData(c, p)
+                if (vCount > 0) {
+                    val rawV = inProgress.inProgressStroke.getRawVertexBuffer(c, p)
+                    val rawI = inProgress.inProgressStroke.getRawTriangleIndexBuffer(c, p)
+                    val tCount = rawI.capacity() / 3
                     
-                    val vBuf = ByteBuffer.allocateDirect(rawV.capacity()).order(ByteOrder.nativeOrder())
-                    rawV.position(0); vBuf.put(rawV); vBuf.position(0)
-                    
-                    val iBuf = ByteBuffer.allocateDirect(rawI.capacity() * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
-                    rawI.position(0); iBuf.put(rawI); iBuf.position(0)
-                    
-                    geomList.add(MeshGeom(vBuf, iBuf, tCount, 12)) 
+                    if (tCount > 0) {
+                        val vBuf = ByteBuffer.allocateDirect(rawV.capacity()).order(ByteOrder.nativeOrder())
+                        (rawV as Buffer).position(0); vBuf.put(rawV); (vBuf as Buffer).position(0)
+                        
+                        val iBuf = ByteBuffer.allocateDirect(rawI.capacity() * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
+                        (rawI as Buffer).position(0); iBuf.put(rawI); (iBuf as Buffer).position(0)
+                        
+                        geomList.add(MeshGeom(vBuf, iBuf, tCount, 12)) 
+                    }
                 }
             }
         }
@@ -171,33 +174,35 @@ class StrokeManager {
     fun getInProgressStroke(id: Int): InProgressStrokeData? = activeStrokes[id]
     fun cancelStroke(id: Int) = activeStrokes.remove(id)
 
-    fun drawStrokeGL(program: Int, positionHandle: Int, stroke: Stroke, matrix: FloatArray) {
+    fun drawStrokeGL(positionHandle: Int, stroke: Stroke) {
         stroke.geomData?.forEach { geom ->
             GLES20.glEnableVertexAttribArray(positionHandle)
             geom.vertices.position(0)
-            GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, geom.vertexStride, geom.vertices)
+            GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, geom.vertexStride, geom.vertices as Buffer)
             geom.indices.position(0)
-            GLES20.glDrawElements(GLES20.GL_TRIANGLES, geom.triangleCount * 3, GLES20.GL_UNSIGNED_SHORT, geom.indices)
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, geom.triangleCount * 3, GLES20.GL_UNSIGNED_SHORT, geom.indices as Buffer)
         }
     }
 
-    fun drawInProgressStrokeGL(program: Int, positionHandle: Int, id: Int, matrix: FloatArray) {
+    fun drawInProgressStrokeGL(positionHandle: Int, id: Int) {
         val data = activeStrokes[id] ?: return
         val inProgress = data.inProgressStroke
         for (c in 0 until inProgress.getBrushCoatCount()) {
             for (p in 0 until inProgress.getMeshPartitionCount(c)) {
                 val vCount = inProgress.getVertexCount(c, p)
-                val tCount = inProgress.getTriangleCount(c, p)
-                if (vCount == 0 || tCount == 0) continue
-
-                val rawV = inProgress.getUnsafelyMutableRawVertexData(c, p)
-                val rawI = inProgress.getUnsafelyMutableRawTriangleIndexData(c, p)
-                
-                GLES20.glEnableVertexAttribArray(positionHandle)
-                rawV.position(0)
-                GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 12, rawV)
-                rawI.position(0)
-                GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI)
+                if (vCount > 0) {
+                    val rawV = inProgress.getRawVertexBuffer(c, p)
+                    val rawI = inProgress.getRawTriangleIndexBuffer(c, p)
+                    val tCount = rawI.capacity() / 3
+                    
+                    if (tCount > 0) {
+                        GLES20.glEnableVertexAttribArray(positionHandle)
+                        (rawV as Buffer).position(0)
+                        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 12, rawV as Buffer)
+                        (rawI as Buffer).position(0)
+                        GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI as Buffer)
+                    }
+                }
             }
         }
     }
