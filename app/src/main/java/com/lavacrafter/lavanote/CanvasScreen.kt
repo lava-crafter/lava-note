@@ -3,8 +3,8 @@ package com.lavacrafter.lavanote
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.PorterDuff
 import android.graphics.Rect
+import android.opengl.GLES20
 import android.os.Build
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -40,32 +40,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
-import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
+import androidx.graphics.lowlatency.GLFrontBufferedRenderer
+import androidx.graphics.opengl.egl.EGLManager
 import androidx.ink.geometry.ImmutableBox
 import androidx.ink.geometry.ImmutableVec
 import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.geometry.AffineTransform
-import androidx.ink.geometry.ImmutableAffineTransform
 import androidx.ink.brush.InputToolType
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.data.HistoryAction
 import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.manager.InProgressStrokeData
+import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
-import kotlin.math.roundToInt
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData) {
     synchronized(drawingData.lock) {
-        // 使用 ImmutableBox 近似圆形选择区域
         val selectionBox = ImmutableBox.fromCenterAndDimensions(ImmutableVec(x, y), radius * 2, radius * 2)
         val iterator = drawingData.strokes.iterator()
-        val removedStrokes = mutableListOf<com.lavacrafter.lavanote.manager.Stroke>()
+        val removedStrokes = mutableListOf<Stroke>()
         while (iterator.hasNext()) {
             val stroke = iterator.next()
-            // 使用 Jetpack Ink SDK 的几何相交检测: 笔画网格(shape)与盒子的相交
             if (stroke.inkStroke.shape.intersects(selectionBox, AffineTransform.IDENTITY)) {
                 iterator.remove()
                 removedStrokes.add(stroke)
@@ -78,410 +80,300 @@ private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: Drawi
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
-@Composable
-fun CanvasScreen(
-    drawingData: DrawingData,
-    strokeManager: StrokeManager
+class InkGLRenderer(
+    private val strokeManager: StrokeManager,
+    private val drawingData: DrawingData
 ) {
-    val context = LocalContext.current
-    var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
-    val rendererRef = remember { mutableStateOf<CanvasFrontBufferedRenderer<Int>?>(null) }
-    
-    // UI 状态
-    var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
-    var palmRejectionEnabled by remember { mutableStateOf(true) }
-    
-    // 工具设置状态
-    var penColor by remember { mutableStateOf(ComposeColor.Black) }
-    var penSize by remember { mutableStateOf(5f) }
-    var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) } 
-    
-    var highlighterColor by remember { mutableStateOf(ComposeColor.Yellow) }
-    var highlighterSize by remember { mutableStateOf(30f) }
-    var highlighterAlpha by remember { mutableStateOf(0.4f) }
-    
-    var eraserSize by remember { mutableStateOf(40f) }
-    
-    // 橡皮擦光标状态 (使用 Compose 绘制，避免 Buffer 残留)
-    var cursorPosition by remember { mutableStateOf<Offset?>(null) }
-    var isEraserActive by remember { mutableStateOf(false) }
+    private var isInitialized = false
+    private var lastWidth = -1
+    private var lastHeight = -1
+    private var quadProgram = 0
+    private var quadPositionHandle = 0
+    private var quadTexCoordHandle = 0
+    private var quadSamplerHandle = 0
 
-    // 下拉菜单状态
-    var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
+    private var strokeProgram = 0
+    private var strokePositionHandle = 0
+    private var strokeMatrixHandle = 0
+    private var strokeColorHandle = 0
 
-    // 生命周期管理：释放 Renderer
-    DisposableEffect(Unit) {
-        onDispose {
-            rendererRef.value?.release(true)
-            rendererRef.value = null
+    private var historyFbo: Int = 0
+    private var historyTexture: Int = 0
+    private var width = 0
+    private var height = 0
+    private val projectionMatrix = FloatArray(16)
+    private val finalMatrix = FloatArray(16)
+    
+    private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(-1f, 1f, -1f, -1f, 1f, 1f, 1f, -1f)).position(0) }
+    private val quadTexCoords: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(0f, 0f, 0f, 1f, 1f, 0f, 1f, 1f)).position(0) }
+
+    fun ensureInitialized(w: Int, h: Int) {
+        if (!isInitialized) {
+            onSurfaceCreated()
+            isInitialized = true
+        }
+        if (w != lastWidth || h != lastHeight) {
+            onSurfaceChanged(w, h)
+            lastWidth = w; lastHeight = h
         }
     }
 
-    // 根据状态构建当前画笔
+    private fun onSurfaceCreated() {
+        quadProgram = createProgram(QUAD_VERTEX_SHADER, QUAD_FRAGMENT_SHADER)
+        quadPositionHandle = GLES20.glGetAttribLocation(quadProgram, "aPosition")
+        quadTexCoordHandle = GLES20.glGetAttribLocation(quadProgram, "aTexCoord")
+        quadSamplerHandle = GLES20.glGetUniformLocation(quadProgram, "uTexture")
+        quadMatrixHandle = GLES20.glGetUniformLocation(quadProgram, "uMatrix")
+
+        strokeProgram = createProgram(STROKE_VERTEX_SHADER, STROKE_FRAGMENT_SHADER)
+        strokePositionHandle = GLES20.glGetAttribLocation(strokeProgram, "aPosition")
+        strokeMatrixHandle = GLES20.glGetUniformLocation(strokeProgram, "uMatrix")
+        strokeColorHandle = GLES20.glGetUniformLocation(strokeProgram, "uColor")
+    }
+
+    private fun onSurfaceChanged(w: Int, h: Int) {
+        width = w; height = h
+        android.opengl.Matrix.setOrthoM(projectionMatrix, 0, 0f, w.toFloat(), h.toFloat(), 0f, -1f, 1f)
+        setupHistoryFbo(w, h)
+        redrawHistoryToFbo()
+    }
+
+    private fun setupHistoryFbo(w: Int, h: Int) {
+        if (historyTexture != 0) { GLES20.glDeleteTextures(1, intArrayOf(historyTexture), 0); GLES20.glDeleteFramebuffers(1, intArrayOf(historyFbo), 0) }
+        val textures = intArrayOf(0); GLES20.glGenTextures(1, textures, 0); historyTexture = textures[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexture)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        val fbos = intArrayOf(0); GLES20.glGenFramebuffers(1, fbos, 0); historyFbo = fbos[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFbo)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, historyTexture, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+    }
+
+    fun redrawHistoryToFbo() {
+        if (width <= 0 || height <= 0) return
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFbo)
+        GLES20.glViewport(0, 0, width, height)
+        GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        
+        synchronized(drawingData.lock) {
+            drawingData.strokes.forEach { drawStrokeGeometry(it) }
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+    }
+
+    fun bakeStroke(stroke: Stroke) {
+        if (width <= 0 || height <= 0) return
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFbo)
+        GLES20.glViewport(0, 0, width, height)
+        drawStrokeGeometry(stroke)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+    }
+
+    private fun drawStrokeGeometry(stroke: Stroke, matrix: FloatArray = projectionMatrix) {
+        val color = stroke.brush.color
+        val r = Color.red(color) / 255f
+        val g = Color.green(color) / 255f
+        val b = Color.blue(color) / 255f
+        val a = Color.alpha(color) / 255f
+
+        GLES20.glUseProgram(strokeProgram)
+        GLES20.glUniform4f(strokeColorHandle, r, g, b, a)
+        GLES20.glUniformMatrix4fv(strokeMatrixHandle, 1, false, matrix, 0)
+
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+        strokeManager.drawStrokeGL(strokeProgram, strokePositionHandle, stroke, matrix)
+
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    private fun drawInProgressStrokeGeometry(id: Int, matrix: FloatArray) {
+        val data = strokeManager.getInProgressStroke(id) ?: return
+        val color = data.brush.color
+        val r = Color.red(color) / 255f
+        val g = Color.green(color) / 255f
+        val b = Color.blue(color) / 255f
+        val a = Color.alpha(color) / 255f
+
+        GLES20.glUseProgram(strokeProgram)
+        GLES20.glUniform4f(strokeColorHandle, r, g, b, a)
+        GLES20.glUniformMatrix4fv(strokeMatrixHandle, 1, false, matrix, 0)
+
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+        strokeManager.drawInProgressStrokeGL(strokeProgram, strokePositionHandle, id, matrix)
+
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    fun drawLayers(inProgressStrokeId: Int?, transform: FloatArray) {
+        // 1. Draw History Quad
+        GLES20.glUseProgram(quadProgram)
+        GLES20.glUniformMatrix4fv(quadMatrixHandle, 1, false, transform, 0)
+        GLES20.glEnableVertexAttribArray(quadPositionHandle); GLES20.glVertexAttribPointer(quadPositionHandle, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
+        GLES20.glEnableVertexAttribArray(quadTexCoordHandle); GLES20.glVertexAttribPointer(quadTexCoordHandle, 2, GLES20.GL_FLOAT, false, 0, quadTexCoords)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexture); GLES20.glUniform1i(quadSamplerHandle, 0)
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        // 2. Draw Active Stroke
+        inProgressStrokeId?.let { id ->
+            android.opengl.Matrix.multiplyMM(finalMatrix, 0, transform, 0, projectionMatrix, 0)
+            drawInProgressStrokeGeometry(id, finalMatrix)
+        }
+        
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    private fun createProgram(v: String, f: String): Int {
+        val vs = loadShader(GLES20.GL_VERTEX_SHADER, v); val fs = loadShader(GLES20.GL_FRAGMENT_SHADER, f)
+        val p = GLES20.glCreateProgram(); GLES20.glAttachShader(p, vs); GLES20.glAttachShader(p, fs); GLES20.glLinkProgram(p); return p
+    }
+
+    private fun loadShader(type: Int, s: String): Int = GLES20.glCreateShader(type).also { GLES20.glShaderSource(it, s); GLES20.glCompileShader(it) }
+
+    companion object {
+        private const val QUAD_VERTEX_SHADER = "attribute vec4 aPosition; attribute vec2 aTexCoord; uniform mat4 uMatrix; varying vec2 vTexCoord; void main() { gl_Position = uMatrix * aPosition; vTexCoord = aTexCoord; }"
+        private const val QUAD_FRAGMENT_SHADER = "precision mediump float; varying vec2 vTexCoord; uniform sampler2D uTexture; void main() { gl_FragColor = texture2D(uTexture, vTexCoord); }"
+        
+        private const val STROKE_VERTEX_SHADER = "attribute vec4 aPosition; uniform mat4 uMatrix; void main() { gl_Position = uMatrix * aPosition; }"
+        private const val STROKE_FRAGMENT_SHADER = "precision mediump float; uniform vec4 uColor; void main() { gl_FragColor = uColor; }"
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
+    var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
+    val inkGLRenderer = remember { InkGLRenderer(strokeManager, drawingData) }
+    val rendererRef = remember { mutableStateOf<GLFrontBufferedRenderer<Int>?>(null) }
+    var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
+    var palmRejectionEnabled by remember { mutableStateOf(true) }
+    var penColor by remember { mutableStateOf(ComposeColor.Black) }
+    var penSize by remember { mutableStateOf(5f) }
+    var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) } 
+    var highlighterColor by remember { mutableStateOf(ComposeColor.Yellow) }
+    var highlighterSize by remember { mutableStateOf(30f) }
+    var highlighterAlpha by remember { mutableStateOf(0.4f) }
+    var eraserSize by remember { mutableStateOf(40f) }
+    var cursorPosition by remember { mutableStateOf<Offset?>(null) }
+    var isEraserActive by remember { mutableStateOf(false) }
+    var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
+
+    DisposableEffect(Unit) { onDispose { rendererRef.value?.release(true); rendererRef.value = null } }
+
     val currentBrush = remember(selectedToolType, penColor, penSize, penMode, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
         when (selectedToolType) {
-            ToolType.PEN -> Brush(
-                type = ToolType.PEN,
-                color = penColor.toArgb(),
-                size = penSize,
-                penMode = penMode
-            )
-            ToolType.HIGHLIGHTER -> Brush(
-                type = ToolType.HIGHLIGHTER,
-                color = highlighterColor.copy(alpha = highlighterAlpha).toArgb(),
-                size = highlighterSize,
-                penMode = PenMode.FIXED
-            )
-            ToolType.ERASER -> Brush(
-                type = ToolType.ERASER,
-                color = android.graphics.Color.WHITE, 
-                size = eraserSize,
-                penMode = PenMode.FIXED
-            )
+            ToolType.PEN -> Brush(ToolType.PEN, penColor.toArgb(), penSize, 1f, penMode)
+            ToolType.HIGHLIGHTER -> Brush(ToolType.HIGHLIGHTER, highlighterColor.copy(alpha = highlighterAlpha).toArgb(), highlighterSize, highlighterAlpha, PenMode.FIXED)
+            ToolType.ERASER -> Brush(ToolType.ERASER, Color.WHITE, eraserSize, 1f, PenMode.FIXED)
             else -> Brush.createDefault()
         }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFFCFCFC))) {
-        // 1. Android SurfaceView 层 (核心绘图)
         AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInteropFilter { event ->
-                    val renderer = rendererRef.value ?: return@pointerInteropFilter false
-                    
-                    // 防误触逻辑
-                    val isStylus = event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
-                    if (palmRejectionEnabled && !isStylus) {
-                        return@pointerInteropFilter false
-                    }
-
-                    // 橡皮擦光标位置更新
-                    if (selectedToolType == ToolType.ERASER) {
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                cursorPosition = null
-                                isEraserActive = false
-                            }
-                            else -> {
-                                cursorPosition = Offset(event.x, event.y)
-                                isEraserActive = true
-                            }
-                        }
-                    } else {
-                        cursorPosition = null
-                        isEraserActive = false
-                    }
-
+            modifier = Modifier.fillMaxSize().pointerInteropFilter { event ->
+                val renderer = rendererRef.value ?: return@pointerInteropFilter false
+                if (palmRejectionEnabled && event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS && event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) return@pointerInteropFilter false
+                if (selectedToolType == ToolType.ERASER) {
                     when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            if (selectedToolType == ToolType.ERASER) {
-                                eraseStrokesAt(event.x, event.y, eraserSize / 2, drawingData)
-                                renderer.renderMultiBufferedLayer(emptyList())
-                                true
-                            } else {
-                                val toolType = when (event.getToolType(0)) {
-                                    MotionEvent.TOOL_TYPE_STYLUS -> InputToolType.STYLUS
-                                    MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
-                                    MotionEvent.TOOL_TYPE_FINGER -> InputToolType.TOUCH
-                                    else -> InputToolType.UNKNOWN
-                                }
-                                val id = strokeManager.startStroke(
-                                    x = event.x, y = event.y, 
-                                    eventTime = event.eventTime, 
-                                    brush = currentBrush,
-                                    pressure = event.pressure,
-                                    tilt = event.getAxisValue(MotionEvent.AXIS_TILT),
-                                    toolType = toolType
-                                )
-                                inProgressStrokeId = id
-                                renderer.renderFrontBufferedLayer(id)
-                                true
-                            }
-                        }
-                        MotionEvent.ACTION_MOVE -> {
-                            if (selectedToolType == ToolType.ERASER) {
-                                eraseStrokesAt(event.x, event.y, eraserSize / 2, drawingData)
-                                renderer.renderMultiBufferedLayer(emptyList())
-                                true
-                            } else {
-                                inProgressStrokeId?.let { id ->
-                                    strokeManager.addToStroke(id, event)
-                                    renderer.renderFrontBufferedLayer(id)
-                                }
-                                true
-                            }
-                        }
-                        MotionEvent.ACTION_UP -> {
-                            inProgressStrokeId?.let { id ->
-                                val finishedStroke = strokeManager.finishStroke(id, event)
-                                if (finishedStroke != null) {
-                                    synchronized(drawingData.lock) {
-                                        drawingData.strokes.add(finishedStroke)
-                                        drawingData.undoStack.add(HistoryAction.AddStroke(finishedStroke))
-                                        drawingData.redoStack.clear()
-                                    }
-                                }
-                                
-                                // === 关键修复：消除预测轨迹残留 (Ghosting) ===
-                                // 1. 提交前台缓冲到持久层
-                                renderer.commit()
-                                // 2. 强制请求重绘持久层。这会触发 Surface 的整体更新，
-                                // 清除因时序问题可能残留在屏幕上的 FrontBuffer 内容
-                                renderer.renderMultiBufferedLayer(emptyList())
-                            }
-                            inProgressStrokeId = null
-                            true
-                        }
-                        MotionEvent.ACTION_CANCEL -> {
-                            inProgressStrokeId?.let { id -> strokeManager.cancelStroke(id) }
-                            inProgressStrokeId = null
-                            // Cancel 时也强制刷新，确保干净
-                            renderer.renderMultiBufferedLayer(emptyList()) 
-                            true
-                        }
-                        else -> false
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { cursorPosition = null; isEraserActive = false }
+                        else -> { cursorPosition = Offset(event.x, event.y); isEraserActive = true }
                     }
-                },
+                } else { cursorPosition = null; isEraserActive = false }
+
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        if (selectedToolType == ToolType.ERASER) {
+                            eraseStrokesAt(event.x, event.y, eraserSize / 2, drawingData)
+                            inkGLRenderer.redrawHistoryToFbo(); renderer.renderMultiBufferedLayer(emptyList())
+                        } else {
+                            val tt = when (event.getToolType(0)) { MotionEvent.TOOL_TYPE_STYLUS -> InputToolType.STYLUS; MotionEvent.TOOL_TYPE_FINGER -> InputToolType.TOUCH; else -> InputToolType.UNKNOWN }
+                            inProgressStrokeId = strokeManager.startStroke(event.x, event.y, event.eventTime, currentBrush, event.pressure, event.getAxisValue(MotionEvent.AXIS_TILT), tt)
+                            renderer.renderFrontBufferedLayer(inProgressStrokeId!!)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (selectedToolType == ToolType.ERASER) {
+                            eraseStrokesAt(event.x, event.y, eraserSize / 2, drawingData)
+                            inkGLRenderer.redrawHistoryToFbo(); renderer.renderMultiBufferedLayer(emptyList())
+                        } else { inProgressStrokeId?.let { strokeManager.addToStroke(it, event); renderer.renderFrontBufferedLayer(it) } }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        inProgressStrokeId?.let { id ->
+                            val s = strokeManager.finishStroke(id, event)
+                            if (s != null) { synchronized(drawingData.lock) { drawingData.strokes.add(s); drawingData.undoStack.add(HistoryAction.AddStroke(s)); drawingData.redoStack.clear() }; inkGLRenderer.bakeStroke(s) }
+                            renderer.commit(); renderer.renderMultiBufferedLayer(emptyList())
+                        }
+                        inProgressStrokeId = null; true
+                    }
+                    MotionEvent.ACTION_CANCEL -> { inProgressStrokeId?.let { strokeManager.cancelStroke(it) }; inProgressStrokeId = null; renderer.renderMultiBufferedLayer(emptyList()); true }
+                    else -> false
+                }
+            },
             factory = { ctx ->
                 SurfaceView(ctx).apply {
-                    setZOrderOnTop(false) 
-                    holder.setFormat(PixelFormat.TRANSLUCENT)
-                    
-                    // 低延迟分发
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
-                    }
-
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            // 强制 120Hz 刷新率
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                try {
-                                    holder.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS)
-                                } catch (_: Exception) {}
-                            }
+                    setZOrderOnTop(false); holder.setFormat(PixelFormat.TRANSLUCENT)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
+                    val callbacks = object : GLFrontBufferedRenderer.Callback<Int> {
+                        override fun onDrawFrontBufferedLayer(em: EGLManager, w: Int, h: Int, bi: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, p: Int) {
+                            inkGLRenderer.ensureInitialized(w, h)
+                            GLES20.glViewport(0, 0, w, h); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT); inkGLRenderer.drawLayers(p, transform)
                         }
-                        override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, height: Int) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                systemGestureExclusionRects = listOf(Rect(0, 0, w, height))
-                            }
-                        }
-                        override fun surfaceDestroyed(h: SurfaceHolder) {
-                            rendererRef.value?.release(true)
-                            rendererRef.value = null
-                        }
-                    })
-
-                    val callbacks = object : CanvasFrontBufferedRenderer.Callback<Int> {
-                        override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: Int) {
-                            // ！！！关键修复：每次绘制前台缓冲前先清除之前的内容 ！！！
-                            // 否则之前的绘制会残留在前台缓冲区，导致笔迹重叠、变粗、出现“多边形”感
-                            canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                            
-                            val strokeData = strokeManager.getInProgressStroke(param)
-                            if (strokeData != null) {
-                                strokeManager.drawStroke(canvas, strokeData)
-                            }
-                        }
-
-                        override fun onDrawMultiBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, params: Collection<Int>) {
-                            // 清屏 (使用白色背景)
-                            canvas.drawColor(android.graphics.Color.parseColor("#FCFCFC"), PorterDuff.Mode.SRC)
-                            
-                            synchronized(drawingData.lock) {
-                                drawingData.strokes.forEach { stroke ->
-                                    // 直接使用 SDK 的渲染器绘制所有历史笔迹
-                                    strokeManager.drawStroke(canvas, stroke)
-                                }
-                            }
+                        override fun onDrawMultiBufferedLayer(em: EGLManager, w: Int, h: Int, bi: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, ps: Collection<Int>) {
+                            inkGLRenderer.ensureInitialized(w, h)
+                            GLES20.glViewport(0, 0, w, h); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT); inkGLRenderer.drawLayers(null, transform)
                         }
                     }
-                    rendererRef.value = CanvasFrontBufferedRenderer(this, callbacks)
+                    rendererRef.value = GLFrontBufferedRenderer(this, callbacks)
                 }
             }
         )
 
-        // 2. 橡皮擦光标层 (Compose Canvas)
-        // 这一层覆盖在 SurfaceView 上，专门画光标，避免光标被“画”进绘图缓冲区导致残留
         if (isEraserActive && cursorPosition != null) {
             ComposeCanvas(modifier = Modifier.fillMaxSize()) {
-                val pos = cursorPosition!!
-                // 画一个外圈黑内圈白的圆，保证在任何背景下可见
-                drawCircle(
-                    color = ComposeColor.White.copy(alpha = 0.5f),
-                    radius = eraserSize / 2, 
-                    center = pos,
-                )
-                drawCircle(
-                    color = ComposeColor.Black,
-                    radius = eraserSize / 2, 
-                    center = pos,
-                    style = ComposeStroke(width = 1.dp.toPx())
-                )
+                drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = eraserSize / 2, center = cursorPosition!!)
+                drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition!!, style = ComposeStroke(width = 1.dp.toPx()))
             }
         }
 
-        // 3. 顶部工具栏
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(60.dp) 
-                .background(ComposeColor(0xFF333333))
-                .padding(horizontal = 16.dp),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // --- 工具组 ---
+        Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(60.dp).background(ComposeColor(0xFF333333)).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // 钢笔
-                    ToolButtonWithMenu(
-                        icon = Icons.Default.Edit,
-                        isSelected = selectedToolType == ToolType.PEN,
-                        onClick = { 
-                            if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN 
-                            selectedToolType = ToolType.PEN 
-                        },
-                        showMenu = activeMenuTool == ToolType.PEN,
-                        onDismissMenu = { activeMenuTool = null }
-                    ) {
+                    ToolButtonWithMenu(icon = Icons.Default.Edit, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
                         Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
                             Text("钢笔设置", style = MaterialTheme.typography.titleSmall)
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                            
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("模式: ", fontSize = 12.sp)
-                                Spacer(modifier = Modifier.weight(1f))
-                                TextButton(onClick = { penMode = if(penMode == PenMode.FOUNTAIN_PEN) PenMode.BALLPOINT_PEN else PenMode.FOUNTAIN_PEN }) {
-                                    Text(if (penMode == PenMode.FOUNTAIN_PEN) "钢笔 (压感)" else "圆珠笔 (速度)")
-                                }
-                            }
-                            
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text("模式: ", fontSize = 12.sp); Spacer(modifier = Modifier.weight(1f)); TextButton(onClick = { penMode = if(penMode == PenMode.FOUNTAIN_PEN) PenMode.BALLPOINT_PEN else PenMode.FOUNTAIN_PEN }) { Text(if (penMode == PenMode.FOUNTAIN_PEN) "钢笔 (压感)" else "圆珠笔 (速度)") } }
                             Text("颜色", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp))
-                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
-                                val colors = listOf(ComposeColor.Black, ComposeColor.Red, ComposeColor.Blue, ComposeColor(0xFF006400))
-                                colors.forEach { c ->
-                                    Box(modifier = Modifier
-                                        .size(24.dp)
-                                        .background(c, CircleShape)
-                                        .clickable { penColor = c }
-                                        .then(if(penColor == c) Modifier.background(ComposeColor.White.copy(alpha=0.3f), CircleShape) else Modifier)
-                                    )
-                                }
-                            }
-
-                            Text("粗细: ${penSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp))
-                            Slider(value = penSize, onValueChange = { penSize = it }, valueRange = 1f..30f)
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Black, ComposeColor.Red, ComposeColor.Blue, ComposeColor(0xFF006400)).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c, CircleShape).clickable { penColor = c }.then(if(penColor == c) Modifier.background(ComposeColor.White.copy(alpha=0.3f), CircleShape) else Modifier)) } }
+                            Text("粗细: ${penSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = penSize, onValueChange = { penSize = it }, valueRange = 1f..30f)
                         }
                     }
-
-                    // 记号笔
-                    ToolButtonWithMenu(
-                        icon = Icons.Default.Brush,
-                        isSelected = selectedToolType == ToolType.HIGHLIGHTER,
-                        onClick = { 
-                            if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER
-                            selectedToolType = ToolType.HIGHLIGHTER 
-                        },
-                        showMenu = activeMenuTool == ToolType.HIGHLIGHTER,
-                        onDismissMenu = { activeMenuTool = null }
-                    ) {
+                    ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
                         Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
                             Text("记号笔设置", style = MaterialTheme.typography.titleSmall)
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                            
-                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
-                                val colors = listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta)
-                                colors.forEach { c ->
-                                    Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c })
-                                }
-                            }
-
-                            Text("不透明度: ${(highlighterAlpha*100).toInt()}%", fontSize = 12.sp)
-                            Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
-
-                            Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp)
-                            Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c }) } }
+                            Text("不透明度: ${(highlighterAlpha*100).toInt()}%", fontSize = 12.sp); Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
+                            Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp); Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
                         }
                     }
-
-                    // 橡皮擦
-                    ToolButtonWithMenu(
-                        icon = Icons.Default.Backspace,
-                        isSelected = selectedToolType == ToolType.ERASER,
-                        onClick = { 
-                            if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER
-                            selectedToolType = ToolType.ERASER 
-                        },
-                        showMenu = activeMenuTool == ToolType.ERASER,
-                        onDismissMenu = { activeMenuTool = null }
-                    ) {
-                         Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
-                             Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
-                             HorizontalDivider()
-                             Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp))
-                             Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f)
-                             Text("仅笔画清除模式", fontSize = 10.sp, color = ComposeColor.Gray)
-                         }
+                    ToolButtonWithMenu(icon = Icons.Default.Backspace, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) { Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall); HorizontalDivider(); Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f) }
                     }
-
-                    // 防误触开关
-                    IconButton(onClick = { palmRejectionEnabled = !palmRejectionEnabled }) {
-                        Icon(
-                            imageVector = if (palmRejectionEnabled) Icons.Default.DoNotTouch else Icons.Default.Fingerprint,
-                            contentDescription = "Palm Rejection",
-                            tint = if (palmRejectionEnabled) ComposeColor.Green else ComposeColor.Gray
-                        )
-                    }
+                    IconButton(onClick = { palmRejectionEnabled = !palmRejectionEnabled }) { Icon(imageVector = if (palmRejectionEnabled) Icons.Default.DoNotTouch else Icons.Default.Fingerprint, contentDescription = "Palm Rejection", tint = if (palmRejectionEnabled) ComposeColor.Green else ComposeColor.Gray) }
                 }
-
-                // --- 操作组 (撤销/重做) ---
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconButton(onClick = {
-                        synchronized(drawingData.lock) {
-                            if (drawingData.undoStack.isNotEmpty()) {
-                                val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
-                                when (action) {
-                                    is com.lavacrafter.lavanote.data.HistoryAction.AddStroke -> {
-                                        drawingData.strokes.remove(action.stroke)
-                                    }
-                                    is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> {
-                                        drawingData.strokes.addAll(action.strokes)
-                                    }
-                                }
-                                drawingData.redoStack.add(action)
-                            }
-                        }
-                        rendererRef.value?.renderMultiBufferedLayer(emptyList())
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
-                    }
-
-                    IconButton(onClick = {
-                        synchronized(drawingData.lock) {
-                            if (drawingData.redoStack.isNotEmpty()) {
-                                val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
-                                when (action) {
-                                    is com.lavacrafter.lavanote.data.HistoryAction.AddStroke -> {
-                                        drawingData.strokes.add(action.stroke)
-                                    }
-                                    is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> {
-                                        drawingData.strokes.removeAll(action.strokes)
-                                    }
-                                }
-                                drawingData.undoStack.add(action)
-                            }
-                        }
-                        rendererRef.value?.renderMultiBufferedLayer(emptyList())
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
-                    }
+                    IconButton(onClick = { synchronized(drawingData.lock) { if (drawingData.undoStack.isNotEmpty()) { val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1); when (action) { is HistoryAction.AddStroke -> drawingData.strokes.remove(action.stroke); is HistoryAction.RemoveStrokes -> drawingData.strokes.addAll(action.strokes) }; drawingData.redoStack.add(action); inkGLRenderer.redrawHistoryToFbo() } }; rendererRef.value?.renderMultiBufferedLayer(emptyList()) }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
+                    IconButton(onClick = { synchronized(drawingData.lock) { if (drawingData.redoStack.isNotEmpty()) { val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1); when (action) { is HistoryAction.AddStroke -> drawingData.strokes.add(action.stroke); is HistoryAction.RemoveStrokes -> drawingData.strokes.removeAll(action.strokes) }; drawingData.undoStack.add(action); inkGLRenderer.redrawHistoryToFbo() } }; rendererRef.value?.renderMultiBufferedLayer(emptyList()) }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
                 }
             }
         }
@@ -489,29 +381,6 @@ fun CanvasScreen(
 }
 
 @Composable
-fun ToolButtonWithMenu(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    showMenu: Boolean,
-    onDismissMenu: () -> Unit,
-    menuContent: @Composable ColumnScope.() -> Unit
-) {
-    Box {
-        IconButton(onClick = onClick) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (isSelected) ComposeColor.Yellow else ComposeColor.White
-            )
-        }
-        DropdownMenu(
-            expanded = showMenu,
-            onDismissRequest = onDismissMenu,
-            offset = DpOffset(0.dp, 10.dp),
-            properties = PopupProperties(focusable = true)
-        ) {
-            menuContent()
-        }
-    }
+fun ToolButtonWithMenu(icon: androidx.compose.ui.graphics.vector.ImageVector, isSelected: Boolean, onClick: () -> Unit, showMenu: Boolean, onDismissMenu: () -> Unit, menuContent: @Composable ColumnScope.() -> Unit) {
+    Box { IconButton(onClick = onClick) { Icon(imageVector = icon, contentDescription = null, tint = if (isSelected) ComposeColor.Yellow else ComposeColor.White) }; DropdownMenu(expanded = showMenu, onDismissRequest = onDismissMenu, offset = DpOffset(0.dp, 10.dp), properties = PopupProperties(focusable = true)) { menuContent() } }
 }
