@@ -7,6 +7,8 @@ import android.graphics.PointF
 import android.view.MotionEvent
 import androidx.input.motionprediction.MotionEventPredictor
 import com.lavacrafter.lavanote.model.Brush
+import com.lavacrafter.lavanote.model.ToolType
+import com.lavacrafter.lavanote.model.PenMode
 import java.util.concurrent.atomic.AtomicInteger
 
 /**

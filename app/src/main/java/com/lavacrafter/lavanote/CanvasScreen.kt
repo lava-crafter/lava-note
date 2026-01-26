@@ -25,6 +25,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.material3.*
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
+import androidx.input.motionprediction.MotionEventPredictor
+import com.lavacrafter.lavanote.data.DrawingData
+import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.model.ToolType
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.Brush
@@ -377,30 +390,3 @@ fun ToolButton(name: String, icon: androidx.compose.ui.graphics.vector.ImageVect
     }
 }
 
-                    IconButton(onClick = {
-                        synchronized(drawingData.lock) {
-                            if (drawingData.redoStack.isNotEmpty()) {
-                                val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
-                                drawingData.undoStack.add(action)
-                                when (action) {
-                                    is com.lavacrafter.lavanote.data.HistoryAction.AddStroke -> {
-                                        drawingData.strokes.add(action.stroke)
-                                    }
-                                    is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> {
-                                        drawingData.strokes.removeAll(action.strokes)
-                                    }
-                                }
-                            }
-                        }
-                        rendererRef.value?.renderMultiBufferedLayer(emptyList())
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "重做", tint = ComposeColor.White)
-                    }
-                }
-            }
-        }
-    }
-}
-
-enum class Tool { PEN, HIGHLIGHTER, ERASER, SELECTOR, SHAPE }
-data class ToolItem(val name: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val type: Tool)
