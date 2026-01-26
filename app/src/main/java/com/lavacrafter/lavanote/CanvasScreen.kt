@@ -275,6 +275,10 @@ fun CanvasScreen(
 
                     val callbacks = object : CanvasFrontBufferedRenderer.Callback<Int> {
                         override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: Int) {
+                            // ！！！关键修复：每次绘制前台缓冲前先清除之前的内容 ！！！
+                            // 否则之前的绘制会残留在前台缓冲区，导致笔迹重叠、变粗、出现“多边形”感
+                            canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                            
                             val strokeData = strokeManager.getInProgressStroke(param)
                             if (strokeData != null) {
                                 strokeManager.drawStroke(canvas, strokeData)
@@ -283,7 +287,7 @@ fun CanvasScreen(
 
                         override fun onDrawMultiBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, params: Collection<Int>) {
                             // 清屏 (使用白色背景)
-                            canvas.drawColor(Color.parseColor("#FCFCFC"), PorterDuff.Mode.SRC)
+                            canvas.drawColor(android.graphics.Color.parseColor("#FCFCFC"), PorterDuff.Mode.SRC)
                             
                             synchronized(drawingData.lock) {
                                 drawingData.strokes.forEach { stroke ->

@@ -14,6 +14,7 @@ import androidx.ink.geometry.ImmutableAffineTransform
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.ToolType
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.PI
 
 class StrokeManager {
     private val nextId = AtomicInteger(1)
@@ -33,7 +34,35 @@ class StrokeManager {
             family = family,
             colorIntArgb = brush.color,
             size = brush.size,
-            epsilon = 0.1f
+            epsilon = 0.1f // 细节保留程度
+        )
+    }
+
+    private fun validateAndAddInput(
+        batch: MutableStrokeInputBatch,
+        type: InputToolType,
+        x: Float,
+        y: Float,
+        time: Long,
+        pressure: Float,
+        tilt: Float,
+        orientation: Float
+    ) {
+        if (x.isNaN() || y.isNaN()) return
+        
+        // 确保压感、倾斜、方位角在合法范围内，避免 Native 层崩溃
+        val safePressure = if (pressure.isNaN()) 0.5f else pressure.coerceIn(0f, 2f) 
+        val safeTilt = if (tilt.isNaN()) 0f else tilt.coerceIn(0f, (PI / 2).toFloat())
+        val safeOrientation = if (orientation.isNaN()) 0f else orientation.coerceIn(0f, (2 * PI).toFloat())
+        
+        batch.add(
+            type = type,
+            x = x,
+            y = y,
+            elapsedTimeMillis = time,
+            pressure = safePressure,
+            tiltRadians = safeTilt,
+            orientationRadians = safeOrientation
         )
     }
 
@@ -45,14 +74,15 @@ class StrokeManager {
         inProgressStroke.start(inkBrush)
         
         val inputBatch = MutableStrokeInputBatch()
-        inputBatch.add(
+        validateAndAddInput(
+            batch = inputBatch,
             type = toolType,
             x = x,
             y = y,
-            elapsedTimeMillis = eventTime,
+            time = eventTime,
             pressure = pressure,
-            tiltRadians = tilt,
-            orientationRadians = 0f
+            tilt = tilt,
+            orientation = 0f
         )
         
         inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
@@ -79,24 +109,27 @@ class StrokeManager {
 
         val historySize = event.historySize
         for (i in 0 until historySize) {
-            inputBatch.add(
+            validateAndAddInput(
+                batch = inputBatch,
                 type = toolType,
-                x = event.getHistoricalX(i),
-                y = event.getHistoricalY(i),
-                elapsedTimeMillis = event.getHistoricalEventTime(i),
-                pressure = event.getHistoricalPressure(i),
-                tiltRadians = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i),
-                orientationRadians = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, i)
+                x = event.getHistoricalX(0, i),
+                y = event.getHistoricalY(0, i),
+                time = event.getHistoricalEventTime(i),
+                pressure = event.getHistoricalPressure(0, i),
+                tilt = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, i),
+                orientation = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, 0, i)
             )
         }
-        inputBatch.add(
+        
+        validateAndAddInput(
+            batch = inputBatch,
             type = toolType,
             x = event.x,
             y = event.y,
-            elapsedTimeMillis = event.eventTime,
+            time = event.eventTime,
             pressure = event.pressure,
-            tiltRadians = event.getAxisValue(MotionEvent.AXIS_TILT),
-            orientationRadians = event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
+            tilt = event.getAxisValue(MotionEvent.AXIS_TILT),
+            orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
         )
         
         strokeData.inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
