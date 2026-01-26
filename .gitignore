@@ -3,6 +3,9 @@
 build/
 **/build/
 *.log
+*_log.txt
+debug_log.txt
+build_log.txt
 .navigation/
 
 # Android
