@@ -44,6 +44,7 @@ import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
 import androidx.ink.geometry.ImmutableBox
 import androidx.ink.geometry.ImmutableVec
 import androidx.ink.geometry.Intersection.intersects
+import androidx.ink.geometry.AffineTransform
 import androidx.ink.geometry.ImmutableAffineTransform
 import androidx.ink.brush.InputToolType
 import com.lavacrafter.lavanote.data.DrawingData
@@ -65,7 +66,7 @@ private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: Drawi
         while (iterator.hasNext()) {
             val stroke = iterator.next()
             // 使用 Jetpack Ink SDK 的几何相交检测: 笔画网格(shape)与盒子的相交
-            if (stroke.inkStroke.shape.intersects(selectionBox, ImmutableAffineTransform(1f, 0f, 0f, 0f, 1f, 0f))) {
+            if (stroke.inkStroke.shape.intersects(selectionBox, AffineTransform.IDENTITY)) {
                 iterator.remove()
                 removedStrokes.add(stroke)
             }

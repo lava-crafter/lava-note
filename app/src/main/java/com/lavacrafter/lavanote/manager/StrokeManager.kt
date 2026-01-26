@@ -34,12 +34,13 @@ class StrokeManager {
             family = family,
             colorIntArgb = brush.color,
             size = brush.size,
-            epsilon = 0.1f // 细节保留程度
+            epsilon = 0.0f // 设置为 0.0f 以完全禁用简化，强制最圆滑的绘制
         )
     }
 
     private fun validateAndAddInput(
         batch: MutableStrokeInputBatch,
+        currentLastTimestamp: Long,
         type: InputToolType,
         x: Float,
         y: Float,
@@ -47,10 +48,20 @@ class StrokeManager {
         pressure: Float,
         tilt: Float,
         orientation: Float
-    ) {
-        if (x.isNaN() || y.isNaN()) return
+    ): Long {
+        if (x.isNaN() || y.isNaN()) return currentLastTimestamp
         
-        // 确保压感、倾斜、方位角在合法范围内，避免 Native 层崩溃
+        // 核心修复逻辑：
+        // 解决“画快了变多边形”的问题。在高采样率设备上，多个点可能在 1ms 内产生。
+        // 如果直接丟弃 time <= currentLastTimestamp 的点，会导致快速移动时丢失 80% 以上的点。
+        // 我们通过强行 +1ms 的方式保留这些点，确保 SDK 能接收到完整的轨迹数据。
+        val adjustedTime = if (time <= currentLastTimestamp) {
+            currentLastTimestamp + 1
+        } else {
+            time
+        }
+        
+        // 确保压感、倾斜、方位角在合法范围内
         val safePressure = if (pressure.isNaN()) 0.5f else pressure.coerceIn(0f, 2f) 
         val safeTilt = if (tilt.isNaN()) 0f else tilt.coerceIn(0f, (PI / 2).toFloat())
         val safeOrientation = if (orientation.isNaN()) 0f else orientation.coerceIn(0f, (2 * PI).toFloat())
@@ -59,11 +70,12 @@ class StrokeManager {
             type = type,
             x = x,
             y = y,
-            elapsedTimeMillis = time,
+            elapsedTimeMillis = adjustedTime,
             pressure = safePressure,
             tiltRadians = safeTilt,
             orientationRadians = safeOrientation
         )
+        return adjustedTime
     }
 
     fun startStroke(x: Float, y: Float, eventTime: Long, brush: Brush, pressure: Float = 0.5f, tilt: Float = 0f, toolType: InputToolType = InputToolType.UNKNOWN): Int {
@@ -74,8 +86,9 @@ class StrokeManager {
         inProgressStroke.start(inkBrush)
         
         val inputBatch = MutableStrokeInputBatch()
-        validateAndAddInput(
+        val lastTime = validateAndAddInput(
             batch = inputBatch,
+            currentLastTimestamp = -1L,
             type = toolType,
             x = x,
             y = y,
@@ -91,7 +104,8 @@ class StrokeManager {
         activeStrokes[id] = InProgressStrokeData(
             id = id,
             brush = brush,
-            inProgressStroke = inProgressStroke
+            inProgressStroke = inProgressStroke,
+            lastTimestamp = lastTime
         )
         return id
     }
@@ -108,9 +122,12 @@ class StrokeManager {
         }
 
         val historySize = event.historySize
+        var currentLastTime = strokeData.lastTimestamp
+        
         for (i in 0 until historySize) {
-            validateAndAddInput(
+            currentLastTime = validateAndAddInput(
                 batch = inputBatch,
+                currentLastTimestamp = currentLastTime,
                 type = toolType,
                 x = event.getHistoricalX(0, i),
                 y = event.getHistoricalY(0, i),
@@ -121,8 +138,9 @@ class StrokeManager {
             )
         }
         
-        validateAndAddInput(
+        currentLastTime = validateAndAddInput(
             batch = inputBatch,
+            currentLastTimestamp = currentLastTime,
             type = toolType,
             x = event.x,
             y = event.y,
@@ -132,8 +150,12 @@ class StrokeManager {
             orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
         )
         
-        strokeData.inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
-        strokeData.inProgressStroke.updateShape()
+        strokeData.lastTimestamp = currentLastTime
+        
+        if (!inputBatch.isEmpty()) {
+            strokeData.inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
+            strokeData.inProgressStroke.updateShape()
+        }
     }
 
     fun finishStroke(id: Int, event: MotionEvent): Stroke? {
@@ -169,7 +191,8 @@ class StrokeManager {
 data class InProgressStrokeData(
     val id: Int,
     val brush: Brush,
-    val inProgressStroke: InProgressStroke
+    val inProgressStroke: InProgressStroke,
+    var lastTimestamp: Long = -1L
 )
 
 data class Stroke(
