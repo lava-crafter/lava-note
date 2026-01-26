@@ -60,12 +60,12 @@ dependencies {
     implementation("androidx.graphics:graphics-core:1.0.0")
     implementation("androidx.input:input-motionprediction:1.0.0-beta03")
 
-    implementation("androidx.ink:ink-brush:1.0.0-alpha02")
-    implementation("androidx.ink:ink-geometry:1.0.0-alpha02")
-    implementation("androidx.ink:ink-authoring:1.0.0-alpha02")
-    implementation("androidx.ink:ink-strokes:1.0.0-alpha02")
-    implementation("androidx.ink:ink-rendering:1.0.0-alpha02")
-    implementation("androidx.ink:ink-nativeloader:1.0.0-alpha02")
+    implementation("androidx.ink:ink-brush:1.0.0")
+    implementation("androidx.ink:ink-geometry:1.0.0")
+    implementation("androidx.ink:ink-authoring:1.0.0")
+    implementation("androidx.ink:ink-strokes:1.0.0")
+    implementation("androidx.ink:ink-rendering:1.0.0")
+    implementation("androidx.ink:ink-nativeloader:1.0.0")
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")

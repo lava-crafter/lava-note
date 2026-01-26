@@ -41,12 +41,41 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
 import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
+import androidx.ink.geometry.ImmutableBox
+import androidx.ink.geometry.ImmutableVec
+import androidx.ink.geometry.Intersection.intersects
+import androidx.ink.geometry.ImmutableAffineTransform
+import androidx.ink.brush.InputToolType
 import com.lavacrafter.lavanote.data.DrawingData
+import com.lavacrafter.lavanote.data.HistoryAction
 import com.lavacrafter.lavanote.manager.StrokeManager
+import com.lavacrafter.lavanote.manager.InProgressStrokeData
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import kotlin.math.roundToInt
+
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
+private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData) {
+    synchronized(drawingData.lock) {
+        // 使用 ImmutableBox 近似圆形选择区域
+        val selectionBox = ImmutableBox.fromCenterAndDimensions(ImmutableVec(x, y), radius * 2, radius * 2)
+        val iterator = drawingData.strokes.iterator()
+        val removedStrokes = mutableListOf<com.lavacrafter.lavanote.manager.Stroke>()
+        while (iterator.hasNext()) {
+            val stroke = iterator.next()
+            // 使用 Jetpack Ink SDK 的几何相交检测: 笔画网格(shape)与盒子的相交
+            if (stroke.inkStroke.shape.intersects(selectionBox, ImmutableAffineTransform(1f, 0f, 0f, 0f, 1f, 0f))) {
+                iterator.remove()
+                removedStrokes.add(stroke)
+            }
+        }
+        if (removedStrokes.isNotEmpty()) {
+            drawingData.undoStack.add(HistoryAction.RemoveStrokes(removedStrokes))
+            drawingData.redoStack.clear()
+        }
+    }
+}
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -146,23 +175,42 @@ fun CanvasScreen(
 
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
-                            val id = strokeManager.startStroke(
-                                x = event.x, y = event.y, 
-                                eventTime = event.eventTime, 
-                                brush = currentBrush,
-                                pressure = event.pressure,
-                                tilt = event.getAxisValue(MotionEvent.AXIS_TILT)
-                            )
-                            inProgressStrokeId = id
-                            renderer.renderFrontBufferedLayer(id)
-                            true
+                            if (selectedToolType == ToolType.ERASER) {
+                                eraseStrokesAt(event.x, event.y, eraserSize / 2, drawingData)
+                                renderer.renderMultiBufferedLayer(emptyList())
+                                true
+                            } else {
+                                val toolType = when (event.getToolType(0)) {
+                                    MotionEvent.TOOL_TYPE_STYLUS -> InputToolType.STYLUS
+                                    MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
+                                    MotionEvent.TOOL_TYPE_FINGER -> InputToolType.TOUCH
+                                    else -> InputToolType.UNKNOWN
+                                }
+                                val id = strokeManager.startStroke(
+                                    x = event.x, y = event.y, 
+                                    eventTime = event.eventTime, 
+                                    brush = currentBrush,
+                                    pressure = event.pressure,
+                                    tilt = event.getAxisValue(MotionEvent.AXIS_TILT),
+                                    toolType = toolType
+                                )
+                                inProgressStrokeId = id
+                                renderer.renderFrontBufferedLayer(id)
+                                true
+                            }
                         }
                         MotionEvent.ACTION_MOVE -> {
-                            inProgressStrokeId?.let { id ->
-                                strokeManager.addToStroke(id, event)
-                                renderer.renderFrontBufferedLayer(id)
+                            if (selectedToolType == ToolType.ERASER) {
+                                eraseStrokesAt(event.x, event.y, eraserSize / 2, drawingData)
+                                renderer.renderMultiBufferedLayer(emptyList())
+                                true
+                            } else {
+                                inProgressStrokeId?.let { id ->
+                                    strokeManager.addToStroke(id, event)
+                                    renderer.renderFrontBufferedLayer(id)
+                                }
+                                true
                             }
-                            true
                         }
                         MotionEvent.ACTION_UP -> {
                             inProgressStrokeId?.let { id ->
@@ -170,7 +218,7 @@ fun CanvasScreen(
                                 if (finishedStroke != null) {
                                     synchronized(drawingData.lock) {
                                         drawingData.strokes.add(finishedStroke)
-                                        drawingData.undoStack.add(com.lavacrafter.lavanote.data.HistoryAction.AddStroke(finishedStroke))
+                                        drawingData.undoStack.add(HistoryAction.AddStroke(finishedStroke))
                                         drawingData.redoStack.clear()
                                     }
                                 }
@@ -227,24 +275,19 @@ fun CanvasScreen(
 
                     val callbacks = object : CanvasFrontBufferedRenderer.Callback<Int> {
                         override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: Int) {
-                            val stroke = strokeManager.getInProgressStroke(param)
-                            if (stroke != null) {
-                                strokeManager.drawStroke(canvas, stroke)
+                            val strokeData = strokeManager.getInProgressStroke(param)
+                            if (strokeData != null) {
+                                strokeManager.drawStroke(canvas, strokeData)
                             }
                         }
 
                         override fun onDrawMultiBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, params: Collection<Int>) {
-                            // 清屏
+                            // 清屏 (使用白色背景)
                             canvas.drawColor(Color.parseColor("#FCFCFC"), PorterDuff.Mode.SRC)
                             
                             synchronized(drawingData.lock) {
                                 drawingData.strokes.forEach { stroke ->
-                                    // 橡皮擦使用 CLEAR 模式
-                                    if (stroke.brush.type == ToolType.ERASER) {
-                                        stroke.paint.xfermode = android.graphics.PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-                                    } else {
-                                        stroke.paint.xfermode = null
-                                    }
+                                    // 直接使用 SDK 的渲染器绘制所有历史笔迹
                                     strokeManager.drawStroke(canvas, stroke)
                                 }
                             }
