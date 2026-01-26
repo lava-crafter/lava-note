@@ -59,3 +59,5 @@ Thumbs.db
 bin/
 gen/
 out/
+
+debug_log.txt
