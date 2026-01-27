@@ -14,6 +14,7 @@ import com.lavacrafter.lavanote.model.ToolType
 import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import java.nio.ShortBuffer
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
@@ -183,13 +184,26 @@ class StrokeManager {
                     val tCount = rawI.capacity() / 3
                     
                     if (tCount > 0) {
-                        val vBuf = ByteBuffer.allocateDirect(rawV.capacity()).order(ByteOrder.nativeOrder())
-                        (rawV as Buffer).position(0); vBuf.put(rawV); (vBuf as Buffer).position(0)
+                        val vBuf = ByteBuffer.allocateDirect(rawV.capacity() * 4).order(ByteOrder.nativeOrder())
+                        val vFloatBuf = vBuf.asFloatBuffer()
+                        val currentV = rawV as FloatBuffer
+                        val oldPos = currentV.position()
+                        currentV.position(0)
+                        vFloatBuf.put(currentV)
+                        currentV.position(oldPos)
+                        (vBuf as Buffer).position(0)
                         
                         val iBuf = ByteBuffer.allocateDirect(rawI.capacity() * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
-                        (rawI as Buffer).position(0); iBuf.put(rawI); (iBuf as Buffer).position(0)
+                        val currentI = rawI as ShortBuffer
+                        val oldIPos = currentI.position()
+                        currentI.position(0)
+                        iBuf.put(currentI)
+                        currentI.position(oldIPos)
+                        iBuf.position(0)
                         
-                        geomList.add(MeshGeom(vBuf, iBuf, tCount, 12)) 
+                        // Calculate stride dynamicly: total floats / number of vertices * 4 bytes
+                        val stride = if (vCount > 0) (rawV.capacity() / vCount) * 4 else 12
+                        geomList.add(MeshGeom(vBuf, iBuf, tCount, stride)) 
                     }
                 }
             }
@@ -204,9 +218,9 @@ class StrokeManager {
     fun drawStrokeGL(positionHandle: Int, stroke: Stroke) {
         stroke.geomData?.forEach { geom ->
             GLES20.glEnableVertexAttribArray(positionHandle)
-            geom.vertices.position(0)
+            (geom.vertices as Buffer).position(0)
             GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, geom.vertexStride, geom.vertices as Buffer)
-            geom.indices.position(0)
+            (geom.indices as Buffer).position(0)
             GLES20.glDrawElements(GLES20.GL_TRIANGLES, geom.triangleCount * 3, GLES20.GL_UNSIGNED_SHORT, geom.indices as Buffer)
         }
     }
@@ -223,9 +237,10 @@ class StrokeManager {
                     val tCount = rawI.capacity() / 3
                     
                     if (tCount > 0) {
+                        val stride = (rawV.capacity() / vCount) * 4
                         GLES20.glEnableVertexAttribArray(positionHandle)
                         (rawV as Buffer).position(0)
-                        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 12, rawV as Buffer)
+                        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, stride, rawV as Buffer)
                         (rawI as Buffer).position(0)
                         GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI as Buffer)
                     }
