@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
                         route = "canvas/{noteId}",
                         arguments = listOf(navArgument("noteId") { type = NavType.LongType })
                     ) {
-                        CanvasScreen(strokeManager, Brush.createDefault())
+                        CanvasScreen(drawingData, strokeManager)
                     }
                 }
             }

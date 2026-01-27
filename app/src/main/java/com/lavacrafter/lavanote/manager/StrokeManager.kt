@@ -189,7 +189,7 @@ class StrokeManager {
                     
                     // Convert to typed buffers view
                     val rawV = rawV_byte.asFloatBuffer() 
-                    val rawI = rawI_byte.asShortBuffer()
+                    val rawI = rawI_byte // getRawTriangleIndexBuffer returns ShortBuffer
                     
                     val tCount = rawI.limit() / 3
                     
@@ -293,7 +293,7 @@ class StrokeManager {
                 if (vCount > 0) {
                     // FIX: Safe buffer conversion
                     val rawV = inProgress.getRawVertexBuffer(c, p).asFloatBuffer()
-                    val rawI = inProgress.getRawTriangleIndexBuffer(c, p).asShortBuffer()
+                    val rawI = inProgress.getRawTriangleIndexBuffer(c, p)
                     val tCount = rawI.limit() / 3
                     
                     if (tCount > 0) {
@@ -320,7 +320,7 @@ class StrokeManager {
                 val vCount = inProgress.getVertexCount(c, p)
                 if (vCount > 0) {
                     val rawV = inProgress.getRawVertexBuffer(c, p).asFloatBuffer()
-                    val rawI = inProgress.getRawTriangleIndexBuffer(c, p).asShortBuffer()
+                    val rawI = inProgress.getRawTriangleIndexBuffer(c, p)
                     val tCount = rawI.limit() / 3
                     if (tCount > 0) {
                         val stride = (rawV.limit() / vCount) * 4
