@@ -2,8 +2,6 @@ package com.lavacrafter.lavanote
 
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.opengl.GLES20
-import android.opengl.Matrix
 import android.os.Build
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -87,14 +85,13 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
             strokeManager = strokeManager,
             drawingData = drawingData,
             onRequestRender = {
-                // Request a multi-buffered layer render to refresh the UI (e.g. after bake or undo)
                 rendererRef.value?.renderMultiBufferedLayer(emptyList())
             }
         )
     }
     
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
-    var palmRejectionEnabled by remember { mutableStateOf(true) }
+    var palmRejectionEnabled by remember { mutableStateOf(false) }
     var penColor by remember { mutableStateOf(ComposeColor.Black) }
     var penSize by remember { mutableStateOf(5f) }
     var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) } 
@@ -125,7 +122,17 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                 val actionIndex = event.actionIndex
                 val pointerId = event.getPointerId(actionIndex)
 
-                if (palmRejectionEnabled && event.getToolType(actionIndex) != MotionEvent.TOOL_TYPE_STYLUS && event.getToolType(actionIndex) != MotionEvent.TOOL_TYPE_MOUSE) return@pointerInteropFilter false
+                val toolCheckIndex = when (event.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+                    else -> actionIndex
+                }
+
+                if (toolCheckIndex != -1) {
+                    val toolType = event.getToolType(toolCheckIndex)
+                    if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                        return@pointerInteropFilter false
+                    }
+                }
                 
                 val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
                 val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
@@ -143,7 +150,8 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                             if (effectivelyEraser) {
                                 activePointerId = pointerId
                                 eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
-                                inkGLRenderer.redrawHistoryToFbo(); renderer.renderMultiBufferedLayer(emptyList())
+                                inkGLRenderer.redrawHistoryToFbo()
+                                renderer.renderMultiBufferedLayer(emptyList())
                             } else {
                                 activePointerId = pointerId
                                 val tt = when (event.getToolType(actionIndex)) { MotionEvent.TOOL_TYPE_STYLUS -> InputToolType.STYLUS; MotionEvent.TOOL_TYPE_FINGER -> InputToolType.TOUCH; else -> InputToolType.UNKNOWN }
@@ -160,8 +168,14 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                             if (pointerIndex != -1) {
                                 if (effectivelyEraser) {
                                     eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
-                                    inkGLRenderer.redrawHistoryToFbo(); renderer.renderMultiBufferedLayer(emptyList())
-                                } else { inProgressStrokeId?.let { strokeManager.addToStroke(it, event, pointerIndex); renderer.renderFrontBufferedLayer(it) } }
+                                    inkGLRenderer.redrawHistoryToFbo()
+                                    renderer.renderMultiBufferedLayer(emptyList())
+                                } else { 
+                                    inProgressStrokeId?.let { 
+                                        strokeManager.addToStroke(it, event, pointerIndex)
+                                        renderer.renderFrontBufferedLayer(it) 
+                                    } 
+                                }
                             }
                         }
                         true
@@ -171,10 +185,18 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                             inProgressStrokeId?.let { id ->
                                 val pointerIndex = event.findPointerIndex(activePointerId)
                                 val finalIndex = if (pointerIndex != -1) pointerIndex else actionIndex
+                                
                                 val s = strokeManager.finishStroke(id, event, finalIndex)
-                                if (s != null) { synchronized(drawingData.lock) { drawingData.strokes.add(s); drawingData.undoStack.add(HistoryAction.AddStroke(s)); drawingData.redoStack.clear() }; inkGLRenderer.bakeStroke(s) }
+                                if (s != null) { 
+                                    synchronized(drawingData.lock) { 
+                                        drawingData.strokes.add(s)
+                                        drawingData.undoStack.add(HistoryAction.AddStroke(s))
+                                        drawingData.redoStack.clear() 
+                                    }
+                                    inkGLRenderer.bakeStroke(s) 
+                                }
                                 inkGLRenderer.finishInProgressStroke(id)
-                                renderer.commit(); renderer.renderMultiBufferedLayer(emptyList())
+                                renderer.commit()
                             }
                             inProgressStrokeId = null; activePointerId = -1
                         }
@@ -189,28 +211,11 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
             },
             factory = { ctx ->
                 SurfaceView(ctx).apply {
-                    setZOrderOnTop(false); holder.setFormat(PixelFormat.TRANSLUCENT)
+                    setZOrderOnTop(true) // 确保在最上层
+                    holder.setFormat(PixelFormat.TRANSLUCENT) // 确保透明
+                    
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(h: SurfaceHolder) {
-                                h.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-                            }
-                            override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, h1: Int) {}
-                            override fun surfaceDestroyed(h: SurfaceHolder) {
-                                inkGLRenderer.release()
-                            }
-                        })
-                    }
-                    setOnGenericMotionListener { _, event ->
-                        if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                holder.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-                            }
-                        }
-                        false
                     }
                     val callbacks = object : GLFrontBufferedRenderer.Callback<Int> {
                         override fun onDrawFrontBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, param: Int) {

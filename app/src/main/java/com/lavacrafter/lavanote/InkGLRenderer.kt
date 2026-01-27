@@ -3,7 +3,6 @@ package com.lavacrafter.lavanote
 import android.content.Context
 import android.opengl.GLES20
 import android.opengl.Matrix
-import android.util.Log
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.StrokeManager
@@ -30,7 +29,7 @@ class InkGLRenderer(
     // Active strokes tracked for rendering
     private val activeStrokes = ConcurrentLinkedQueue<Int>()
 
-    // Stroke Bake Queue (to be processed on GL thread)
+    // Stroke Bake Queue
     private val glTasks = ConcurrentLinkedQueue<() -> Unit>()
     
     // History Layer (FBO)
@@ -38,7 +37,7 @@ class InkGLRenderer(
     private var historyTexId = 0
     private var historyStencilId = 0
     
-    // Shader/Program Handles
+    // Shader Handles
     private var quadProgram = 0
     private var quadPositionHandle = 0
     private var quadTexCoordHandle = 0
@@ -50,7 +49,7 @@ class InkGLRenderer(
     private var strokeColorHandle = 0
     private var strokeMvpHandle = 0
 
-    // Quad vertex data (Interleaved x,y,u,v)
+    // Quad vertex data
     private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(4 * 4 * 4)
         .order(ByteOrder.nativeOrder())
         .asFloatBuffer()
@@ -75,12 +74,14 @@ class InkGLRenderer(
     }
 
     fun onSurfaceCreated() {
-        // Fix for "black screen": initialization background white
-        GLES20.glClearColor(1f, 1f, 1f, 1f)
+        // Fix: Surface 背景设为透明，以便看到底下的 Compose 背景
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        
+        // Debug: Log OpenGL capabilities
+        android.util.Log.d("InkGLRenderer", "GL_VERSION: ${GLES20.glGetString(GLES20.GL_VERSION)}")
+        android.util.Log.d("InkGLRenderer", "GL_RENDERER: ${GLES20.glGetString(GLES20.GL_RENDERER)}")
         
         initShaders()
-        
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
     }
 
     fun onSurfaceChanged(w: Int, h: Int) {
@@ -88,7 +89,6 @@ class InkGLRenderer(
         height = h
         GLES20.glViewport(0, 0, w, h)
 
-        // Set Ortho Matrix to match Android's screen coordinates (Y down)
         Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), h.toFloat(), 0f, -1f, 1f)
         
         initHistoryFbo(w, h)
@@ -107,35 +107,23 @@ class InkGLRenderer(
         if (strokeProgram != 0) GLES20.glDeleteProgram(strokeProgram).also { strokeProgram = 0 }
     }
 
-    /**
-     * Entry point for rendering a frame, called from GLFrontBufferedRenderer.Callback
-     */
     fun onDrawFrame(transform: FloatArray, inProgressId: Int? = null) {
         if (!isSurfaceCreated) return
 
-        // 1. Process GL background tasks (like baking finished strokes)
         processGlTasks()
 
-        // --- Start drawing to the screen ---
-        // Android's SurfaceView uses 0 as default framebuffer
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, width, height)
         
-        // Background color
-        GLES20.glClearColor(1f, 1f, 1f, 1f)
+        // Fix: 清除为全透明
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
 
-        // 2. Draw History Layer (FBO texture)
         drawHistoryLayer(transform)
-
-        // 3. Draw Active Strokes (InProgress)
         drawActiveStrokes(transform, inProgressId)
     }
 
-    // =========================================================================
     // Interaction APIs
-    // =========================================================================
-
     fun startInProgressStroke(id: Int) {
         if (!activeStrokes.contains(id)) activeStrokes.add(id)
     }
@@ -149,7 +137,10 @@ class InkGLRenderer(
             if (width <= 0 || height <= 0 || historyFboId == 0) return@add
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFboId)
             GLES20.glViewport(0, 0, width, height)
+            
+            // 注意：不要在这里 clear，否则会擦除旧笔迹。只绘制新笔画。
             drawSingleStroke(stroke, projectionMatrix)
+            
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             onRequestRender()
         }
@@ -162,10 +153,6 @@ class InkGLRenderer(
         }
     }
 
-    // =========================================================================
-    // Internal Rendering Logic
-    // =========================================================================
-
     private fun processGlTasks() {
         while (glTasks.isNotEmpty()) {
             glTasks.poll()?.invoke()
@@ -177,8 +164,8 @@ class InkGLRenderer(
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFboId)
         GLES20.glViewport(0, 0, width, height)
         
-        // Clear history with white
-        GLES20.glClearColor(1f, 1f, 1f, 1f)
+        // Fix: FBO 必须清除为透明
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
         
         synchronized(drawingData.lock) {
@@ -213,18 +200,27 @@ class InkGLRenderer(
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        // Draw the specific stroke requested by the front-buffered callback
+        // Debug: Log active stroke rendering
+        android.util.Log.d("InkGLRenderer", "Drawing active strokes: inProgressId=$inProgressId, activeStrokes=${activeStrokes.size}")
+
+        // Draw primary stroke
         inProgressId?.let { id ->
-            Matrix.multiplyMM(finalMatrix, 0, transform, 0, projectionMatrix, 0)
+            // Use projection that maps screen-space stroke vertices to clip space.
+            System.arraycopy(projectionMatrix, 0, finalMatrix, 0, projectionMatrix.size)
+            
+            // Debug: Log matrix values
+            android.util.Log.d("InkGLRenderer", "Matrix: [${finalMatrix[0]}, ${finalMatrix[5]}, ${finalMatrix[10]}, ${finalMatrix[12]}, ${finalMatrix[13]}]")
+            android.util.Log.d("InkGLRenderer", "Viewport: ${width}x${height}")
+            
             GLES20.glUseProgram(strokeProgram)
             GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, finalMatrix, 0)
             strokeManager.drawInProgressStrokeGL(strokePositionHandle, strokeColorHandle, id)
         }
         
-        // Also draw any other active strokes if they aren't the primary one
+        // Draw other concurrent strokes
         activeStrokes.forEach { id ->
             if (id != inProgressId) {
-                Matrix.multiplyMM(finalMatrix, 0, transform, 0, projectionMatrix, 0)
+                System.arraycopy(projectionMatrix, 0, finalMatrix, 0, projectionMatrix.size)
                 GLES20.glUseProgram(strokeProgram)
                 GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, finalMatrix, 0)
                 strokeManager.drawInProgressStrokeGL(strokePositionHandle, strokeColorHandle, id)
@@ -241,15 +237,10 @@ class InkGLRenderer(
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        // Delegate actual GL calls (attributes, uniform uColor, glDraw) to StrokeManager
         strokeManager.drawStrokeGL(strokePositionHandle, strokeColorHandle, stroke)
 
         GLES20.glDisable(GLES20.GL_BLEND)
     }
-
-    // =========================================================================
-    // Initialization Helpers
-    // =========================================================================
 
     private fun initHistoryFbo(w: Int, h: Int) {
         val fboIds = IntArray(1); GLES20.glGenFramebuffers(1, fboIds, 0); historyFboId = fboIds[0]
@@ -268,7 +259,8 @@ class InkGLRenderer(
         GLES20.glRenderbufferStorage(GLES20.GL_RENDERBUFFER, GLES20.GL_STENCIL_INDEX8, w, h)
         GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_STENCIL_ATTACHMENT, GLES20.GL_RENDERBUFFER, historyStencilId)
         
-        GLES20.glClearColor(1f, 1f, 1f, 1f)
+        // Init clear to transparent
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
         
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -285,6 +277,9 @@ class InkGLRenderer(
         strokePositionHandle = GLES20.glGetAttribLocation(strokeProgram, "aPosition")
         strokeMvpHandle = GLES20.glGetUniformLocation(strokeProgram, "uMatrix")
         strokeColorHandle = GLES20.glGetUniformLocation(strokeProgram, "uColor")
+        
+        // Debug: Log shader handles
+        android.util.Log.d("InkGLRenderer", "Stroke shader handles - program:$strokeProgram, position:$strokePositionHandle, mvp:$strokeMvpHandle, color:$strokeColorHandle")
     }
 
     private fun createProgram(v: String, f: String): Int {
@@ -294,10 +289,32 @@ class InkGLRenderer(
         GLES20.glAttachShader(p, vs)
         GLES20.glAttachShader(p, fs)
         GLES20.glLinkProgram(p)
+        
+        // Debug: Check program link status
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == GLES20.GL_FALSE) {
+            val log = GLES20.glGetProgramInfoLog(p)
+            android.util.Log.e("InkGLRenderer", "Program link failed: $log")
+        } else {
+            android.util.Log.d("InkGLRenderer", "Program linked successfully: $p")
+        }
+        
         return p
     }
 
-    private fun loadShader(type: Int, s: String): Int = GLES20.glCreateShader(type).also { GLES20.glShaderSource(it, s); GLES20.glCompileShader(it) }
+    private fun loadShader(type: Int, s: String): Int = GLES20.glCreateShader(type).also { 
+        GLES20.glShaderSource(it, s)
+        GLES20.glCompileShader(it)
+        
+        // Debug: Check shader compile status
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(it, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == GLES20.GL_FALSE) {
+            val log = GLES20.glGetShaderInfoLog(it)
+            android.util.Log.e("InkGLRenderer", "Shader compile failed (type=$type): $log")
+        }
+    }
 
     companion object {
         private val QUAD_VERTEX_SHADER = """
