@@ -10,7 +10,6 @@ import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.brush.InputToolType
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.ToolType
-import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -18,27 +17,27 @@ import java.nio.ShortBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
-import kotlin.math.abs
 
 class StrokeManager {
     private val nextId = AtomicInteger(1)
     private val activeStrokes = ConcurrentHashMap<Int, InProgressStrokeData>()
 
-    /**
-     * 将 LavaNote 的 Brush 模型转换为 Jetpack Ink SDK 的 Brush
-     */
     private fun createInkBrush(brush: Brush): InkBrush {
         val family = when (brush.type) {
             ToolType.HIGHLIGHTER -> StockBrushes.marker(StockBrushes.MarkerVersion.LATEST)
             else -> StockBrushes.pressurePen(StockBrushes.PressurePenVersion.LATEST)
         }
         
+        android.util.Log.d("StrokeManager", "Creating brush: type=${brush.type}, color=${brush.color.toString(16)}, size=${brush.size}, epsilon=${brush.epsilon}")
+        
         return InkBrush.createWithColorIntArgb(
             family = family,
             colorIntArgb = brush.color,
             size = brush.size,
             epsilon = brush.epsilon
-        )
+        ).also {
+            android.util.Log.d("StrokeManager", "Created InkBrush successfully")
+        }
     }
 
     private fun validateAndAddInput(
@@ -55,7 +54,7 @@ class StrokeManager {
     ): Long {
         if (x.isNaN() || y.isNaN()) return currentLastTimestamp
 
-        // 1. Spatial Deduplication
+        // 简单的去重逻辑
         val last = strokeData.lastInput
         if (last != null) {
             val distSq = (x - last.x) * (x - last.x) + (y - last.y) * (y - last.y)
@@ -64,7 +63,7 @@ class StrokeManager {
             }
         }
         
-        // 2. Strict Time Progression
+        // 确保时间递增
         val adjustedTime = if (time <= currentLastTimestamp) {
             currentLastTimestamp + 1
         } else {
@@ -164,19 +163,35 @@ class StrokeManager {
         
         strokeData.lastTimestamp = currentLastTime
         if (!inputBatch.isEmpty()) {
+            android.util.Log.d("StrokeManager", "Adding ${inputBatch.size} input points to stroke $id")
             synchronized(strokeData.inProgressStroke) {
                 strokeData.inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
                 strokeData.inProgressStroke.updateShape()
+                
+                // Debug: Check geometry generation after updateShape
+                val coatCount = strokeData.inProgressStroke.getBrushCoatCount()
+                android.util.Log.d("StrokeManager", "After updateShape: coatCount=$coatCount")
+                
+                for (c in 0 until coatCount) {
+                    val partitionCount = strokeData.inProgressStroke.getMeshPartitionCount(c)
+                    android.util.Log.d("StrokeManager", "Coat $c: partitions=$partitionCount")
+                    for (p in 0 until partitionCount) {
+                        val vCount = strokeData.inProgressStroke.getVertexCount(c, p)
+                        android.util.Log.d("StrokeManager", "Partition $p: vertices=$vCount")
+                    }
+                }
             }
         }
     }
 
+    // --- FIX: 修复了崩溃的核心方法 ---
     fun finishStroke(id: Int, event: MotionEvent, pointerIndex: Int = 0): Stroke? {
         addToStroke(id, event, pointerIndex)
         
         val inProgress = activeStrokes.remove(id) ?: return null
         
         synchronized(inProgress.inProgressStroke) {
+            inProgress.isFinished = true
             inProgress.inProgressStroke.finishInput()
             inProgress.inProgressStroke.updateShape() 
         
@@ -188,28 +203,60 @@ class StrokeManager {
                 for (p in 0 until partitionCount) {
                     val vCount = inProgress.inProgressStroke.getVertexCount(c, p)
                     if (vCount > 0) {
-                        val rawV_byte = inProgress.inProgressStroke.getRawVertexBuffer(c, p)
-                        val rawI = inProgress.inProgressStroke.getRawTriangleIndexBuffer(c, p)
-                        
-                        val rawV = rawV_byte.asFloatBuffer() 
-                        val tCount = rawI.limit() / 3
-                        
-                        if (tCount > 0) {
-                            val vBuf = ByteBuffer.allocateDirect(rawV.limit() * 4).order(ByteOrder.nativeOrder())
-                            val vFloatBuf = vBuf.asFloatBuffer()
-                            rawV.position(0)
-                            vFloatBuf.put(rawV)
-                            vFloatBuf.position(0)
-                            
-                            val iBuf = ByteBuffer.allocateDirect(rawI.limit() * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
-                            rawI.position(0)
-                            iBuf.put(rawI)
-                            iBuf.position(0)
-                            
-                            val stride = (rawV.limit() / vCount) * 4
-                            if (stride > 0) {
-                                geomList.add(MeshGeom(vFloatBuf, iBuf, tCount, stride))
+                        // 1. 获取 SDK 原始 Buffer (DirectByteBuffer)
+                        val rawV_byte = inProgress.inProgressStroke.getRawVertexBuffer(c, p).duplicate()
+                        val rawI = inProgress.inProgressStroke.getRawTriangleIndexBuffer(c, p).duplicate()
+                        rawV_byte.position(0)
+                        rawI.position(0)
+                    
+                        // 2. 这里的 remaining() 是字节数
+                        val vertexBytes = rawV_byte.remaining()
+                        val rawIndexCount = rawI.remaining()
+
+                        if (vertexBytes > 0 && rawIndexCount > 0 && vertexBytes % 4 == 0) {
+                            // 3. 安全地计算 stride (Bytes per vertex)
+                            // 假设是 Float (4 bytes)，stride = 总字节 / 顶点数
+                            val stride = vertexBytes / vCount
+                            if (stride < 8) {
+                                continue
                             }
+                            
+                            // 4. 分配新的 DirectBuffer 并拷贝数据 (防止 SDK 内部 Buffer 被回收或复用)
+                            val vBuf = ByteBuffer.allocateDirect(vertexBytes).order(ByteOrder.nativeOrder())
+                            rawV_byte.position(0)
+                            vBuf.put(rawV_byte)
+                            vBuf.position(0) // Rewind for reading
+
+                            val validIndices = ArrayList<Short>(rawIndexCount)
+                            val maxIndex = vCount - 1
+                            var i = 0
+                            while (i + 2 < rawIndexCount) {
+                                val i0 = rawI.get(i).toInt() and 0xFFFF
+                                val i1 = rawI.get(i + 1).toInt() and 0xFFFF
+                                val i2 = rawI.get(i + 2).toInt() and 0xFFFF
+                                if (i0 <= maxIndex && i1 <= maxIndex && i2 <= maxIndex) {
+                                    validIndices.add(i0.toShort())
+                                    validIndices.add(i1.toShort())
+                                    validIndices.add(i2.toShort())
+                                }
+                                i += 3
+                            }
+
+                            if (validIndices.isEmpty()) {
+                                continue
+                            }
+
+                            val indexBytes = validIndices.size * 2
+                            val iBuf = ByteBuffer.allocateDirect(indexBytes).order(ByteOrder.nativeOrder()).asShortBuffer()
+                            validIndices.forEach { iBuf.put(it) }
+                            iBuf.position(0)
+
+                            val tCount = validIndices.size / 3
+                            if (tCount <= 0) {
+                                continue
+                            }
+
+                            geomList.add(MeshGeom(vBuf.asFloatBuffer(), iBuf, tCount, stride))
                         }
                     }
                 }
@@ -219,48 +266,38 @@ class StrokeManager {
     }
     
     fun getInProgressStroke(id: Int): InProgressStrokeData? = activeStrokes[id]
-    fun cancelStroke(id: Int) = activeStrokes.remove(id)
+
+    fun cancelStroke(id: Int) {
+        val data = activeStrokes.remove(id) ?: return
+        synchronized(data.inProgressStroke) {
+            data.isFinished = true
+        }
+    }
+
+    // --- OpenGL 绘制逻辑 ---
 
     fun drawStrokeGL(positionHandle: Int, colorHandle: Int, stroke: Stroke) {
         val color = stroke.brush.color
-        val r = ((color shr 16) and 0xFF) / 255f
-        val g = ((color shr 8) and 0xFF) / 255f
-        val b = (color and 0xFF) / 255f
-        val a = ((color shr 24) and 0xFF) / 255f
-
-        GLES20.glEnable(GLES20.GL_STENCIL_TEST)
-        GLES20.glStencilFunc(GLES20.GL_ALWAYS, 1, 0xFF)
-        GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_REPLACE)
-        GLES20.glStencilMask(0xFF)
-        GLES20.glClear(GLES20.GL_STENCIL_BUFFER_BIT)
-
-        GLES20.glColorMask(false, false, false, false)
-
-        stroke.geomData?.forEach { geom ->
-            if (geom.triangleCount > 0) {
-                GLES20.glEnableVertexAttribArray(positionHandle)
-                geom.vertices.position(0)
-                GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, geom.vertexStride, geom.vertices)
-                geom.indices.position(0)
-                GLES20.glDrawElements(GLES20.GL_TRIANGLES, geom.triangleCount * 3, GLES20.GL_UNSIGNED_SHORT, geom.indices)
-            }
-        }
-
-        GLES20.glColorMask(true, true, true, true)
-        GLES20.glStencilFunc(GLES20.GL_EQUAL, 1, 0xFF)
-        GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_ZERO)
+        setGlColor(color, colorHandle)
         
-        GLES20.glUniform4f(colorHandle, r, g, b, a)
+        // Debug: Log stroke drawing attempt
+        android.util.Log.d("StrokeManager", "Drawing stroke with ${stroke.geomData?.size ?: 0} geometry parts")
 
-        stroke.geomData?.forEach { geom ->
-            if (geom.triangleCount > 0) {
-                GLES20.glEnableVertexAttribArray(positionHandle)
-                geom.vertices.position(0)
-                GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, geom.vertexStride, geom.vertices)
-                geom.indices.position(0)
-                GLES20.glDrawElements(GLES20.GL_TRIANGLES, geom.triangleCount * 3, GLES20.GL_UNSIGNED_SHORT, geom.indices)
-            }
+        // 启用模板测试防止笔触重叠变深 (Self-intersection masking)
+        configureStencil(true)
+
+        // Pass 1: Draw to Stencil Buffer only
+        GLES20.glColorMask(false, false, false, false)
+        stroke.geomData?.forEach { 
+            android.util.Log.d("StrokeManager", "Drawing geom: vertices=${it.vertices.remaining()}, indices=${it.indices.remaining()}, triangles=${it.triangleCount}")
+            drawGeom(it, positionHandle) 
         }
+
+        // Pass 2: Draw Color where Stencil is set
+        GLES20.glColorMask(true, true, true, true)
+        configureStencil(false)
+        
+        stroke.geomData?.forEach { drawGeom(it, positionHandle) }
 
         GLES20.glDisable(GLES20.GL_STENCIL_TEST)
     }
@@ -269,65 +306,133 @@ class StrokeManager {
         val data = activeStrokes[id] ?: return
         val inProgress = data.inProgressStroke
         
+        // Debug: Log in-progress stroke drawing attempt
+        android.util.Log.d("StrokeManager", "Drawing in-progress stroke ID=$id")
+        
         synchronized(inProgress) {
-            val color = data.brush.color
-            val r = ((color shr 16) and 0xFF) / 255f
-            val g = ((color shr 8) and 0xFF) / 255f
-            val b = (color and 0xFF) / 255f
-            val a = ((color shr 24) and 0xFF) / 255f
+            if (data.isFinished) return
+            
+            // Debug: Check if there are any brush coats
+            val coatCount = inProgress.getBrushCoatCount()
+            android.util.Log.d("StrokeManager", "In-progress stroke coatCount=$coatCount")
+            
+            setGlColor(data.brush.color, colorHandle)
+            
+            // FIX: Temporary - disable stencil for debugging
+            android.util.Log.d("StrokeManager", "Drawing stroke without stencil buffering")
+            GLES20.glColorMask(true, true, true, true)
+            drawInProgressGeom(inProgress, positionHandle)
+            
+            // TODO: Re-enable stencil once basic rendering works
+            // configureStencil(true)
+            // GLES20.glColorMask(false, false, false, false)
+            // drawInProgressGeom(inProgress, positionHandle)
+            // GLES20.glColorMask(true, true, true, true)
+            // configureStencil(false)
+            // drawInProgressGeom(inProgress, positionHandle)
+            // GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+        }
+    }
 
-            GLES20.glEnable(GLES20.GL_STENCIL_TEST)
+    private fun setGlColor(color: Int, colorHandle: Int) {
+        val r = ((color shr 16) and 0xFF) / 255f
+        val g = ((color shr 8) and 0xFF) / 255f
+        val b = (color and 0xFF) / 255f
+        val a = ((color ushr 24) and 0xFF) / 255f // Fix: Use unsigned right shift for alpha
+        
+        // Fix: Ensure minimum alpha for visibility
+        val finalAlpha = if (a < 0.1f) 1.0f else a
+        
+        // Debug: Log color values
+        android.util.Log.d("StrokeManager", "Color ARGB: ${Integer.toHexString(color)} -> R:$r G:$g B:$b A:$finalAlpha")
+        
+        GLES20.glUniform4f(colorHandle, r, g, b, finalAlpha)
+    }
+
+    private fun configureStencil(isWritingToStencil: Boolean) {
+        GLES20.glEnable(GLES20.GL_STENCIL_TEST)
+        if (isWritingToStencil) {
             GLES20.glStencilFunc(GLES20.GL_ALWAYS, 1, 0xFF)
             GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_REPLACE)
             GLES20.glStencilMask(0xFF)
             GLES20.glClear(GLES20.GL_STENCIL_BUFFER_BIT)
-
-            GLES20.glColorMask(false, false, false, false)
-
-            for (c in 0 until inProgress.getBrushCoatCount()) {
-                for (p in 0 until inProgress.getMeshPartitionCount(c)) {
-                    val vCount = inProgress.getVertexCount(c, p)
-                    if (vCount > 0) {
-                        val rawV = inProgress.getRawVertexBuffer(c, p).asFloatBuffer()
-                        val rawI = inProgress.getRawTriangleIndexBuffer(c, p)
-                        val tCount = rawI.limit() / 3
-                        
-                        if (tCount > 0) {
-                            val stride = (rawV.limit() / vCount) * 4
-                            GLES20.glEnableVertexAttribArray(positionHandle)
-                            rawV.position(0)
-                            GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, stride, rawV)
-                            rawI.position(0)
-                            GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI)
-                        }
-                    }
-                }
-            }
-
-            GLES20.glColorMask(true, true, true, true)
+        } else {
             GLES20.glStencilFunc(GLES20.GL_EQUAL, 1, 0xFF)
-            GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_ZERO)
-            GLES20.glUniform4f(colorHandle, r, g, b, a)
+            GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_KEEP) // Keep logic simple
+            GLES20.glStencilMask(0x00) // Don't write to stencil in color pass
+        }
+    }
 
-            for (c in 0 until inProgress.getBrushCoatCount()) {
-                for (p in 0 until inProgress.getMeshPartitionCount(c)) {
-                    val vCount = inProgress.getVertexCount(c, p)
-                    if (vCount > 0) {
-                        val rawV = inProgress.getRawVertexBuffer(c, p).asFloatBuffer()
-                        val rawI = inProgress.getRawTriangleIndexBuffer(c, p)
-                        val tCount = rawI.limit() / 3
-                        if (tCount > 0) {
-                            val stride = (rawV.limit() / vCount) * 4
-                            GLES20.glEnableVertexAttribArray(positionHandle)
-                            rawV.position(0)
-                            GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, stride, rawV)
-                            rawI.position(0)
-                            GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI)
-                        }
+    private fun drawGeom(geom: MeshGeom, positionHandle: Int) {
+        if (geom.triangleCount > 0) {
+            // Fix byte order issue for vertex data
+            if (geom.vertices is ByteBuffer) {
+                (geom.vertices as ByteBuffer).order(java.nio.ByteOrder.nativeOrder())
+            }
+            
+            geom.vertices.position(0)
+            GLES20.glEnableVertexAttribArray(positionHandle)
+            GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, geom.vertexStride, geom.vertices)
+            geom.indices.position(0)
+            val indexCount = geom.indices.remaining()
+            val drawCount = kotlin.math.min(geom.triangleCount * 3, indexCount)
+            if (drawCount >= 3) {
+                android.util.Log.d("StrokeManager", "glDrawElements: drawCount=$drawCount, stride=${geom.vertexStride}")
+                GLES20.glDrawElements(GLES20.GL_TRIANGLES, drawCount, GLES20.GL_UNSIGNED_SHORT, geom.indices)
+            }
+        }
+    }
+
+    private fun drawInProgressGeom(inProgress: InProgressStroke, positionHandle: Int) {
+        val coatCount = inProgress.getBrushCoatCount()
+        android.util.Log.d("StrokeManager", "drawInProgressGeom: coatCount=$coatCount")
+        
+        for (c in 0 until coatCount) {
+            val partitionCount = inProgress.getMeshPartitionCount(c)
+            android.util.Log.d("StrokeManager", "Coat $c: partitionCount=$partitionCount")
+            
+            for (p in 0 until partitionCount) {
+                val vCount = inProgress.getVertexCount(c, p)
+                android.util.Log.d("StrokeManager", "Partition $p: vCount=$vCount")
+                
+                if (vCount > 0) {
+                    val rawV_byte = inProgress.getRawVertexBuffer(c, p).duplicate()
+                    val rawI = inProgress.getRawTriangleIndexBuffer(c, p).duplicate()
+                    rawV_byte.position(0)
+                    rawI.position(0)
+                    
+                    val vertexBytes = rawV_byte.remaining()
+                    val indexCount = rawI.remaining()
+                    
+                    android.util.Log.d("StrokeManager", "Buffer sizes: vertexBytes=$vertexBytes, indexCount=$indexCount")
+                    
+                    if (vertexBytes <= 0 || vertexBytes % 4 != 0) continue
+                    val stride = vertexBytes / vCount
+                    if (stride < 8) continue
+                    val tCount = indexCount / 2 / 3
+
+                    if (tCount > 0) {
+                        rawV_byte.position(0)
+                        val orderedVertexBuffer = ByteBuffer.allocateDirect(rawV_byte.remaining())
+                            .order(ByteOrder.nativeOrder())
+                        orderedVertexBuffer.put(rawV_byte)
+                        orderedVertexBuffer.flip()
+                        val vertexFloatBuffer = orderedVertexBuffer.asFloatBuffer()
+                        vertexFloatBuffer.position(0)
+
+                        android.util.Log.d("StrokeManager", "Vertex 0 after reordering: (${vertexFloatBuffer.get(0)}, ${vertexFloatBuffer.get(1)})")
+                        vertexFloatBuffer.position(0)
+
+                        GLES20.glEnableVertexAttribArray(positionHandle)
+                        android.util.Log.d("StrokeManager", "Using reordered vertex buffer for positions")
+                        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, stride, vertexFloatBuffer)
+                        
+                        rawI.position(0)
+                        android.util.Log.d("StrokeManager", "glDrawElements: tCount=$tCount, indexCount=${tCount * 3}")
+                        GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI)
                     }
                 }
             }
-            GLES20.glDisable(GLES20.GL_STENCIL_TEST)
         }
     }
     
@@ -344,19 +449,21 @@ class StrokeManager {
             precision mediump float;
             uniform vec4 uColor;
             void main() {
+                // FIX: 确保颜色直接输出
                 gl_FragColor = uColor;
             }
         """
     }
 }
 
-// Data classes remain same
+// Data classes
 data class InProgressStrokeData(
     val id: Int,
     val brush: Brush,
     val inProgressStroke: InProgressStroke,
     var lastTimestamp: Long = -1L,
-    var lastInput: StrokeInputKey? = null
+    var lastInput: StrokeInputKey? = null,
+    @Volatile var isFinished: Boolean = false
 )
 
 data class Stroke(
