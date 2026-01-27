@@ -215,7 +215,22 @@ class StrokeManager {
     fun getInProgressStroke(id: Int): InProgressStrokeData? = activeStrokes[id]
     fun cancelStroke(id: Int) = activeStrokes.remove(id)
 
-    fun drawStrokeGL(positionHandle: Int, stroke: Stroke) {
+    fun drawStrokeGL(positionHandle: Int, colorHandle: Int, stroke: Stroke) {
+        val color = stroke.brush.color
+        val r = ((color shr 16) and 0xFF) / 255f
+        val g = ((color shr 8) and 0xFF) / 255f
+        val b = (color and 0xFF) / 255f
+        val a = ((color shr 24) and 0xFF) / 255f
+
+        // Pass 1: Mask - Draw to Stencil only
+        GLES20.glEnable(GLES20.GL_STENCIL_TEST)
+        GLES20.glStencilFunc(GLES20.GL_ALWAYS, 1, 0xFF)
+        GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_REPLACE)
+        GLES20.glStencilMask(0xFF)
+        GLES20.glClear(GLES20.GL_STENCIL_BUFFER_BIT)
+
+        GLES20.glColorMask(false, false, false, false)
+
         stroke.geomData?.forEach { geom ->
             GLES20.glEnableVertexAttribArray(positionHandle)
             (geom.vertices as Buffer).position(0)
@@ -223,11 +238,42 @@ class StrokeManager {
             (geom.indices as Buffer).position(0)
             GLES20.glDrawElements(GLES20.GL_TRIANGLES, geom.triangleCount * 3, GLES20.GL_UNSIGNED_SHORT, geom.indices as Buffer)
         }
+
+        // Pass 2: Fill - Draw Color only where Stencil == 1
+        GLES20.glColorMask(true, true, true, true)
+        GLES20.glStencilFunc(GLES20.GL_EQUAL, 1, 0xFF)
+        GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_ZERO) // Clear stencil as we draw to avoid global clear
+        
+        GLES20.glUniform4f(colorHandle, r, g, b, a)
+
+        stroke.geomData?.forEach { geom ->
+            GLES20.glEnableVertexAttribArray(positionHandle)
+            (geom.vertices as Buffer).position(0)
+            GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, geom.vertexStride, geom.vertices as Buffer)
+            (geom.indices as Buffer).position(0)
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, geom.triangleCount * 3, GLES20.GL_UNSIGNED_SHORT, geom.indices as Buffer)
+        }
+
+        GLES20.glDisable(GLES20.GL_STENCIL_TEST)
     }
 
-    fun drawInProgressStrokeGL(positionHandle: Int, id: Int) {
+    fun drawInProgressStrokeGL(positionHandle: Int, colorHandle: Int, id: Int) {
         val data = activeStrokes[id] ?: return
         val inProgress = data.inProgressStroke
+        val color = data.brush.color
+        val r = ((color shr 16) and 0xFF) / 255f
+        val g = ((color shr 8) and 0xFF) / 255f
+        val b = (color and 0xFF) / 255f
+        val a = ((color shr 24) and 0xFF) / 255f
+
+        GLES20.glEnable(GLES20.GL_STENCIL_TEST)
+        GLES20.glStencilFunc(GLES20.GL_ALWAYS, 1, 0xFF)
+        GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_REPLACE)
+        GLES20.glStencilMask(0xFF)
+        GLES20.glClear(GLES20.GL_STENCIL_BUFFER_BIT)
+
+        GLES20.glColorMask(false, false, false, false)
+
         for (c in 0 until inProgress.getBrushCoatCount()) {
             for (p in 0 until inProgress.getMeshPartitionCount(c)) {
                 val vCount = inProgress.getVertexCount(c, p)
@@ -235,7 +281,6 @@ class StrokeManager {
                     val rawV = inProgress.getRawVertexBuffer(c, p)
                     val rawI = inProgress.getRawTriangleIndexBuffer(c, p)
                     val tCount = rawI.capacity() / 3
-                    
                     if (tCount > 0) {
                         val stride = (rawV.capacity() / vCount) * 4
                         GLES20.glEnableVertexAttribArray(positionHandle)
@@ -247,6 +292,49 @@ class StrokeManager {
                 }
             }
         }
+
+        GLES20.glColorMask(true, true, true, true)
+        GLES20.glStencilFunc(GLES20.GL_EQUAL, 1, 0xFF)
+        GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_ZERO)
+        GLES20.glUniform4f(colorHandle, r, g, b, a)
+
+        for (c in 0 until inProgress.getBrushCoatCount()) {
+            for (p in 0 until inProgress.getMeshPartitionCount(c)) {
+                val vCount = inProgress.getVertexCount(c, p)
+                if (vCount > 0) {
+                    val rawV = inProgress.getRawVertexBuffer(c, p)
+                    val rawI = inProgress.getRawTriangleIndexBuffer(c, p)
+                    val tCount = rawI.capacity() / 3
+                    if (tCount > 0) {
+                        val stride = (rawV.capacity() / vCount) * 4
+                        GLES20.glEnableVertexAttribArray(positionHandle)
+                        (rawV as Buffer).position(0)
+                        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, stride, rawV as Buffer)
+                        (rawI as Buffer).position(0)
+                        GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI as Buffer)
+                    }
+                }
+            }
+        }
+        GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+    }
+
+    companion object {
+        const val STROKE_VERTEX_SHADER = """
+            attribute vec4 aPosition;
+            uniform mat4 uMatrix;
+            void main() {
+                gl_Position = uMatrix * aPosition;
+            }
+        """
+
+        const val STROKE_FRAGMENT_SHADER = """
+            precision mediump float;
+            uniform vec4 uColor;
+            void main() {
+                gl_FragColor = uColor;
+            }
+        """
     }
 }
 

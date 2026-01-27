@@ -100,13 +100,14 @@ class InkGLRenderer(
 
     private var historyFbo: Int = 0
     private var historyTexture: Int = 0
+    private var historyStencil: Int = 0
     private var width = 0
     private var height = 0
     private val projectionMatrix = FloatArray(16)
     private val finalMatrix = FloatArray(16)
     
     private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(-1f, 1f, -1f, -1f, 1f, 1f, 1f, -1f)).position(0) }
-    private val quadTexCoords: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(0f, 0f, 0f, 1f, 1f, 0f, 1f, 1f)).position(0) }
+    private val quadTexCoords: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(0f, 1f, 0f, 0f, 1f, 1f, 1f, 0f)).position(0) }
 
     fun ensureInitialized(w: Int, h: Int) {
         if (!isInitialized) {
@@ -126,7 +127,7 @@ class InkGLRenderer(
         quadSamplerHandle = GLES20.glGetUniformLocation(quadProgram, "uTexture")
         quadMatrixHandle = GLES20.glGetUniformLocation(quadProgram, "uMatrix")
 
-        strokeProgram = createProgram(STROKE_VERTEX_SHADER, STROKE_FRAGMENT_SHADER)
+        strokeProgram = createProgram(StrokeManager.STROKE_VERTEX_SHADER, StrokeManager.STROKE_FRAGMENT_SHADER)
         strokePositionHandle = GLES20.glGetAttribLocation(strokeProgram, "aPosition")
         strokeMatrixHandle = GLES20.glGetUniformLocation(strokeProgram, "uMatrix")
         strokeColorHandle = GLES20.glGetUniformLocation(strokeProgram, "uColor")
@@ -140,15 +141,26 @@ class InkGLRenderer(
     }
 
     private fun setupHistoryFbo(w: Int, h: Int) {
-        if (historyTexture != 0) { GLES20.glDeleteTextures(1, intArrayOf(historyTexture), 0); GLES20.glDeleteFramebuffers(1, intArrayOf(historyFbo), 0) }
+        if (historyTexture != 0) { 
+            GLES20.glDeleteTextures(1, intArrayOf(historyTexture), 0)
+            GLES20.glDeleteFramebuffers(1, intArrayOf(historyFbo), 0)
+            GLES20.glDeleteRenderbuffers(1, intArrayOf(historyStencil), 0)
+        }
         val textures = intArrayOf(0); GLES20.glGenTextures(1, textures, 0); historyTexture = textures[0]
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexture)
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        
         val fbos = intArrayOf(0); GLES20.glGenFramebuffers(1, fbos, 0); historyFbo = fbos[0]
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFbo)
         GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, historyTexture, 0)
+        
+        val rbs = intArrayOf(0); GLES20.glGenRenderbuffers(1, rbs, 0); historyStencil = rbs[0]
+        GLES20.glBindRenderbuffer(GLES20.GL_RENDERBUFFER, historyStencil)
+        GLES20.glRenderbufferStorage(GLES20.GL_RENDERBUFFER, GLES20.GL_STENCIL_INDEX8, w, h)
+        GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_STENCIL_ATTACHMENT, GLES20.GL_RENDERBUFFER, historyStencil)
+        
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
@@ -156,7 +168,7 @@ class InkGLRenderer(
         if (width <= 0 || height <= 0) return
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFbo)
         GLES20.glViewport(0, 0, width, height)
-        GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
         
         synchronized(drawingData.lock) {
             drawingData.strokes.forEach { drawStrokeGeometry(it) }
@@ -173,40 +185,25 @@ class InkGLRenderer(
     }
 
     private fun drawStrokeGeometry(stroke: Stroke, matrix: FloatArray = projectionMatrix) {
-        val color = stroke.brush.color
-        val r = Color.red(color) / 255f
-        val g = Color.green(color) / 255f
-        val b = Color.blue(color) / 255f
-        val a = Color.alpha(color) / 255f
-
         GLES20.glUseProgram(strokeProgram)
-        GLES20.glUniform4f(strokeColorHandle, r, g, b, a)
         GLES20.glUniformMatrix4fv(strokeMatrixHandle, 1, false, matrix, 0)
 
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        strokeManager.drawStrokeGL(strokePositionHandle, stroke)
+        strokeManager.drawStrokeGL(strokePositionHandle, strokeColorHandle, stroke)
 
         GLES20.glDisable(GLES20.GL_BLEND)
     }
 
     private fun drawInProgressStrokeGeometry(id: Int, matrix: FloatArray) {
-        val data = strokeManager.getInProgressStroke(id) ?: return
-        val color = data.brush.color
-        val r = Color.red(color) / 255f
-        val g = Color.green(color) / 255f
-        val b = Color.blue(color) / 255f
-        val a = Color.alpha(color) / 255f
-
         GLES20.glUseProgram(strokeProgram)
-        GLES20.glUniform4f(strokeColorHandle, r, g, b, a)
         GLES20.glUniformMatrix4fv(strokeMatrixHandle, 1, false, matrix, 0)
 
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        strokeManager.drawInProgressStrokeGL(strokePositionHandle, id)
+        strokeManager.drawInProgressStrokeGL(strokePositionHandle, strokeColorHandle, id)
 
         GLES20.glDisable(GLES20.GL_BLEND)
     }
@@ -240,9 +237,6 @@ class InkGLRenderer(
     companion object {
         private const val QUAD_VERTEX_SHADER = "attribute vec4 aPosition; attribute vec2 aTexCoord; uniform mat4 uMatrix; varying vec2 vTexCoord; void main() { gl_Position = uMatrix * aPosition; vTexCoord = aTexCoord; }"
         private const val QUAD_FRAGMENT_SHADER = "precision mediump float; varying vec2 vTexCoord; uniform sampler2D uTexture; void main() { gl_FragColor = texture2D(uTexture, vTexCoord); }"
-        
-        private const val STROKE_VERTEX_SHADER = "attribute vec4 aPosition; uniform mat4 uMatrix; void main() { gl_Position = uMatrix * aPosition; }"
-        private const val STROKE_FRAGMENT_SHADER = "precision mediump float; uniform vec4 uColor; void main() { gl_FragColor = uColor; }"
     }
 }
 
@@ -351,11 +345,11 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                     val callbacks = object : GLFrontBufferedRenderer.Callback<Int> {
                         override fun onDrawFrontBufferedLayer(em: EGLManager, w: Int, h: Int, bi: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, p: Int) {
                             inkGLRenderer.ensureInitialized(w, h)
-                            GLES20.glViewport(0, 0, w, h); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT); inkGLRenderer.drawLayers(p, transform)
+                            GLES20.glViewport(0, 0, w, h); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT); inkGLRenderer.drawLayers(p, transform)
                         }
                         override fun onDrawMultiBufferedLayer(em: EGLManager, w: Int, h: Int, bi: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, ps: Collection<Int>) {
                             inkGLRenderer.ensureInitialized(w, h)
-                            GLES20.glViewport(0, 0, w, h); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT); inkGLRenderer.drawLayers(null, transform)
+                            GLES20.glViewport(0, 0, w, h); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT); inkGLRenderer.drawLayers(null, transform)
                         }
                     }
                     rendererRef.value = GLFrontBufferedRenderer(this@apply, callbacks)
