@@ -1,16 +1,13 @@
 package com.lavacrafter.lavanote
 
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.opengl.GLES20
 import android.opengl.Matrix
 import android.os.Build
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceView
-import android.view.View
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,7 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Edit
@@ -34,7 +31,6 @@ import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,7 +46,6 @@ import androidx.ink.brush.InputToolType
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.data.HistoryAction
 import com.lavacrafter.lavanote.manager.StrokeManager
-import com.lavacrafter.lavanote.manager.InProgressStrokeData
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.PenMode
@@ -58,27 +53,6 @@ import com.lavacrafter.lavanote.model.ToolType
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import javax.microedition.khronos.egl.EGLConfig
-
-@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
-private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData) {
-    synchronized(drawingData.lock) {
-        val selectionBox = ImmutableBox.fromCenterAndDimensions(ImmutableVec(x, y), radius * 2, radius * 2)
-        val iterator = drawingData.strokes.iterator()
-        val removedStrokes = mutableListOf<Stroke>()
-        while (iterator.hasNext()) {
-            val stroke = iterator.next()
-            if (stroke.inkStroke.shape.intersects(selectionBox, AffineTransform.IDENTITY)) {
-                iterator.remove()
-                removedStrokes.add(stroke)
-            }
-        }
-        if (removedStrokes.isNotEmpty()) {
-            drawingData.undoStack.add(HistoryAction.RemoveStrokes(removedStrokes))
-            drawingData.redoStack.clear()
-        }
-    }
-}
 
 class InkGLRenderer(
     private val strokeManager: StrokeManager,
@@ -241,6 +215,26 @@ class InkGLRenderer(
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
+private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData) {
+    synchronized(drawingData.lock) {
+        val selectionBox = ImmutableBox.fromCenterAndDimensions(ImmutableVec(x, y), radius * 2, radius * 2)
+        val iterator = drawingData.strokes.iterator()
+        val removedStrokes = mutableListOf<Stroke>()
+        while (iterator.hasNext()) {
+            val stroke = iterator.next()
+            if (stroke.inkStroke.shape.intersects(selectionBox, AffineTransform.IDENTITY)) {
+                iterator.remove()
+                removedStrokes.add(stroke)
+            }
+        }
+        if (removedStrokes.isNotEmpty()) {
+            drawingData.undoStack.add(HistoryAction.RemoveStrokes(removedStrokes))
+            drawingData.redoStack.clear()
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
@@ -276,7 +270,6 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
             modifier = Modifier.fillMaxSize().pointerInteropFilter { event ->
                 val renderer = rendererRef.value ?: return@pointerInteropFilter false
                 
-                // Track finger/pen pointers separately
                 val actionIndex = event.actionIndex
                 val pointerId = event.getPointerId(actionIndex)
 
@@ -291,7 +284,6 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
 
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                        // For simplicity, we only allow one active stroke at a time if not already handled
                         if (inProgressStrokeId == null) {
                             if (selectedToolType == ToolType.ERASER) {
                                 activePointerId = pointerId
@@ -343,13 +335,13 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                     setZOrderOnTop(false); holder.setFormat(PixelFormat.TRANSLUCENT)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
                     val callbacks = object : GLFrontBufferedRenderer.Callback<Int> {
-                        override fun onDrawFrontBufferedLayer(em: EGLManager, w: Int, h: Int, bi: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, p: Int) {
-                            inkGLRenderer.ensureInitialized(w, h)
-                            GLES20.glViewport(0, 0, w, h); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT); inkGLRenderer.drawLayers(p, transform)
+                        override fun onDrawFrontBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, param: Int) {
+                            inkGLRenderer.ensureInitialized(width, height)
+                            GLES20.glViewport(0, 0, width, height); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT); inkGLRenderer.drawLayers(param, transform)
                         }
-                        override fun onDrawMultiBufferedLayer(em: EGLManager, w: Int, h: Int, bi: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, ps: Collection<Int>) {
-                            inkGLRenderer.ensureInitialized(w, h)
-                            GLES20.glViewport(0, 0, w, h); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT); inkGLRenderer.drawLayers(null, transform)
+                        override fun onDrawMultiBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, params: Collection<Int>) {
+                            inkGLRenderer.ensureInitialized(width, height)
+                            GLES20.glViewport(0, 0, width, height); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT); inkGLRenderer.drawLayers(null, transform)
                         }
                     }
                     rendererRef.value = GLFrontBufferedRenderer(this@apply, callbacks)
@@ -386,7 +378,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                             Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp); Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
                         }
                     }
-                    ToolButtonWithMenu(icon = Icons.Default.Backspace, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
+                    ToolButtonWithMenu(icon = Icons.AutoMirrored.Filled.Backspace, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
                         Column(modifier = Modifier.width(200.dp).padding(16.dp)) { Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall); HorizontalDivider(); Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f) }
                     }
                     IconButton(onClick = { palmRejectionEnabled = !palmRejectionEnabled }) { Icon(imageVector = if (palmRejectionEnabled) Icons.Default.DoNotTouch else Icons.Default.Fingerprint, contentDescription = "Palm Rejection", tint = if (palmRejectionEnabled) ComposeColor.Green else ComposeColor.Gray) }
