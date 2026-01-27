@@ -148,6 +148,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                 activePointerId = pointerId
                                 val tt = when (event.getToolType(actionIndex)) { MotionEvent.TOOL_TYPE_STYLUS -> InputToolType.STYLUS; MotionEvent.TOOL_TYPE_FINGER -> InputToolType.TOUCH; else -> InputToolType.UNKNOWN }
                                 inProgressStrokeId = strokeManager.startStroke(event.getX(actionIndex), event.getY(actionIndex), event.eventTime, currentBrush, event.getPressure(actionIndex), event.getAxisValue(MotionEvent.AXIS_TILT, actionIndex), tt)
+                                inProgressStrokeId?.let { inkGLRenderer.startInProgressStroke(it) }
                                 renderer.renderFrontBufferedLayer(inProgressStrokeId!!)
                             }
                         }
@@ -172,6 +173,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                 val finalIndex = if (pointerIndex != -1) pointerIndex else actionIndex
                                 val s = strokeManager.finishStroke(id, event, finalIndex)
                                 if (s != null) { synchronized(drawingData.lock) { drawingData.strokes.add(s); drawingData.undoStack.add(HistoryAction.AddStroke(s)); drawingData.redoStack.clear() }; inkGLRenderer.bakeStroke(s) }
+                                inkGLRenderer.finishInProgressStroke(id)
                                 renderer.commit(); renderer.renderMultiBufferedLayer(emptyList())
                             }
                             inProgressStrokeId = null; activePointerId = -1
@@ -179,7 +181,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                         true
                     }
                     MotionEvent.ACTION_CANCEL -> { 
-                        inProgressStrokeId?.let { strokeManager.cancelStroke(it) }
+                        inProgressStrokeId?.let { strokeManager.cancelStroke(it); inkGLRenderer.finishInProgressStroke(it) }
                         inProgressStrokeId = null; activePointerId = -1; renderer.renderMultiBufferedLayer(emptyList()); true 
                     }
                     else -> false
@@ -213,11 +215,11 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                     val callbacks = object : GLFrontBufferedRenderer.Callback<Int> {
                         override fun onDrawFrontBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, param: Int) {
                             inkGLRenderer.ensureInitialized(width, height)
-                            GLES20.glViewport(0, 0, width, height); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT); inkGLRenderer.drawLayers(param, transform)
+                            inkGLRenderer.onDrawFrame(transform, param)
                         }
                         override fun onDrawMultiBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, params: Collection<Int>) {
                             inkGLRenderer.ensureInitialized(width, height)
-                            GLES20.glViewport(0, 0, width, height); GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT); inkGLRenderer.drawLayers(null, transform)
+                            inkGLRenderer.onDrawFrame(transform, null)
                         }
                     }
                     rendererRef.value = GLFrontBufferedRenderer(this@apply, callbacks)
