@@ -17,6 +17,7 @@ import java.nio.ByteOrder
 import java.nio.ShortBuffer
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
+import kotlin.math.abs
 
 class StrokeManager {
     private val nextId = AtomicInteger(1)
@@ -35,12 +36,13 @@ class StrokeManager {
             family = family,
             colorIntArgb = brush.color,
             size = brush.size,
-            epsilon = 0.0f
+            epsilon = 0.5f
         )
     }
 
     private fun validateAndAddInput(
         batch: MutableStrokeInputBatch,
+        strokeData: InProgressStrokeData,
         currentLastTimestamp: Long,
         type: InputToolType,
         x: Float,
@@ -51,27 +53,46 @@ class StrokeManager {
         orientation: Float
     ): Long {
         if (x.isNaN() || y.isNaN()) return currentLastTimestamp
+
+        // 1. Spatial Deduplication: Skip if too close to last point, regardless of time
+        val last = strokeData.lastInput
+        if (last != null) {
+            val distSq = (x - last.x) * (x - last.x) + (y - last.y) * (y - last.y)
+            if (distSq < 0.0001f) { // Approximately 0.01 pixel difference
+                return currentLastTimestamp
+            }
+        }
         
+        // 2. Strict Time Progression: Ensured by incrementing if necessary
         val adjustedTime = if (time <= currentLastTimestamp) {
             currentLastTimestamp + 1
         } else {
             time
         }
         
-        val safePressure = if (pressure.isNaN()) 0.5f else pressure.coerceIn(0f, 2f) 
+        // 3. Coordinate validation (Ink SDK requires finite coordinates)
+        if (!x.isFinite() || !y.isFinite()) return currentLastTimestamp
+
+        val safePressure = if (pressure.isNaN()) 0.5f else pressure.coerceIn(0.01f, 1f) 
         val safeTilt = if (tilt.isNaN()) 0f else tilt.coerceIn(0f, (PI / 2).toFloat())
         val safeOrientation = if (orientation.isNaN()) 0f else orientation.coerceIn(0f, (2 * PI).toFloat())
         
-        batch.add(
-            type = type,
-            x = x,
-            y = y,
-            elapsedTimeMillis = adjustedTime,
-            pressure = safePressure,
-            tiltRadians = safeTilt,
-            orientationRadians = safeOrientation
-        )
-        return adjustedTime
+        try {
+            batch.add(
+                type = type,
+                x = x,
+                y = y,
+                elapsedTimeMillis = adjustedTime,
+                pressure = safePressure,
+                tiltRadians = safeTilt,
+                orientationRadians = safeOrientation
+            )
+            strokeData.lastInput = StrokeInputKey(x, y, adjustedTime)
+            return adjustedTime
+        } catch (e: Exception) {
+            // Log or handle batch add failure gracefully if possible
+            return currentLastTimestamp
+        }
     }
 
     fun startStroke(x: Float, y: Float, eventTime: Long, brush: Brush, pressure: Float = 0.5f, tilt: Float = 0f, toolType: InputToolType = InputToolType.UNKNOWN): Int {
@@ -81,8 +102,11 @@ class StrokeManager {
         inProgressStroke.start(inkBrush)
         
         val inputBatch = MutableStrokeInputBatch()
+        val strokeData = InProgressStrokeData(id, brush, inProgressStroke)
+
         val lastTime = validateAndAddInput(
             batch = inputBatch,
+            strokeData = strokeData,
             currentLastTimestamp = -1L,
             type = toolType,
             x = x, y = y,
@@ -93,15 +117,16 @@ class StrokeManager {
         inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
         inProgressStroke.updateShape()
 
-        activeStrokes[id] = InProgressStrokeData(id, brush, inProgressStroke, lastTime)
+        strokeData.lastTimestamp = lastTime
+        activeStrokes[id] = strokeData
         return id
     }
 
-    fun addToStroke(id: Int, event: MotionEvent) {
+    fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int = 0) {
         val strokeData = activeStrokes[id] ?: return
         val inputBatch = MutableStrokeInputBatch()
         
-        val toolType = when (event.getToolType(0)) {
+        val toolType = when (event.getToolType(pointerIndex)) {
             MotionEvent.TOOL_TYPE_STYLUS -> InputToolType.STYLUS
             MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
             MotionEvent.TOOL_TYPE_FINGER -> InputToolType.TOUCH
@@ -112,26 +137,28 @@ class StrokeManager {
         for (i in 0 until event.historySize) {
             currentLastTime = validateAndAddInput(
                 batch = inputBatch,
+                strokeData = strokeData,
                 currentLastTimestamp = currentLastTime,
                 type = toolType,
-                x = event.getHistoricalX(0, i),
-                y = event.getHistoricalY(0, i),
+                x = event.getHistoricalX(pointerIndex, i),
+                y = event.getHistoricalY(pointerIndex, i),
                 time = event.getHistoricalEventTime(i),
-                pressure = event.getHistoricalPressure(0, i),
-                tilt = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, i),
-                orientation = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, 0, i)
+                pressure = event.getHistoricalPressure(pointerIndex, i),
+                tilt = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIndex, i),
+                orientation = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex, i)
             )
         }
         
         currentLastTime = validateAndAddInput(
             batch = inputBatch,
+            strokeData = strokeData,
             currentLastTimestamp = currentLastTime,
             type = toolType,
-            x = event.x, y = event.y,
+            x = event.getX(pointerIndex), y = event.getY(pointerIndex),
             time = event.eventTime,
-            pressure = event.pressure,
-            tilt = event.getAxisValue(MotionEvent.AXIS_TILT),
-            orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
+            pressure = event.getPressure(pointerIndex),
+            tilt = event.getAxisValue(MotionEvent.AXIS_TILT, pointerIndex),
+            orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex)
         )
         
         strokeData.lastTimestamp = currentLastTime
@@ -141,8 +168,8 @@ class StrokeManager {
         }
     }
 
-    fun finishStroke(id: Int, event: MotionEvent): Stroke? {
-        addToStroke(id, event)
+    fun finishStroke(id: Int, event: MotionEvent, pointerIndex: Int = 0): Stroke? {
+        addToStroke(id, event, pointerIndex)
         val inProgress = activeStrokes.remove(id) ?: return null
         inProgress.inProgressStroke.finishInput()
         
@@ -212,7 +239,8 @@ data class InProgressStrokeData(
     val id: Int,
     val brush: Brush,
     val inProgressStroke: InProgressStroke,
-    var lastTimestamp: Long = -1L
+    var lastTimestamp: Long = -1L,
+    var lastInput: StrokeInputKey? = null
 )
 
 data class Stroke(
@@ -228,3 +256,15 @@ data class MeshGeom(
     val triangleCount: Int,
     val vertexStride: Int
 )
+
+data class StrokeInputKey(
+    val x: Float,
+    val y: Float,
+    val elapsedTimeMillis: Long
+) {
+    fun isSameInput(other: StrokeInputKey): Boolean {
+        return elapsedTimeMillis == other.elapsedTimeMillis &&
+            abs(x - other.x) < 0.01f &&
+            abs(y - other.y) < 0.01f
+    }
+}
