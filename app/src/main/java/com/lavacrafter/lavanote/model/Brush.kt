@@ -8,7 +8,8 @@ data class Brush(
     val color: Int,
     val size: Float,
     val alpha: Float = 1.0f,
-    val penMode: PenMode = PenMode.FIXED
+    val penMode: PenMode = PenMode.FIXED,
+    val epsilon: Float = 0.01f
 ) {
     companion object {
         fun createDefault(): Brush {
@@ -16,12 +17,13 @@ data class Brush(
                 type = ToolType.PEN,
                 color = android.graphics.Color.BLACK,
                 size = 5f,
-                penMode = PenMode.FOUNTAIN_PEN
+                penMode = PenMode.FOUNTAIN_PEN,
+                epsilon = 0.01f
             )
         }
 
-        fun createWithColorInt(colorInt: Int, size: Float, epsilon: Float = 0.5f): Brush {
-            return Brush(color = colorInt, size = size)
+        fun createWithColorInt(colorInt: Int, size: Float, epsilon: Float = 0.01f): Brush {
+            return Brush(color = colorInt, size = size, epsilon = epsilon)
         }
     }
 }

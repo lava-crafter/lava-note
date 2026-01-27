@@ -50,185 +50,8 @@ import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
-
-class InkGLRenderer(
-    private val strokeManager: StrokeManager,
-    private val drawingData: DrawingData
-) {
-    private var isInitialized = false
-    private var lastWidth = -1
-    private var lastHeight = -1
-    private var quadProgram = 0
-    private var quadPositionHandle = 0
-    private var quadTexCoordHandle = 0
-    private var quadSamplerHandle = 0
-    private var quadMatrixHandle = 0
-
-    private var strokeProgram = 0
-    private var strokePositionHandle = 0
-    private var strokeMatrixHandle = 0
-    private var strokeColorHandle = 0
-
-    private var historyFbo: Int = 0
-    private var historyTexture: Int = 0
-    private var historyStencil: Int = 0
-    private var width = 0
-    private var height = 0
-    private val projectionMatrix = FloatArray(16)
-    private val finalMatrix = FloatArray(16)
-    
-    // Quad vertices are fine for NDC (-1 to 1)
-    private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(-1f, 1f, -1f, -1f, 1f, 1f, 1f, -1f)).position(0) }
-    // Texture coordinates match standard Top-Down texture reading (0,1 is top left)
-    private val quadTexCoords: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(0f, 1f, 0f, 0f, 1f, 1f, 1f, 0f)).position(0) }
-
-    fun ensureInitialized(w: Int, h: Int) {
-        if (!isInitialized) {
-            onSurfaceCreated()
-            isInitialized = true
-        }
-        if (w != lastWidth || h != lastHeight) {
-            onSurfaceChanged(w, h)
-            lastWidth = w; lastHeight = h
-        }
-    }
-
-    private fun onSurfaceCreated() {
-        quadProgram = createProgram(QUAD_VERTEX_SHADER, QUAD_FRAGMENT_SHADER)
-        quadPositionHandle = GLES20.glGetAttribLocation(quadProgram, "aPosition")
-        quadTexCoordHandle = GLES20.glGetAttribLocation(quadProgram, "aTexCoord")
-        quadSamplerHandle = GLES20.glGetUniformLocation(quadProgram, "uTexture")
-        quadMatrixHandle = GLES20.glGetUniformLocation(quadProgram, "uMatrix")
-
-        strokeProgram = createProgram(StrokeManager.STROKE_VERTEX_SHADER, StrokeManager.STROKE_FRAGMENT_SHADER)
-        strokePositionHandle = GLES20.glGetAttribLocation(strokeProgram, "aPosition")
-        strokeMatrixHandle = GLES20.glGetUniformLocation(strokeProgram, "uMatrix")
-        strokeColorHandle = GLES20.glGetUniformLocation(strokeProgram, "uColor")
-    }
-
-    private fun onSurfaceChanged(w: Int, h: Int) {
-        width = w; height = h
-        // FIX: Coordinate Inversion. 
-        // Previously: bottom=h, top=0. Changed to: bottom=0, top=h
-        // Note: Android Touch Y is 0 at top. OpenGL Y is 0 at bottom.
-        // To draw "correctly" with standard Identity logic in shaders, we often invert here.
-        // Using (0, w, h, 0) matches Android's "Y-down" coordinate system.
-        // However, if your textures are upside down, it's often cleaner to flip the matrix here.
-        // If you experienced Y-Inversion, switching to '0f, h.toFloat()' usually solves the visual mismatch relative to FBO.
-        android.opengl.Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), 0f, h.toFloat(), -1f, 1f)
-        
-        setupHistoryFbo(w, h)
-        redrawHistoryToFbo()
-    }
-
-    private fun setupHistoryFbo(w: Int, h: Int) {
-        if (historyTexture != 0) { 
-            GLES20.glDeleteTextures(1, intArrayOf(historyTexture), 0)
-            GLES20.glDeleteFramebuffers(1, intArrayOf(historyFbo), 0)
-            GLES20.glDeleteRenderbuffers(1, intArrayOf(historyStencil), 0)
-        }
-        val textures = intArrayOf(0); GLES20.glGenTextures(1, textures, 0); historyTexture = textures[0]
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexture)
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        
-        val fbos = intArrayOf(0); GLES20.glGenFramebuffers(1, fbos, 0); historyFbo = fbos[0]
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFbo)
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, historyTexture, 0)
-        
-        val rbs = intArrayOf(0); GLES20.glGenRenderbuffers(1, rbs, 0); historyStencil = rbs[0]
-        GLES20.glBindRenderbuffer(GLES20.GL_RENDERBUFFER, historyStencil)
-        GLES20.glRenderbufferStorage(GLES20.GL_RENDERBUFFER, GLES20.GL_STENCIL_INDEX8, w, h)
-        GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_STENCIL_ATTACHMENT, GLES20.GL_RENDERBUFFER, historyStencil)
-        
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-    }
-
-    fun redrawHistoryToFbo() {
-        if (width <= 0 || height <= 0) return
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFbo)
-        GLES20.glViewport(0, 0, width, height)
-        GLES20.glClearColor(0.988f, 0.988f, 0.988f, 1.0f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
-        
-        synchronized(drawingData.lock) {
-            drawingData.strokes.forEach { drawStrokeGeometry(it) }
-        }
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-    }
-
-    fun bakeStroke(stroke: Stroke) {
-        if (width <= 0 || height <= 0) return
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFbo)
-        GLES20.glViewport(0, 0, width, height)
-        drawStrokeGeometry(stroke)
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-    }
-
-    private fun drawStrokeGeometry(stroke: Stroke, matrix: FloatArray = projectionMatrix) {
-        GLES20.glUseProgram(strokeProgram)
-        GLES20.glUniformMatrix4fv(strokeMatrixHandle, 1, false, matrix, 0)
-
-        GLES20.glEnable(GLES20.GL_BLEND)
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-
-        strokeManager.drawStrokeGL(strokePositionHandle, strokeColorHandle, stroke)
-
-        GLES20.glDisable(GLES20.GL_BLEND)
-    }
-
-    private fun drawInProgressStrokeGeometry(id: Int, matrix: FloatArray) {
-        GLES20.glUseProgram(strokeProgram)
-        GLES20.glUniformMatrix4fv(strokeMatrixHandle, 1, false, matrix, 0)
-
-        GLES20.glEnable(GLES20.GL_BLEND)
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-
-        strokeManager.drawInProgressStrokeGL(strokePositionHandle, strokeColorHandle, id)
-
-        GLES20.glDisable(GLES20.GL_BLEND)
-    }
-
-    fun drawLayers(inProgressStrokeId: Int?, transform: FloatArray) {
-        // 1. Draw History Quad
-        // Ensure blending is correct for drawing a texture over the background
-        GLES20.glUseProgram(quadProgram)
-        GLES20.glUniformMatrix4fv(quadMatrixHandle, 1, false, transform, 0)
-        GLES20.glEnableVertexAttribArray(quadPositionHandle); GLES20.glVertexAttribPointer(quadPositionHandle, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
-        GLES20.glEnableVertexAttribArray(quadTexCoordHandle); GLES20.glVertexAttribPointer(quadTexCoordHandle, 2, GLES20.GL_FLOAT, false, 0, quadTexCoords)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexture); GLES20.glUniform1i(quadSamplerHandle, 0)
-        
-        // Use standard alpha blending for the layer composition
-        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-
-        // 2. Draw Active Stroke
-        inProgressStrokeId?.let { id ->
-            Matrix.multiplyMM(finalMatrix, 0, transform, 0, projectionMatrix, 0)
-            drawInProgressStrokeGeometry(id, finalMatrix)
-        }
-        
-        GLES20.glDisable(GLES20.GL_BLEND)
-    }
-
-    private fun createProgram(v: String, f: String): Int {
-        val vs = loadShader(GLES20.GL_VERTEX_SHADER, v); val fs = loadShader(GLES20.GL_FRAGMENT_SHADER, f)
-        val p = GLES20.glCreateProgram(); GLES20.glAttachShader(p, vs); GLES20.glAttachShader(p, fs); GLES20.glLinkProgram(p); return p
-    }
-
-    private fun loadShader(type: Int, s: String): Int = GLES20.glCreateShader(type).also { GLES20.glShaderSource(it, s); GLES20.glCompileShader(it) }
-
-    companion object {
-        private const val QUAD_VERTEX_SHADER = "attribute vec4 aPosition; attribute vec2 aTexCoord; uniform mat4 uMatrix; varying vec2 vTexCoord; void main() { gl_Position = uMatrix * aPosition; vTexCoord = aTexCoord; }"
-        private const val QUAD_FRAGMENT_SHADER = "precision mediump float; varying vec2 vTexCoord; uniform sampler2D uTexture; void main() { gl_FragColor = texture2D(uTexture, vTexCoord); }"
-    }
-}
-
-// ... Rest of CanvasScreen.kt (eraseStrokesAt, CanvasScreen, ToolButtonWithMenu) remains identical ...
-// Ensure you copy the rest of the file content here if you are replacing the whole file.
+import android.view.Surface
+import android.view.SurfaceHolder
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData) {
@@ -253,10 +76,23 @@ private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: Drawi
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var activePointerId by remember { mutableStateOf(-1) }
-    val inkGLRenderer = remember { InkGLRenderer(strokeManager, drawingData) }
     val rendererRef = remember { mutableStateOf<GLFrontBufferedRenderer<Int>?>(null) }
+    
+    val inkGLRenderer = remember { 
+        InkGLRenderer(
+            context = context,
+            strokeManager = strokeManager,
+            drawingData = drawingData,
+            onRequestRender = {
+                // Request a multi-buffered layer render to refresh the UI (e.g. after bake or undo)
+                rendererRef.value?.renderMultiBufferedLayer(emptyList())
+            }
+        )
+    }
+    
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
     var palmRejectionEnabled by remember { mutableStateOf(true) }
     var penColor by remember { mutableStateOf(ComposeColor.Black) }
@@ -270,7 +106,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
     var isEraserActive by remember { mutableStateOf(false) }
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
 
-    DisposableEffect(Unit) { onDispose { rendererRef.value?.release(true); rendererRef.value = null } }
+    DisposableEffect(Unit) { onDispose { rendererRef.value?.release(true); rendererRef.value = null; inkGLRenderer.release() } }
 
     val currentBrush = remember(selectedToolType, penColor, penSize, penMode, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
         when (selectedToolType) {
@@ -291,7 +127,10 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
 
                 if (palmRejectionEnabled && event.getToolType(actionIndex) != MotionEvent.TOOL_TYPE_STYLUS && event.getToolType(actionIndex) != MotionEvent.TOOL_TYPE_MOUSE) return@pointerInteropFilter false
                 
-                if (selectedToolType == ToolType.ERASER) {
+                val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+                val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
+
+                if (effectivelyEraser) {
                     when (event.actionMasked) {
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> { cursorPosition = null; isEraserActive = false }
                         else -> { cursorPosition = Offset(event.x, event.y); isEraserActive = true }
@@ -301,7 +140,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                         if (inProgressStrokeId == null) {
-                            if (selectedToolType == ToolType.ERASER) {
+                            if (effectivelyEraser) {
                                 activePointerId = pointerId
                                 eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
                                 inkGLRenderer.redrawHistoryToFbo(); renderer.renderMultiBufferedLayer(emptyList())
@@ -318,7 +157,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                         if (activePointerId != -1) {
                             val pointerIndex = event.findPointerIndex(activePointerId)
                             if (pointerIndex != -1) {
-                                if (selectedToolType == ToolType.ERASER) {
+                                if (effectivelyEraser) {
                                     eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
                                     inkGLRenderer.redrawHistoryToFbo(); renderer.renderMultiBufferedLayer(emptyList())
                                 } else { inProgressStrokeId?.let { strokeManager.addToStroke(it, event, pointerIndex); renderer.renderFrontBufferedLayer(it) } }
@@ -349,7 +188,28 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
             factory = { ctx ->
                 SurfaceView(ctx).apply {
                     setZOrderOnTop(false); holder.setFormat(PixelFormat.TRANSLUCENT)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(h: SurfaceHolder) {
+                                h.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                            }
+                            override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, h1: Int) {}
+                            override fun surfaceDestroyed(h: SurfaceHolder) {
+                                inkGLRenderer.release()
+                            }
+                        })
+                    }
+                    setOnGenericMotionListener { _, event ->
+                        if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                holder.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                            }
+                        }
+                        false
+                    }
                     val callbacks = object : GLFrontBufferedRenderer.Callback<Int> {
                         override fun onDrawFrontBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, param: Int) {
                             inkGLRenderer.ensureInitialized(width, height)
