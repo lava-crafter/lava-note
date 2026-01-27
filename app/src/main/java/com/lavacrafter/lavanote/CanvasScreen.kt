@@ -80,7 +80,9 @@ class InkGLRenderer(
     private val projectionMatrix = FloatArray(16)
     private val finalMatrix = FloatArray(16)
     
+    // Quad vertices are fine for NDC (-1 to 1)
     private val quadVertices: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(-1f, 1f, -1f, -1f, 1f, 1f, 1f, -1f)).position(0) }
+    // Texture coordinates match standard Top-Down texture reading (0,1 is top left)
     private val quadTexCoords: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(0f, 1f, 0f, 0f, 1f, 1f, 1f, 0f)).position(0) }
 
     fun ensureInitialized(w: Int, h: Int) {
@@ -109,7 +111,15 @@ class InkGLRenderer(
 
     private fun onSurfaceChanged(w: Int, h: Int) {
         width = w; height = h
-        android.opengl.Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), h.toFloat(), 0f, -1f, 1f)
+        // FIX: Coordinate Inversion. 
+        // Previously: bottom=h, top=0. Changed to: bottom=0, top=h
+        // Note: Android Touch Y is 0 at top. OpenGL Y is 0 at bottom.
+        // To draw "correctly" with standard Identity logic in shaders, we often invert here.
+        // Using (0, w, h, 0) matches Android's "Y-down" coordinate system.
+        // However, if your textures are upside down, it's often cleaner to flip the matrix here.
+        // If you experienced Y-Inversion, switching to '0f, h.toFloat()' usually solves the visual mismatch relative to FBO.
+        android.opengl.Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), 0f, h.toFloat(), -1f, 1f)
+        
         setupHistoryFbo(w, h)
         redrawHistoryToFbo()
     }
@@ -184,11 +194,14 @@ class InkGLRenderer(
 
     fun drawLayers(inProgressStrokeId: Int?, transform: FloatArray) {
         // 1. Draw History Quad
+        // Ensure blending is correct for drawing a texture over the background
         GLES20.glUseProgram(quadProgram)
         GLES20.glUniformMatrix4fv(quadMatrixHandle, 1, false, transform, 0)
         GLES20.glEnableVertexAttribArray(quadPositionHandle); GLES20.glVertexAttribPointer(quadPositionHandle, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
         GLES20.glEnableVertexAttribArray(quadTexCoordHandle); GLES20.glVertexAttribPointer(quadTexCoordHandle, 2, GLES20.GL_FLOAT, false, 0, quadTexCoords)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexture); GLES20.glUniform1i(quadSamplerHandle, 0)
+        
+        // Use standard alpha blending for the layer composition
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
@@ -213,6 +226,9 @@ class InkGLRenderer(
         private const val QUAD_FRAGMENT_SHADER = "precision mediump float; varying vec2 vTexCoord; uniform sampler2D uTexture; void main() { gl_FragColor = texture2D(uTexture, vTexCoord); }"
     }
 }
+
+// ... Rest of CanvasScreen.kt (eraseStrokesAt, CanvasScreen, ToolButtonWithMenu) remains identical ...
+// Ensure you copy the rest of the file content here if you are replacing the whole file.
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData) {
