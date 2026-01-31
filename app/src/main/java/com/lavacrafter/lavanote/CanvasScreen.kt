@@ -173,7 +173,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                 } else { 
                                     inProgressStrokeId?.let { 
                                         strokeManager.addToStroke(it, event, pointerIndex)
-                                        renderer.renderFrontBufferedLayer(it) 
+                                        renderer.renderFrontBufferedLayer(it)
                                     } 
                                 }
                             }
@@ -197,6 +197,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                 }
                                 inkGLRenderer.finishInProgressStroke(id)
                                 renderer.commit()
+                                renderer.renderMultiBufferedLayer(emptyList())
                             }
                             inProgressStrokeId = null; activePointerId = -1
                         }
@@ -211,8 +212,13 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
             },
             factory = { ctx ->
                 SurfaceView(ctx).apply {
-                    setZOrderOnTop(true) // 确保在最上层
-                    holder.setFormat(PixelFormat.TRANSLUCENT) // 确保透明
+                    layoutParams = android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setZOrderOnTop(true)
+                    setZOrderMediaOverlay(true)
+                    holder.setFormat(PixelFormat.RGBA_8888)
                     
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
@@ -220,11 +226,11 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                     val callbacks = object : GLFrontBufferedRenderer.Callback<Int> {
                         override fun onDrawFrontBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, param: Int) {
                             inkGLRenderer.ensureInitialized(width, height)
-                            inkGLRenderer.onDrawFrame(transform, param)
+                            inkGLRenderer.onDrawFrame(transform, param, bufferInfo.frameBufferId)
                         }
                         override fun onDrawMultiBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, params: Collection<Int>) {
                             inkGLRenderer.ensureInitialized(width, height)
-                            inkGLRenderer.onDrawFrame(transform, null)
+                            inkGLRenderer.onDrawFrame(transform, params.firstOrNull(), bufferInfo.frameBufferId)
                         }
                     }
                     rendererRef.value = GLFrontBufferedRenderer(this@apply, callbacks)

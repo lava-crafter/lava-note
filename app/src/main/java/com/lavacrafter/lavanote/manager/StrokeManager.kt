@@ -227,35 +227,52 @@ class StrokeManager {
                             vBuf.put(rawV_byte)
                             vBuf.position(0) // Rewind for reading
 
-                            val validIndices = ArrayList<Short>(rawIndexCount)
-                            val maxIndex = vCount - 1
+                            rawI.position(0)
+                            if (rawIndexCount <= 0) {
+                                continue
+                            }
+
+                            val rawIndexArray = ShortArray(rawIndexCount)
+                            rawI.get(rawIndexArray)
+
+                            var filteredCount = 0
                             var i = 0
                             while (i + 2 < rawIndexCount) {
-                                val i0 = rawI.get(i).toInt() and 0xFFFF
-                                val i1 = rawI.get(i + 1).toInt() and 0xFFFF
-                                val i2 = rawI.get(i + 2).toInt() and 0xFFFF
-                                if (i0 <= maxIndex && i1 <= maxIndex && i2 <= maxIndex) {
-                                    validIndices.add(i0.toShort())
-                                    validIndices.add(i1.toShort())
-                                    validIndices.add(i2.toShort())
+                                val a = rawIndexArray[i].toInt() and 0xFFFF
+                                val b = rawIndexArray[i + 1].toInt() and 0xFFFF
+                                val cIdx = rawIndexArray[i + 2].toInt() and 0xFFFF
+                                if (a < vCount && b < vCount && cIdx < vCount) {
+                                    filteredCount += 3
                                 }
                                 i += 3
                             }
 
-                            if (validIndices.isEmpty()) {
+                            if (filteredCount <= 0) {
                                 continue
                             }
 
-                            val indexBytes = validIndices.size * 2
-                            val iBuf = ByteBuffer.allocateDirect(indexBytes).order(ByteOrder.nativeOrder()).asShortBuffer()
-                            validIndices.forEach { iBuf.put(it) }
+                            val filteredIndices = ShortArray(filteredCount)
+                            var write = 0
+                            i = 0
+                            while (i + 2 < rawIndexCount) {
+                                val a = rawIndexArray[i].toInt() and 0xFFFF
+                                val b = rawIndexArray[i + 1].toInt() and 0xFFFF
+                                val cIdx = rawIndexArray[i + 2].toInt() and 0xFFFF
+                                if (a < vCount && b < vCount && cIdx < vCount) {
+                                    filteredIndices[write++] = rawIndexArray[i]
+                                    filteredIndices[write++] = rawIndexArray[i + 1]
+                                    filteredIndices[write++] = rawIndexArray[i + 2]
+                                }
+                                i += 3
+                            }
+
+                            val iBuf = ByteBuffer.allocateDirect(filteredCount * 2)
+                                .order(ByteOrder.nativeOrder())
+                                .asShortBuffer()
+                            iBuf.put(filteredIndices)
                             iBuf.position(0)
 
-                            val tCount = validIndices.size / 3
-                            if (tCount <= 0) {
-                                continue
-                            }
-
+                            val tCount = filteredCount / 3
                             geomList.add(MeshGeom(vBuf.asFloatBuffer(), iBuf, tCount, stride))
                         }
                     }
@@ -283,23 +300,13 @@ class StrokeManager {
         // Debug: Log stroke drawing attempt
         android.util.Log.d("StrokeManager", "Drawing stroke with ${stroke.geomData?.size ?: 0} geometry parts")
 
-        // 启用模板测试防止笔触重叠变深 (Self-intersection masking)
-        configureStencil(true)
-
-        // Pass 1: Draw to Stencil Buffer only
-        GLES20.glColorMask(false, false, false, false)
+        // TEMP: Disable stencil to avoid filled triangle artifacts
+        GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+        GLES20.glColorMask(true, true, true, true)
         stroke.geomData?.forEach { 
             android.util.Log.d("StrokeManager", "Drawing geom: vertices=${it.vertices.remaining()}, indices=${it.indices.remaining()}, triangles=${it.triangleCount}")
             drawGeom(it, positionHandle) 
         }
-
-        // Pass 2: Draw Color where Stencil is set
-        GLES20.glColorMask(true, true, true, true)
-        configureStencil(false)
-        
-        stroke.geomData?.forEach { drawGeom(it, positionHandle) }
-
-        GLES20.glDisable(GLES20.GL_STENCIL_TEST)
     }
 
     fun drawInProgressStrokeGL(positionHandle: Int, colorHandle: Int, id: Int) {
@@ -421,6 +428,25 @@ class StrokeManager {
                         vertexFloatBuffer.position(0)
 
                         android.util.Log.d("StrokeManager", "Vertex 0 after reordering: (${vertexFloatBuffer.get(0)}, ${vertexFloatBuffer.get(1)})")
+                        // Debug: compute bounds to verify vertices are within screen space
+                        var minX = Float.POSITIVE_INFINITY
+                        var minY = Float.POSITIVE_INFINITY
+                        var maxX = Float.NEGATIVE_INFINITY
+                        var maxY = Float.NEGATIVE_INFINITY
+                        val strideFloats = stride / 4
+                        val totalVertices = vCount
+                        var idx = 0
+                        while (idx < totalVertices) {
+                            val base = idx * strideFloats
+                            val x = vertexFloatBuffer.get(base)
+                            val y = vertexFloatBuffer.get(base + 1)
+                            if (x < minX) minX = x
+                            if (y < minY) minY = y
+                            if (x > maxX) maxX = x
+                            if (y > maxY) maxY = y
+                            idx++
+                        }
+                        android.util.Log.d("StrokeManager", "Vertex bounds: min=($minX, $minY), max=($maxX, $maxY), vCount=$vCount, stride=$stride")
                         vertexFloatBuffer.position(0)
 
                         GLES20.glEnableVertexAttribArray(positionHandle)

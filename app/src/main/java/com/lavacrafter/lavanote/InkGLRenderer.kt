@@ -89,7 +89,7 @@ class InkGLRenderer(
         height = h
         GLES20.glViewport(0, 0, w, h)
 
-        Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), h.toFloat(), 0f, -1f, 1f)
+        Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), 0f, h.toFloat(), -1f, 1f)
         
         initHistoryFbo(w, h)
         redrawHistoryToFboInternal()
@@ -107,15 +107,15 @@ class InkGLRenderer(
         if (strokeProgram != 0) GLES20.glDeleteProgram(strokeProgram).also { strokeProgram = 0 }
     }
 
-    fun onDrawFrame(transform: FloatArray, inProgressId: Int? = null) {
+    fun onDrawFrame(transform: FloatArray, inProgressId: Int? = null, framebufferId: Int = 0) {
         if (!isSurfaceCreated) return
 
         processGlTasks()
 
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebufferId)
         GLES20.glViewport(0, 0, width, height)
         
-        // Fix: 清除为全透明
+        // Clear to transparent for normal compositing
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
 
@@ -205,8 +205,8 @@ class InkGLRenderer(
 
         // Draw primary stroke
         inProgressId?.let { id ->
-            // Use projection that maps screen-space stroke vertices to clip space.
-            System.arraycopy(projectionMatrix, 0, finalMatrix, 0, projectionMatrix.size)
+            // Combine projection with renderer transform to match buffer orientation.
+            Matrix.multiplyMM(finalMatrix, 0, transform, 0, projectionMatrix, 0)
             
             // Debug: Log matrix values
             android.util.Log.d("InkGLRenderer", "Matrix: [${finalMatrix[0]}, ${finalMatrix[5]}, ${finalMatrix[10]}, ${finalMatrix[12]}, ${finalMatrix[13]}]")
@@ -220,7 +220,7 @@ class InkGLRenderer(
         // Draw other concurrent strokes
         activeStrokes.forEach { id ->
             if (id != inProgressId) {
-                System.arraycopy(projectionMatrix, 0, finalMatrix, 0, projectionMatrix.size)
+                Matrix.multiplyMM(finalMatrix, 0, transform, 0, projectionMatrix, 0)
                 GLES20.glUseProgram(strokeProgram)
                 GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, finalMatrix, 0)
                 strokeManager.drawInProgressStrokeGL(strokePositionHandle, strokeColorHandle, id)
