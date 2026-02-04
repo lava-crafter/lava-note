@@ -333,20 +333,13 @@ class StrokeManager {
         val data = activeStrokes[id] ?: return
         val inProgress = data.inProgressStroke
         
-        // Debug: Log in-progress stroke drawing attempt
-        android.util.Log.d("StrokeManager", "Drawing in-progress stroke ID=$id")
-        
         synchronized(inProgress) {
             if (data.isFinished) return
-            
-            // Debug: Check if there are any brush coats
+
             val coatCount = inProgress.getBrushCoatCount()
-            android.util.Log.d("StrokeManager", "In-progress stroke coatCount=$coatCount")
-            
             setGlColor(data.brush.color, colorHandle)
             
-            // FIX: Temporary - disable stencil for debugging
-            android.util.Log.d("StrokeManager", "Drawing stroke without stencil buffering")
+            // Low-latency path: draw directly without stencil.
             GLES20.glColorMask(true, true, true, true)
             drawInProgressGeom(inProgress, positionHandle)
             
@@ -412,15 +405,12 @@ class StrokeManager {
 
     private fun drawInProgressGeom(inProgress: InProgressStroke, positionHandle: Int) {
         val coatCount = inProgress.getBrushCoatCount()
-        android.util.Log.d("StrokeManager", "drawInProgressGeom: coatCount=$coatCount")
         
         for (c in 0 until coatCount) {
             val partitionCount = inProgress.getMeshPartitionCount(c)
-            android.util.Log.d("StrokeManager", "Coat $c: partitionCount=$partitionCount")
             
             for (p in 0 until partitionCount) {
                 val vCount = inProgress.getVertexCount(c, p)
-                android.util.Log.d("StrokeManager", "Partition $p: vCount=$vCount")
                 
                 if (vCount > 0) {
                     val rawV_byte = inProgress.getRawVertexBuffer(c, p).duplicate()
@@ -431,50 +421,21 @@ class StrokeManager {
                     val vertexBytes = rawV_byte.remaining()
                     val indexCount = rawI.remaining()
                     
-                    android.util.Log.d("StrokeManager", "Buffer sizes: vertexBytes=$vertexBytes, indexCount=$indexCount")
-                    
                     if (vertexBytes <= 0 || vertexBytes % 4 != 0) continue
                     val stride = vertexBytes / vCount
                     if (stride < 8) continue
-                    val tCount = indexCount / 2 / 3
+                    val tCount = indexCount / 3
 
                     if (tCount > 0) {
                         rawV_byte.position(0)
-                        val orderedVertexBuffer = ByteBuffer.allocateDirect(rawV_byte.remaining())
-                            .order(ByteOrder.nativeOrder())
-                        orderedVertexBuffer.put(rawV_byte)
-                        orderedVertexBuffer.flip()
+                        val orderedVertexBuffer = rawV_byte.order(ByteOrder.nativeOrder())
                         val vertexFloatBuffer = orderedVertexBuffer.asFloatBuffer()
                         vertexFloatBuffer.position(0)
 
-                        android.util.Log.d("StrokeManager", "Vertex 0 after reordering: (${vertexFloatBuffer.get(0)}, ${vertexFloatBuffer.get(1)})")
-                        // Debug: compute bounds to verify vertices are within screen space
-                        var minX = Float.POSITIVE_INFINITY
-                        var minY = Float.POSITIVE_INFINITY
-                        var maxX = Float.NEGATIVE_INFINITY
-                        var maxY = Float.NEGATIVE_INFINITY
-                        val strideFloats = stride / 4
-                        val totalVertices = vCount
-                        var idx = 0
-                        while (idx < totalVertices) {
-                            val base = idx * strideFloats
-                            val x = vertexFloatBuffer.get(base)
-                            val y = vertexFloatBuffer.get(base + 1)
-                            if (x < minX) minX = x
-                            if (y < minY) minY = y
-                            if (x > maxX) maxX = x
-                            if (y > maxY) maxY = y
-                            idx++
-                        }
-                        android.util.Log.d("StrokeManager", "Vertex bounds: min=($minX, $minY), max=($maxX, $maxY), vCount=$vCount, stride=$stride")
-                        vertexFloatBuffer.position(0)
-
                         GLES20.glEnableVertexAttribArray(positionHandle)
-                        android.util.Log.d("StrokeManager", "Using reordered vertex buffer for positions")
                         GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, stride, vertexFloatBuffer)
                         
                         rawI.position(0)
-                        android.util.Log.d("StrokeManager", "glDrawElements: tCount=$tCount, indexCount=${tCount * 3}")
                         GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI)
                     }
                 }
