@@ -1,9 +1,20 @@
-# Gradle
+debug_log.txt
 .gradle/
-build/
 **/build/
 *.log
+*_log.txt
+build_log.txt
 .navigation/
+tmp_ink/
+tmp_ink_ext/
+tmp_ink_brush/
+tmp_ink_rendering/
+tmp_graphics_core/
+tmp_strokes/
+tmp_ink.zip
+META-INF/
+androidx/
+kapt-debug.log
 
 # Android
 local.properties
@@ -19,29 +30,19 @@ captures/
 *.jks
 *.keystore
 
-# IntelliJ IDEA
+# IntelliJ IDEA & IDE
 .idea/
 *.iml
 *.iws
-out/
-
-# OS
-.DS_Store
-Thumbs.db
-secrets.properties
-
-# IDE
-.idea/
-*.iml
 .vscode/
 *.ipr
-*.iws
 out/
 .shelf/
 
-# System
+# OS & System
 .DS_Store
 Thumbs.db
+secrets.properties
 *.hprof
 *.swp
 *.swo
@@ -58,6 +59,3 @@ Thumbs.db
 # Build
 bin/
 gen/
-out/
-
-debug_log.txt

@@ -11,6 +11,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.manager.StrokeManager
+import com.lavacrafter.lavanote.model.Brush
 
 import android.util.Log
 import androidx.ink.nativeloader.NativeLoader
