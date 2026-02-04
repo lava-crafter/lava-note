@@ -255,37 +255,38 @@ class StrokeManager {
                                 "FinishStroke partition c=$c p=$p vCount=$vCount vertexBytes=$vertexBytes stride=$stride rawIndexCount=$rawIndexCount minIndex=$minIndex maxIndex=$maxIndex negCount=$negCount indexDirect=${rawI.isDirect}"
                             )
 
-                            val looksByteSwapped = maxIndex >= vCount && maxIndex % 256 == 0 && (maxIndex / 256) <= (vCount - 1)
-                            val fixedIndices = ShortArray(rawIndexCount)
-                            var fixedMax = Int.MIN_VALUE
-                            var fixedMin = Int.MAX_VALUE
+                            val swappedIndices = ShortArray(rawIndexCount)
+                            var swappedMin = Int.MAX_VALUE
+                            var swappedMax = Int.MIN_VALUE
                             var i = 0
                             while (i < rawIndexCount) {
                                 val u = rawIndexArray[i].toInt() and 0xFFFF
-                                val fixed = if (looksByteSwapped) {
-                                    ((u and 0x00FF) shl 8) or ((u and 0xFF00) ushr 8)
-                                } else {
-                                    u
-                                }
-                                if (fixed < fixedMin) fixedMin = fixed
-                                if (fixed > fixedMax) fixedMax = fixed
-                                fixedIndices[i] = fixed.toShort()
+                                val swapped = ((u and 0x00FF) shl 8) or ((u and 0xFF00) ushr 8)
+                                if (swapped < swappedMin) swappedMin = swapped
+                                if (swapped > swappedMax) swappedMax = swapped
+                                swappedIndices[i] = swapped.toShort()
                                 i++
                             }
 
-                            if (looksByteSwapped) {
-                                android.util.Log.w("StrokeManager", "FinishStroke: detected byte-swapped indices; fixed range=[$fixedMin,$fixedMax] vCount=$vCount")
-                            }
+                            val rawValid = maxIndex < vCount && minIndex >= 0
+                            val swappedValid = swappedMax < vCount && swappedMin >= 0
+                            val useSwapped = !rawValid && swappedValid
 
-                            if (fixedMax >= vCount || fixedMin < 0) {
-                                android.util.Log.e("StrokeManager", "FinishStroke: invalid indices after fix; range=[$fixedMin,$fixedMax] vCount=$vCount, skip geom")
+                            if (useSwapped) {
+                                android.util.Log.w("StrokeManager", "FinishStroke: using byte-swapped indices; range=[$swappedMin,$swappedMax] vCount=$vCount")
+                            } else if (!rawValid && !swappedValid) {
+                                android.util.Log.e("StrokeManager", "FinishStroke: invalid indices; raw=[$minIndex,$maxIndex], swapped=[$swappedMin,$swappedMax], vCount=$vCount, skip geom")
                                 continue
                             }
 
                             val iBuf = ByteBuffer.allocateDirect(rawIndexCount * 2)
                                 .order(ByteOrder.nativeOrder())
                                 .asShortBuffer()
-                            iBuf.put(fixedIndices)
+                            if (useSwapped) {
+                                iBuf.put(swappedIndices)
+                            } else {
+                                iBuf.put(rawIndexArray)
+                            }
                             iBuf.position(0)
 
                             val tCount = rawIndexCount / 3
