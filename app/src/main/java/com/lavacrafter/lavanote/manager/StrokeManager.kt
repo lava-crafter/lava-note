@@ -255,44 +255,44 @@ class StrokeManager {
                                 "FinishStroke partition c=$c p=$p vCount=$vCount vertexBytes=$vertexBytes stride=$stride rawIndexCount=$rawIndexCount minIndex=$minIndex maxIndex=$maxIndex negCount=$negCount indexDirect=${rawI.isDirect}"
                             )
 
-                            var filteredCount = 0
+                            val looksByteSwapped = maxIndex >= vCount && maxIndex % 256 == 0 && (maxIndex / 256) <= (vCount - 1)
+                            val fixedIndices = ShortArray(rawIndexCount)
+                            var fixedMax = Int.MIN_VALUE
+                            var fixedMin = Int.MAX_VALUE
                             var i = 0
-                            while (i + 2 < rawIndexCount) {
-                                val a = rawIndexArray[i].toInt() and 0xFFFF
-                                val b = rawIndexArray[i + 1].toInt() and 0xFFFF
-                                val cIdx = rawIndexArray[i + 2].toInt() and 0xFFFF
-                                if (a < vCount && b < vCount && cIdx < vCount) {
-                                    filteredCount += 3
+                            while (i < rawIndexCount) {
+                                val u = rawIndexArray[i].toInt() and 0xFFFF
+                                val fixed = if (looksByteSwapped) {
+                                    ((u and 0x00FF) shl 8) or ((u and 0xFF00) ushr 8)
+                                } else {
+                                    u
                                 }
-                                i += 3
+                                if (fixed < fixedMin) fixedMin = fixed
+                                if (fixed > fixedMax) fixedMax = fixed
+                                fixedIndices[i] = fixed.toShort()
+                                i++
                             }
 
-                            if (filteredCount <= 0) {
+                            if (looksByteSwapped) {
+                                android.util.Log.w("StrokeManager", "FinishStroke: detected byte-swapped indices; fixed range=[$fixedMin,$fixedMax] vCount=$vCount")
+                            }
+
+                            if (fixedMax >= vCount || fixedMin < 0) {
+                                android.util.Log.e("StrokeManager", "FinishStroke: invalid indices after fix; range=[$fixedMin,$fixedMax] vCount=$vCount, skip geom")
                                 continue
                             }
 
-                            val filteredIndices = ShortArray(filteredCount)
-                            var write = 0
-                            i = 0
-                            while (i + 2 < rawIndexCount) {
-                                val a = rawIndexArray[i].toInt() and 0xFFFF
-                                val b = rawIndexArray[i + 1].toInt() and 0xFFFF
-                                val cIdx = rawIndexArray[i + 2].toInt() and 0xFFFF
-                                if (a < vCount && b < vCount && cIdx < vCount) {
-                                    filteredIndices[write++] = rawIndexArray[i]
-                                    filteredIndices[write++] = rawIndexArray[i + 1]
-                                    filteredIndices[write++] = rawIndexArray[i + 2]
-                                }
-                                i += 3
-                            }
-
-                            val iBuf = ByteBuffer.allocateDirect(filteredCount * 2)
+                            val iBuf = ByteBuffer.allocateDirect(rawIndexCount * 2)
                                 .order(ByteOrder.nativeOrder())
                                 .asShortBuffer()
-                            iBuf.put(filteredIndices)
+                            iBuf.put(fixedIndices)
                             iBuf.position(0)
 
-                            val tCount = filteredCount / 3
+                            val tCount = rawIndexCount / 3
+                            if (tCount <= 0) {
+                                continue
+                            }
+
                             geomList.add(MeshGeom(vBuf.asFloatBuffer(), iBuf, tCount, stride))
                         }
                     }
