@@ -6,6 +6,15 @@ debug_log.txt
 build_log.txt
 .navigation/
 tmp_ink/
+tmp_ink_ext/
+tmp_ink_brush/
+tmp_ink_rendering/
+tmp_graphics_core/
+tmp_strokes/
+tmp_ink.zip
+META-INF/
+androidx/
+kapt-debug.log
 
 # Android
 local.properties

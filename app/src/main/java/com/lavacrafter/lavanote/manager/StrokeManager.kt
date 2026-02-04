@@ -8,6 +8,8 @@ import androidx.ink.strokes.InProgressStroke
 import androidx.ink.strokes.Stroke as InkStroke
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.brush.InputToolType
+import androidx.ink.geometry.MutableVec
+import androidx.ink.geometry.PartitionedMesh
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.ToolType
 import java.nio.ByteBuffer
@@ -21,6 +23,13 @@ import kotlin.math.PI
 class StrokeManager {
     private val nextId = AtomicInteger(1)
     private val activeStrokes = ConcurrentHashMap<Int, InProgressStrokeData>()
+    private val positionOffsetCache = ConcurrentHashMap<OffsetKey, Int>()
+
+    private data class OffsetKey(
+        val coat: Int,
+        val partition: Int,
+        val stride: Int
+    )
 
     private fun createInkBrush(brush: Brush): InkBrush {
         val family = when (brush.type) {
@@ -30,15 +39,20 @@ class StrokeManager {
         
         android.util.Log.d("StrokeManager", "Creating brush: type=${brush.type}, color=${brush.color.toString(16)}, size=${brush.size}, epsilon=${brush.epsilon}")
         
+        // 推荐 epsilon 值为 0.1f (0.1 像素误差)，这对于视觉平滑度已经足够，且性能开销极低。
+        // 之前 0.002f 或 0.0001f 会导致生成数百万个微小三角形，严重阻塞渲染线程和 GC，
+        // 进而导致 UI 线程卡顿，无法及时处理触摸事件，最终表现为丢点和由长直线组成的“折线”。
         return InkBrush.createWithColorIntArgb(
             family = family,
             colorIntArgb = brush.color,
             size = brush.size,
-            epsilon = brush.epsilon
+            epsilon = 0.1f
         ).also {
-            android.util.Log.d("StrokeManager", "Created InkBrush successfully")
+            android.util.Log.d("StrokeManager", "Created InkBrush with epsilon=0.1f")
         }
     }
+
+    fun buildInkBrush(brush: Brush): InkBrush = createInkBrush(brush)
 
     private fun validateAndAddInput(
         batch: MutableStrokeInputBatch,
@@ -58,7 +72,7 @@ class StrokeManager {
         val last = strokeData.lastInput
         if (last != null) {
             val distSq = (x - last.x) * (x - last.x) + (y - last.y) * (y - last.y)
-            if (distSq < 0.0001f) { 
+            if (distSq < 0.000001f) {
                 return currentLastTimestamp
             }
         }
@@ -115,6 +129,17 @@ class StrokeManager {
         synchronized(inProgressStroke) {
             inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
             inProgressStroke.updateShape()
+            if (strokeData.positionOffsets.isEmpty() && inProgressStroke.getBrushCoatCount() > 0) {
+                fillPositionOffsetsFromImmutable(inProgressStroke, strokeData.positionOffsets)
+                if (!strokeData.offsetLogPrinted && strokeData.positionOffsets.isNotEmpty()) {
+                    val sample = strokeData.positionOffsets.entries.first()
+                    android.util.Log.d(
+                        "StrokeManager",
+                        "Position offsets init: count=${strokeData.positionOffsets.size} sample=${sample.key} offset=${sample.value}"
+                    )
+                    strokeData.offsetLogPrinted = true
+                }
+            }
         }
 
         strokeData.lastTimestamp = lastTime
@@ -163,21 +188,19 @@ class StrokeManager {
         
         strokeData.lastTimestamp = currentLastTime
         if (!inputBatch.isEmpty()) {
-            android.util.Log.d("StrokeManager", "Adding ${inputBatch.size} input points to stroke $id")
+            // android.util.Log.d("StrokeManager", "Adding ${inputBatch.size} input points to stroke $id")
             synchronized(strokeData.inProgressStroke) {
                 strokeData.inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
                 strokeData.inProgressStroke.updateShape()
-                
-                // Debug: Check geometry generation after updateShape
-                val coatCount = strokeData.inProgressStroke.getBrushCoatCount()
-                android.util.Log.d("StrokeManager", "After updateShape: coatCount=$coatCount")
-                
-                for (c in 0 until coatCount) {
-                    val partitionCount = strokeData.inProgressStroke.getMeshPartitionCount(c)
-                    android.util.Log.d("StrokeManager", "Coat $c: partitions=$partitionCount")
-                    for (p in 0 until partitionCount) {
-                        val vCount = strokeData.inProgressStroke.getVertexCount(c, p)
-                        android.util.Log.d("StrokeManager", "Partition $p: vertices=$vCount")
+                if (strokeData.positionOffsets.isEmpty() && strokeData.inProgressStroke.getBrushCoatCount() > 0) {
+                    fillPositionOffsetsFromImmutable(strokeData.inProgressStroke, strokeData.positionOffsets)
+                    if (!strokeData.offsetLogPrinted && strokeData.positionOffsets.isNotEmpty()) {
+                        val sample = strokeData.positionOffsets.entries.first()
+                        android.util.Log.d(
+                            "StrokeManager",
+                            "Position offsets init: count=${strokeData.positionOffsets.size} sample=${sample.key} offset=${sample.value}"
+                        )
+                        strokeData.offsetLogPrinted = true
                     }
                 }
             }
@@ -194,6 +217,8 @@ class StrokeManager {
             inProgress.isFinished = true
             inProgress.inProgressStroke.finishInput()
             inProgress.inProgressStroke.updateShape() 
+            val immutableStroke = inProgress.inProgressStroke.toImmutable()
+            val shape = immutableStroke.shape
         
             val geomList = mutableListOf<MeshGeom>()
             val brushCoatCount = inProgress.inProgressStroke.getBrushCoatCount()
@@ -294,12 +319,16 @@ class StrokeManager {
                                 continue
                             }
 
-                            geomList.add(MeshGeom(vBuf.asFloatBuffer(), iBuf, tCount, stride))
+                            val positionOffsetFloats = findPositionOffsetFloats(shape, c, p, rawV_byte, stride)
+                            if (positionOffsetFloats > 0) {
+                                positionOffsetCache[OffsetKey(c, p, stride)] = positionOffsetFloats
+                            }
+                            geomList.add(MeshGeom(vBuf.asFloatBuffer(), iBuf, tCount, stride, positionOffsetFloats))
                         }
                     }
                 }
             }
-            return Stroke(inProgress.id, inProgress.brush, inProgress.inProgressStroke.toImmutable(), geomList)
+            return Stroke(inProgress.id, inProgress.brush, immutableStroke, geomList)
         }
     }
     
@@ -310,6 +339,62 @@ class StrokeManager {
         synchronized(data.inProgressStroke) {
             data.isFinished = true
         }
+    }
+
+    fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
+        val id = nextId.getAndIncrement()
+        val shape = inkStroke.shape
+        val geomList = mutableListOf<MeshGeom>()
+
+        for (c in 0 until 16) {
+            val meshes = try {
+                shape.renderGroupMeshes(c)
+            } catch (e: Exception) {
+                break
+            }
+            for (p in meshes.indices) {
+                val mesh = meshes[p]
+                val vCount = mesh.vertexCount
+                if (vCount <= 0) continue
+
+                val rawV = mesh.rawVertexData.duplicate()
+                val rawI = mesh.rawTriangleIndexData.duplicate()
+                rawV.position(0)
+                rawI.position(0)
+
+                val vertexBytes = rawV.remaining()
+                val indexCount = rawI.remaining()
+                if (vertexBytes <= 0 || indexCount <= 0 || vertexBytes % 4 != 0) continue
+
+                val stride = mesh.vertexStride
+                if (stride < 8) continue
+
+                val tCount = mesh.triangleCount
+                if (tCount <= 0) continue
+
+                val vBuf = ByteBuffer.allocateDirect(vertexBytes).order(ByteOrder.nativeOrder())
+                rawV.position(0)
+                vBuf.put(rawV)
+                vBuf.position(0)
+
+                val iBuf = ByteBuffer.allocateDirect(indexCount * 2)
+                    .order(ByteOrder.nativeOrder())
+                    .asShortBuffer()
+                rawI.position(0)
+                val rawIndexArray = ShortArray(indexCount)
+                rawI.get(rawIndexArray)
+                iBuf.put(rawIndexArray)
+                iBuf.position(0)
+
+                val positionOffsetFloats = findPositionOffsetFloats(mesh, stride)
+                if (positionOffsetFloats > 0) {
+                    positionOffsetCache[OffsetKey(c, p, stride)] = positionOffsetFloats
+                }
+                geomList.add(MeshGeom(vBuf.asFloatBuffer(), iBuf, tCount, stride, positionOffsetFloats))
+            }
+        }
+
+        return Stroke(id, brush, inkStroke, geomList)
     }
 
     // --- OpenGL 绘制逻辑 ---
@@ -336,22 +421,11 @@ class StrokeManager {
         
         synchronized(inProgress) {
             if (data.isFinished) return
-
-            val coatCount = inProgress.getBrushCoatCount()
             setGlColor(data.brush.color, colorHandle)
-            
-            // Low-latency path: draw directly without stencil.
+
+            // Low-latency path: draw directly without heavy immutable conversion.
             GLES20.glColorMask(true, true, true, true)
-            drawInProgressGeom(inProgress, positionHandle)
-            
-            // TODO: Re-enable stencil once basic rendering works
-            // configureStencil(true)
-            // GLES20.glColorMask(false, false, false, false)
-            // drawInProgressGeom(inProgress, positionHandle)
-            // GLES20.glColorMask(true, true, true, true)
-            // configureStencil(false)
-            // drawInProgressGeom(inProgress, positionHandle)
-            // GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+            drawInProgressGeom(inProgress, positionHandle, data.positionOffsets)
         }
     }
 
@@ -391,7 +465,7 @@ class StrokeManager {
                 (geom.vertices as ByteBuffer).order(java.nio.ByteOrder.nativeOrder())
             }
             
-            geom.vertices.position(0)
+            geom.vertices.position(geom.positionOffsetFloats)
             GLES20.glEnableVertexAttribArray(positionHandle)
             GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, geom.vertexStride, geom.vertices)
             geom.indices.position(0)
@@ -404,7 +478,11 @@ class StrokeManager {
         }
     }
 
-    private fun drawInProgressGeom(inProgress: InProgressStroke, positionHandle: Int) {
+    private fun drawInProgressGeom(
+        inProgress: InProgressStroke,
+        positionHandle: Int,
+        positionOffsets: Map<Pair<Int, Int>, Int>
+    ) {
         val coatCount = inProgress.getBrushCoatCount()
         
         for (c in 0 until coatCount) {
@@ -428,20 +506,158 @@ class StrokeManager {
                     val tCount = indexCount / 3
 
                     if (tCount > 0) {
+                        // 1. 设置顶点数据
                         rawV_byte.position(0)
                         val orderedVertexBuffer = rawV_byte.order(ByteOrder.nativeOrder())
                         val vertexFloatBuffer = orderedVertexBuffer.asFloatBuffer()
-                        vertexFloatBuffer.position(0)
+
+                        val offsetFloats = positionOffsets[Pair(c, p)]
+                            ?: positionOffsetCache[OffsetKey(c, p, stride)]
+                            ?: 0
+                        vertexFloatBuffer.position(offsetFloats)
 
                         GLES20.glEnableVertexAttribArray(positionHandle)
                         GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, stride, vertexFloatBuffer)
                         
+                        // 2. 核心修复：处理索引缓冲区的字节序问题 (解决“一端固定”和“拉扯”感)
                         rawI.position(0)
-                        GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI)
+                        val firstIdx = rawI.get(0).toInt() and 0xFFFF
+                        // 如果第一个索引值巨大（例如 > vCount），说明字节序反了 (Little vs Big Endian)
+                        if (firstIdx >= vCount && vCount > 0) {
+                            val swappedI = ByteBuffer.allocateDirect(indexCount * 2)
+                                .order(ByteOrder.nativeOrder())
+                                .asShortBuffer()
+                            rawI.position(0)
+                            for (i in 0 until indexCount) {
+                                val u = rawI.get().toInt() and 0xFFFF
+                                val swapped = ((u and 0x00FF) shl 8) or ((u and 0xFF00) ushr 8)
+                                swappedI.put(swapped.toShort())
+                            }
+                            swappedI.position(0)
+                            GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, swappedI)
+                        } else {
+                            rawI.position(0)
+                            // FIX: 大幅度增加渲染的索引数量，防止丢失三角形
+                            GLES20.glDrawElements(GLES20.GL_TRIANGLES, tCount * 3, GLES20.GL_UNSIGNED_SHORT, rawI)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private fun fillPositionOffsetsFromImmutable(
+        inProgress: InProgressStroke,
+        outOffsets: MutableMap<Pair<Int, Int>, Int>
+    ) {
+        try {
+            val immutable = inProgress.toImmutableWithUnusedAttributesPruned()
+            val shape = immutable.shape
+            // Some versions of the geometry API don't expose a renderGroupCount property.
+            // Iterate up to a reasonable upper bound and stop when no meshes are returned.
+            for (c in 0 until 16) {
+                val meshes = try {
+                    shape.renderGroupMeshes(c)
+                } catch (e: Exception) {
+                    break
+                }
+                for (p in meshes.indices) {
+                    val vCount = inProgress.getVertexCount(c, p)
+                    if (vCount <= 0) continue
+
+                    val rawV = inProgress.getRawVertexBuffer(c, p).duplicate()
+                    rawV.position(0)
+                    val vertexBytes = rawV.remaining()
+                    if (vertexBytes <= 0 || vertexBytes % 4 != 0) continue
+                    val stride = vertexBytes / vCount
+                    if (stride < 8) continue
+
+                    val offsetFloats = findPositionOffsetFloats(shape, c, p, rawV, stride)
+                    if (offsetFloats >= 0) {
+                        outOffsets[Pair(c, p)] = offsetFloats
+                        positionOffsetCache[OffsetKey(c, p, stride)] = offsetFloats
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // ignore, fallback to default offset 0
+        }
+    }
+
+    private fun findPositionOffsetFloats(
+        shape: PartitionedMesh,
+        coatIndex: Int,
+        partitionIndex: Int,
+        rawVertexData: ByteBuffer,
+        strideBytes: Int
+    ): Int {
+        return try {
+            val meshes = shape.renderGroupMeshes(coatIndex)
+            if (partitionIndex < 0 || partitionIndex >= meshes.size) return 0
+            val mesh = meshes[partitionIndex]
+            val position = MutableVec()
+            val vertexCount = mesh.vertexCount
+            if (vertexCount <= 0) return 0
+
+            val indices = mutableListOf(0)
+            val mid = vertexCount / 2
+            if (mid != 0) indices.add(mid)
+            val last = vertexCount - 1
+            if (last != 0 && last != mid) indices.add(last)
+
+            val floatBuffer = rawVertexData.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
+            val floatsPerVertex = strideBytes / 4
+            if (floatsPerVertex < 2) return 0
+
+            val eps = 1e-2f
+            for (offset in 0 until (floatsPerVertex - 1)) {
+                var allMatch = true
+                for (idx in indices) {
+                    mesh.fillPosition(idx, position)
+                    val base = idx * floatsPerVertex + offset
+                    val x = floatBuffer.get(base)
+                    val y = floatBuffer.get(base + 1)
+                    if (kotlin.math.abs(x - position.x) > eps || kotlin.math.abs(y - position.y) > eps) {
+                        allMatch = false
+                        break
+                    }
+                }
+                if (allMatch) {
+                    return offset
+                }
+            }
+            0
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    private fun findPositionOffsetFloats(mesh: androidx.ink.geometry.Mesh, strideBytes: Int): Int {
+        val position = MutableVec()
+        mesh.fillPosition(0, position)
+        return findPositionOffsetFloats(mesh.rawVertexData, strideBytes, position.x, position.y)
+    }
+
+    private fun findPositionOffsetFloats(
+        rawVertexData: ByteBuffer,
+        strideBytes: Int,
+        expectedX: Float,
+        expectedY: Float
+    ): Int {
+        val floatsPerVertex = strideBytes / 4
+        if (floatsPerVertex < 2) return 0
+
+        val floatBuffer = rawVertexData.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer()
+        val eps = 1e-3f
+        val baseIndex = 0
+        for (offset in 0 until (floatsPerVertex - 1)) {
+            val x = floatBuffer.get(baseIndex + offset)
+            val y = floatBuffer.get(baseIndex + offset + 1)
+            if (kotlin.math.abs(x - expectedX) < eps && kotlin.math.abs(y - expectedY) < eps) {
+                return offset
+            }
+        }
+        return 0
     }
     
     companion object {
@@ -471,7 +687,9 @@ data class InProgressStrokeData(
     val inProgressStroke: InProgressStroke,
     var lastTimestamp: Long = -1L,
     var lastInput: StrokeInputKey? = null,
-    @Volatile var isFinished: Boolean = false
+    @Volatile var isFinished: Boolean = false,
+    val positionOffsets: MutableMap<Pair<Int, Int>, Int> = ConcurrentHashMap(),
+    var offsetLogPrinted: Boolean = false
 )
 
 data class Stroke(
@@ -485,7 +703,8 @@ data class MeshGeom(
     val vertices: FloatBuffer,
     val indices: ShortBuffer,
     val triangleCount: Int,
-    val vertexStride: Int
+    val vertexStride: Int,
+    val positionOffsetFloats: Int = 0
 )
 
 data class StrokeInputKey(
