@@ -36,6 +36,8 @@ class InkGLRenderer(
     private var historyFboId = 0
     private var historyTexId = 0
     private var historyStencilId = 0
+    private var historyCachedCount = 0
+    private var historyFullRedrawNeeded = true
     
     // Shader Handles
     private var quadProgram = 0
@@ -92,6 +94,7 @@ class InkGLRenderer(
         Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), 0f, h.toFloat(), -1f, 1f)
         
         initHistoryFbo(w, h)
+        historyFullRedrawNeeded = true
         redrawHistoryToFboInternal()
     }
 
@@ -139,7 +142,16 @@ class InkGLRenderer(
             GLES20.glViewport(0, 0, width, height)
             
             // 注意：不要在这里 clear，否则会擦除旧笔迹。只绘制新笔画。
-            drawSingleStroke(stroke, projectionMatrix)
+            GLES20.glUseProgram(strokeProgram)
+            GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, projectionMatrix, 0)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            drawStrokeNoState(stroke)
+            GLES20.glDisable(GLES20.GL_BLEND)
+
+            synchronized(drawingData.lock) {
+                historyCachedCount = kotlin.math.max(historyCachedCount, drawingData.strokes.size)
+            }
             
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             onRequestRender()
@@ -148,6 +160,7 @@ class InkGLRenderer(
 
     fun redrawHistoryToFbo() {
         glTasks.add { 
+            historyFullRedrawNeeded = true
             redrawHistoryToFboInternal()
             onRequestRender()
         }
@@ -163,13 +176,39 @@ class InkGLRenderer(
         if (width <= 0 || height <= 0 || historyFboId == 0) return
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFboId)
         GLES20.glViewport(0, 0, width, height)
-        
-        // Fix: FBO 必须清除为透明
-        GLES20.glClearColor(0f, 0f, 0f, 0f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
-        
+
         synchronized(drawingData.lock) {
-            drawingData.strokes.forEach { drawSingleStroke(it, projectionMatrix) }
+            val total = drawingData.strokes.size
+            val needFullRedraw = historyFullRedrawNeeded || total < historyCachedCount
+
+            if (needFullRedraw) {
+                // Fix: FBO 必须清除为透明
+                GLES20.glClearColor(0f, 0f, 0f, 0f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
+
+                GLES20.glUseProgram(strokeProgram)
+                GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, projectionMatrix, 0)
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+                drawingData.strokes.forEach { drawStrokeNoState(it) }
+
+                GLES20.glDisable(GLES20.GL_BLEND)
+                historyCachedCount = total
+                historyFullRedrawNeeded = false
+            } else if (total > historyCachedCount) {
+                GLES20.glUseProgram(strokeProgram)
+                GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, projectionMatrix, 0)
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+                for (i in historyCachedCount until total) {
+                    drawStrokeNoState(drawingData.strokes[i])
+                }
+
+                GLES20.glDisable(GLES20.GL_BLEND)
+                historyCachedCount = total
+            }
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
@@ -237,9 +276,13 @@ class InkGLRenderer(
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        strokeManager.drawStrokeGL(strokePositionHandle, strokeColorHandle, stroke)
+        drawStrokeNoState(stroke)
 
         GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    private fun drawStrokeNoState(stroke: Stroke) {
+        strokeManager.drawStrokeGL(strokePositionHandle, strokeColorHandle, stroke)
     }
 
     private fun initHistoryFbo(w: Int, h: Int) {
