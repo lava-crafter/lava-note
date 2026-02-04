@@ -235,6 +235,26 @@ class StrokeManager {
                             val rawIndexArray = ShortArray(rawIndexCount)
                             rawI.get(rawIndexArray)
 
+                            var minIndex = Int.MAX_VALUE
+                            var maxIndex = Int.MIN_VALUE
+                            var negCount = 0
+                            var k = 0
+                            while (k < rawIndexCount) {
+                                val idx = rawIndexArray[k].toInt()
+                                if (idx < 0) {
+                                    negCount++
+                                }
+                                val unsignedIdx = idx and 0xFFFF
+                                if (unsignedIdx < minIndex) minIndex = unsignedIdx
+                                if (unsignedIdx > maxIndex) maxIndex = unsignedIdx
+                                k++
+                            }
+
+                            android.util.Log.w(
+                                "StrokeManager",
+                                "FinishStroke partition c=$c p=$p vCount=$vCount vertexBytes=$vertexBytes stride=$stride rawIndexCount=$rawIndexCount minIndex=$minIndex maxIndex=$maxIndex negCount=$negCount indexDirect=${rawI.isDirect}"
+                            )
+
                             var filteredCount = 0
                             var i = 0
                             while (i + 2 < rawIndexCount) {
