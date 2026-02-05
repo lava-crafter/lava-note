@@ -343,6 +343,16 @@ class StrokeManager {
 
     fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
         val id = nextId.getAndIncrement()
+        val geomList = buildGeomDataFromInkStroke(inkStroke)
+        return Stroke(id, brush, inkStroke, geomList)
+    }
+
+    fun buildLightStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
+        val id = nextId.getAndIncrement()
+        return Stroke(id, brush, inkStroke, null)
+    }
+
+    fun buildGeomDataFromInkStroke(inkStroke: InkStroke): List<MeshGeom> {
         val shape = inkStroke.shape
         val geomList = mutableListOf<MeshGeom>()
 
@@ -372,29 +382,22 @@ class StrokeManager {
                 val tCount = mesh.triangleCount
                 if (tCount <= 0) continue
 
-                val vBuf = ByteBuffer.allocateDirect(vertexBytes).order(ByteOrder.nativeOrder())
-                rawV.position(0)
-                vBuf.put(rawV)
+                val vBuf = rawV.order(ByteOrder.nativeOrder()).asFloatBuffer()
                 vBuf.position(0)
 
-                val iBuf = ByteBuffer.allocateDirect(indexCount * 2)
-                    .order(ByteOrder.nativeOrder())
-                    .asShortBuffer()
                 rawI.position(0)
-                val rawIndexArray = ShortArray(indexCount)
-                rawI.get(rawIndexArray)
-                iBuf.put(rawIndexArray)
+                val iBuf = rawI.duplicate()
                 iBuf.position(0)
 
                 val positionOffsetFloats = findPositionOffsetFloats(mesh, stride)
                 if (positionOffsetFloats > 0) {
                     positionOffsetCache[OffsetKey(c, p, stride)] = positionOffsetFloats
                 }
-                geomList.add(MeshGeom(vBuf.asFloatBuffer(), iBuf, tCount, stride, positionOffsetFloats))
+                geomList.add(MeshGeom(vBuf, iBuf, tCount, stride, positionOffsetFloats))
             }
         }
 
-        return Stroke(id, brush, inkStroke, geomList)
+        return geomList
     }
 
     // --- OpenGL 绘制逻辑 ---

@@ -77,6 +77,7 @@ private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: Drawi
 @Composable
 fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val useSdkInProgressRenderer = true
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
@@ -107,6 +108,21 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
     var cursorPosition by remember { mutableStateOf<Offset?>(null) }
     var isEraserActive by remember { mutableStateOf(false) }
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
+    val toolbarHeightDp = 60.dp
+    val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
+
+    fun removeStrokeById(strokes: MutableList<Stroke>, id: Int) {
+        val idx = strokes.indexOfFirst { it.id == id }
+        if (idx != -1) {
+            strokes.removeAt(idx)
+        }
+    }
+
+    fun removeStrokesById(strokes: MutableList<Stroke>, toRemove: List<Stroke>) {
+        if (toRemove.isEmpty()) return
+        val ids = toRemove.map { it.id }.toHashSet()
+        strokes.removeAll { it.id in ids }
+    }
 
     DisposableEffect(Unit) { onDispose { rendererRef.value?.release(true); rendererRef.value = null; inkGLRenderer.release() } }
 
@@ -121,7 +137,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
 
     Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFFCFCFC))) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(top = toolbarHeightDp),
             factory = { ctx ->
                 SurfaceView(ctx).apply {
                     layoutParams = android.view.ViewGroup.LayoutParams(
@@ -173,7 +189,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                     if (effectivelyEraser) {
                         when (event.actionMasked) {
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> { cursorPosition = null; isEraserActive = false }
-                            else -> { cursorPosition = Offset(event.x, event.y); isEraserActive = true }
+                            else -> { cursorPosition = Offset(event.x, event.y + toolbarHeightPx); isEraserActive = true }
                         }
                     } else { cursorPosition = null; isEraserActive = false }
 
@@ -236,7 +252,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                         val inkStroke = finished?.get(inkId)
                                         if (inkStroke != null) {
                                             inProgressViewRef.value?.removeFinishedStrokes(setOf(inkId))
-                                            val s = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke)
+                                            val s = strokeManager.buildLightStrokeFromInkStroke(currentBrush, inkStroke)
                                             synchronized(drawingData.lock) {
                                                 drawingData.strokes.add(s)
                                                 drawingData.undoStack.add(HistoryAction.AddStroke(s))
@@ -294,7 +310,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
 
         if (useSdkInProgressRenderer) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().padding(top = toolbarHeightDp),
                 factory = { ctx ->
                     InProgressStrokesView(ctx).apply {
                         setBackgroundColor(Color.TRANSPARENT)
@@ -330,7 +346,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                         if (effectivelyEraser) {
                             when (event.actionMasked) {
                                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> { cursorPosition = null; isEraserActive = false }
-                                else -> { cursorPosition = Offset(event.x, event.y); isEraserActive = true }
+                                else -> { cursorPosition = Offset(event.x, event.y + toolbarHeightPx); isEraserActive = true }
                             }
                         } else { cursorPosition = null; isEraserActive = false }
 
@@ -343,9 +359,12 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                         inkGLRenderer.redrawHistoryToFbo()
                                         renderer.renderMultiBufferedLayer(emptyList())
                                     } else {
+                                        if (event.findPointerIndex(pointerId) == -1) {
+                                            return@setOnTouchListener false
+                                        }
                                         activePointerId = pointerId
                                         val inkBrush = strokeManager.buildInkBrush(currentBrush)
-                                        inProgressInkId = inProgressViewRef.value?.startStroke(event, actionIndex, inkBrush)
+                                        inProgressInkId = inProgressViewRef.value?.startStroke(event, pointerId, inkBrush)
                                     }
                                 }
                                 true
@@ -360,7 +379,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                             renderer.renderMultiBufferedLayer(emptyList())
                                         } else {
                                             inProgressInkId?.let { inkId ->
-                                                inProgressViewRef.value?.addToStroke(event, pointerIndex, inkId)
+                                                inProgressViewRef.value?.addToStroke(event, activePointerId, inkId)
                                             }
                                         }
                                     }
@@ -370,10 +389,16 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                                 if (pointerId == activePointerId) {
                                     val pointerIndex = event.findPointerIndex(activePointerId)
-                                    val finalIndex = if (pointerIndex != -1) pointerIndex else actionIndex
+                                    if (pointerIndex == -1) {
+                                        inProgressInkId?.let { inProgressViewRef.value?.cancelStroke(it, event) }
+                                        inProgressInkId = null
+                                        activePointerId = -1
+                                        renderer.renderMultiBufferedLayer(emptyList())
+                                        return@setOnTouchListener true
+                                    }
                                     val inkId = inProgressInkId
                                     if (inkId != null) {
-                                        inProgressViewRef.value?.finishStroke(event, finalIndex, inkId)
+                                        inProgressViewRef.value?.finishStroke(event, activePointerId, inkId)
                                         val finished = inProgressViewRef.value?.getFinishedStrokes()
                                         val inkStroke = finished?.get(inkId)
                                         if (inkStroke != null) {
@@ -442,8 +467,8 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                     IconButton(onClick = { palmRejectionEnabled = !palmRejectionEnabled }) { Icon(imageVector = if (palmRejectionEnabled) Icons.Default.DoNotTouch else Icons.Default.Fingerprint, contentDescription = "Palm Rejection", tint = if (palmRejectionEnabled) ComposeColor.Green else ComposeColor.Gray) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconButton(onClick = { synchronized(drawingData.lock) { if (drawingData.undoStack.isNotEmpty()) { val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1); when (action) { is HistoryAction.AddStroke -> drawingData.strokes.remove(action.stroke); is HistoryAction.RemoveStrokes -> drawingData.strokes.addAll(action.strokes) }; drawingData.redoStack.add(action); inkGLRenderer.redrawHistoryToFbo() } }; rendererRef.value?.renderMultiBufferedLayer(emptyList()) }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
-                    IconButton(onClick = { synchronized(drawingData.lock) { if (drawingData.redoStack.isNotEmpty()) { val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1); when (action) { is HistoryAction.AddStroke -> drawingData.strokes.add(action.stroke); is HistoryAction.RemoveStrokes -> drawingData.strokes.removeAll(action.strokes) }; drawingData.undoStack.add(action); inkGLRenderer.redrawHistoryToFbo() } }; rendererRef.value?.renderMultiBufferedLayer(emptyList()) }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+                    IconButton(onClick = { synchronized(drawingData.lock) { if (drawingData.undoStack.isNotEmpty()) { val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1); when (action) { is HistoryAction.AddStroke -> removeStrokeById(drawingData.strokes, action.stroke.id); is HistoryAction.RemoveStrokes -> drawingData.strokes.addAll(action.strokes) }; drawingData.redoStack.add(action); inkGLRenderer.redrawHistoryToFbo() } }; rendererRef.value?.renderMultiBufferedLayer(emptyList()) }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
+                    IconButton(onClick = { synchronized(drawingData.lock) { if (drawingData.redoStack.isNotEmpty()) { val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1); when (action) { is HistoryAction.AddStroke -> drawingData.strokes.add(action.stroke); is HistoryAction.RemoveStrokes -> removeStrokesById(drawingData.strokes, action.strokes) }; drawingData.undoStack.add(action); inkGLRenderer.redrawHistoryToFbo() } }; rendererRef.value?.renderMultiBufferedLayer(emptyList()) }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
                 }
             }
         }

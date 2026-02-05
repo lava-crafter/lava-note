@@ -31,6 +31,11 @@ class InkGLRenderer(
 
     // Stroke Bake Queue
     private val glTasks = ConcurrentLinkedQueue<() -> Unit>()
+    private val pendingBakeStrokes = ConcurrentLinkedQueue<Stroke>()
+
+    private val maxTasksPerFrame = 2
+    private val maxBakePerFrame = 2
+    private val maxPendingBakesBeforeFullRedraw = 6
     
     // History Layer (FBO)
     private var historyFboId = 0
@@ -136,26 +141,8 @@ class InkGLRenderer(
     }
 
     fun bakeStroke(stroke: Stroke) {
-        glTasks.add {
-            if (width <= 0 || height <= 0 || historyFboId == 0) return@add
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFboId)
-            GLES20.glViewport(0, 0, width, height)
-            
-            // 注意：不要在这里 clear，否则会擦除旧笔迹。只绘制新笔画。
-            GLES20.glUseProgram(strokeProgram)
-            GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, projectionMatrix, 0)
-            GLES20.glEnable(GLES20.GL_BLEND)
-            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            drawStrokeNoState(stroke)
-            GLES20.glDisable(GLES20.GL_BLEND)
-
-            synchronized(drawingData.lock) {
-                historyCachedCount = kotlin.math.max(historyCachedCount, drawingData.strokes.size)
-            }
-            
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            onRequestRender()
-        }
+        pendingBakeStrokes.add(stroke)
+        onRequestRender()
     }
 
     fun redrawHistoryToFbo() {
@@ -167,9 +154,58 @@ class InkGLRenderer(
     }
 
     private fun processGlTasks() {
-        while (glTasks.isNotEmpty()) {
+        var tasksProcessed = 0
+        while (tasksProcessed < maxTasksPerFrame && glTasks.isNotEmpty()) {
             glTasks.poll()?.invoke()
+            tasksProcessed++
         }
+
+        if (pendingBakeStrokes.size > maxPendingBakesBeforeFullRedraw) {
+            pendingBakeStrokes.clear()
+            historyFullRedrawNeeded = true
+            redrawHistoryToFboInternal()
+            onRequestRender()
+            return
+        }
+
+        var bakeProcessed = 0
+        while (bakeProcessed < maxBakePerFrame && pendingBakeStrokes.isNotEmpty()) {
+            pendingBakeStrokes.poll()?.let { bakeStrokeInternal(it) }
+            bakeProcessed++
+        }
+    }
+
+    private fun bakeStrokeInternal(stroke: Stroke) {
+        if (width <= 0 || height <= 0 || historyFboId == 0) return
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFboId)
+        GLES20.glViewport(0, 0, width, height)
+
+        // 注意：不要在这里 clear，否则会擦除旧笔迹。只绘制新笔画。
+        val strokeToDraw = if (stroke.geomData == null) {
+            val geom = strokeManager.buildGeomDataFromInkStroke(stroke.inkStroke)
+            if (geom.isEmpty()) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                return
+            }
+            Stroke(stroke.id, stroke.brush, stroke.inkStroke, geom)
+        } else {
+            stroke
+        }
+
+        GLES20.glUseProgram(strokeProgram)
+        GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, projectionMatrix, 0)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        drawStrokeNoState(strokeToDraw)
+        GLES20.glDisable(GLES20.GL_BLEND)
+
+        synchronized(drawingData.lock) {
+            historyCachedCount = kotlin.math.max(historyCachedCount, drawingData.strokes.size)
+            val lightStroke = stroke.copy(geomData = null)
+            replaceStrokeReferences(lightStroke)
+        }
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
     private fun redrawHistoryToFboInternal() {
@@ -282,7 +318,49 @@ class InkGLRenderer(
     }
 
     private fun drawStrokeNoState(stroke: Stroke) {
-        strokeManager.drawStrokeGL(strokePositionHandle, strokeColorHandle, stroke)
+        if (stroke.geomData == null) {
+            val geom = strokeManager.buildGeomDataFromInkStroke(stroke.inkStroke)
+            if (geom.isEmpty()) return
+            val tempStroke = Stroke(stroke.id, stroke.brush, stroke.inkStroke, geom)
+            strokeManager.drawStrokeGL(strokePositionHandle, strokeColorHandle, tempStroke)
+        } else {
+            strokeManager.drawStrokeGL(strokePositionHandle, strokeColorHandle, stroke)
+        }
+    }
+
+    private fun replaceStrokeReferences(lightStroke: Stroke) {
+        val id = lightStroke.id
+        val strokesList = drawingData.strokes
+        for (i in strokesList.indices) {
+            if (strokesList[i].id == id) {
+                strokesList[i] = lightStroke
+                break
+            }
+        }
+
+        for (i in drawingData.undoStack.indices) {
+            val action = drawingData.undoStack[i]
+            drawingData.undoStack[i] = when (action) {
+                is com.lavacrafter.lavanote.data.HistoryAction.AddStroke ->
+                    if (action.stroke.id == id) com.lavacrafter.lavanote.data.HistoryAction.AddStroke(lightStroke) else action
+                is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> {
+                    val updated = action.strokes.map { if (it.id == id) lightStroke else it }
+                    com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes(updated)
+                }
+            }
+        }
+
+        for (i in drawingData.redoStack.indices) {
+            val action = drawingData.redoStack[i]
+            drawingData.redoStack[i] = when (action) {
+                is com.lavacrafter.lavanote.data.HistoryAction.AddStroke ->
+                    if (action.stroke.id == id) com.lavacrafter.lavanote.data.HistoryAction.AddStroke(lightStroke) else action
+                is com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes -> {
+                    val updated = action.strokes.map { if (it.id == id) lightStroke else it }
+                    com.lavacrafter.lavanote.data.HistoryAction.RemoveStrokes(updated)
+                }
+            }
+        }
     }
 
     private fun initHistoryFbo(w: Int, h: Int) {
