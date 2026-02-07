@@ -147,6 +147,7 @@ class InkGLRenderer(
 
     fun redrawHistoryToFbo() {
         glTasks.add { 
+            pendingBakeStrokes.clear()
             historyFullRedrawNeeded = true
             redrawHistoryToFboInternal()
             onRequestRender()
@@ -176,6 +177,7 @@ class InkGLRenderer(
     }
 
     private fun bakeStrokeInternal(stroke: Stroke) {
+        if (!isStrokeLive(stroke.id)) return
         if (width <= 0 || height <= 0 || historyFboId == 0) return
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFboId)
         GLES20.glViewport(0, 0, width, height)
@@ -206,6 +208,12 @@ class InkGLRenderer(
         }
 
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+    }
+
+    private fun isStrokeLive(id: Int): Boolean {
+        synchronized(drawingData.lock) {
+            return drawingData.strokes.any { it.id == id }
+        }
     }
 
     private fun redrawHistoryToFboInternal() {
