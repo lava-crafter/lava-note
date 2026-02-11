@@ -1,11 +1,13 @@
 package com.lavacrafter.lavanote.manager
 
 import android.opengl.GLES20
+import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.ink.brush.Brush as InkBrush
 import androidx.ink.brush.StockBrushes
 import androidx.ink.strokes.InProgressStroke
 import androidx.ink.strokes.Stroke as InkStroke
+import androidx.ink.strokes.StrokeInput
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.brush.InputToolType
 import androidx.ink.geometry.MutableVec
@@ -208,6 +210,28 @@ class StrokeManager {
     }
 
     // --- FIX: 修复了崩溃的核心方法 ---
+    fun computeBounds(inkStroke: InkStroke): android.graphics.RectF {
+        val inputs = inkStroke.inputs
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        
+        val input = StrokeInput()
+        for (i in 0 until inputs.size) {
+            inputs.populate(i, input)
+            val x = input.x
+            val y = input.y
+            if (x < minX) minX = x
+            if (y < minY) minY = y
+            if (x > maxX) maxX = x
+            if (y > maxY) maxY = y
+        }
+        
+        val padding = inkStroke.brush.size * 1.5f
+        return android.graphics.RectF(minX - padding, minY - padding, maxX + padding, maxY + padding)
+    }
+
     fun finishStroke(id: Int, event: MotionEvent, pointerIndex: Int = 0): Stroke? {
         addToStroke(id, event, pointerIndex)
         
@@ -328,7 +352,7 @@ class StrokeManager {
                     }
                 }
             }
-            return Stroke(inProgress.id, inProgress.brush, immutableStroke, geomList)
+            return Stroke(inProgress.id, inProgress.brush, immutableStroke, geomList, computeBounds(immutableStroke))
         }
     }
     
@@ -344,12 +368,12 @@ class StrokeManager {
     fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
         val id = nextId.getAndIncrement()
         val geomList = buildGeomDataFromInkStroke(inkStroke)
-        return Stroke(id, brush, inkStroke, geomList)
+        return Stroke(id, brush, inkStroke, geomList, computeBounds(inkStroke))
     }
 
     fun buildLightStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
         val id = nextId.getAndIncrement()
-        return Stroke(id, brush, inkStroke, null)
+        return Stroke(id, brush, inkStroke, null, computeBounds(inkStroke))
     }
 
     fun buildGeomDataFromInkStroke(inkStroke: InkStroke): List<MeshGeom> {
@@ -699,7 +723,8 @@ data class Stroke(
     val id: Int,
     val brush: Brush,
     val inkStroke: InkStroke,
-    val geomData: List<MeshGeom>? = null
+    val geomData: List<MeshGeom>? = null,
+    val bounds: android.graphics.RectF? = null
 )
 
 data class MeshGeom(

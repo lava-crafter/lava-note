@@ -3,6 +3,7 @@ package com.lavacrafter.lavanote
 import android.content.Context
 import android.opengl.GLES20
 import android.opengl.Matrix
+import android.graphics.RectF
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.StrokeManager
@@ -33,16 +34,25 @@ class InkGLRenderer(
     private val glTasks = ConcurrentLinkedQueue<() -> Unit>()
     private val pendingBakeStrokes = ConcurrentLinkedQueue<Stroke>()
 
-    private val maxTasksPerFrame = 2
-    private val maxBakePerFrame = 2
-    private val maxPendingBakesBeforeFullRedraw = 6
+    private val maxTasksPerFrame = 10
+    private val maxBakePerFrame = 10
+    private val maxPendingBakesBeforeFullRedraw = 20
     
-    // History Layer (FBO)
-    private var historyFboId = 0
-    private var historyTexId = 0
-    private var historyStencilId = 0
+    // History Layer (Tiles)
+    private val tiles = mutableListOf<Tile>()
+    private val tileSize = 1024
     private var historyCachedCount = 0
     private var historyFullRedrawNeeded = true
+
+    private class Tile(
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int,
+        var fboId: Int = 0,
+        var texId: Int = 0,
+        var isDirty: Boolean = true
+    )
     
     // Shader Handles
     private var quadProgram = 0
@@ -62,10 +72,10 @@ class InkGLRenderer(
         .asFloatBuffer()
         .apply {
             put(floatArrayOf(
-                -1f,  1f, 0f, 1f, // Top-Left
-                -1f, -1f, 0f, 0f, // Bottom-Left
-                 1f,  1f, 1f, 1f, // Top-Right
-                 1f, -1f, 1f, 0f  // Bottom-Right
+                0f, 0f, 0f, 1f, // Top-Left (x, y, u, v)
+                0f, 1f, 0f, 0f, // Bottom-Left
+                1f, 0f, 1f, 1f, // Top-Right
+                1f, 1f, 1f, 0f  // Bottom-Right
             ))
             position(0)
         }
@@ -96,20 +106,24 @@ class InkGLRenderer(
         height = h
         GLES20.glViewport(0, 0, w, h)
 
-        Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), 0f, h.toFloat(), -1f, 1f)
+        Matrix.orthoM(projectionMatrix, 0, 0f, w.toFloat(), h.toFloat(), 0f, -1f, 1f)
         
-        initHistoryFbo(w, h)
+        initTiles(w, h)
         historyFullRedrawNeeded = true
-        redrawHistoryToFboInternal()
+        redrawHistoryToFboInternal(true)
+        onRequestRender()
     }
 
     fun release() {
         isSurfaceCreated = false
         glTasks.clear()
-        val buffers = IntArray(2)
-        if (historyFboId != 0) { buffers[0] = historyFboId; GLES20.glDeleteFramebuffers(1, buffers, 0); historyFboId = 0 }
-        if (historyStencilId != 0) { buffers[0] = historyStencilId; GLES20.glDeleteRenderbuffers(1, buffers, 0); historyStencilId = 0 }
-        if (historyTexId != 0) { buffers[0] = historyTexId; GLES20.glDeleteTextures(1, buffers, 0); historyTexId = 0 }
+        
+        tiles.forEach { tile ->
+            val buf = IntArray(1)
+            if (tile.fboId != 0) { buf[0] = tile.fboId; GLES20.glDeleteFramebuffers(1, buf, 0) }
+            if (tile.texId != 0) { buf[0] = tile.texId; GLES20.glDeleteTextures(1, buf, 0) }
+        }
+        tiles.clear()
         
         if (quadProgram != 0) GLES20.glDeleteProgram(quadProgram).also { quadProgram = 0 }
         if (strokeProgram != 0) GLES20.glDeleteProgram(strokeProgram).also { strokeProgram = 0 }
@@ -118,16 +132,22 @@ class InkGLRenderer(
     fun onDrawFrame(transform: FloatArray, inProgressId: Int? = null, framebufferId: Int = 0) {
         if (!isSurfaceCreated) return
 
-        processGlTasks()
+        val isFrontBuffer = inProgressId != null
+        processGlTasks(!isFrontBuffer)
 
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebufferId)
         GLES20.glViewport(0, 0, width, height)
         
-        // Clear to transparent for normal compositing
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
 
-        drawHistoryLayer(transform)
+        if (!isFrontBuffer) {
+            // Only draw history in the multi-buffered (back) layer
+            drawHistoryLayer(transform)
+        }
+        
+        // Always draw active strokes (front buffer only has the current one, 
+        // back buffer might draw remaining concurrent ones)
         drawActiveStrokes(transform, inProgressId)
     }
 
@@ -142,21 +162,39 @@ class InkGLRenderer(
 
     fun bakeStroke(stroke: Stroke) {
         pendingBakeStrokes.add(stroke)
+        // Set tiles dirty immediately so they are eligible for redraw in the next frame
+        val bounds = stroke.bounds ?: strokeManager.computeBounds(stroke.inkStroke)
+        tiles.forEach { tile ->
+            val tileRect = android.graphics.RectF(tile.x.toFloat(), tile.y.toFloat(), (tile.x + tile.width).toFloat(), (tile.y + tile.height).toFloat())
+            if (android.graphics.RectF.intersects(tileRect, bounds)) {
+                tile.isDirty = true
+            }
+        }
         onRequestRender()
     }
 
-    fun redrawHistoryToFbo() {
+    fun redrawHistoryToFbo(rect: android.graphics.RectF? = null) {
         glTasks.add { 
             pendingBakeStrokes.clear()
-            historyFullRedrawNeeded = true
-            redrawHistoryToFboInternal()
+            if (rect == null) {
+                historyFullRedrawNeeded = true
+            } else {
+                tiles.forEach { tile ->
+                    val tileRect = android.graphics.RectF(tile.x.toFloat(), tile.y.toFloat(), (tile.x + tile.width).toFloat(), (tile.y + tile.height).toFloat())
+                    if (android.graphics.RectF.intersects(tileRect, rect)) {
+                        tile.isDirty = true
+                    }
+                }
+            }
+            redrawHistoryToFboInternal(true)
             onRequestRender()
         }
     }
 
-    private fun processGlTasks() {
+    private fun processGlTasks(isFullUpdate: Boolean) {
         var tasksProcessed = 0
-        while (tasksProcessed < maxTasksPerFrame && glTasks.isNotEmpty()) {
+        val taskBudget = if (isFullUpdate) 100 else maxTasksPerFrame
+        while (tasksProcessed < taskBudget && glTasks.isNotEmpty()) {
             glTasks.poll()?.invoke()
             tasksProcessed++
         }
@@ -164,41 +202,61 @@ class InkGLRenderer(
         if (pendingBakeStrokes.size > maxPendingBakesBeforeFullRedraw) {
             pendingBakeStrokes.clear()
             historyFullRedrawNeeded = true
-            redrawHistoryToFboInternal()
+            redrawHistoryToFboInternal(isFullUpdate)
             onRequestRender()
             return
         }
 
         var bakeProcessed = 0
-        while (bakeProcessed < maxBakePerFrame && pendingBakeStrokes.isNotEmpty()) {
+        val bakeBudget = if (isFullUpdate) 50 else maxBakePerFrame
+        while (bakeProcessed < bakeBudget && pendingBakeStrokes.isNotEmpty()) {
             pendingBakeStrokes.poll()?.let { bakeStrokeInternal(it) }
             bakeProcessed++
+        }
+        
+        if (tiles.any { it.isDirty }) {
+            redrawHistoryToFboInternal(isFullUpdate)
         }
     }
 
     private fun bakeStrokeInternal(stroke: Stroke) {
         if (!isStrokeLive(stroke.id)) return
-        if (width <= 0 || height <= 0 || historyFboId == 0) return
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFboId)
-        GLES20.glViewport(0, 0, width, height)
+        if (width <= 0 || height <= 0 || tiles.isEmpty()) return
+        
+        val bounds = stroke.bounds ?: strokeManager.computeBounds(stroke.inkStroke)
+        
+        val intersectingTiles = tiles.filter { tile ->
+            val tileRect = android.graphics.RectF(tile.x.toFloat(), tile.y.toFloat(), (tile.x + tile.width).toFloat(), (tile.y + tile.height).toFloat())
+            android.graphics.RectF.intersects(tileRect, bounds)
+        }
+        
+        if (intersectingTiles.isEmpty()) return
 
-        // 注意：不要在这里 clear，否则会擦除旧笔迹。只绘制新笔画。
         val strokeToDraw = if (stroke.geomData == null) {
             val geom = strokeManager.buildGeomDataFromInkStroke(stroke.inkStroke)
-            if (geom.isEmpty()) {
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-                return
-            }
-            Stroke(stroke.id, stroke.brush, stroke.inkStroke, geom)
+            if (geom.isEmpty()) return
+            Stroke(stroke.id, stroke.brush, stroke.inkStroke, geom, bounds)
         } else {
             stroke
         }
 
         GLES20.glUseProgram(strokeProgram)
-        GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, projectionMatrix, 0)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        drawStrokeNoState(strokeToDraw)
+
+        val tileProj = FloatArray(16)
+        intersectingTiles.forEach { tile ->
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, tile.fboId)
+            GLES20.glViewport(0, 0, tile.width, tile.height)
+            
+            Matrix.orthoM(tileProj, 0, tile.x.toFloat(), (tile.x + tile.width).toFloat(), (tile.y + tile.height).toFloat(), tile.y.toFloat(), -1f, 1f)
+            GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, tileProj, 0)
+            
+            drawStrokeNoState(strokeToDraw)
+            tile.isDirty = false // Clear dirty flag since we just baked into it
+        }
+        
+        GLES20.glFlush()
         GLES20.glDisable(GLES20.GL_BLEND)
 
         synchronized(drawingData.lock) {
@@ -216,66 +274,119 @@ class InkGLRenderer(
         }
     }
 
-    private fun redrawHistoryToFboInternal() {
-        if (width <= 0 || height <= 0 || historyFboId == 0) return
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFboId)
-        GLES20.glViewport(0, 0, width, height)
+    private fun redrawHistoryToFboInternal(isFullUpdate: Boolean = false) {
+        if (width <= 0 || height <= 0 || tiles.isEmpty()) return
 
         synchronized(drawingData.lock) {
             val total = drawingData.strokes.size
-            val needFullRedraw = historyFullRedrawNeeded || total < historyCachedCount
-
-            if (needFullRedraw) {
-                // Fix: FBO 必须清除为透明
-                GLES20.glClearColor(0f, 0f, 0f, 0f)
-                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
-
-                GLES20.glUseProgram(strokeProgram)
-                GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, projectionMatrix, 0)
-                GLES20.glEnable(GLES20.GL_BLEND)
-                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-
-                drawingData.strokes.forEach { drawStrokeNoState(it) }
-
-                GLES20.glDisable(GLES20.GL_BLEND)
-                historyCachedCount = total
+            if (historyFullRedrawNeeded || total < historyCachedCount) {
+                tiles.forEach { it.isDirty = true }
                 historyFullRedrawNeeded = false
-            } else if (total > historyCachedCount) {
-                GLES20.glUseProgram(strokeProgram)
-                GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, projectionMatrix, 0)
-                GLES20.glEnable(GLES20.GL_BLEND)
-                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                historyCachedCount = 0
+            }
 
-                for (i in historyCachedCount until total) {
-                    drawStrokeNoState(drawingData.strokes[i])
+            val dirtyTiles = tiles.filter { it.isDirty }
+            if (dirtyTiles.isEmpty()) {
+                if (total > historyCachedCount) {
+                    // Incremental bake remaining
+                    for (i in historyCachedCount until total) {
+                        bakeStrokeInternal(drawingData.strokes[i])
+                    }
                 }
+                return
+            }
 
-                GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glUseProgram(strokeProgram)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+            var tilesProcessed = 0
+            val budget = if (isFullUpdate) 100 else 12 
+
+            val tileProj = FloatArray(16)
+            for (tile in dirtyTiles) {
+                if (tilesProcessed >= budget) break
+                
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, tile.fboId)
+                GLES20.glViewport(0, 0, tile.width, tile.height)
+                
+                // CRITICAL: Clear tile before redrawing its contents
+                GLES20.glClearColor(0f, 0f, 0f, 0f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+                Matrix.orthoM(tileProj, 0, tile.x.toFloat(), (tile.x + tile.width).toFloat(), (tile.y + tile.height).toFloat(), tile.y.toFloat(), -1f, 1f)
+                GLES20.glUniformMatrix4fv(strokeMvpHandle, 1, false, tileProj, 0)
+
+                val tileRect = android.graphics.RectF(tile.x.toFloat(), tile.y.toFloat(), (tile.x + tile.width).toFloat(), (tile.y + tile.height).toFloat())
+                
+                // Redraw all strokes intersecting this tile up to current global count
+                drawingData.strokes.forEachIndexed { index, stroke ->
+                    val bounds = stroke.bounds ?: strokeManager.computeBounds(stroke.inkStroke)
+                    if (android.graphics.RectF.intersects(tileRect, bounds)) {
+                        drawStrokeNoState(stroke)
+                    }
+                }
+                
+                tile.isDirty = false
+                tilesProcessed++
+            }
+
+            GLES20.glDisable(GLES20.GL_BLEND)
+            
+            // If we are incrementally baking (not redrawing everything), 
+            // record that we've processed these strokes.
+            if (historyCachedCount < total && !dirtyTiles.any { it.isDirty }) {
                 historyCachedCount = total
+            }
+            
+            if (tiles.any { it.isDirty }) {
+                onRequestRender()
             }
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
     private fun drawHistoryLayer(transform: FloatArray) {
+        if (tiles.isEmpty()) return
+
         GLES20.glUseProgram(quadProgram)
-        GLES20.glUniformMatrix4fv(quadMatrixHandle, 1, false, transform, 0)
-        
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexId)
-        GLES20.glUniform1i(quadTextureHandle, 0)
-        
-        quadVertices.position(0)
-        GLES20.glEnableVertexAttribArray(quadPositionHandle)
-        GLES20.glVertexAttribPointer(quadPositionHandle, 2, GLES20.GL_FLOAT, false, 16, quadVertices)
-        
-        quadVertices.position(2)
-        GLES20.glEnableVertexAttribArray(quadTexCoordHandle)
-        GLES20.glVertexAttribPointer(quadTexCoordHandle, 2, GLES20.GL_FLOAT, false, 16, quadVertices)
-        
         GLES20.glEnable(GLES20.GL_BLEND)
+        // Tiles contain pre-multiplied alpha if cleared to (0,0,0,0) and drawn with SRC_ALPHA
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        // Matches drawActiveStrokes matrix order: transform * projection
+        val viewProj = FloatArray(16)
+        Matrix.multiplyMM(viewProj, 0, transform, 0, projectionMatrix, 0)
+
+        val tileModel = FloatArray(16)
+        val mvp = FloatArray(16)
+
+        tiles.forEach { tile ->
+            if (tile.texId == 0) return@forEach
+
+            Matrix.setIdentityM(tileModel, 0)
+            Matrix.translateM(tileModel, 0, tile.x.toFloat(), tile.y.toFloat(), 0f)
+            Matrix.scaleM(tileModel, 0, tile.width.toFloat(), tile.height.toFloat(), 1f)
+            
+            Matrix.multiplyMM(mvp, 0, viewProj, 0, tileModel, 0)
+            
+            GLES20.glUniformMatrix4fv(quadMatrixHandle, 1, false, mvp, 0)
+            
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tile.texId)
+            GLES20.glUniform1i(quadTextureHandle, 0)
+            
+            quadVertices.position(0)
+            GLES20.glEnableVertexAttribArray(quadPositionHandle)
+            GLES20.glVertexAttribPointer(quadPositionHandle, 2, GLES20.GL_FLOAT, false, 16, quadVertices)
+            
+            quadVertices.position(2)
+            GLES20.glEnableVertexAttribArray(quadTexCoordHandle)
+            GLES20.glVertexAttribPointer(quadTexCoordHandle, 2, GLES20.GL_FLOAT, false, 16, quadVertices)
+            
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
+        
         GLES20.glDisable(GLES20.GL_BLEND)
     }
 
@@ -371,27 +482,42 @@ class InkGLRenderer(
         }
     }
 
-    private fun initHistoryFbo(w: Int, h: Int) {
-        val fboIds = IntArray(1); GLES20.glGenFramebuffers(1, fboIds, 0); historyFboId = fboIds[0]
-        val texIds = IntArray(1); GLES20.glGenTextures(1, texIds, 0); historyTexId = texIds[0]
-        val rbIds = IntArray(1); GLES20.glGenRenderbuffers(1, rbIds, 0); historyStencilId = rbIds[0]
-        
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexId)
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, historyFboId)
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, historyTexId, 0)
-        
-        GLES20.glBindRenderbuffer(GLES20.GL_RENDERBUFFER, historyStencilId)
-        GLES20.glRenderbufferStorage(GLES20.GL_RENDERBUFFER, GLES20.GL_STENCIL_INDEX8, w, h)
-        GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_STENCIL_ATTACHMENT, GLES20.GL_RENDERBUFFER, historyStencilId)
-        
-        // Init clear to transparent
-        GLES20.glClearColor(0f, 0f, 0f, 0f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
-        
+    private fun initTiles(w: Int, h: Int) {
+        // Release old tiles
+        tiles.forEach { tile ->
+            val buf = IntArray(1)
+            if (tile.fboId != 0) { buf[0] = tile.fboId; GLES20.glDeleteFramebuffers(1, buf, 0) }
+            if (tile.texId != 0) { buf[0] = tile.texId; GLES20.glDeleteTextures(1, buf, 0) }
+        }
+        tiles.clear()
+
+        val cols = (w + tileSize - 1) / tileSize
+        val rows = (h + tileSize - 1) / tileSize
+
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                val tx = c * tileSize
+                val ty = r * tileSize
+                val tw = kotlin.math.min(tileSize, w - tx)
+                val th = kotlin.math.min(tileSize, h - ty)
+
+                val fboIds = IntArray(1); GLES20.glGenFramebuffers(1, fboIds, 0)
+                val texIds = IntArray(1); GLES20.glGenTextures(1, texIds, 0)
+                
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0])
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, tw, th, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
+                GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texIds[0], 0)
+                
+                GLES20.glClearColor(0f, 0f, 0f, 0f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                
+                tiles.add(Tile(tx, ty, tw, th, fboIds[0], texIds[0]))
+            }
+        }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
