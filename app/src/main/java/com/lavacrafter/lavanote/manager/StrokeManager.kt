@@ -13,10 +13,6 @@ import androidx.ink.strokes.StrokeInput
 import androidx.ink.geometry.MutableVec
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.ToolType
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
-import java.nio.ShortBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -161,29 +157,23 @@ class StrokeManager {
                 val indexCount = triangleCount * 3
 
                 // 1. 提取顶点 (X, Y)
-                val vByteBuffer = ByteBuffer.allocateDirect(vertexCount * 2 * 4)
-                vByteBuffer.order(ByteOrder.nativeOrder())
-                val vFloatBuffer = vByteBuffer.asFloatBuffer()
-
+                val vertices = FloatArray(vertexCount * 2)
                 for (vIndex in 0 until vertexCount) {
                     mesh.fillPosition(vIndex, tempVec)
-                    vFloatBuffer.put(tempVec.x)
-                    vFloatBuffer.put(tempVec.y)
+                    vertices[vIndex * 2] = tempVec.x
+                    vertices[vIndex * 2 + 1] = tempVec.y
                 }
-                vFloatBuffer.position(0)
 
                 // 2. 提取索引
-                val iByteBuffer = ByteBuffer.allocateDirect(indexCount * 2)
-                iByteBuffer.order(ByteOrder.nativeOrder())
-                val iShortBuffer = iByteBuffer.asShortBuffer()
-                
-                val rawIndices = mesh.rawTriangleIndexData
-                iShortBuffer.put(rawIndices.duplicate())
-                iShortBuffer.position(0)
+                val indices = ShortArray(indexCount)
+                val rawIndices = mesh.rawTriangleIndexData.duplicate()
+                rawIndices.position(0)
+                rawIndices.get(indices)
 
-                result.add(MeshGeom(vFloatBuffer, iShortBuffer, indexCount))
+                result.add(MeshGeom(vertices, indices))
             }
         }
+        android.util.Log.d("StrokeManager", "Extracted mesh: groups=${shape.getRenderGroupCount()}, meshes=${result.size}")
         return result
     }
 
@@ -231,7 +221,6 @@ data class Stroke(
 )
 
 data class MeshGeom(
-    val vertexBuffer: FloatBuffer,
-    val indexBuffer: ShortBuffer,
-    val indexCount: Int
+    val vertices: FloatArray,
+    val indices: ShortArray
 )

@@ -45,6 +45,7 @@ import androidx.ink.geometry.AffineTransform
 import androidx.ink.brush.InputToolType
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
+import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.data.HistoryAction
@@ -172,6 +173,16 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                     InProgressStrokesView(ctx).apply {
                         setBackgroundColor(Color.TRANSPARENT)
                         useHighLatencyRenderHelper = false
+                        
+                        // Fix: Use listener instead of immediate polling for finished strokes
+                        addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
+                            override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
+                                for ((inkId, inkStroke) in strokes) {
+                                    commitFinishedInkStroke(inkId, inkStroke)
+                                }
+                            }
+                        })
+
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
                         }
@@ -252,11 +263,6 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                     val inkId = inProgressInkId
                                     if (inkId != null) {
                                         inProgressViewRef.value?.finishStroke(event, activePointerId, inkId)
-                                        val finished = inProgressViewRef.value?.getFinishedStrokes()
-                                        val inkStroke = finished?.get(inkId)
-                                        if (inkStroke != null) {
-                                            commitFinishedInkStroke(inkId, inkStroke)
-                                        }
                                     }
                                     inProgressInkId = null
                                     inProgressStrokeId = null

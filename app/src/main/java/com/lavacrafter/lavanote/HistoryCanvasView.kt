@@ -67,6 +67,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     fun rebuildHistory() {
+        android.util.Log.d("HistoryCanvasView", "rebuildHistory: start")
         strokeNodes.clear()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             drawingData?.let { data ->
@@ -110,6 +111,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun updateRootNode() {
         val root = rootRenderNode ?: return
+        android.util.Log.d("HistoryCanvasView", "updateRootNode: strokes=${strokeNodes.size}")
         val canvas = root.beginRecording()
         strokeNodes.forEach { node ->
             canvas.drawRenderNode(node)
@@ -127,38 +129,25 @@ class HistoryCanvasView @JvmOverloads constructor(
         }
 
         meshList.forEach { mesh ->
-            val vertexCount = mesh.vertexBuffer.capacity()
-            val vertices = FloatArray(vertexCount)
-            val currentPos = mesh.vertexBuffer.position()
-            mesh.vertexBuffer.rewind()
-            mesh.vertexBuffer.get(vertices)
-            mesh.vertexBuffer.position(currentPos)
-
-            val indexCount = mesh.indexBuffer.capacity()
-            val indices = ShortArray(indexCount)
-            val currentIndexPos = mesh.indexBuffer.position()
-            mesh.indexBuffer.rewind()
-            mesh.indexBuffer.get(indices)
-            mesh.indexBuffer.position(currentIndexPos)
-
             canvas.drawVertices(
                 Canvas.VertexMode.TRIANGLES,
-                vertexCount,
-                vertices,
+                mesh.vertices.size / 2,
+                mesh.vertices,
                 0,
                 null,
                 0,
                 null,
                 0,
-                indices,
+                mesh.indices,
                 0,
-                indexCount,
+                mesh.indices.size,
                 paint
             )
         }
     }
 
     override fun onDraw(canvas: Canvas) {
+        android.util.Log.d("HistoryCanvasView", "onDraw: hw=${canvas.isHardwareAccelerated}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated) {
             canvas.save()
             canvas.concat(transformMatrix)
