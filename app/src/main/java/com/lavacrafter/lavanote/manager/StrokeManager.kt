@@ -18,12 +18,14 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class StrokeManager {
     private val nextId = AtomicInteger(1)
+    private val fixedStrokeUnitLengthCm = StrokeInput.NO_STROKE_UNIT_LENGTH
     
     // 修改 1: 公开 activeStrokes 给 Renderer 使用
     val activeStrokes = ConcurrentHashMap<Int, InProgressStrokeData>()
     
     // Track start time for each stroke to calculate relative elapsedTimeMillis
     private val strokeStartTime = ConcurrentHashMap<Int, Long>()
+    private val lastInputByStroke = ConcurrentHashMap<Int, InputSample>()
 
     fun startStroke(event: MotionEvent, brush: Brush): Int {
         val id = nextId.getAndIncrement()
@@ -46,12 +48,18 @@ class StrokeManager {
         // 添加第一个点
         inputBatch.add(
             StrokeInput.create(
-                event.getX(pointerIndex),
-                event.getY(pointerIndex),
-                0L, // Start at 0 relative time
-                toolType,
-                event.getPressure(pointerIndex)
+                x = event.getX(pointerIndex),
+                y = event.getY(pointerIndex),
+                elapsedTimeMillis = 0L, // Start at 0 relative time
+                toolType = toolType,
+                strokeUnitLengthCm = fixedStrokeUnitLengthCm,
+                pressure = event.getPressure(pointerIndex)
             )
+        )
+        lastInputByStroke[id] = InputSample(
+            x = event.getX(pointerIndex),
+            y = event.getY(pointerIndex),
+            elapsedTimeMillis = 0L
         )
         
         inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
@@ -74,37 +82,66 @@ class StrokeManager {
 
         // 批量添加输入点
         val inputBatch = MutableStrokeInputBatch()
+        var addedCount = 0
+        var lastSample = lastInputByStroke[id]
         
         val toolType = getInkToolType(event.getToolType(pointerIndex))
         
         for (i in 0 until event.historySize) {
+            val x = event.getHistoricalX(pointerIndex, i)
+            val y = event.getHistoricalY(pointerIndex, i)
+            val elapsedTimeMillis = event.getHistoricalEventTime(i) - startTime
+            if (lastSample != null && lastSample.x == x && lastSample.y == y && lastSample.elapsedTimeMillis == elapsedTimeMillis) {
+                continue
+            }
              inputBatch.add(
                 StrokeInput.create(
-                    event.getHistoricalX(pointerIndex, i),
-                    event.getHistoricalY(pointerIndex, i),
-                    event.getHistoricalEventTime(i) - startTime,
-                    toolType,
-                    event.getHistoricalPressure(pointerIndex, i)
+                    x = x,
+                    y = y,
+                    elapsedTimeMillis = elapsedTimeMillis,
+                    toolType = toolType,
+                    strokeUnitLengthCm = fixedStrokeUnitLengthCm,
+                    pressure = event.getHistoricalPressure(pointerIndex, i)
                 )
+            )
+            addedCount++
+            lastSample = InputSample(x = x, y = y, elapsedTimeMillis = elapsedTimeMillis)
+        }
+
+        val currentX = event.getX(pointerIndex)
+        val currentY = event.getY(pointerIndex)
+        val currentElapsedTimeMillis = event.eventTime - startTime
+        if (lastSample == null || lastSample.x != currentX || lastSample.y != currentY || lastSample.elapsedTimeMillis != currentElapsedTimeMillis) {
+        inputBatch.add(
+            StrokeInput.create(
+                x = currentX,
+                y = currentY,
+                elapsedTimeMillis = currentElapsedTimeMillis,
+                toolType = toolType,
+                strokeUnitLengthCm = fixedStrokeUnitLengthCm,
+                pressure = event.getPressure(pointerIndex)
+            )
+        )
+            addedCount++
+            lastSample = InputSample(
+                x = currentX,
+                y = currentY,
+                elapsedTimeMillis = currentElapsedTimeMillis
             )
         }
 
-        inputBatch.add(
-            StrokeInput.create(
-                event.getX(pointerIndex),
-                event.getY(pointerIndex),
-                event.eventTime - startTime,
-                toolType,
-                event.getPressure(pointerIndex)
-            )
-        )
-
-        inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
+        if (addedCount > 0) {
+            inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
+            if (lastSample != null) {
+                lastInputByStroke[id] = lastSample
+            }
+        }
     }
 
     fun cancelStroke(id: Int) {
         activeStrokes.remove(id)
         strokeStartTime.remove(id)
+        lastInputByStroke.remove(id)
     }
 
     fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
@@ -129,6 +166,7 @@ class StrokeManager {
     fun finishStroke(id: Int, event: MotionEvent?): Stroke? {
         val data = activeStrokes.remove(id) ?: return null
         strokeStartTime.remove(id)
+        lastInputByStroke.remove(id)
         
         // 标记完成
         data.inProgressStroke.finishInput()
@@ -298,6 +336,12 @@ data class InProgressStrokeData(
     val id: Int,
     val brush: Brush,
     val inProgressStroke: InProgressStroke
+)
+
+data class InputSample(
+    val x: Float,
+    val y: Float,
+    val elapsedTimeMillis: Long
 )
 
 data class Stroke(
