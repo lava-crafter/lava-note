@@ -108,7 +108,9 @@ class StrokeManager {
     }
 
     fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
+        android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: START")
         val geomData = extractMeshFromInkStroke(inkStroke)
+        android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: geomData.size=${geomData.size}")
         val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(nextId.getAndIncrement(), brush, inkStroke, geomData)
         val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
         return Stroke(
@@ -137,6 +139,7 @@ class StrokeManager {
         // 修改 2: 提取几何数据 (用于历史层绘制)
         // 这一步解决了“折线”问题，因为我们只在结束时提取一次确定的三角形
         val geomData = extractMeshFromInkStroke(inkStroke)
+        android.util.Log.d("StrokeManager", "finishStroke: id=$id geomData.size=${geomData.size}")
         
         // 计算边界
         val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(id, data.brush, inkStroke, geomData)
@@ -151,17 +154,25 @@ class StrokeManager {
         )
     }
 
-    // --- 核心修复：正确的 Mesh 提取逻辑 ---
+    // --- 核心修复：简化的 mesh 提取逻辑 ---
     private fun extractMeshFromInkStroke(inkStroke: InkStroke): List<MeshGeom> {
         val shape = inkStroke.shape
         val result = ArrayList<MeshGeom>()
         val tempVec = androidx.ink.geometry.MutableVec()
 
-        for (i in 0 until shape.getRenderGroupCount()) {
+        val groupCount = shape.getRenderGroupCount()
+        android.util.Log.d("StrokeManager", "extractMesh: groupCount=$groupCount")
+
+        for (i in 0 until groupCount) {
             val meshes = shape.renderGroupMeshes(i)
-            for (mesh in meshes) {
+            android.util.Log.d("StrokeManager", "Group $i: ${meshes.size} meshes")
+            
+            for (meshIdx in meshes.indices) {
+                val mesh = meshes[meshIdx]
                 val vertexCount = mesh.vertexCount
                 val triangleCount = mesh.triangleCount
+
+                android.util.Log.d("StrokeManager", "Processing mesh $meshIdx: verts=$vertexCount triangles=$triangleCount")
 
                 // 1. 提取顶点 (X, Y)
                 val vertices = FloatArray(vertexCount * 2)
@@ -171,64 +182,87 @@ class StrokeManager {
                     vertices[vIndex * 2 + 1] = tempVec.y
                 }
 
-
-                // 2. 提取索引
-                val rawIndices = mesh.rawTriangleIndexData.duplicate()
-                rawIndices.position(0)
-                val rawIndexCount = rawIndices.remaining()
-                val expectedIndexCount = triangleCount * 3
-                val usableIndexCount = minOf(rawIndexCount, expectedIndexCount)
-                val drawIndexCount = usableIndexCount - (usableIndexCount % 3)
-                val rawIndexBuffer = ShortArray(drawIndexCount)
-                rawIndices.get(rawIndexBuffer, 0, drawIndexCount)
-
-                if (rawIndexCount != drawIndexCount || expectedIndexCount != drawIndexCount) {
-                    android.util.Log.w(
-                        "StrokeManager",
-                        "Trimming raw indices: raw=$rawIndexCount expected=$expectedIndexCount draw=$drawIndexCount triangles=${triangleCount}"
-                    )
-                }
-
-                val filteredIndices = ShortArray(drawIndexCount)
-                var writePos = 0
-                var maxIndex = -1
-                var droppedTriangles = 0
-                var i = 0
-                while (i + 2 < drawIndexCount) {
-                    val i0 = rawIndexBuffer[i].toInt() and 0xFFFF
-                    val i1 = rawIndexBuffer[i + 1].toInt() and 0xFFFF
-                    val i2 = rawIndexBuffer[i + 2].toInt() and 0xFFFF
-                    if (i0 < vertexCount && i1 < vertexCount && i2 < vertexCount) {
-                        filteredIndices[writePos] = i0.toShort()
-                        filteredIndices[writePos + 1] = i1.toShort()
-                        filteredIndices[writePos + 2] = i2.toShort()
-                        if (i0 > maxIndex) maxIndex = i0
-                        if (i1 > maxIndex) maxIndex = i1
-                        if (i2 > maxIndex) maxIndex = i2
-                        writePos += 3
+                // 2. 提取索引 - 直接读取生的缓冲区数据
+                val indexArray = try {
+                    val rawData = mesh.rawTriangleIndexData
+                    val expectedIndexCount = triangleCount * 3
+                    val indices = ShortArray(expectedIndexCount)
+                    
+                    val remaining = rawData.remaining()
+                    val bytesPerIndex = if (expectedIndexCount > 0 && remaining % expectedIndexCount == 0) {
+                        remaining / expectedIndexCount
                     } else {
-                        droppedTriangles += 1
+                        -1
                     }
-                    i += 3
-                }
-
-                if (droppedTriangles > 0) {
-                    android.util.Log.e(
+                    android.util.Log.d(
                         "StrokeManager",
-                        "Dropped triangles: dropped=$droppedTriangles kept=${writePos / 3} vertexCount=$vertexCount"
+                        "Index buffer: expectedCount=$expectedIndexCount remaining=$remaining bytesPerIndex=$bytesPerIndex"
                     )
-                }
 
-                val indices = if (writePos == drawIndexCount) {
-                    rawIndexBuffer
+                    if (expectedIndexCount <= 0 || remaining < expectedIndexCount) {
+                        android.util.Log.w(
+                            "StrokeManager",
+                            "Insufficient index data: expectedCount=$expectedIndexCount but gotBytes=$remaining"
+                        )
+                        ShortArray(0)
+                    } else {
+                        rawData.position(0)
+                        var parseFailed = false
+                        for (j in 0 until expectedIndexCount) {
+                            val indexValue = when (bytesPerIndex) {
+                                1 -> {
+                                    rawData.get().toInt() and 0xFF
+                                }
+                                2 -> {
+                                    val b1 = rawData.get().toInt() and 0xFF
+                                    val b2 = rawData.get().toInt() and 0xFF
+                                    (b2 shl 8) or b1
+                                }
+                                4 -> {
+                                    val b1 = rawData.get().toInt() and 0xFF
+                                    val b2 = rawData.get().toInt() and 0xFF
+                                    val b3 = rawData.get().toInt() and 0xFF
+                                    val b4 = rawData.get().toInt() and 0xFF
+                                    (b4 shl 24) or (b3 shl 16) or (b2 shl 8) or b1
+                                }
+                                else -> {
+                                    android.util.Log.w(
+                                        "StrokeManager",
+                                        "Unsupported index width: bytesPerIndex=$bytesPerIndex remaining=$remaining expectedCount=$expectedIndexCount"
+                                    )
+                                    parseFailed = true
+                                    0
+                                }
+                            }
+                            if (parseFailed) break
+                            if (indexValue < 0 || indexValue > 0xFFFF) {
+                                android.util.Log.w("StrokeManager", "Index value out of range for short: $indexValue")
+                                parseFailed = true
+                                break
+                            }
+                            indices[j] = indexValue.toShort()
+                        }
+                        if (parseFailed) {
+                            ShortArray(0)
+                        } else {
+                            android.util.Log.d("StrokeManager", "Read ${indices.size} indices successfully")
+                            indices
+                        }
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.e("StrokeManager", "Error reading indices: ${e.message}", e)
+                    ShortArray(0)
+                }
+                
+                if (indexArray.isNotEmpty()) {
+                    result.add(MeshGeom(vertices, indexArray))
+                    android.util.Log.d("StrokeManager", "Mesh added to result: total=${result.size}")
                 } else {
-                    filteredIndices.copyOf(writePos)
+                    android.util.Log.w("StrokeManager", "Empty index array for mesh $meshIdx")
                 }
-
-                result.add(MeshGeom(vertices, indices))
             }
         }
-        android.util.Log.d("StrokeManager", "Extracted mesh: groups=${shape.getRenderGroupCount()}, meshes=${result.size}")
+        android.util.Log.d("StrokeManager", "extractMesh complete: returned ${result.size} meshes")
         return result
     }
 

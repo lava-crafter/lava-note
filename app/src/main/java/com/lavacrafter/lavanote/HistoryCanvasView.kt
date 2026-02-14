@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.AttributeSet
 import android.view.View
 import androidx.annotation.RequiresApi
+import androidx.ink.geometry.outlinesToPath
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.MeshGeom
 import com.lavacrafter.lavanote.data.DrawingData
@@ -120,24 +121,63 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     private fun drawStrokeToCanvas(canvas: Canvas, stroke: Stroke) {
-        val meshList = stroke.geomData ?: return
-        
-        android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} color=${Integer.toHexString(stroke.brush.color)}")
-        
         val paint = Paint().apply {
             color = stroke.brush.color
             isAntiAlias = true
             style = Paint.Style.FILL
         }
-        
-        meshList.forEach { mesh ->
-            if (mesh.vertices.size >= 2) {
-                android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} mesh_verts=${mesh.vertices.size/2} first_v=(${mesh.vertices[0]}, ${mesh.vertices[1]})")
+
+        val shape = stroke.inkStroke.shape
+        val renderGroupCount = shape.getRenderGroupCount()
+        var drewFromOutlines = false
+        for (groupIndex in 0 until renderGroupCount) {
+            try {
+                val path = shape.outlinesToPath(groupIndex)
+                if (!path.isEmpty) {
+                    canvas.drawPath(path, paint)
+                    drewFromOutlines = true
+                }
+            } catch (t: Throwable) {
+                android.util.Log.w("HistoryCanvasView", "outlinesToPath failed for group=$groupIndex", t)
             }
-            if (mesh.vertices.isNotEmpty() && mesh.indices.isNotEmpty()) {
+        }
+        if (drewFromOutlines) {
+            android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} rendered by outlines")
+            return
+        }
+
+        val meshList = stroke.geomData ?: return
+        android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} fallback to mesh; meshes=${meshList.size}")
+        
+        meshList.forEachIndexed { meshIdx, mesh ->
+            val vertexCount = mesh.vertices.size / 2
+            val indexCount = mesh.indices.size
+            
+            android.util.Log.d("HistoryCanvasView", "Mesh $meshIdx: verts=$vertexCount indices=$indexCount triangles=${indexCount/3}")
+            
+            if (vertexCount <= 0 || indexCount <= 0) {
+                android.util.Log.w("HistoryCanvasView", "Skipping mesh $meshIdx: vertexCount=$vertexCount indexCount=$indexCount")
+                return@forEachIndexed
+            }
+            
+            // 验证索引有效性
+            var maxIndex = -1
+            for (idx in 0 until indexCount) {
+                val i = mesh.indices[idx].toInt() and 0xFFFF
+                if (i >= vertexCount) {
+                    android.util.Log.e("HistoryCanvasView", "Invalid index at $idx: value=$i >= vertexCount=$vertexCount")
+                    return@forEachIndexed
+                }
+                if (i > maxIndex) maxIndex = i
+            }
+            
+            android.util.Log.d("HistoryCanvasView", "Mesh $meshIdx: maxIndex=$maxIndex (valid for vertexCount=$vertexCount)")
+            
+            try {
+                // 首先尝试使用drawVertices
                 canvas.drawVertices(
                     Canvas.VertexMode.TRIANGLES,
-                    mesh.vertices.size / 2,
+                    vertexCount,
                     mesh.vertices,
                     0,
                     null,
@@ -146,11 +186,73 @@ class HistoryCanvasView @JvmOverloads constructor(
                     0,
                     mesh.indices,
                     0,
-                    mesh.indices.size,
+                    indexCount,
                     paint
                 )
+            } catch (e: Exception) {
+                android.util.Log.e("HistoryCanvasView", "drawVertices failed, falling back to Path: ${e.message}")
+                // 备用方案：使用Path绘制三角形
+                drawMeshAsPath(canvas, mesh, paint)
             }
         }
+    }
+    
+    private fun drawMeshAsPath(canvas: Canvas, mesh: MeshGeom, paint: Paint) {
+        val vertices = mesh.vertices
+        val indices = mesh.indices
+        
+        // 验证顶点数据完整性
+        if (vertices.size % 2 != 0) {
+            android.util.Log.e("HistoryCanvasView", "Invalid vertex array: size=${vertices.size} (not even)")
+            return
+        }
+        
+        // 检查顶点数据是否包含NaN或无穷大
+        var hasInvalidVertex = false
+        for (i in vertices.indices) {
+            if (!vertices[i].isFinite()) {
+                android.util.Log.e("HistoryCanvasView", "Invalid vertex at index $i: ${vertices[i]}")
+                hasInvalidVertex = true
+                break
+            }
+        }
+        
+        if (hasInvalidVertex) {
+            android.util.Log.e("HistoryCanvasView", "Skipping mesh with invalid vertices")
+            return
+        }
+        
+        val path = android.graphics.Path()
+        var drawnTriangles = 0
+        
+        // 每次绘制一个三角形
+        for (i in indices.indices step 3) {
+            if (i + 2 < indices.size) {
+                val i0 = indices[i].toInt() and 0xFFFF
+                val i1 = indices[i + 1].toInt() and 0xFFFF
+                val i2 = indices[i + 2].toInt() and 0xFFFF
+                
+                val x0 = vertices[i0 * 2]
+                val y0 = vertices[i0 * 2 + 1]
+                val x1 = vertices[i1 * 2]
+                val y1 = vertices[i1 * 2 + 1]
+                val x2 = vertices[i2 * 2]
+                val y2 = vertices[i2 * 2 + 1]
+                
+                // 验证顶点是否有效且不形成退化三角形
+                if (x0.isFinite() && y0.isFinite() && x1.isFinite() && y1.isFinite() && x2.isFinite() && y2.isFinite()) {
+                    path.reset()
+                    path.moveTo(x0, y0)
+                    path.lineTo(x1, y1)
+                    path.lineTo(x2, y2)
+                    path.close()
+                    
+                    canvas.drawPath(path, paint)
+                    drawnTriangles++
+                }
+            }
+        }
+        android.util.Log.d("HistoryCanvasView", "Drew ${drawnTriangles}/${indices.size / 3} triangles using Path method")
     }
 
     override fun onDraw(canvas: Canvas) {

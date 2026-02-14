@@ -181,7 +181,9 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                         // Fix: Use listener instead of immediate polling for finished strokes
                         addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
                             override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
+                                android.util.Log.d("CanvasScreen", "onStrokesFinished: count=${strokes.size}")
                                 for ((inkId, inkStroke) in strokes) {
+                                    android.util.Log.d("CanvasScreen", "  Processing stroke: $inkId")
                                     commitFinishedInkStroke(this@apply, inkId, inkStroke)
                                 }
                             }
@@ -234,11 +236,13 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                                     if (inProgressInkId == null) {
                                         if (effectivelyEraser) {
+                                            android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
                                             activePointerId = pointerId
                                             eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
                                             historyCanvasViewRef.value?.rebuildHistory()
                                         } else {
                                             if (event.findPointerIndex(pointerId) == -1) {
+                                                android.util.Log.w("CanvasScreen", "ACTION_DOWN invalid pointerId=$pointerId")
                                                 return@setOnTouchListener false
                                             }
                                             activePointerId = pointerId
@@ -249,6 +253,10 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                             val inkBrush = strokeManager.createInkBrush(currentBrush)
                                             inProgressInkId = this.startStroke(event, pointerId, inkBrush)
                                             inProgressOverlayVisible = true
+                                            android.util.Log.d(
+                                                "CanvasScreen",
+                                                "ACTION_DOWN startStroke activePointerId=$activePointerId strokeId=$inProgressStrokeId inkId=$inProgressInkId"
+                                            )
                                         }
                                     }
                                     true
@@ -276,7 +284,18 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                     if (pointerId == activePointerId) {
                                         val inkId = inProgressInkId
                                         if (inkId != null) {
-                                            this.finishStroke(event, activePointerId, inkId)
+                                            android.util.Log.d(
+                                                "CanvasScreen",
+                                                "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
+                                            )
+                                            try {
+                                                this.finishStroke(event, activePointerId, inkId)
+                                                android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
+                                            } catch (t: Throwable) {
+                                                android.util.Log.e("CanvasScreen", "ACTION_UP finishStroke failed", t)
+                                            }
+                                        } else {
+                                            android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId")
                                         }
                                         inProgressInkId = null
                                         inProgressStrokeId = null
