@@ -50,7 +50,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun setTransform(matrix: Matrix) {
         transformMatrix.set(matrix)
-        invalidate()
+        postInvalidate()
     }
 
     fun addStroke(stroke: Stroke) {
@@ -59,7 +59,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             strokeNodes.add(node)
             updateRootNode()
         }
-        invalidate()
+        postInvalidate()
     }
 
     fun removeStrokes(toRemove: List<Stroke>) {
@@ -80,7 +80,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             }
             updateRootNode()
         }
-        invalidate()
+        postInvalidate()
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -122,50 +122,49 @@ class HistoryCanvasView @JvmOverloads constructor(
     private fun drawStrokeToCanvas(canvas: Canvas, stroke: Stroke) {
         val meshList = stroke.geomData ?: return
         
+        android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} color=${Integer.toHexString(stroke.brush.color)}")
+        
         val paint = Paint().apply {
             color = stroke.brush.color
             isAntiAlias = true
             style = Paint.Style.FILL
         }
-
+        
         meshList.forEach { mesh ->
-            canvas.drawVertices(
-                Canvas.VertexMode.TRIANGLES,
-                mesh.vertices.size / 2,
-                mesh.vertices,
-                0,
-                null,
-                0,
-                null,
-                0,
-                mesh.indices,
-                0,
-                mesh.indices.size,
-                paint
-            )
+            if (mesh.vertices.size >= 2) {
+                android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} mesh_verts=${mesh.vertices.size/2} first_v=(${mesh.vertices[0]}, ${mesh.vertices[1]})")
+            }
+            if (mesh.vertices.isNotEmpty() && mesh.indices.isNotEmpty()) {
+                canvas.drawVertices(
+                    Canvas.VertexMode.TRIANGLES,
+                    mesh.vertices.size / 2,
+                    mesh.vertices,
+                    0,
+                    null,
+                    0,
+                    null,
+                    0,
+                    mesh.indices,
+                    0,
+                    mesh.indices.size,
+                    paint
+                )
+            }
         }
     }
 
     override fun onDraw(canvas: Canvas) {
-        android.util.Log.d("HistoryCanvasView", "onDraw: hw=${canvas.isHardwareAccelerated}")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated) {
-            canvas.save()
-            canvas.concat(transformMatrix)
-            rootRenderNode?.let {
-                canvas.drawRenderNode(it)
+        android.util.Log.d("HistoryCanvasView", "onDraw: forcing direct draw")
+
+        // Bypassing RenderNode for debugging
+        canvas.save()
+        canvas.concat(transformMatrix)
+        drawingData?.let { data ->
+            synchronized(data.lock) {
+                val currentStrokes = ArrayList(data.strokes)
+                currentStrokes.forEach { drawStrokeToCanvas(canvas, it) }
             }
-            canvas.restore()
-        } else {
-            // Fallback for older versions or non-HW accelerated
-            canvas.save()
-            canvas.concat(transformMatrix)
-            drawingData?.let { data ->
-                synchronized(data.lock) {
-                    val currentStrokes = ArrayList(data.strokes)
-                    currentStrokes.forEach { drawStrokeToCanvas(canvas, it) }
-                }
-            }
-            canvas.restore()
         }
+        canvas.restore()
     }
 }

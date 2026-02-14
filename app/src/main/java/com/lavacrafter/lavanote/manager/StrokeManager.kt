@@ -21,11 +21,16 @@ class StrokeManager {
     
     // 修改 1: 公开 activeStrokes 给 Renderer 使用
     val activeStrokes = ConcurrentHashMap<Int, InProgressStrokeData>()
+    
+    // Track start time for each stroke to calculate relative elapsedTimeMillis
+    private val strokeStartTime = ConcurrentHashMap<Int, Long>()
 
     fun startStroke(event: MotionEvent, brush: Brush): Int {
         val id = nextId.getAndIncrement()
         val pointerIndex = event.actionIndex
         val pointerId = event.getPointerId(pointerIndex)
+        val startTime = event.eventTime
+        strokeStartTime[id] = startTime
 
         // 创建 Ink 笔刷实例
         val inkBrush = createInkBrush(brush)
@@ -43,7 +48,7 @@ class StrokeManager {
             StrokeInput.create(
                 event.getX(pointerIndex),
                 event.getY(pointerIndex),
-                event.eventTime,
+                0L, // Start at 0 relative time
                 toolType,
                 event.getPressure(pointerIndex)
             )
@@ -64,6 +69,7 @@ class StrokeManager {
 
     fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int) {
         val data = activeStrokes[id] ?: return
+        val startTime = strokeStartTime[id] ?: event.eventTime
         val inProgressStroke = data.inProgressStroke
 
         // 批量添加输入点
@@ -76,7 +82,7 @@ class StrokeManager {
                 StrokeInput.create(
                     event.getHistoricalX(pointerIndex, i),
                     event.getHistoricalY(pointerIndex, i),
-                    event.getHistoricalEventTime(i),
+                    event.getHistoricalEventTime(i) - startTime,
                     toolType,
                     event.getHistoricalPressure(pointerIndex, i)
                 )
@@ -87,7 +93,7 @@ class StrokeManager {
             StrokeInput.create(
                 event.getX(pointerIndex),
                 event.getY(pointerIndex),
-                event.eventTime,
+                event.eventTime - startTime,
                 toolType,
                 event.getPressure(pointerIndex)
             )
@@ -98,6 +104,7 @@ class StrokeManager {
 
     fun cancelStroke(id: Int) {
         activeStrokes.remove(id)
+        strokeStartTime.remove(id)
     }
 
     fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
@@ -119,6 +126,7 @@ class StrokeManager {
      */
     fun finishStroke(id: Int, event: MotionEvent?): Stroke? {
         val data = activeStrokes.remove(id) ?: return null
+        strokeStartTime.remove(id)
         
         // 标记完成
         data.inProgressStroke.finishInput()
@@ -154,7 +162,6 @@ class StrokeManager {
             for (mesh in meshes) {
                 val vertexCount = mesh.vertexCount
                 val triangleCount = mesh.triangleCount
-                val indexCount = triangleCount * 3
 
                 // 1. 提取顶点 (X, Y)
                 val vertices = FloatArray(vertexCount * 2)
@@ -164,11 +171,59 @@ class StrokeManager {
                     vertices[vIndex * 2 + 1] = tempVec.y
                 }
 
+
                 // 2. 提取索引
-                val indices = ShortArray(indexCount)
                 val rawIndices = mesh.rawTriangleIndexData.duplicate()
                 rawIndices.position(0)
-                rawIndices.get(indices)
+                val rawIndexCount = rawIndices.remaining()
+                val expectedIndexCount = triangleCount * 3
+                val usableIndexCount = minOf(rawIndexCount, expectedIndexCount)
+                val drawIndexCount = usableIndexCount - (usableIndexCount % 3)
+                val rawIndexBuffer = ShortArray(drawIndexCount)
+                rawIndices.get(rawIndexBuffer, 0, drawIndexCount)
+
+                if (rawIndexCount != drawIndexCount || expectedIndexCount != drawIndexCount) {
+                    android.util.Log.w(
+                        "StrokeManager",
+                        "Trimming raw indices: raw=$rawIndexCount expected=$expectedIndexCount draw=$drawIndexCount triangles=${triangleCount}"
+                    )
+                }
+
+                val filteredIndices = ShortArray(drawIndexCount)
+                var writePos = 0
+                var maxIndex = -1
+                var droppedTriangles = 0
+                var i = 0
+                while (i + 2 < drawIndexCount) {
+                    val i0 = rawIndexBuffer[i].toInt() and 0xFFFF
+                    val i1 = rawIndexBuffer[i + 1].toInt() and 0xFFFF
+                    val i2 = rawIndexBuffer[i + 2].toInt() and 0xFFFF
+                    if (i0 < vertexCount && i1 < vertexCount && i2 < vertexCount) {
+                        filteredIndices[writePos] = i0.toShort()
+                        filteredIndices[writePos + 1] = i1.toShort()
+                        filteredIndices[writePos + 2] = i2.toShort()
+                        if (i0 > maxIndex) maxIndex = i0
+                        if (i1 > maxIndex) maxIndex = i1
+                        if (i2 > maxIndex) maxIndex = i2
+                        writePos += 3
+                    } else {
+                        droppedTriangles += 1
+                    }
+                    i += 3
+                }
+
+                if (droppedTriangles > 0) {
+                    android.util.Log.e(
+                        "StrokeManager",
+                        "Dropped triangles: dropped=$droppedTriangles kept=${writePos / 3} vertexCount=$vertexCount"
+                    )
+                }
+
+                val indices = if (writePos == drawIndexCount) {
+                    rawIndexBuffer
+                } else {
+                    filteredIndices.copyOf(writePos)
+                }
 
                 result.add(MeshGeom(vertices, indices))
             }
