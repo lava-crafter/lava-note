@@ -59,3 +59,6 @@ secrets.properties
 # Build
 bin/
 gen/
+# Temporary debug files
+logcat_filtered.txt
+temp_aar_extract/

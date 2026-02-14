@@ -2,6 +2,7 @@ package com.lavacrafter.lavanote
 
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.os.Build
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -37,12 +38,15 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.graphics.lowlatency.GLFrontBufferedRenderer
 import androidx.graphics.opengl.egl.EGLManager
 import androidx.ink.geometry.ImmutableBox
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.ink.geometry.ImmutableVec
 import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.geometry.AffineTransform
 import androidx.ink.brush.InputToolType
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
+import androidx.ink.authoring.InProgressStrokesFinishedListener
+import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.data.HistoryAction
 import com.lavacrafter.lavanote.manager.StrokeManager
@@ -53,47 +57,52 @@ import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
 import android.view.SurfaceHolder
 
+private const val MAX_UNDO_STEPS = 50
+
+private fun addUndoAction(drawingData: DrawingData, action: HistoryAction) {
+    drawingData.undoStack.add(action)
+    while (drawingData.undoStack.size > MAX_UNDO_STEPS) {
+        drawingData.undoStack.removeAt(0)
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
-private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData) {
+private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData): android.graphics.RectF? {
     synchronized(drawingData.lock) {
         val selectionBox = ImmutableBox.fromCenterAndDimensions(ImmutableVec(x, y), radius * 2, radius * 2)
         val iterator = drawingData.strokes.iterator()
         val removedStrokes = mutableListOf<Stroke>()
+        var totalBounds: android.graphics.RectF? = null
         while (iterator.hasNext()) {
             val stroke = iterator.next()
             if (stroke.inkStroke.shape.intersects(selectionBox, AffineTransform.IDENTITY)) {
                 iterator.remove()
                 removedStrokes.add(stroke)
+                val b = stroke.bounds ?: android.graphics.RectF(x-radius, y-radius, x+radius, y+radius)
+                if (totalBounds == null) totalBounds = android.graphics.RectF(b) else totalBounds.union(b)
             }
         }
         if (removedStrokes.isNotEmpty()) {
-            drawingData.undoStack.add(HistoryAction.RemoveStrokes(removedStrokes))
+            addUndoAction(drawingData, HistoryAction.RemoveStrokes(removedStrokes))
             drawingData.redoStack.clear()
         }
+        return totalBounds
     }
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val useSdkInProgressRenderer = true
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePointerId by remember { mutableStateOf(-1) }
-    val rendererRef = remember { mutableStateOf<GLFrontBufferedRenderer<Int>?>(null) }
+    var inProgressOverlayVisible by remember { mutableStateOf(false) }
+    val inProgressInkBrushes = remember { mutableStateMapOf<InProgressStrokeId, Brush>() }
+    val committedInkIds = remember { mutableStateMapOf<InProgressStrokeId, Boolean>() }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
-    
-    val inkGLRenderer = remember { 
-        InkGLRenderer(
-            context = context,
-            strokeManager = strokeManager,
-            drawingData = drawingData,
-            onRequestRender = {
-                rendererRef.value?.renderMultiBufferedLayer(emptyList())
-            }
-        )
-    }
+    val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
     
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
     var palmRejectionEnabled by remember { mutableStateOf(false) }
@@ -107,8 +116,8 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
     var cursorPosition by remember { mutableStateOf<Offset?>(null) }
     var isEraserActive by remember { mutableStateOf(false) }
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
-
-    DisposableEffect(Unit) { onDispose { rendererRef.value?.release(true); rendererRef.value = null; inkGLRenderer.release() } }
+    val toolbarHeightDp = 60.dp
+    val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
 
     val currentBrush = remember(selectedToolType, penColor, penSize, penMode, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
         when (selectedToolType) {
@@ -119,290 +128,229 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
         }
     }
 
+    fun removeStrokeById(strokes: MutableList<Stroke>, id: Int) {
+        val idx = strokes.indexOfFirst { it.id == id }
+        if (idx != -1) {
+            strokes.removeAt(idx)
+        }
+    }
+
+    fun removeStrokesById(strokes: MutableList<Stroke>, toRemove: List<Stroke>) {
+        if (toRemove.isEmpty()) return
+        val ids = toRemove.map { it.id }.toHashSet()
+        strokes.removeAll { it.id in ids }
+    }
+
+    fun commitFinishedStroke(s: Stroke) {
+        synchronized(drawingData.lock) {
+            drawingData.strokes.add(s)
+            addUndoAction(drawingData, HistoryAction.AddStroke(s))
+            drawingData.redoStack.clear()
+        }
+        if (historyCanvasViewRef.value == null) {
+            android.util.Log.e("CanvasScreen", "commitFinishedStroke: historyCanvasViewRef is NULL!")
+        }
+        historyCanvasViewRef.value?.addStroke(s)
+    }
+
+    fun commitAndDrainFinishedSdkStrokes(
+        inkView: InProgressStrokesView,
+        finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null
+    ) {
+        try {
+            val finished = finishedStrokes ?: inkView.getFinishedStrokes()
+            if (finished.isNotEmpty()) {
+                for ((inkId, inkStroke) in finished) {
+                    if (committedInkIds.putIfAbsent(inkId, true) == null) {
+                        val brush = inProgressInkBrushes.remove(inkId) ?: currentBrush
+                        val stroke = strokeManager.buildStrokeFromInkStroke(brush, inkStroke)
+                        commitFinishedStroke(stroke)
+                        android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
+                    }
+                }
+                inkView.removeFinishedStrokes(finished.keys)
+                inProgressOverlayVisible = false
+                android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: removed=${finished.size}")
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes failed", t)
+        }
+    }
+
+    DisposableEffect(Unit) { onDispose { } }
+
     Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFFCFCFC))) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(top = toolbarHeightDp),
             factory = { ctx ->
-                SurfaceView(ctx).apply {
-                    layoutParams = android.view.ViewGroup.LayoutParams(
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    setZOrderOnTop(false)
-                    setZOrderMediaOverlay(false)
-                    holder.setFormat(PixelFormat.RGBA_8888)
-                    
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
-                    }
-                    val callbacks = object : GLFrontBufferedRenderer.Callback<Int> {
-                        override fun onDrawFrontBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, param: Int) {
-                            inkGLRenderer.ensureInitialized(width, height)
-                            inkGLRenderer.onDrawFrame(transform, param, bufferInfo.frameBufferId)
-                        }
-                        override fun onDrawMultiBufferedLayer(eglManager: EGLManager, width: Int, height: Int, bufferInfo: androidx.graphics.lowlatency.BufferInfo, transform: FloatArray, params: Collection<Int>) {
-                            inkGLRenderer.ensureInitialized(width, height)
-                            inkGLRenderer.onDrawFrame(transform, params.firstOrNull(), bufferInfo.frameBufferId)
-                        }
-                    }
-                    rendererRef.value = GLFrontBufferedRenderer(this@apply, callbacks)
+                HistoryCanvasView(ctx).apply {
+                    initData(drawingData)
+                    historyCanvasViewRef.value = this
                 }
             },
-            update = { surfaceView ->
-                if (!useSdkInProgressRenderer) surfaceView.setOnTouchListener { _, event ->
-                    val renderer = rendererRef.value ?: return@setOnTouchListener false
-                    
-                    val actionIndex = event.actionIndex
-                    val pointerId = event.getPointerId(actionIndex)
-
-                    val toolCheckIndex = when (event.actionMasked) {
-                        MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
-                        else -> actionIndex
-                    }
-
-                    if (toolCheckIndex != -1) {
-                        val toolType = event.getToolType(toolCheckIndex)
-                        if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
-                            return@setOnTouchListener false
-                        }
-                    }
-                    
-                    val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                    val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
-
-                    if (effectivelyEraser) {
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> { cursorPosition = null; isEraserActive = false }
-                            else -> { cursorPosition = Offset(event.x, event.y); isEraserActive = true }
-                        }
-                    } else { cursorPosition = null; isEraserActive = false }
-
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                            if (inProgressStrokeId == null) {
-                                if (effectivelyEraser) {
-                                    activePointerId = pointerId
-                                    eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
-                                    inkGLRenderer.redrawHistoryToFbo()
-                                    renderer.renderMultiBufferedLayer(emptyList())
-                                } else {
-                                    activePointerId = pointerId
-                                    if (useSdkInProgressRenderer) {
-                                        val inkBrush = strokeManager.buildInkBrush(currentBrush)
-                                        inProgressInkId = inProgressViewRef.value?.startStroke(event, actionIndex, inkBrush)
-                                    } else {
-                                        val tt = when (event.getToolType(actionIndex)) { MotionEvent.TOOL_TYPE_STYLUS -> InputToolType.STYLUS; MotionEvent.TOOL_TYPE_FINGER -> InputToolType.TOUCH; else -> InputToolType.UNKNOWN }
-                                        inProgressStrokeId = strokeManager.startStroke(event.getX(actionIndex), event.getY(actionIndex), event.eventTime, currentBrush, event.getPressure(actionIndex), event.getAxisValue(MotionEvent.AXIS_TILT, actionIndex), tt)
-                                        inProgressStrokeId?.let { inkGLRenderer.startInProgressStroke(it) }
-                                        renderer.renderFrontBufferedLayer(inProgressStrokeId!!)
-                                    }
-                                }
-                            }
-                            true
-                        }
-                        MotionEvent.ACTION_MOVE -> {
-                            if (activePointerId != -1) {
-                                val pointerIndex = event.findPointerIndex(activePointerId)
-                                if (pointerIndex != -1) {
-                                    if (effectivelyEraser) {
-                                        eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
-                                        inkGLRenderer.redrawHistoryToFbo()
-                                        renderer.renderMultiBufferedLayer(emptyList())
-                                    } else { 
-                                        if (useSdkInProgressRenderer) {
-                                            inProgressInkId?.let { inkId ->
-                                                inProgressViewRef.value?.addToStroke(event, pointerIndex, inkId)
-                                            }
-                                        } else {
-                                            inProgressStrokeId?.let { 
-                                                strokeManager.addToStroke(it, event, pointerIndex)
-                                                renderer.renderFrontBufferedLayer(it)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            true
-                        }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                            if (pointerId == activePointerId) {
-                                if (useSdkInProgressRenderer) {
-                                    val pointerIndex = event.findPointerIndex(activePointerId)
-                                    val finalIndex = if (pointerIndex != -1) pointerIndex else actionIndex
-                                    val inkId = inProgressInkId
-                                    if (inkId != null) {
-                                        inProgressViewRef.value?.finishStroke(event, finalIndex, inkId)
-                                        val finished = inProgressViewRef.value?.getFinishedStrokes()
-                                        val inkStroke = finished?.get(inkId)
-                                        if (inkStroke != null) {
-                                            inProgressViewRef.value?.removeFinishedStrokes(setOf(inkId))
-                                            val s = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke)
-                                            synchronized(drawingData.lock) {
-                                                drawingData.strokes.add(s)
-                                                drawingData.undoStack.add(HistoryAction.AddStroke(s))
-                                                drawingData.redoStack.clear()
-                                            }
-                                            inkGLRenderer.bakeStroke(s)
-                                            renderer.renderMultiBufferedLayer(emptyList())
-                                        }
-                                    }
-                                    inProgressInkId = null
-                                    activePointerId = -1
-                                } else {
-                                    inProgressStrokeId?.let { id ->
-                                        val pointerIndex = event.findPointerIndex(activePointerId)
-                                        val finalIndex = if (pointerIndex != -1) pointerIndex else actionIndex
-                                        
-                                        val s = strokeManager.finishStroke(id, event, finalIndex)
-                                        if (s != null) { 
-                                            synchronized(drawingData.lock) { 
-                                                drawingData.strokes.add(s)
-                                                drawingData.undoStack.add(HistoryAction.AddStroke(s))
-                                                drawingData.redoStack.clear() 
-                                            }
-                                            inkGLRenderer.bakeStroke(s) 
-                                        }
-                                        inkGLRenderer.finishInProgressStroke(id)
-                                        renderer.commit()
-                                        renderer.renderMultiBufferedLayer(emptyList())
-                                    }
-                                    inProgressStrokeId = null
-                                    activePointerId = -1
-                                }
-                            }
-                            true
-                        }
-                        MotionEvent.ACTION_CANCEL -> { 
-                            if (useSdkInProgressRenderer) {
-                                inProgressInkId?.let { inProgressViewRef.value?.cancelStroke(it, event) }
-                                inProgressInkId = null
-                                activePointerId = -1
-                                renderer.renderMultiBufferedLayer(emptyList())
-                                true
-                            } else {
-                                inProgressStrokeId?.let { strokeManager.cancelStroke(it); inkGLRenderer.finishInProgressStroke(it) }
-                                inProgressStrokeId = null; activePointerId = -1; renderer.renderMultiBufferedLayer(emptyList()); true 
-                            }
-                        }
-                        else -> false
-                    }
-                } else {
-                    surfaceView.setOnTouchListener(null)
-                }
+            update = { view ->
+                // Optionally update matrix if we have zoom/pan state
             }
         )
 
         if (useSdkInProgressRenderer) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().padding(top = toolbarHeightDp),
                 factory = { ctx ->
                     InProgressStrokesView(ctx).apply {
                         setBackgroundColor(Color.TRANSPARENT)
                         useHighLatencyRenderHelper = false
+                        
+                        // Fix: Use listener instead of immediate polling for finished strokes
+                        addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
+                            override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
+                                android.util.Log.d("CanvasScreen", "onStrokesFinished: count=${strokes.size}")
+                                if (strokes.isNotEmpty()) {
+                                    commitAndDrainFinishedSdkStrokes(this@apply, strokes)
+                                }
+                            }
+                        })
+
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
                         }
                         inProgressViewRef.value = this
+
+                        setOnTouchListener { _, event ->
+                            val actionIndex = event.actionIndex
+                            val pointerId = event.getPointerId(actionIndex)
+
+                            val toolCheckIndex = when (event.actionMasked) {
+                                MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+                                else -> actionIndex
+                            }
+
+                            if (toolCheckIndex != -1) {
+                                val toolType = event.getToolType(toolCheckIndex)
+                                if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                                    return@setOnTouchListener false
+                                }
+                            }
+
+                            val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+                            val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
+
+                            if (effectivelyEraser) {
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                                        cursorPosition = null
+                                        isEraserActive = false
+                                    }
+                                    else -> {
+                                        val idx = if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+                                        if (idx != -1) {
+                                            cursorPosition = Offset(event.getX(idx), event.getY(idx) + toolbarHeightPx)
+                                        }
+                                        isEraserActive = true
+                                    }
+                                }
+                            } else {
+                                cursorPosition = null
+                                isEraserActive = false
+                            }
+
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                                    if (inProgressInkId == null) {
+                                        if (effectivelyEraser) {
+                                            android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
+                                            activePointerId = pointerId
+                                            eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
+                                            historyCanvasViewRef.value?.rebuildHistory()
+                                        } else {
+                                            commitAndDrainFinishedSdkStrokes(this)
+                                            if (event.findPointerIndex(pointerId) == -1) {
+                                                android.util.Log.w("CanvasScreen", "ACTION_DOWN invalid pointerId=$pointerId")
+                                                return@setOnTouchListener false
+                                            }
+                                            activePointerId = pointerId
+                                            inProgressStrokeId = strokeManager.startStroke(
+                                                event,
+                                                currentBrush
+                                            )
+                                            val inkBrush = strokeManager.createInkBrush(currentBrush)
+                                            inProgressInkId = this.startStroke(event, pointerId, inkBrush)
+                                            inProgressInkId?.let { inProgressInkBrushes[it] = currentBrush }
+                                            inProgressOverlayVisible = true
+                                            android.util.Log.d(
+                                                "CanvasScreen",
+                                                "ACTION_DOWN startStroke activePointerId=$activePointerId strokeId=$inProgressStrokeId inkId=$inProgressInkId"
+                                            )
+                                        }
+                                    }
+                                    true
+                                }
+                                MotionEvent.ACTION_MOVE -> {
+                                    if (activePointerId != -1) {
+                                        val pointerIndex = event.findPointerIndex(activePointerId)
+                                        if (pointerIndex != -1) {
+                                            if (effectivelyEraser) {
+                                                eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
+                                                historyCanvasViewRef.value?.rebuildHistory()
+                                            } else {
+                                                inProgressInkId?.let { inkId ->
+                                                    this.addToStroke(event, activePointerId, inkId)
+                                                }
+                                                inProgressStrokeId?.let { id ->
+                                                    strokeManager.addToStroke(id, event, pointerIndex)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    true
+                                }
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                                    if (pointerId == activePointerId) {
+                                        val inkId = inProgressInkId
+                                        if (inkId != null) {
+                                            android.util.Log.d(
+                                                "CanvasScreen",
+                                                "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
+                                            )
+                                            try {
+                                                inProgressStrokeId?.let { strokeManager.finishStroke(it, event) }
+                                                this.finishStroke(event, activePointerId, inkId)
+                                                commitAndDrainFinishedSdkStrokes(this)
+                                                android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
+                                            } catch (t: Throwable) {
+                                                android.util.Log.e("CanvasScreen", "ACTION_UP finishStroke failed", t)
+                                                inProgressOverlayVisible = false
+                                            }
+                                        } else {
+                                            android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId")
+                                            inProgressOverlayVisible = false
+                                        }
+                                        inProgressInkId = null
+                                        inProgressStrokeId = null
+                                        activePointerId = -1
+                                    }
+                                    true
+                                }
+                                MotionEvent.ACTION_CANCEL -> {
+                                    inProgressInkId?.let { this.cancelStroke(it, event) }
+                                    inProgressStrokeId?.let { strokeManager.cancelStroke(it) }
+                                    inProgressInkId?.let {
+                                        inProgressInkBrushes.remove(it)
+                                        committedInkIds.remove(it)
+                                    }
+                                    inProgressInkId = null
+                                    inProgressStrokeId = null
+                                    inProgressOverlayVisible = false
+                                    activePointerId = -1
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
                     }
                 },
                 update = { inProgressView ->
-                    inProgressView.setOnTouchListener { _, event ->
-                        val renderer = rendererRef.value ?: return@setOnTouchListener false
-
-                        val actionIndex = event.actionIndex
-                        val pointerId = event.getPointerId(actionIndex)
-
-                        val toolCheckIndex = when (event.actionMasked) {
-                            MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
-                            else -> actionIndex
-                        }
-
-                        if (toolCheckIndex != -1) {
-                            val toolType = event.getToolType(toolCheckIndex)
-                            if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
-                                return@setOnTouchListener false
-                            }
-                        }
-
-                        val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                        val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
-
-                        if (effectivelyEraser) {
-                            when (event.actionMasked) {
-                                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> { cursorPosition = null; isEraserActive = false }
-                                else -> { cursorPosition = Offset(event.x, event.y); isEraserActive = true }
-                            }
-                        } else { cursorPosition = null; isEraserActive = false }
-
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                                if (inProgressInkId == null) {
-                                    if (effectivelyEraser) {
-                                        activePointerId = pointerId
-                                        eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
-                                        inkGLRenderer.redrawHistoryToFbo()
-                                        renderer.renderMultiBufferedLayer(emptyList())
-                                    } else {
-                                        activePointerId = pointerId
-                                        val inkBrush = strokeManager.buildInkBrush(currentBrush)
-                                        inProgressInkId = inProgressViewRef.value?.startStroke(event, actionIndex, inkBrush)
-                                    }
-                                }
-                                true
-                            }
-                            MotionEvent.ACTION_MOVE -> {
-                                if (activePointerId != -1) {
-                                    val pointerIndex = event.findPointerIndex(activePointerId)
-                                    if (pointerIndex != -1) {
-                                        if (effectivelyEraser) {
-                                            eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
-                                            inkGLRenderer.redrawHistoryToFbo()
-                                            renderer.renderMultiBufferedLayer(emptyList())
-                                        } else {
-                                            inProgressInkId?.let { inkId ->
-                                                inProgressViewRef.value?.addToStroke(event, pointerIndex, inkId)
-                                            }
-                                        }
-                                    }
-                                }
-                                true
-                            }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                                if (pointerId == activePointerId) {
-                                    val pointerIndex = event.findPointerIndex(activePointerId)
-                                    val finalIndex = if (pointerIndex != -1) pointerIndex else actionIndex
-                                    val inkId = inProgressInkId
-                                    if (inkId != null) {
-                                        inProgressViewRef.value?.finishStroke(event, finalIndex, inkId)
-                                        val finished = inProgressViewRef.value?.getFinishedStrokes()
-                                        val inkStroke = finished?.get(inkId)
-                                        if (inkStroke != null) {
-                                            inProgressViewRef.value?.removeFinishedStrokes(setOf(inkId))
-                                            val s = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke)
-                                            synchronized(drawingData.lock) {
-                                                drawingData.strokes.add(s)
-                                                drawingData.undoStack.add(HistoryAction.AddStroke(s))
-                                                drawingData.redoStack.clear()
-                                            }
-                                            inkGLRenderer.bakeStroke(s)
-                                            renderer.renderMultiBufferedLayer(emptyList())
-                                        }
-                                    }
-                                    inProgressInkId = null
-                                    activePointerId = -1
-                                }
-                                true
-                            }
-                            MotionEvent.ACTION_CANCEL -> {
-                                inProgressInkId?.let { inProgressViewRef.value?.cancelStroke(it, event) }
-                                inProgressInkId = null
-                                activePointerId = -1
-                                renderer.renderMultiBufferedLayer(emptyList())
-                                true
-                            }
-                            else -> false
-                        }
-                    }
+                    inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
                 }
             )
         }
@@ -442,8 +390,48 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                     IconButton(onClick = { palmRejectionEnabled = !palmRejectionEnabled }) { Icon(imageVector = if (palmRejectionEnabled) Icons.Default.DoNotTouch else Icons.Default.Fingerprint, contentDescription = "Palm Rejection", tint = if (palmRejectionEnabled) ComposeColor.Green else ComposeColor.Gray) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconButton(onClick = { synchronized(drawingData.lock) { if (drawingData.undoStack.isNotEmpty()) { val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1); when (action) { is HistoryAction.AddStroke -> drawingData.strokes.remove(action.stroke); is HistoryAction.RemoveStrokes -> drawingData.strokes.addAll(action.strokes) }; drawingData.redoStack.add(action); inkGLRenderer.redrawHistoryToFbo() } }; rendererRef.value?.renderMultiBufferedLayer(emptyList()) }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
-                    IconButton(onClick = { synchronized(drawingData.lock) { if (drawingData.redoStack.isNotEmpty()) { val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1); when (action) { is HistoryAction.AddStroke -> drawingData.strokes.add(action.stroke); is HistoryAction.RemoveStrokes -> drawingData.strokes.removeAll(action.strokes) }; drawingData.undoStack.add(action); inkGLRenderer.redrawHistoryToFbo() } }; rendererRef.value?.renderMultiBufferedLayer(emptyList()) }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+                    IconButton(onClick = { 
+                        synchronized(drawingData.lock) { 
+                            if (drawingData.undoStack.isNotEmpty()) { 
+                                val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
+                                var affectedBounds: android.graphics.RectF? = null
+                                when (action) { 
+                                    is HistoryAction.AddStroke -> {
+                                        affectedBounds = action.stroke.bounds
+                                        removeStrokeById(drawingData.strokes, action.stroke.id)
+                                    }
+                                    is HistoryAction.RemoveStrokes -> {
+                                        action.strokes.forEach { s ->
+                                            val b = s.bounds ?: return@forEach
+                                            if (affectedBounds == null) affectedBounds = android.graphics.RectF(b) 
+                                            else affectedBounds!!.union(b)
+                                        }
+                                        drawingData.strokes.addAll(action.strokes)
+                                    }
+                                }
+                                drawingData.redoStack.add(action)
+                                historyCanvasViewRef.value?.rebuildHistory() 
+                            } 
+                        }
+                    }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
+                    
+                    IconButton(onClick = { 
+                        synchronized(drawingData.lock) { 
+                            if (drawingData.redoStack.isNotEmpty()) { 
+                                val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
+                                when (action) { 
+                                    is HistoryAction.AddStroke -> {
+                                        drawingData.strokes.add(action.stroke)
+                                    }
+                                    is HistoryAction.RemoveStrokes -> {
+                                        removeStrokesById(drawingData.strokes, action.strokes)
+                                    }
+                                }
+                                addUndoAction(drawingData, action)
+                                historyCanvasViewRef.value?.rebuildHistory()
+                            } 
+                        }
+                    }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
                 }
             }
         }
