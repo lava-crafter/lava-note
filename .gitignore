@@ -12,9 +12,11 @@ tmp_ink_rendering/
 tmp_graphics_core/
 tmp_strokes/
 tmp_ink.zip
+temp_aar_extract/
 META-INF/
 androidx/
 kapt-debug.log
+logcat_filtered.txt
 
 # Android
 local.properties
