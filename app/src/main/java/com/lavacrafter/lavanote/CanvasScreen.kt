@@ -99,6 +99,8 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePointerId by remember { mutableStateOf(-1) }
     var inProgressOverlayVisible by remember { mutableStateOf(false) }
+    val inProgressInkBrushes = remember { mutableStateMapOf<InProgressStrokeId, Brush>() }
+    val committedInkIds = remember { mutableStateMapOf<InProgressStrokeId, Boolean>() }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
     
@@ -139,19 +141,40 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
         strokes.removeAll { it.id in ids }
     }
 
-    fun commitFinishedInkStroke(inkView: InProgressStrokesView, inkId: InProgressStrokeId, inkStroke: InkStroke) {
-        android.util.Log.d("CanvasScreen", "commitFinishedInkStroke: id=$inkId")
-        val s = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke)
+    fun commitFinishedStroke(s: Stroke) {
         synchronized(drawingData.lock) {
             drawingData.strokes.add(s)
             addUndoAction(drawingData, HistoryAction.AddStroke(s))
             drawingData.redoStack.clear()
         }
-        inkView.removeFinishedStrokes(setOf(inkId))
         if (historyCanvasViewRef.value == null) {
-            android.util.Log.e("CanvasScreen", "commitFinishedInkStroke: historyCanvasViewRef is NULL!")
+            android.util.Log.e("CanvasScreen", "commitFinishedStroke: historyCanvasViewRef is NULL!")
         }
         historyCanvasViewRef.value?.addStroke(s)
+    }
+
+    fun commitAndDrainFinishedSdkStrokes(
+        inkView: InProgressStrokesView,
+        finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null
+    ) {
+        try {
+            val finished = finishedStrokes ?: inkView.getFinishedStrokes()
+            if (finished.isNotEmpty()) {
+                for ((inkId, inkStroke) in finished) {
+                    if (committedInkIds.putIfAbsent(inkId, true) == null) {
+                        val brush = inProgressInkBrushes.remove(inkId) ?: currentBrush
+                        val stroke = strokeManager.buildStrokeFromInkStroke(brush, inkStroke)
+                        commitFinishedStroke(stroke)
+                        android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
+                    }
+                }
+                inkView.removeFinishedStrokes(finished.keys)
+                inProgressOverlayVisible = false
+                android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: removed=${finished.size}")
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes failed", t)
+        }
     }
 
     DisposableEffect(Unit) { onDispose { } }
@@ -182,9 +205,8 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                         addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
                             override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
                                 android.util.Log.d("CanvasScreen", "onStrokesFinished: count=${strokes.size}")
-                                for ((inkId, inkStroke) in strokes) {
-                                    android.util.Log.d("CanvasScreen", "  Processing stroke: $inkId")
-                                    commitFinishedInkStroke(this@apply, inkId, inkStroke)
+                                if (strokes.isNotEmpty()) {
+                                    commitAndDrainFinishedSdkStrokes(this@apply, strokes)
                                 }
                             }
                         })
@@ -241,6 +263,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                             eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
                                             historyCanvasViewRef.value?.rebuildHistory()
                                         } else {
+                                            commitAndDrainFinishedSdkStrokes(this)
                                             if (event.findPointerIndex(pointerId) == -1) {
                                                 android.util.Log.w("CanvasScreen", "ACTION_DOWN invalid pointerId=$pointerId")
                                                 return@setOnTouchListener false
@@ -252,6 +275,7 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                             )
                                             val inkBrush = strokeManager.createInkBrush(currentBrush)
                                             inProgressInkId = this.startStroke(event, pointerId, inkBrush)
+                                            inProgressInkId?.let { inProgressInkBrushes[it] = currentBrush }
                                             inProgressOverlayVisible = true
                                             android.util.Log.d(
                                                 "CanvasScreen",
@@ -289,17 +313,20 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                                 "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
                                             )
                                             try {
+                                                inProgressStrokeId?.let { strokeManager.finishStroke(it, event) }
                                                 this.finishStroke(event, activePointerId, inkId)
+                                                commitAndDrainFinishedSdkStrokes(this)
                                                 android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
                                             } catch (t: Throwable) {
                                                 android.util.Log.e("CanvasScreen", "ACTION_UP finishStroke failed", t)
+                                                inProgressOverlayVisible = false
                                             }
                                         } else {
                                             android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId")
+                                            inProgressOverlayVisible = false
                                         }
                                         inProgressInkId = null
                                         inProgressStrokeId = null
-                                        inProgressOverlayVisible = false
                                         activePointerId = -1
                                     }
                                     true
@@ -307,6 +334,10 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                 MotionEvent.ACTION_CANCEL -> {
                                     inProgressInkId?.let { this.cancelStroke(it, event) }
                                     inProgressStrokeId?.let { strokeManager.cancelStroke(it) }
+                                    inProgressInkId?.let {
+                                        inProgressInkBrushes.remove(it)
+                                        committedInkIds.remove(it)
+                                    }
                                     inProgressInkId = null
                                     inProgressStrokeId = null
                                     inProgressOverlayVisible = false
