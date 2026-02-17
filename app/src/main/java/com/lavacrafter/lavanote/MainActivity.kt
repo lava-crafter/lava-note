@@ -4,27 +4,29 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.remember
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.lavacrafter.lavanote.data.DrawingData
+import com.lavacrafter.lavanote.data.AppDatabase
+import com.lavacrafter.lavanote.data.NoteContentRepository
 import com.lavacrafter.lavanote.manager.StrokeManager
-import com.lavacrafter.lavanote.model.Brush
-
 import android.util.Log
 import androidx.ink.nativeloader.NativeLoader
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
         NativeLoader.load()
+        val noteDao = AppDatabase.getDatabase(this).noteDao()
         try {
             setContent {
-                val drawingData = remember { DrawingData() }
                 val strokeManager = remember { StrokeManager() }
+            val contentRepository = remember { NoteContentRepository(applicationContext, strokeManager) }
                 val navController = rememberNavController()
                 NavHost(navController = navController, startDestination = "home") {
                     composable("home") {
@@ -44,8 +46,21 @@ class MainActivity : ComponentActivity() {
                     composable(
                         route = "canvas/{noteId}",
                         arguments = listOf(navArgument("noteId") { type = NavType.LongType })
-                    ) {
-                        CanvasScreen(drawingData, strokeManager)
+                    ) { backStackEntry ->
+                        val noteId = backStackEntry.arguments?.getLong("noteId") ?: return@composable
+                        CanvasScreen(
+                            noteId = noteId,
+                            strokeManager = strokeManager,
+                            contentRepository = contentRepository,
+                            onPreviewPathUpdated = { previewPath ->
+                                lifecycleScope.launch {
+                                    val note = noteDao.getNoteById(noteId)
+                                    if (note != null && note.previewPath != previewPath) {
+                                        noteDao.updateNote(note.copy(previewPath = previewPath))
+                                    }
+                                }
+                            }
+                        )
                     }
                 }
             }

@@ -10,7 +10,6 @@ import androidx.ink.strokes.InProgressStroke
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke as InkStroke
 import androidx.ink.strokes.StrokeInput
-import androidx.ink.geometry.MutableVec
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.ToolType
 import java.util.concurrent.ConcurrentHashMap
@@ -26,6 +25,18 @@ class StrokeManager {
     // Track start time for each stroke to calculate relative elapsedTimeMillis
     private val strokeStartTime = ConcurrentHashMap<Int, Long>()
     private val lastInputByStroke = ConcurrentHashMap<Int, InputSample>()
+
+    fun ensureNextIdAtLeast(nextValue: Int) {
+        while (true) {
+            val current = nextId.get()
+            if (current >= nextValue) {
+                return
+            }
+            if (nextId.compareAndSet(current, nextValue)) {
+                return
+            }
+        }
+    }
 
     fun startStroke(event: MotionEvent, brush: Brush): Int {
         val id = nextId.getAndIncrement()
@@ -68,7 +79,15 @@ class StrokeManager {
         val data = InProgressStrokeData(
             id = id,
             brush = brush,
-            inProgressStroke = inProgressStroke
+            inProgressStroke = inProgressStroke,
+            points = mutableListOf(
+                StrokePoint(
+                    x = event.getX(pointerIndex),
+                    y = event.getY(pointerIndex),
+                    pressure = event.getPressure(pointerIndex),
+                    elapsedTimeMillis = 0L
+                )
+            )
         )
         activeStrokes[id] = data
         
@@ -105,6 +124,14 @@ class StrokeManager {
                 )
             )
             addedCount++
+            data.points.add(
+                StrokePoint(
+                    x = x,
+                    y = y,
+                    pressure = event.getHistoricalPressure(pointerIndex, i),
+                    elapsedTimeMillis = elapsedTimeMillis
+                )
+            )
             lastSample = InputSample(x = x, y = y, elapsedTimeMillis = elapsedTimeMillis)
         }
 
@@ -123,6 +150,14 @@ class StrokeManager {
             )
         )
             addedCount++
+            data.points.add(
+                StrokePoint(
+                    x = currentX,
+                    y = currentY,
+                    pressure = event.getPressure(pointerIndex),
+                    elapsedTimeMillis = currentElapsedTimeMillis
+                )
+            )
             lastSample = InputSample(
                 x = currentX,
                 y = currentY,
@@ -155,7 +190,53 @@ class StrokeManager {
             brush = brush,
             inkStroke = inkStroke,
             geomData = geomData,
-            bounds = bounds
+            bounds = bounds,
+            points = emptyList()
+        )
+    }
+
+    fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>): Stroke? {
+        if (points.isEmpty()) {
+            return null
+        }
+        val inProgressStroke = InProgressStroke()
+        inProgressStroke.start(createInkBrush(brush))
+
+        val inputBatch = MutableStrokeInputBatch()
+        val toolType = when (brush.type) {
+            ToolType.PEN -> androidx.ink.brush.InputToolType.STYLUS
+            ToolType.HIGHLIGHTER -> androidx.ink.brush.InputToolType.STYLUS
+            ToolType.ERASER -> androidx.ink.brush.InputToolType.TOUCH
+        }
+
+        points.forEach { point ->
+            inputBatch.add(
+                StrokeInput.create(
+                    x = point.x,
+                    y = point.y,
+                    elapsedTimeMillis = point.elapsedTimeMillis,
+                    toolType = toolType,
+                    strokeUnitLengthCm = fixedStrokeUnitLengthCm,
+                    pressure = point.pressure
+                )
+            )
+        }
+
+        inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
+        inProgressStroke.finishInput()
+        val inkStroke = inProgressStroke.toImmutable()
+        val geomData = extractMeshFromInkStroke(inkStroke)
+        val box = inkStroke.shape.computeBoundingBox()
+        val bounds = if (box != null) RectF(box.xMin, box.yMin, box.xMax, box.yMax) else null
+
+        ensureNextIdAtLeast(strokeId + 1)
+        return Stroke(
+            id = strokeId,
+            brush = brush,
+            inkStroke = inkStroke,
+            geomData = geomData,
+            bounds = bounds,
+            points = points
         )
     }
 
@@ -188,7 +269,8 @@ class StrokeManager {
             brush = data.brush,
             inkStroke = inkStroke,
             geomData = geomData,
-            bounds = bounds
+            bounds = bounds,
+            points = data.points.toList()
         )
     }
 
@@ -335,7 +417,8 @@ class StrokeManager {
 data class InProgressStrokeData(
     val id: Int,
     val brush: Brush,
-    val inProgressStroke: InProgressStroke
+    val inProgressStroke: InProgressStroke,
+    val points: MutableList<StrokePoint>
 )
 
 data class InputSample(
@@ -350,7 +433,15 @@ data class Stroke(
     val inkStroke: InkStroke,
     // 允许为空，因为烘焙到 FBO 后我们会设为 null 以释放内存
     var geomData: List<MeshGeom>? = null, 
-    val bounds: RectF? = null
+    val bounds: RectF? = null,
+    val points: List<StrokePoint> = emptyList()
+)
+
+data class StrokePoint(
+    val x: Float,
+    val y: Float,
+    val pressure: Float,
+    val elapsedTimeMillis: Long
 )
 
 data class MeshGeom(
