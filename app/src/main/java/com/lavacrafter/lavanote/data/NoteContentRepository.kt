@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -27,6 +28,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.round
 
+@OptIn(ExperimentalSerializationApi::class)
 class NoteContentRepository(
     private val context: Context,
     private val strokeManager: StrokeManager
@@ -48,6 +50,7 @@ class NoteContentRepository(
         val rebuilt = strokeMap.values.mapNotNull { strokeData ->
             strokeManager.buildStrokeFromData(strokeData)
         }
+        android.util.Log.d("NoteContentRepository", "loadNote noteId=$noteId snapshot=${snapshot?.strokes?.size ?: 0} ops=${operations.size} rebuilt=${rebuilt.size}")
         val maxStrokeId = rebuilt.maxOfOrNull { it.id } ?: 0
         strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
         NoteLoadResult(strokes = rebuilt, pendingOperationCount = operations.size)
@@ -55,7 +58,12 @@ class NoteContentRepository(
 
     suspend fun appendAdd(noteId: Long, stroke: Stroke) {
         val strokeData = strokeManager.toStrokeData(stroke)
+        if (strokeData.points.isEmpty()) {
+            android.util.Log.w("NoteContentRepository", "appendAdd skipped empty points noteId=$noteId strokeId=${stroke.id}")
+            return
+        }
         appendOperation(noteId, NoteOperation(type = OpType.ADD, stroke = strokeData))
+        android.util.Log.d("NoteContentRepository", "appendAdd noteId=$noteId strokeId=${stroke.id} points=${strokeData.points.size}")
     }
 
     suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
@@ -63,10 +71,12 @@ class NoteContentRepository(
             return
         }
         appendOperation(noteId, NoteOperation(type = OpType.REMOVE_MANY, targetIds = targetIds))
+        android.util.Log.d("NoteContentRepository", "appendRemoveMany noteId=$noteId ids=${targetIds.size}")
     }
 
     suspend fun appendClear(noteId: Long) {
         appendOperation(noteId, NoteOperation(type = OpType.CLEAR))
+        android.util.Log.d("NoteContentRepository", "appendClear noteId=$noteId")
     }
 
     suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
@@ -74,6 +84,7 @@ class NoteContentRepository(
         val snapshotFile = fileStore.snapshotFile(noteId)
         val tempFile = java.io.File(snapshotFile.parentFile, "snapshot.bin.tmp")
         val strokeData = strokes.map { strokeManager.toStrokeData(it) }
+            .filter { it.points.isNotEmpty() }
         val snapshot = NoteSnapshot(strokes = strokeData)
 
         GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
@@ -86,6 +97,7 @@ class NoteContentRepository(
         }
         tempFile.renameTo(snapshotFile)
         fileStore.operationFile(noteId).writeBytes(ByteArray(0))
+        android.util.Log.d("NoteContentRepository", "compact noteId=$noteId snapshotStrokes=${strokeData.size}")
         return@withContext generatePreview(noteId, strokes)
     }
 

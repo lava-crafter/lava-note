@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -58,8 +59,10 @@ import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
 import android.view.SurfaceHolder
+import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 private const val MAX_UNDO_STEPS = 50
@@ -102,6 +105,8 @@ fun CanvasScreen(
 ) {
     val drawingData = remember(noteId) { DrawingData() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     var pendingOperationCount by remember(noteId) { mutableStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -110,9 +115,9 @@ fun CanvasScreen(
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePointerId by remember { mutableStateOf(-1) }
     var inProgressOverlayVisible by remember { mutableStateOf(false) }
-    val inProgressInkBrushes = remember { mutableStateMapOf<InProgressStrokeId, Brush>() }
-    val committedInkIds = remember { mutableStateMapOf<InProgressStrokeId, Boolean>() }
-    val pendingStrokesByInkId = remember { mutableStateMapOf<InProgressStrokeId, Stroke>() }
+    val inProgressInkBrushes = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Brush>() }
+    val committedInkIds = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Boolean>() }
+    val pendingStrokesByInkId = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Stroke>() }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
 
@@ -120,7 +125,7 @@ fun CanvasScreen(
 
     fun compactNow() {
         val currentStrokes = snapshotCurrentStrokes()
-        scope.launch {
+        persistenceScope.launch {
             val previewPath = contentRepository.compact(noteId, currentStrokes)
             pendingOperationCount = 0
             onPreviewPathUpdated(previewPath)
@@ -186,7 +191,7 @@ fun CanvasScreen(
             android.util.Log.e("CanvasScreen", "commitFinishedStroke: historyCanvasViewRef is NULL!")
         }
         historyCanvasViewRef.value?.addStroke(s)
-        scope.launch {
+        persistenceScope.launch {
             contentRepository.appendAdd(noteId, s)
             pendingOperationCount += 1
             if (pendingOperationCount >= 50) {
@@ -204,10 +209,22 @@ fun CanvasScreen(
             if (finished.isNotEmpty()) {
                 for ((inkId, inkStroke) in finished) {
                     if (committedInkIds.putIfAbsent(inkId, true) == null) {
-                        val brush = inProgressInkBrushes.remove(inkId) ?: currentBrush
-                        val stroke = pendingStrokesByInkId.remove(inkId) ?: strokeManager.buildStrokeFromInkStroke(brush, inkStroke)
-                        commitFinishedStroke(stroke)
-                        android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
+                        val pendingStroke = pendingStrokesByInkId.remove(inkId)
+                        inProgressInkBrushes.remove(inkId)
+                        if (pendingStroke != null) {
+                            val renderReadyStroke = strokeManager.buildStrokeFromInkStroke(pendingStroke.brush, inkStroke)
+                            val mergedStroke = renderReadyStroke.copy(
+                                id = pendingStroke.id,
+                                points = pendingStroke.points,
+                                brush = pendingStroke.brush
+                            )
+                            commitFinishedStroke(mergedStroke)
+                            android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
+                        } else {
+                            val fallbackStroke = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke)
+                            commitFinishedStroke(fallbackStroke)
+                            android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
+                        }
                     }
                 }
                 inkView.removeFinishedStrokes(finished.keys)
@@ -316,7 +333,7 @@ fun CanvasScreen(
                                             val removedStrokes = eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
                                             if (removedStrokes.isNotEmpty()) {
                                                 val removedIds = removedStrokes.map { it.id }
-                                                scope.launch {
+                                                persistenceScope.launch {
                                                     contentRepository.appendRemoveMany(noteId, removedIds)
                                                     pendingOperationCount += 1
                                                     if (pendingOperationCount >= 50) {
@@ -356,7 +373,7 @@ fun CanvasScreen(
                                                 val removedStrokes = eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
                                                 if (removedStrokes.isNotEmpty()) {
                                                     val removedIds = removedStrokes.map { it.id }
-                                                    scope.launch {
+                                                    persistenceScope.launch {
                                                         contentRepository.appendRemoveMany(noteId, removedIds)
                                                         pendingOperationCount += 1
                                                         if (pendingOperationCount >= 50) {
@@ -413,6 +430,7 @@ fun CanvasScreen(
                                     inProgressInkId?.let {
                                         inProgressInkBrushes.remove(it)
                                         committedInkIds.remove(it)
+                                        pendingStrokesByInkId.remove(it)
                                     }
                                     inProgressInkId = null
                                     inProgressStrokeId = null
@@ -494,7 +512,7 @@ fun CanvasScreen(
                             } 
                         }
                         if (appendRemoveIds.isNotEmpty()) {
-                            scope.launch {
+                            persistenceScope.launch {
                                 contentRepository.appendRemoveMany(noteId, appendRemoveIds)
                                 pendingOperationCount += 1
                                 if (pendingOperationCount >= 50) {
@@ -503,7 +521,7 @@ fun CanvasScreen(
                             }
                         }
                         if (appendAddStrokes.isNotEmpty()) {
-                            scope.launch {
+                            persistenceScope.launch {
                                 appendAddStrokes.forEach { stroke ->
                                     contentRepository.appendAdd(noteId, stroke)
                                 }
@@ -536,7 +554,7 @@ fun CanvasScreen(
                             } 
                         }
                         appendAddStroke?.let { stroke ->
-                            scope.launch {
+                            persistenceScope.launch {
                                 contentRepository.appendAdd(noteId, stroke)
                                 pendingOperationCount += 1
                                 if (pendingOperationCount >= 50) {
@@ -545,7 +563,7 @@ fun CanvasScreen(
                             }
                         }
                         if (appendRemoveIds.isNotEmpty()) {
-                            scope.launch {
+                            persistenceScope.launch {
                                 contentRepository.appendRemoveMany(noteId, appendRemoveIds)
                                 pendingOperationCount += 1
                                 if (pendingOperationCount >= 50) {
