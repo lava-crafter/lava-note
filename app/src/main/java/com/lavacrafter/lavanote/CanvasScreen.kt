@@ -15,11 +15,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.AutoFixOff
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,6 +35,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,6 +70,21 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 private const val MAX_UNDO_STEPS = 50
+
+private enum class BrushType { PEN, BALLPOINT, PENCIL, BRUSH }
+
+private fun colorBrightness(color: ComposeColor): Float {
+    val hsv = FloatArray(3)
+    Color.colorToHSV(color.toArgb(), hsv)
+    return hsv[2].coerceIn(0f, 1f)
+}
+
+private fun applyBrightness(color: ComposeColor, brightness: Float): ComposeColor {
+    val hsv = FloatArray(3)
+    Color.colorToHSV(color.toArgb(), hsv)
+    hsv[2] = brightness.coerceIn(0f, 1f)
+    return ComposeColor(Color.HSVToColor(hsv))
+}
 
 private fun addUndoAction(drawingData: DrawingData, action: HistoryAction) {
     drawingData.undoStack.add(action)
@@ -192,6 +211,7 @@ fun CanvasScreen(
     var penColor by remember { mutableStateOf(ComposeColor.Black) }
     var penSize by remember { mutableStateOf(5f) }
     var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) } 
+    var brushType by remember { mutableStateOf(BrushType.PEN) }
     var highlighterColor by remember { mutableStateOf(ComposeColor.Yellow) }
     var highlighterSize by remember { mutableStateOf(30f) }
     var highlighterAlpha by remember { mutableStateOf(0.4f) }
@@ -199,6 +219,38 @@ fun CanvasScreen(
     var cursorPosition by remember { mutableStateOf<Offset?>(null) }
     var isEraserActive by remember { mutableStateOf(false) }
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
+    var shapesModeEnabled by remember { mutableStateOf(false) }
+    var lassoModeEnabled by remember { mutableStateOf(false) }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
+    var quickDotMenuIndex by remember { mutableStateOf<Int?>(null) }
+    var quickDotArmedIndex by remember { mutableStateOf<Int?>(null) }
+    val quickColors = remember {
+        mutableStateListOf(
+            ComposeColor.Black,
+            ComposeColor.Red,
+            ComposeColor(0xFF1976D2),
+            ComposeColor(0xFF2E7D32),
+            ComposeColor(0xFFF9A825)
+        )
+    }
+    val recentColors = remember {
+        mutableStateListOf(
+            ComposeColor.Black,
+            ComposeColor.Red,
+            ComposeColor(0xFF1976D2),
+            ComposeColor(0xFF2E7D32),
+            ComposeColor(0xFFF9A825),
+            ComposeColor(0xFF6A1B9A),
+            ComposeColor(0xFF00897B),
+            ComposeColor(0xFF5D4037),
+            ComposeColor(0xFF424242),
+            ComposeColor(0xFF546E7A)
+        )
+    }
+    var brushPaletteBaseColor by remember { mutableStateOf(penColor) }
+    var brushPaletteBrightness by remember { mutableStateOf(colorBrightness(penColor)) }
+    var quickPaletteBaseColor by remember { mutableStateOf(ComposeColor.Black) }
+    var quickPaletteBrightness by remember { mutableStateOf(1f) }
     val toolbarHeightDp = 60.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
 
@@ -209,6 +261,33 @@ fun CanvasScreen(
             ToolType.ERASER -> Brush(ToolType.ERASER, Color.WHITE, eraserSize, 1f, PenMode.FIXED)
             else -> Brush.createDefault()
         }
+    }
+
+    fun pushRecentColor(color: ComposeColor) {
+        val existingIndex = recentColors.indexOfFirst { it == color }
+        if (existingIndex >= 0) {
+            recentColors.removeAt(existingIndex)
+        }
+        recentColors.add(0, color)
+        while (recentColors.size > 10) {
+            recentColors.removeAt(recentColors.size - 1)
+        }
+    }
+
+    fun applyActiveColor(color: ComposeColor) {
+        when (selectedToolType) {
+            ToolType.PEN -> {
+                penColor = color
+                pushRecentColor(color)
+            }
+            ToolType.HIGHLIGHTER -> highlighterColor = color
+            else -> Unit
+        }
+    }
+
+    LaunchedEffect(penColor) {
+        brushPaletteBaseColor = penColor
+        brushPaletteBrightness = colorBrightness(penColor)
     }
 
     fun removeStrokeById(strokes: MutableList<Stroke>, id: Int) {
@@ -639,6 +718,212 @@ fun CanvasScreen(
                             }
                         }
                     }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ToolButtonWithMenu(icon = Icons.Default.Edit, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                    var brushMenuExpanded by remember { mutableStateOf(false) }
+                    Column(modifier = Modifier.width(360.dp).padding(16.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(onClick = { activeMenuTool = null }) { Text("完成") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilterChip(selected = penMode == PenMode.FOUNTAIN_PEN, onClick = { penMode = PenMode.FOUNTAIN_PEN }, label = { Text("压感") })
+                                FilterChip(selected = penMode == PenMode.BALLPOINT_PEN, onClick = { penMode = PenMode.BALLPOINT_PEN }, label = { Text("速度") })
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                            Column(modifier = Modifier.width(96.dp)) {
+                                Text("笔刷", fontSize = 12.sp)
+                                Box {
+                                    TextButton(onClick = { brushMenuExpanded = true }) {
+                                        Text(
+                                            when (brushType) {
+                                                BrushType.PEN -> "钢笔"
+                                                BrushType.BALLPOINT -> "圆珠笔"
+                                                BrushType.PENCIL -> "铅笔"
+                                                BrushType.BRUSH -> "刷子"
+                                            }
+                                        )
+                                    }
+                                    DropdownMenu(expanded = brushMenuExpanded, onDismissRequest = { brushMenuExpanded = false }) {
+                                        DropdownMenuItem(text = { Text("钢笔") }, onClick = { brushType = BrushType.PEN; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("圆珠笔") }, onClick = { brushType = BrushType.BALLPOINT; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("铅笔") }, onClick = { brushType = BrushType.PENCIL; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("刷子") }, onClick = { brushType = BrushType.BRUSH; brushMenuExpanded = false })
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.width(150.dp)) {
+                                Text("最近颜色", fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                                    recentColors.take(5).forEach { c ->
+                                        Box(modifier = Modifier.size(16.dp).background(c, CircleShape).clickable { penColor = c; pushRecentColor(c) })
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                                    recentColors.drop(5).take(5).forEach { c ->
+                                        Box(modifier = Modifier.size(16.dp).background(c, CircleShape).clickable { penColor = c; pushRecentColor(c) })
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.width(90.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("明暗", fontSize = 12.sp)
+                                Slider(
+                                    value = brushPaletteBrightness,
+                                    onValueChange = {
+                                        brushPaletteBrightness = it
+                                        penColor = applyBrightness(brushPaletteBaseColor, brushPaletteBrightness)
+                                        pushRecentColor(penColor)
+                                    },
+                                    valueRange = 0.1f..1f
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.width(140.dp)) {
+                                Text("调色盘", fontSize = 12.sp)
+                                ColorWheel(
+                                    selectedColor = penColor,
+                                    onColorPick = { base ->
+                                        brushPaletteBaseColor = base
+                                        penColor = applyBrightness(brushPaletteBaseColor, brushPaletteBrightness)
+                                        pushRecentColor(penColor)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
+                    Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
+                        Text("记号笔设置", style = MaterialTheme.typography.titleSmall)
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c }) } }
+                        Text("不透明度: ${(highlighterAlpha*100).toInt()}%", fontSize = 12.sp)
+                        Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
+                        Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp)
+                        Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
+                    }
+                }
+                ToolButtonWithMenu(icon = Icons.Default.AutoFixOff, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
+                    Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
+                        Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
+                        HorizontalDivider()
+                        Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp))
+                        Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f)
+                    }
+                }
+                IconToggleButton(checked = lassoModeEnabled, onCheckedChange = { lassoModeEnabled = it }) {
+                    Icon(imageVector = Icons.Default.CropFree, contentDescription = "Lasso", tint = if (lassoModeEnabled) ComposeColor.Yellow else ComposeColor.White)
+                }
+                IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
+                    Icon(imageVector = Icons.Default.Widgets, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    quickColors.forEachIndexed { index, c ->
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .background(c, CircleShape)
+                                    .then(if (quickDotArmedIndex == index) Modifier.background(ComposeColor.White.copy(alpha = 0.2f), CircleShape) else Modifier)
+                                    .clickable {
+                                        if (quickDotArmedIndex == index) {
+                                            quickDotMenuIndex = index
+                                            quickPaletteBaseColor = c
+                                            quickPaletteBrightness = colorBrightness(c)
+                                        } else {
+                                            quickDotArmedIndex = index
+                                            applyActiveColor(c)
+                                        }
+                                    }
+                            )
+                            DropdownMenu(
+                                expanded = quickDotMenuIndex == index,
+                                onDismissRequest = {
+                                    quickDotMenuIndex = null
+                                    quickDotArmedIndex = null
+                                }
+                            ) {
+                                Column(modifier = Modifier.width(220.dp).padding(12.dp)) {
+                                    Text("调色盘", style = MaterialTheme.typography.titleSmall)
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                                    ColorWheel(
+                                        selectedColor = c,
+                                        onColorPick = { base ->
+                                            quickPaletteBaseColor = base
+                                            val newColor = applyBrightness(quickPaletteBaseColor, quickPaletteBrightness)
+                                            quickColors[index] = newColor
+                                            applyActiveColor(newColor)
+                                        }
+                                    )
+                                    Text("明暗", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                                    Slider(
+                                        value = quickPaletteBrightness,
+                                        onValueChange = {
+                                            quickPaletteBrightness = it
+                                            val newColor = applyBrightness(quickPaletteBaseColor, quickPaletteBrightness)
+                                            quickColors[index] = newColor
+                                            applyActiveColor(newColor)
+                                        },
+                                        valueRange = 0.1f..1f
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(onClick = { palmRejectionEnabled = !palmRejectionEnabled }) { Icon(imageVector = if (palmRejectionEnabled) Icons.Default.DoNotTouch else Icons.Default.Fingerprint, contentDescription = "Palm Rejection", tint = if (palmRejectionEnabled) ComposeColor.Green else ComposeColor.Gray) }
+                IconButton(onClick = { 
+                    synchronized(drawingData.lock) { 
+                        if (drawingData.undoStack.isNotEmpty()) { 
+                            val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
+                            var affectedBounds: android.graphics.RectF? = null
+                            when (action) { 
+                                is HistoryAction.AddStroke -> {
+                                    affectedBounds = action.stroke.bounds
+                                    removeStrokeById(drawingData.strokes, action.stroke.id)
+                                }
+                                is HistoryAction.RemoveStrokes -> {
+                                    action.strokes.forEach { s ->
+                                        val b = s.bounds ?: return@forEach
+                                        if (affectedBounds == null) affectedBounds = android.graphics.RectF(b) 
+                                        else affectedBounds!!.union(b)
+                                    }
+                                    drawingData.strokes.addAll(action.strokes)
+                                }
+                            }
+                            drawingData.redoStack.add(action)
+                            historyCanvasViewRef.value?.rebuildHistory() 
+                        } 
+                    }
+                }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
+                IconButton(onClick = { 
+                    synchronized(drawingData.lock) { 
+                        if (drawingData.redoStack.isNotEmpty()) { 
+                            val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
+                            when (action) { 
+                                is HistoryAction.AddStroke -> {
+                                    drawingData.strokes.add(action.stroke)
+                                }
+                                is HistoryAction.RemoveStrokes -> {
+                                    removeStrokesById(drawingData.strokes, action.strokes)
+                                }
+                            }
+                            addUndoAction(drawingData, action)
+                            historyCanvasViewRef.value?.rebuildHistory()
+                        } 
+                    }
+                }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+                Box {
+                    IconButton(onClick = { moreMenuExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More", tint = ComposeColor.White) }
+                    DropdownMenu(expanded = moreMenuExpanded, onDismissRequest = { moreMenuExpanded = false }) {
+                        DropdownMenuItem(text = { Text("画布大小") }, onClick = {}, enabled = false)
+                        DropdownMenuItem(text = { Text("画布图案") }, onClick = {}, enabled = false)
+                        DropdownMenuItem(text = { Text("工具栏自定义") }, onClick = {}, enabled = false)
+                        DropdownMenuItem(text = { Text("导出") }, onClick = {}, enabled = false)
+                    }
                 }
             }
         }
@@ -648,4 +933,76 @@ fun CanvasScreen(
 @Composable
 fun ToolButtonWithMenu(icon: androidx.compose.ui.graphics.vector.ImageVector, isSelected: Boolean, onClick: () -> Unit, showMenu: Boolean, onDismissMenu: () -> Unit, menuContent: @Composable ColumnScope.() -> Unit) {
     Box { IconButton(onClick = onClick) { Icon(imageVector = icon, contentDescription = null, tint = if (isSelected) ComposeColor.Yellow else ComposeColor.White) }; DropdownMenu(expanded = showMenu, onDismissRequest = onDismissMenu, offset = DpOffset(0.dp, 10.dp), properties = PopupProperties(focusable = true)) { menuContent() } }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun ColorWheel(selectedColor: ComposeColor, onColorPick: (ComposeColor) -> Unit) {
+    val density = LocalDensity.current
+    val wheelRadius = 80.dp
+    val wheelRadiusPx = with(density) { wheelRadius.toPx() }
+    
+    Box(
+        modifier = Modifier
+            .size(wheelRadius * 2)
+            .background(ComposeColor.White, CircleShape)
+            .pointerInteropFilter { event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        val cx = wheelRadiusPx
+                        val cy = wheelRadiusPx
+                        val dx = event.x - cx
+                        val dy = event.y - cy
+                        val distance = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+                        
+                        if (distance <= wheelRadiusPx) {
+                            val angle = (kotlin.math.atan2(dy.toDouble(), dx.toDouble()) * 180 / kotlin.math.PI).toFloat()
+                            val hue = (angle + 360) % 360
+                            val saturation = (distance / wheelRadiusPx).coerceIn(0f, 1f)
+                            
+                            val hsv = FloatArray(3)
+                            Color.colorToHSV(selectedColor.toArgb(), hsv)
+                            hsv[0] = hue
+                            hsv[1] = saturation
+                            
+                            onColorPick(ComposeColor(Color.HSVToColor(hsv)))
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+    ) {
+        ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+            val steps = 360
+            val radiusStep = wheelRadiusPx / 20
+            for (i in 0 until steps) {
+                val angle1Rad = (i * 2f * kotlin.math.PI / steps)
+                val angle2Rad = ((i + 1) * 2f * kotlin.math.PI / steps)
+                
+                for (r in 0 until 20) {
+                    val saturation = (r + 1) / 20f
+                    val hsv = floatArrayOf(i.toFloat(), saturation, 1f)
+                    val color = ComposeColor(Color.HSVToColor(hsv))
+                    
+                    val r1 = radiusStep * r
+                    val r2 = radiusStep * (r + 1)
+                    
+                    val x1 = center.x + r1 * kotlin.math.cos(angle1Rad.toDouble()).toFloat()
+                    val y1 = center.y + r1 * kotlin.math.sin(angle1Rad.toDouble()).toFloat()
+                    val x2 = center.x + r2 * kotlin.math.cos(angle1Rad.toDouble()).toFloat()
+                    val y2 = center.y + r2 * kotlin.math.sin(angle1Rad.toDouble()).toFloat()
+                    val x3 = center.x + r2 * kotlin.math.cos(angle2Rad.toDouble()).toFloat()
+                    val y3 = center.y + r2 * kotlin.math.sin(angle2Rad.toDouble()).toFloat()
+                    val x4 = center.x + r1 * kotlin.math.cos(angle2Rad.toDouble()).toFloat()
+                    val y4 = center.y + r1 * kotlin.math.sin(angle2Rad.toDouble()).toFloat()
+                    
+                    drawLine(color, Offset(x1, y1), Offset(x2, y2), strokeWidth = 1.dp.toPx())
+                    drawLine(color, Offset(x2, y2), Offset(x3, y3), strokeWidth = 1.dp.toPx())
+                    drawLine(color, Offset(x3, y3), Offset(x4, y4), strokeWidth = 1.dp.toPx())
+                }
+            }
+            drawCircle(ComposeColor.White, radius = wheelRadiusPx * 0.15f, center = center)
+        }
+    }
 }
