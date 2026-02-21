@@ -108,6 +108,9 @@ fun CanvasScreen(
     val context = LocalContext.current
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     var pendingOperationCount by remember(noteId) { mutableStateOf(0) }
+    var compactInFlight by remember(noteId) { mutableStateOf(false) }
+    var loadVersion by remember(noteId) { mutableStateOf(0) }
+    var appliedLoadVersion by remember(noteId) { mutableStateOf(-1) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val useSdkInProgressRenderer = true
@@ -124,11 +127,50 @@ fun CanvasScreen(
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
     fun compactNow() {
+        if (compactInFlight) {
+            return
+        }
+        var unfinishedStroke: Stroke? = null
+        val activeStrokeId = inProgressStrokeId
+        if (activeStrokeId != null) {
+            unfinishedStroke = strokeManager.finishStroke(activeStrokeId, null)
+            val activeInkId = inProgressInkId
+            if (activeInkId != null) {
+                committedInkIds[activeInkId] = true
+                inProgressInkBrushes.remove(activeInkId)
+                pendingStrokesByInkId.remove(activeInkId)
+            }
+            inProgressStrokeId = null
+            inProgressInkId = null
+            activePointerId = -1
+            inProgressOverlayVisible = false
+
+            unfinishedStroke?.let { stroke ->
+                synchronized(drawingData.lock) {
+                    if (drawingData.strokes.none { it.id == stroke.id }) {
+                        drawingData.strokes.add(stroke)
+                        addUndoAction(drawingData, HistoryAction.AddStroke(stroke))
+                        drawingData.redoStack.clear()
+                    }
+                }
+                historyCanvasViewRef.value?.addStroke(stroke)
+            }
+        }
+
         val currentStrokes = snapshotCurrentStrokes()
         persistenceScope.launch {
-            val previewPath = contentRepository.compact(noteId, currentStrokes)
-            pendingOperationCount = 0
-            onPreviewPathUpdated(previewPath)
+            compactInFlight = true
+            try {
+                unfinishedStroke?.let { stroke ->
+                    contentRepository.appendAdd(noteId, stroke)
+                    pendingOperationCount += 1
+                }
+                val previewPath = contentRepository.compact(noteId, currentStrokes)
+                pendingOperationCount = 0
+                onPreviewPathUpdated(previewPath)
+            } finally {
+                compactInFlight = false
+            }
         }
     }
 
@@ -141,6 +183,7 @@ fun CanvasScreen(
             drawingData.redoStack.clear()
         }
         pendingOperationCount = result.pendingOperationCount
+        loadVersion += 1
         historyCanvasViewRef.value?.rebuildHistory()
     }
     
@@ -259,7 +302,10 @@ fun CanvasScreen(
                 }
             },
             update = { view ->
-                // Optionally update matrix if we have zoom/pan state
+                if (appliedLoadVersion != loadVersion) {
+                    appliedLoadVersion = loadVersion
+                    view.rebuildHistory()
+                }
             }
         )
 
@@ -425,9 +471,30 @@ fun CanvasScreen(
                                     true
                                 }
                                 MotionEvent.ACTION_CANCEL -> {
-                                    inProgressInkId?.let { this.cancelStroke(it, event) }
-                                    inProgressStrokeId?.let { strokeManager.cancelStroke(it) }
-                                    inProgressInkId?.let {
+                                    val canceledInkId = inProgressInkId
+                                    val canceledStrokeId = inProgressStrokeId
+                                    val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, event) }
+                                    if (canceledStroke != null) {
+                                        android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id}")
+                                    }
+
+                                    if (canceledInkId != null && canceledStroke != null) {
+                                        pendingStrokesByInkId[canceledInkId] = canceledStroke
+                                        try {
+                                            this.finishStroke(event, activePointerId, canceledInkId)
+                                            commitAndDrainFinishedSdkStrokes(this)
+                                        } catch (t: Throwable) {
+                                            android.util.Log.w("CanvasScreen", "ACTION_CANCEL finish/commit failed, fallback commit", t)
+                                            commitFinishedStroke(canceledStroke)
+                                        }
+                                    } else if (canceledStroke != null) {
+                                        commitFinishedStroke(canceledStroke)
+                                    } else {
+                                        canceledInkId?.let { this.cancelStroke(it, event) }
+                                        canceledStrokeId?.let { strokeManager.cancelStroke(it) }
+                                    }
+
+                                    canceledInkId?.let {
                                         inProgressInkBrushes.remove(it)
                                         committedInkIds.remove(it)
                                         pendingStrokesByInkId.remove(it)

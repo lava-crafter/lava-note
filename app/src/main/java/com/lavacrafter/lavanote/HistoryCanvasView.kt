@@ -148,6 +148,29 @@ class HistoryCanvasView @JvmOverloads constructor(
 
         val meshList = stroke.geomData ?: return
         android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} fallback to mesh; meshes=${meshList.size}")
+
+        if (meshList.isEmpty()) {
+            val points = stroke.points
+            if (points.isNotEmpty()) {
+                val path = android.graphics.Path()
+                path.moveTo(points[0].x, points[0].y)
+                for (index in 1 until points.size) {
+                    val point = points[index]
+                    path.lineTo(point.x, point.y)
+                }
+                val strokePaint = Paint().apply {
+                    color = stroke.brush.color
+                    isAntiAlias = true
+                    style = Paint.Style.STROKE
+                    strokeWidth = stroke.brush.size
+                    strokeCap = Paint.Cap.ROUND
+                    strokeJoin = Paint.Join.ROUND
+                }
+                canvas.drawPath(path, strokePaint)
+                android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} rendered by points")
+            }
+            return
+        }
         
         meshList.forEachIndexed { meshIdx, mesh ->
             val vertexCount = mesh.vertices.size / 2

@@ -5,7 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import androidx.ink.geometry.outlinesToPath
+import android.graphics.Path
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.model.Brush
@@ -37,23 +37,29 @@ class NoteContentRepository(
     private val fileStore = NoteContentFileStore(context)
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
 
+    private fun mutexFor(noteId: Long): Mutex = synchronized(appendMutexByNote) {
+        appendMutexByNote.getOrPut(noteId) { Mutex() }
+    }
+
     suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
-        val snapshot = readSnapshot(noteId)
-        val operations = readOperations(noteId)
-        val strokeMap = LinkedHashMap<Int, StrokeData>()
+        mutexFor(noteId).withLock {
+            val snapshot = readSnapshot(noteId)
+            val operations = readOperations(noteId)
+            val strokeMap = LinkedHashMap<Int, StrokeData>()
 
-        snapshot?.strokes?.forEach { strokeMap[it.id] = it }
-        operations.forEach { operation ->
-            applyOperation(strokeMap, operation)
-        }
+            snapshot?.strokes?.forEach { strokeMap[it.id] = it }
+            operations.forEach { operation ->
+                applyOperation(strokeMap, operation)
+            }
 
-        val rebuilt = strokeMap.values.mapNotNull { strokeData ->
-            strokeManager.buildStrokeFromData(strokeData)
+            val rebuilt = strokeMap.values.mapNotNull { strokeData ->
+                strokeManager.buildStrokeFromData(strokeData)
+            }
+            android.util.Log.d("NoteContentRepository", "loadNote noteId=$noteId snapshot=${snapshot?.strokes?.size ?: 0} ops=${operations.size} rebuilt=${rebuilt.size}")
+            val maxStrokeId = rebuilt.maxOfOrNull { it.id } ?: 0
+            strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
+            NoteLoadResult(strokes = rebuilt, pendingOperationCount = operations.size)
         }
-        android.util.Log.d("NoteContentRepository", "loadNote noteId=$noteId snapshot=${snapshot?.strokes?.size ?: 0} ops=${operations.size} rebuilt=${rebuilt.size}")
-        val maxStrokeId = rebuilt.maxOfOrNull { it.id } ?: 0
-        strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
-        NoteLoadResult(strokes = rebuilt, pendingOperationCount = operations.size)
     }
 
     suspend fun appendAdd(noteId: Long, stroke: Stroke) {
@@ -80,25 +86,44 @@ class NoteContentRepository(
     }
 
     suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
-        fileStore.ensureNoteDir(noteId)
-        val snapshotFile = fileStore.snapshotFile(noteId)
-        val tempFile = java.io.File(snapshotFile.parentFile, "snapshot.bin.tmp")
-        val strokeData = strokes.map { strokeManager.toStrokeData(it) }
-            .filter { it.points.isNotEmpty() }
-        val snapshot = NoteSnapshot(strokes = strokeData)
+        mutexFor(noteId).withLock {
+            fileStore.ensureNoteDir(noteId)
+            val snapshotFile = fileStore.snapshotFile(noteId)
+            val tempFile = java.io.File(snapshotFile.parentFile, "snapshot.bin.tmp")
+            val persistedSnapshot = readSnapshot(noteId)
+            val persistedOperations = readOperations(noteId)
 
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(NoteSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
+            val mergedStrokeMap = LinkedHashMap<Int, StrokeData>()
+            persistedSnapshot?.strokes?.forEach { mergedStrokeMap[it.id] = it }
+            persistedOperations.forEach { operation ->
+                applyOperation(mergedStrokeMap, operation)
+            }
+            strokes
+                .map { strokeManager.toStrokeData(it) }
+                .filter { it.points.isNotEmpty() }
+                .forEach { strokeData ->
+                    mergedStrokeMap[strokeData.id] = strokeData
+                }
 
-        if (snapshotFile.exists()) {
-            snapshotFile.delete()
+            val mergedStrokes = mergedStrokeMap.values.toList()
+            val snapshot = NoteSnapshot(strokes = mergedStrokes)
+
+            GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
+                outputStream.write(proto.encodeToByteArray(NoteSnapshot.serializer(), snapshot))
+                outputStream.flush()
+            }
+
+            if (snapshotFile.exists()) {
+                snapshotFile.delete()
+            }
+            tempFile.renameTo(snapshotFile)
+            fileStore.operationFile(noteId).writeBytes(ByteArray(0))
+            android.util.Log.d("NoteContentRepository", "compact noteId=$noteId snapshotStrokes=${mergedStrokes.size}")
+            val previewStrokes = mergedStrokes.mapNotNull { strokeData ->
+                strokeManager.buildStrokeFromData(strokeData)
+            }
+            return@withLock generatePreview(noteId, previewStrokes)
         }
-        tempFile.renameTo(snapshotFile)
-        fileStore.operationFile(noteId).writeBytes(ByteArray(0))
-        android.util.Log.d("NoteContentRepository", "compact noteId=$noteId snapshotStrokes=${strokeData.size}")
-        return@withContext generatePreview(noteId, strokes)
     }
 
     fun deleteNoteFiles(noteId: Long) {
@@ -110,11 +135,8 @@ class NoteContentRepository(
     }
 
     private suspend fun appendOperation(noteId: Long, operation: NoteOperation) {
-        val mutex = synchronized(appendMutexByNote) {
-            appendMutexByNote.getOrPut(noteId) { Mutex() }
-        }
         withContext(Dispatchers.IO) {
-            mutex.withLock {
+            mutexFor(noteId).withLock {
                 fileStore.ensureNoteDir(noteId)
                 val operationFile = fileStore.operationFile(noteId)
                 DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
@@ -201,12 +223,26 @@ class NoteContentRepository(
         val bounds = android.graphics.RectF()
         var hasBounds = false
         strokes.forEach { stroke ->
-            val strokeBounds = stroke.bounds ?: return@forEach
-            if (!hasBounds) {
-                bounds.set(strokeBounds)
-                hasBounds = true
+            if (stroke.points.isNotEmpty()) {
+                stroke.points.forEach { point ->
+                    if (!hasBounds) {
+                        bounds.set(point.x, point.y, point.x, point.y)
+                        hasBounds = true
+                    } else {
+                        if (point.x < bounds.left) bounds.left = point.x
+                        if (point.x > bounds.right) bounds.right = point.x
+                        if (point.y < bounds.top) bounds.top = point.y
+                        if (point.y > bounds.bottom) bounds.bottom = point.y
+                    }
+                }
             } else {
-                bounds.union(strokeBounds)
+                val strokeBounds = stroke.bounds ?: return@forEach
+                if (!hasBounds) {
+                    bounds.set(strokeBounds)
+                    hasBounds = true
+                } else {
+                    bounds.union(strokeBounds)
+                }
             }
         }
 
@@ -227,15 +263,25 @@ class NoteContentRepository(
         strokes.forEach { stroke ->
             val paint = Paint().apply {
                 color = stroke.brush.color
-                style = Paint.Style.FILL
+                style = Paint.Style.STROKE
                 isAntiAlias = true
+                strokeWidth = stroke.brush.size
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
             }
-            val shape = stroke.inkStroke.shape
-            val renderGroupCount = shape.getRenderGroupCount()
-            for (groupIndex in 0 until renderGroupCount) {
-                val path = shape.outlinesToPath(groupIndex)
-                if (!path.isEmpty) {
-                    canvas.drawPath(path, paint)
+            if (stroke.points.isNotEmpty()) {
+                val path = Path()
+                val first = stroke.points[0]
+                path.moveTo(first.x, first.y)
+                for (index in 1 until stroke.points.size) {
+                    val point = stroke.points[index]
+                    path.lineTo(point.x, point.y)
+                }
+                canvas.drawPath(path, paint)
+            } else {
+                val strokeBounds = stroke.bounds
+                if (strokeBounds != null) {
+                    canvas.drawRect(strokeBounds, paint)
                 }
             }
         }
@@ -259,7 +305,21 @@ private fun StrokeManager.toStrokeData(stroke: Stroke): StrokeData {
         ToolType.ERASER -> 2
     }
 
-    val points = stroke.points.map { point ->
+    val normalizedPoints = if (stroke.points.isNotEmpty()) {
+        stroke.points
+    } else {
+        val fallbackPoint = stroke.bounds?.let { bounds ->
+            com.lavacrafter.lavanote.manager.StrokePoint(
+                x = (bounds.left + bounds.right) * 0.5f,
+                y = (bounds.top + bounds.bottom) * 0.5f,
+                pressure = 1f,
+                elapsedTimeMillis = 0L
+            )
+        }
+        if (fallbackPoint != null) listOf(fallbackPoint) else emptyList()
+    }
+
+    val points = normalizedPoints.map { point ->
         PointData(
             x = round(point.x * 100f) / 100f,
             y = round(point.y * 100f) / 100f,

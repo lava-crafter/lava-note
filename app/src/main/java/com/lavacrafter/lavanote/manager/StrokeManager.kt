@@ -261,7 +261,14 @@ class StrokeManager {
         android.util.Log.d("StrokeManager", "finishStroke: id=$id geomData.size=${geomData.size}")
         
         // 计算边界
-        val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(id, data.brush, inkStroke, geomData)
+        val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(
+            id = id,
+            brush = data.brush,
+            inkStroke = inkStroke,
+            geomData = geomData,
+            bounds = null,
+            points = data.points.toList()
+        )
         val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
 
         return Stroke(
