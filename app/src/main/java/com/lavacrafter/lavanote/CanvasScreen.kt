@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -51,8 +53,9 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.data.HistoryAction
+import com.lavacrafter.lavanote.data.NoteContentRepository
+import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
@@ -60,6 +63,11 @@ import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
 import android.view.SurfaceHolder
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -86,42 +94,117 @@ private fun addUndoAction(drawingData: DrawingData, action: HistoryAction) {
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
-private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData): android.graphics.RectF? {
+private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData): List<Stroke> {
     synchronized(drawingData.lock) {
         val selectionBox = ImmutableBox.fromCenterAndDimensions(ImmutableVec(x, y), radius * 2, radius * 2)
         val iterator = drawingData.strokes.iterator()
         val removedStrokes = mutableListOf<Stroke>()
-        var totalBounds: android.graphics.RectF? = null
         while (iterator.hasNext()) {
             val stroke = iterator.next()
             if (stroke.inkStroke.shape.intersects(selectionBox, AffineTransform.IDENTITY)) {
                 iterator.remove()
                 removedStrokes.add(stroke)
-                val b = stroke.bounds ?: android.graphics.RectF(x-radius, y-radius, x+radius, y+radius)
-                if (totalBounds == null) totalBounds = android.graphics.RectF(b) else totalBounds.union(b)
             }
         }
         if (removedStrokes.isNotEmpty()) {
             addUndoAction(drawingData, HistoryAction.RemoveStrokes(removedStrokes))
             drawingData.redoStack.clear()
         }
-        return totalBounds
+        return removedStrokes
     }
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
+fun CanvasScreen(
+    noteId: Long,
+    strokeManager: StrokeManager,
+    contentRepository: NoteContentRepository,
+    onPreviewPathUpdated: (String?) -> Unit
+) {
+    val drawingData = remember(noteId) { DrawingData() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
+    var pendingOperationCount by remember(noteId) { mutableStateOf(0) }
+    var compactInFlight by remember(noteId) { mutableStateOf(false) }
+    var loadVersion by remember(noteId) { mutableStateOf(0) }
+    var appliedLoadVersion by remember(noteId) { mutableStateOf(-1) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val useSdkInProgressRenderer = true
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePointerId by remember { mutableStateOf(-1) }
     var inProgressOverlayVisible by remember { mutableStateOf(false) }
-    val inProgressInkBrushes = remember { mutableStateMapOf<InProgressStrokeId, Brush>() }
-    val committedInkIds = remember { mutableStateMapOf<InProgressStrokeId, Boolean>() }
+    val inProgressInkBrushes = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Brush>() }
+    val committedInkIds = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Boolean>() }
+    val pendingStrokesByInkId = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Stroke>() }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
+
+    fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
+
+    fun compactNow() {
+        if (compactInFlight) {
+            return
+        }
+        var unfinishedStroke: Stroke? = null
+        val activeStrokeId = inProgressStrokeId
+        if (activeStrokeId != null) {
+            unfinishedStroke = strokeManager.finishStroke(activeStrokeId, null)
+            val activeInkId = inProgressInkId
+            if (activeInkId != null) {
+                committedInkIds[activeInkId] = true
+                inProgressInkBrushes.remove(activeInkId)
+                pendingStrokesByInkId.remove(activeInkId)
+            }
+            inProgressStrokeId = null
+            inProgressInkId = null
+            activePointerId = -1
+            inProgressOverlayVisible = false
+
+            unfinishedStroke?.let { stroke ->
+                synchronized(drawingData.lock) {
+                    if (drawingData.strokes.none { it.id == stroke.id }) {
+                        drawingData.strokes.add(stroke)
+                        addUndoAction(drawingData, HistoryAction.AddStroke(stroke))
+                        drawingData.redoStack.clear()
+                    }
+                }
+                historyCanvasViewRef.value?.addStroke(stroke)
+            }
+        }
+
+        val currentStrokes = snapshotCurrentStrokes()
+        persistenceScope.launch {
+            compactInFlight = true
+            try {
+                unfinishedStroke?.let { stroke ->
+                    contentRepository.appendAdd(noteId, stroke)
+                    pendingOperationCount += 1
+                }
+                val previewPath = contentRepository.compact(noteId, currentStrokes)
+                pendingOperationCount = 0
+                onPreviewPathUpdated(previewPath)
+            } finally {
+                compactInFlight = false
+            }
+        }
+    }
+
+    LaunchedEffect(noteId) {
+        val result = contentRepository.loadNote(noteId)
+        synchronized(drawingData.lock) {
+            drawingData.strokes.clear()
+            drawingData.strokes.addAll(result.strokes)
+            drawingData.undoStack.clear()
+            drawingData.redoStack.clear()
+        }
+        pendingOperationCount = result.pendingOperationCount
+        loadVersion += 1
+        historyCanvasViewRef.value?.rebuildHistory()
+    }
     
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
     var palmRejectionEnabled by remember { mutableStateOf(false) }
@@ -230,6 +313,13 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
             android.util.Log.e("CanvasScreen", "commitFinishedStroke: historyCanvasViewRef is NULL!")
         }
         historyCanvasViewRef.value?.addStroke(s)
+        persistenceScope.launch {
+            contentRepository.appendAdd(noteId, s)
+            pendingOperationCount += 1
+            if (pendingOperationCount >= 50) {
+                compactNow()
+            }
+        }
     }
 
     fun commitAndDrainFinishedSdkStrokes(
@@ -241,10 +331,22 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
             if (finished.isNotEmpty()) {
                 for ((inkId, inkStroke) in finished) {
                     if (committedInkIds.putIfAbsent(inkId, true) == null) {
-                        val brush = inProgressInkBrushes.remove(inkId) ?: currentBrush
-                        val stroke = strokeManager.buildStrokeFromInkStroke(brush, inkStroke)
-                        commitFinishedStroke(stroke)
-                        android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
+                        val pendingStroke = pendingStrokesByInkId.remove(inkId)
+                        inProgressInkBrushes.remove(inkId)
+                        if (pendingStroke != null) {
+                            val renderReadyStroke = strokeManager.buildStrokeFromInkStroke(pendingStroke.brush, inkStroke)
+                            val mergedStroke = renderReadyStroke.copy(
+                                id = pendingStroke.id,
+                                points = pendingStroke.points,
+                                brush = pendingStroke.brush
+                            )
+                            commitFinishedStroke(mergedStroke)
+                            android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
+                        } else {
+                            val fallbackStroke = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke)
+                            commitFinishedStroke(fallbackStroke)
+                            android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
+                        }
                     }
                 }
                 inkView.removeFinishedStrokes(finished.keys)
@@ -256,7 +358,18 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
         }
     }
 
-    DisposableEffect(Unit) { onDispose { } }
+    DisposableEffect(lifecycleOwner, noteId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                compactNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            compactNow()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFFCFCFC))) {
         AndroidView(
@@ -268,7 +381,10 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                 }
             },
             update = { view ->
-                // Optionally update matrix if we have zoom/pan state
+                if (appliedLoadVersion != loadVersion) {
+                    appliedLoadVersion = loadVersion
+                    view.rebuildHistory()
+                }
             }
         )
 
@@ -339,7 +455,17 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                         if (effectivelyEraser) {
                                             android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
                                             activePointerId = pointerId
-                                            eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
+                                            val removedStrokes = eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
+                                            if (removedStrokes.isNotEmpty()) {
+                                                val removedIds = removedStrokes.map { it.id }
+                                                persistenceScope.launch {
+                                                    contentRepository.appendRemoveMany(noteId, removedIds)
+                                                    pendingOperationCount += 1
+                                                    if (pendingOperationCount >= 50) {
+                                                        compactNow()
+                                                    }
+                                                }
+                                            }
                                             historyCanvasViewRef.value?.rebuildHistory()
                                         } else {
                                             commitAndDrainFinishedSdkStrokes(this)
@@ -369,7 +495,17 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                         val pointerIndex = event.findPointerIndex(activePointerId)
                                         if (pointerIndex != -1) {
                                             if (effectivelyEraser) {
-                                                eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
+                                                val removedStrokes = eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
+                                                if (removedStrokes.isNotEmpty()) {
+                                                    val removedIds = removedStrokes.map { it.id }
+                                                    persistenceScope.launch {
+                                                        contentRepository.appendRemoveMany(noteId, removedIds)
+                                                        pendingOperationCount += 1
+                                                        if (pendingOperationCount >= 50) {
+                                                            compactNow()
+                                                        }
+                                                    }
+                                                }
                                                 historyCanvasViewRef.value?.rebuildHistory()
                                             } else {
                                                 inProgressInkId?.let { inkId ->
@@ -392,7 +528,10 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                                 "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
                                             )
                                             try {
-                                                inProgressStrokeId?.let { strokeManager.finishStroke(it, event) }
+                                                val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, event) }
+                                                if (finishedStroke != null) {
+                                                    pendingStrokesByInkId[inkId] = finishedStroke
+                                                }
                                                 this.finishStroke(event, activePointerId, inkId)
                                                 commitAndDrainFinishedSdkStrokes(this)
                                                 android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
@@ -411,11 +550,33 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
                                     true
                                 }
                                 MotionEvent.ACTION_CANCEL -> {
-                                    inProgressInkId?.let { this.cancelStroke(it, event) }
-                                    inProgressStrokeId?.let { strokeManager.cancelStroke(it) }
-                                    inProgressInkId?.let {
+                                    val canceledInkId = inProgressInkId
+                                    val canceledStrokeId = inProgressStrokeId
+                                    val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, event) }
+                                    if (canceledStroke != null) {
+                                        android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id}")
+                                    }
+
+                                    if (canceledInkId != null && canceledStroke != null) {
+                                        pendingStrokesByInkId[canceledInkId] = canceledStroke
+                                        try {
+                                            this.finishStroke(event, activePointerId, canceledInkId)
+                                            commitAndDrainFinishedSdkStrokes(this)
+                                        } catch (t: Throwable) {
+                                            android.util.Log.w("CanvasScreen", "ACTION_CANCEL finish/commit failed, fallback commit", t)
+                                            commitFinishedStroke(canceledStroke)
+                                        }
+                                    } else if (canceledStroke != null) {
+                                        commitFinishedStroke(canceledStroke)
+                                    } else {
+                                        canceledInkId?.let { this.cancelStroke(it, event) }
+                                        canceledStrokeId?.let { strokeManager.cancelStroke(it) }
+                                    }
+
+                                    canceledInkId?.let {
                                         inProgressInkBrushes.remove(it)
                                         committedInkIds.remove(it)
+                                        pendingStrokesByInkId.remove(it)
                                     }
                                     inProgressInkId = null
                                     inProgressStrokeId = null
@@ -442,6 +603,121 @@ fun CanvasScreen(drawingData: DrawingData, strokeManager: StrokeManager) {
         }
 
         Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(60.dp).background(ComposeColor(0xFF333333)).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolButtonWithMenu(icon = Icons.Default.Edit, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
+                            Text("钢笔设置", style = MaterialTheme.typography.titleSmall)
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text("模式: ", fontSize = 12.sp); Spacer(modifier = Modifier.weight(1f)); TextButton(onClick = { penMode = if(penMode == PenMode.FOUNTAIN_PEN) PenMode.BALLPOINT_PEN else PenMode.FOUNTAIN_PEN }) { Text(if (penMode == PenMode.FOUNTAIN_PEN) "钢笔 (压感)" else "圆珠笔 (速度)") } }
+                            Text("颜色", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp))
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Black, ComposeColor.Red, ComposeColor.Blue, ComposeColor(0xFF006400)).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c, CircleShape).clickable { penColor = c }.then(if(penColor == c) Modifier.background(ComposeColor.White.copy(alpha=0.3f), CircleShape) else Modifier)) } }
+                            Text("粗细: ${penSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = penSize, onValueChange = { penSize = it }, valueRange = 1f..30f)
+                        }
+                    }
+                    ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
+                            Text("记号笔设置", style = MaterialTheme.typography.titleSmall)
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c }) } }
+                            Text("不透明度: ${(highlighterAlpha*100).toInt()}%", fontSize = 12.sp); Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
+                            Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp); Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
+                        }
+                    }
+                    ToolButtonWithMenu(icon = Icons.AutoMirrored.Filled.Backspace, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) { Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall); HorizontalDivider(); Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f) }
+                    }
+                    IconButton(onClick = { palmRejectionEnabled = !palmRejectionEnabled }) { Icon(imageVector = if (palmRejectionEnabled) Icons.Default.DoNotTouch else Icons.Default.Fingerprint, contentDescription = "Palm Rejection", tint = if (palmRejectionEnabled) ComposeColor.Green else ComposeColor.Gray) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconButton(onClick = { 
+                        var appendAddStrokes: List<Stroke> = emptyList()
+                        var appendRemoveIds: List<Int> = emptyList()
+                        synchronized(drawingData.lock) { 
+                            if (drawingData.undoStack.isNotEmpty()) { 
+                                val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
+                                var affectedBounds: android.graphics.RectF? = null
+                                when (action) { 
+                                    is HistoryAction.AddStroke -> {
+                                        affectedBounds = action.stroke.bounds
+                                        removeStrokeById(drawingData.strokes, action.stroke.id)
+                                        appendRemoveIds = listOf(action.stroke.id)
+                                    }
+                                    is HistoryAction.RemoveStrokes -> {
+                                        action.strokes.forEach { s ->
+                                            val b = s.bounds ?: return@forEach
+                                            if (affectedBounds == null) affectedBounds = android.graphics.RectF(b) 
+                                            else affectedBounds!!.union(b)
+                                        }
+                                        drawingData.strokes.addAll(action.strokes)
+                                        appendAddStrokes = action.strokes
+                                    }
+                                }
+                                drawingData.redoStack.add(action)
+                                historyCanvasViewRef.value?.rebuildHistory() 
+                            } 
+                        }
+                        if (appendRemoveIds.isNotEmpty()) {
+                            persistenceScope.launch {
+                                contentRepository.appendRemoveMany(noteId, appendRemoveIds)
+                                pendingOperationCount += 1
+                                if (pendingOperationCount >= 50) {
+                                    compactNow()
+                                }
+                            }
+                        }
+                        if (appendAddStrokes.isNotEmpty()) {
+                            persistenceScope.launch {
+                                appendAddStrokes.forEach { stroke ->
+                                    contentRepository.appendAdd(noteId, stroke)
+                                }
+                                pendingOperationCount += 1
+                                if (pendingOperationCount >= 50) {
+                                    compactNow()
+                                }
+                            }
+                        }
+                    }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
+                    
+                    IconButton(onClick = { 
+                        var appendAddStroke: Stroke? = null
+                        var appendRemoveIds: List<Int> = emptyList()
+                        synchronized(drawingData.lock) { 
+                            if (drawingData.redoStack.isNotEmpty()) { 
+                                val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
+                                when (action) { 
+                                    is HistoryAction.AddStroke -> {
+                                        drawingData.strokes.add(action.stroke)
+                                        appendAddStroke = action.stroke
+                                    }
+                                    is HistoryAction.RemoveStrokes -> {
+                                        removeStrokesById(drawingData.strokes, action.strokes)
+                                        appendRemoveIds = action.strokes.map { it.id }
+                                    }
+                                }
+                                addUndoAction(drawingData, action)
+                                historyCanvasViewRef.value?.rebuildHistory()
+                            } 
+                        }
+                        appendAddStroke?.let { stroke ->
+                            persistenceScope.launch {
+                                contentRepository.appendAdd(noteId, stroke)
+                                pendingOperationCount += 1
+                                if (pendingOperationCount >= 50) {
+                                    compactNow()
+                                }
+                            }
+                        }
+                        if (appendRemoveIds.isNotEmpty()) {
+                            persistenceScope.launch {
+                                contentRepository.appendRemoveMany(noteId, appendRemoveIds)
+                                pendingOperationCount += 1
+                                if (pendingOperationCount >= 50) {
+                                    compactNow()
+                                }
+                            }
+                        }
+                    }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ToolButtonWithMenu(icon = Icons.Default.Edit, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
                     var brushMenuExpanded by remember { mutableStateOf(false) }
