@@ -5,12 +5,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.lavanote.data.AppDatabase
 import com.lavacrafter.lavanote.data.FolderEntity
+import com.lavacrafter.lavanote.data.NoteContentFileStore
 import com.lavacrafter.lavanote.data.NoteEntity
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = AppDatabase.getDatabase(application).noteDao()
+    private val contentFileStore = NoteContentFileStore(application)
 
     val folders: StateFlow<List<FolderEntity>> = dao.getAllFolders()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -57,6 +59,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 // Permanent delete
                 dao.deleteNote(note)
+                contentFileStore.deleteNoteFiles(note.id)
             }
         }
     }
@@ -69,8 +72,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun duplicateNote(note: NoteEntity) {
         viewModelScope.launch {
-            val newNote = note.copy(id = 0, title = "${note.title} (Copy)", createdAt = System.currentTimeMillis())
-            dao.insertNote(newNote)
+            val draftNote = note.copy(
+                id = 0,
+                title = "${note.title} (Copy)",
+                createdAt = System.currentTimeMillis(),
+                deletedAt = null,
+                previewPath = null
+            )
+            val newId = dao.insertNote(draftNote)
+            contentFileStore.copyNoteFiles(note.id, newId)
+            val previewPath = contentFileStore.previewFile(newId).takeIf { it.exists() }?.absolutePath
+            dao.getNoteById(newId)?.let { insertedNote ->
+                dao.updateNote(insertedNote.copy(previewPath = previewPath))
+            }
         }
     }
 
@@ -82,8 +96,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
         viewModelScope.launch {
-            val newNote = note.copy(id = 0, folderId = targetFolderId, createdAt = System.currentTimeMillis())
-            dao.insertNote(newNote)
+            val draftNote = note.copy(
+                id = 0,
+                folderId = targetFolderId,
+                createdAt = System.currentTimeMillis(),
+                deletedAt = null,
+                previewPath = null
+            )
+            val newId = dao.insertNote(draftNote)
+            contentFileStore.copyNoteFiles(note.id, newId)
+            val previewPath = contentFileStore.previewFile(newId).takeIf { it.exists() }?.absolutePath
+            dao.getNoteById(newId)?.let { insertedNote ->
+                dao.updateNote(insertedNote.copy(previewPath = previewPath))
+            }
         }
     }
 }
