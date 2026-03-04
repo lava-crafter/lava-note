@@ -28,6 +28,10 @@ class HistoryCanvasView @JvmOverloads constructor(
     var canvasConfig: CanvasConfig = CanvasConfig()
         set(value) {
             field = value
+            setLayerType(
+                if (value.dimensions != null) LAYER_TYPE_SOFTWARE else LAYER_TYPE_HARDWARE,
+                null
+            )
             postInvalidate()
         }
     private val paperBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -41,7 +45,6 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     init {
         setWillNotDraw(false)
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             rootRenderNode = RenderNode("HistoryLayer")
         }

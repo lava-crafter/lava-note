@@ -380,7 +380,9 @@ fun CanvasScreen(
     val drawingSurfaceModifier = if (canvasDimensions == null) {
         Modifier.fillMaxSize()
     } else {
-        Modifier.size(canvasDimensions.width.dp, canvasDimensions.height.dp)
+        with(density) {
+            Modifier.size(canvasDimensions.width.toDp(), canvasDimensions.height.toDp())
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFFCFCFC))) {
