@@ -10,6 +10,7 @@ import android.view.SurfaceView
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.clipToBounds
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +60,9 @@ import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
+import com.lavacrafter.lavanote.model.CanvasConfig
+import com.lavacrafter.lavanote.model.CanvasFormat
+import com.lavacrafter.lavanote.model.CanvasOrientation
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
@@ -222,6 +226,7 @@ fun CanvasScreen(
     var shapesModeEnabled by remember { mutableStateOf(false) }
     var lassoModeEnabled by remember { mutableStateOf(false) }
     var moreMenuExpanded by remember { mutableStateOf(false) }
+    var canvasConfig by remember { mutableStateOf(CanvasConfig()) }
     var quickDotMenuIndex by remember { mutableStateOf<Int?>(null) }
     var quickDotArmedIndex by remember { mutableStateOf<Int?>(null) }
     val quickColors = remember {
@@ -371,28 +376,44 @@ fun CanvasScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFFCFCFC))) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize().padding(top = toolbarHeightDp),
-            factory = { ctx ->
-                HistoryCanvasView(ctx).apply {
-                    initData(drawingData)
-                    historyCanvasViewRef.value = this
-                }
-            },
-            update = { view ->
-                if (appliedLoadVersion != loadVersion) {
-                    appliedLoadVersion = loadVersion
-                    view.rebuildHistory()
-                }
-            }
-        )
+    val canvasDimensions = canvasConfig.dimensions
+    val drawingSurfaceModifier = if (canvasDimensions == null) {
+        Modifier.fillMaxSize()
+    } else {
+        Modifier.size(canvasDimensions.width.dp, canvasDimensions.height.dp)
+    }
 
-        if (useSdkInProgressRenderer) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize().padding(top = toolbarHeightDp),
-                factory = { ctx ->
-                    InProgressStrokesView(ctx).apply {
+    Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFFCFCFC))) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = toolbarHeightDp),
+            contentAlignment = Alignment.TopStart
+        ) {
+            Box(modifier = drawingSurfaceModifier.clipToBounds()) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        HistoryCanvasView(ctx).apply {
+                            initData(drawingData)
+                            this.canvasConfig = canvasConfig
+                            historyCanvasViewRef.value = this
+                        }
+                    },
+                    update = { view ->
+                        view.canvasConfig = canvasConfig
+                        if (appliedLoadVersion != loadVersion) {
+                            appliedLoadVersion = loadVersion
+                            view.rebuildHistory()
+                        }
+                    }
+                )
+
+                if (useSdkInProgressRenderer) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            InProgressStrokesView(ctx).apply {
                         setBackgroundColor(Color.TRANSPARENT)
                         useHighLatencyRenderHelper = false
                         
@@ -586,13 +607,14 @@ fun CanvasScreen(
                                 }
                                 else -> false
                             }
+                            }
+                        },
+                        update = { inProgressView ->
+                            inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
                         }
-                    }
-                },
-                update = { inProgressView ->
-                    inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
+                    )
                 }
-            )
+            }
         }
 
         if (isEraserActive && cursorPosition != null) {
@@ -921,7 +943,51 @@ fun CanvasScreen(
                 Box {
                     IconButton(onClick = { moreMenuExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More", tint = ComposeColor.White) }
                     DropdownMenu(expanded = moreMenuExpanded, onDismissRequest = { moreMenuExpanded = false }) {
-                        DropdownMenuItem(text = { Text("画布大小") }, onClick = {}, enabled = false)
+                        DropdownMenuItem(
+                            text = { Text("切换无限画布") },
+                            onClick = {
+                                canvasConfig = CanvasConfig(CanvasFormat.INFINITE, CanvasOrientation.PORTRAIT)
+                                moreMenuExpanded = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (canvasConfig.format == CanvasFormat.A4 && canvasConfig.orientation == CanvasOrientation.PORTRAIT) {
+                                        "切换 A4 (横版)"
+                                    } else {
+                                        "切换 A4 (竖版)"
+                                    }
+                                )
+                            },
+                            onClick = {
+                                canvasConfig = if (canvasConfig.format == CanvasFormat.A4 && canvasConfig.orientation == CanvasOrientation.PORTRAIT) {
+                                    CanvasConfig(CanvasFormat.A4, CanvasOrientation.LANDSCAPE)
+                                } else {
+                                    CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT)
+                                }
+                                moreMenuExpanded = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (canvasConfig.format == CanvasFormat.US_LETTER && canvasConfig.orientation == CanvasOrientation.PORTRAIT) {
+                                        "切换 US Letter (横版)"
+                                    } else {
+                                        "切换 US Letter (竖版)"
+                                    }
+                                )
+                            },
+                            onClick = {
+                                canvasConfig = if (canvasConfig.format == CanvasFormat.US_LETTER && canvasConfig.orientation == CanvasOrientation.PORTRAIT) {
+                                    CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.LANDSCAPE)
+                                } else {
+                                    CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.PORTRAIT)
+                                }
+                                moreMenuExpanded = false
+                            }
+                        )
                         DropdownMenuItem(text = { Text("画布图案") }, onClick = {}, enabled = false)
                         DropdownMenuItem(text = { Text("工具栏自定义") }, onClick = {}, enabled = false)
                         DropdownMenuItem(text = { Text("导出") }, onClick = {}, enabled = false)

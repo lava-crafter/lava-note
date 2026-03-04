@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.RenderNode
 import android.os.Build
 import android.util.AttributeSet
@@ -13,6 +14,7 @@ import androidx.ink.geometry.outlinesToPath
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.MeshGeom
 import com.lavacrafter.lavanote.data.DrawingData
+import com.lavacrafter.lavanote.model.CanvasConfig
 
 class HistoryCanvasView @JvmOverloads constructor(
     context: Context,
@@ -23,12 +25,23 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var rootRenderNode: RenderNode? = null
     private val transformMatrix = Matrix()
     private var drawingData: DrawingData? = null
+    var canvasConfig: CanvasConfig = CanvasConfig()
+        set(value) {
+            field = value
+            postInvalidate()
+        }
+    private val paperBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.FILL
+        setShadowLayer(10f, 5f, 5f, android.graphics.Color.argb(80, 0, 0, 0))
+    }
     
     // Maintain a list of internal RenderNodes or placeholders for each stroke
     private val strokeNodes = mutableListOf<RenderNode>()
 
     init {
         setWillNotDraw(false)
+        setLayerType(LAYER_TYPE_SOFTWARE, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             rootRenderNode = RenderNode("HistoryLayer")
         }
@@ -284,6 +297,12 @@ class HistoryCanvasView @JvmOverloads constructor(
         // Bypassing RenderNode for debugging
         canvas.save()
         canvas.concat(transformMatrix)
+        val dimensions = canvasConfig.dimensions
+        if (dimensions != null) {
+            val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
+            canvas.drawRect(paperRect, paperBackgroundPaint)
+            canvas.clipRect(paperRect)
+        }
         drawingData?.let { data ->
             synchronized(data.lock) {
                 val currentStrokes = ArrayList(data.strokes)
