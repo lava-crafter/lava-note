@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.*
@@ -54,6 +53,7 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.lavanote.data.AppPreferences
 import com.lavacrafter.lavanote.data.HistoryAction
 import com.lavacrafter.lavanote.data.NoteContentRepository
 import com.lavacrafter.lavanote.data.DrawingData
@@ -61,8 +61,6 @@ import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.CanvasConfig
-import com.lavacrafter.lavanote.model.CanvasFormat
-import com.lavacrafter.lavanote.model.CanvasOrientation
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
@@ -136,6 +134,8 @@ fun CanvasScreen(
     var appliedLoadVersion by remember(noteId) { mutableStateOf(-1) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
+    val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
     val useSdkInProgressRenderer = true
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
@@ -225,8 +225,7 @@ fun CanvasScreen(
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
     var shapesModeEnabled by remember { mutableStateOf(false) }
     var lassoModeEnabled by remember { mutableStateOf(false) }
-    var moreMenuExpanded by remember { mutableStateOf(false) }
-    var canvasConfig by remember { mutableStateOf(CanvasConfig()) }
+    val canvasConfig = defaultCanvasConfig
     var quickDotMenuIndex by remember { mutableStateOf<Int?>(null) }
     var quickDotArmedIndex by remember { mutableStateOf<Int?>(null) }
     val quickColors = remember {
@@ -944,59 +943,6 @@ fun CanvasScreen(
                         } 
                     }
                 }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
-                Box {
-                    IconButton(onClick = { moreMenuExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More", tint = ComposeColor.White) }
-                    DropdownMenu(expanded = moreMenuExpanded, onDismissRequest = { moreMenuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("切换无限画布") },
-                            onClick = {
-                                canvasConfig = CanvasConfig(CanvasFormat.INFINITE, CanvasOrientation.PORTRAIT)
-                                moreMenuExpanded = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (canvasConfig.format == CanvasFormat.A4 && canvasConfig.orientation == CanvasOrientation.PORTRAIT) {
-                                        "切换 A4 (横版)"
-                                    } else {
-                                        "切换 A4 (竖版)"
-                                    }
-                                )
-                            },
-                            onClick = {
-                                canvasConfig = if (canvasConfig.format == CanvasFormat.A4 && canvasConfig.orientation == CanvasOrientation.PORTRAIT) {
-                                    CanvasConfig(CanvasFormat.A4, CanvasOrientation.LANDSCAPE)
-                                } else {
-                                    CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT)
-                                }
-                                moreMenuExpanded = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (canvasConfig.format == CanvasFormat.US_LETTER && canvasConfig.orientation == CanvasOrientation.PORTRAIT) {
-                                        "切换 US Letter (横版)"
-                                    } else {
-                                        "切换 US Letter (竖版)"
-                                    }
-                                )
-                            },
-                            onClick = {
-                                canvasConfig = if (canvasConfig.format == CanvasFormat.US_LETTER && canvasConfig.orientation == CanvasOrientation.PORTRAIT) {
-                                    CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.LANDSCAPE)
-                                } else {
-                                    CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.PORTRAIT)
-                                }
-                                moreMenuExpanded = false
-                            }
-                        )
-                        DropdownMenuItem(text = { Text("画布图案") }, onClick = {}, enabled = false)
-                        DropdownMenuItem(text = { Text("工具栏自定义") }, onClick = {}, enabled = false)
-                        DropdownMenuItem(text = { Text("导出") }, onClick = {}, enabled = false)
-                    }
-                }
             }
         }
     }

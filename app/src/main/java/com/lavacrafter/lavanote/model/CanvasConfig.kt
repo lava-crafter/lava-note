@@ -2,6 +2,8 @@ package com.lavacrafter.lavanote.model
 
 import android.util.Size
 
+private const val CANVAS_PREF_DELIMITER = "|"
+
 enum class CanvasFormat {
     INFINITE,
     A4,
@@ -32,4 +34,31 @@ data class CanvasConfig(
                 CanvasOrientation.LANDSCAPE -> Size(portraitSize.height, portraitSize.width)
             }
         }
+}
+
+fun CanvasConfig.toPreferenceValue(): String = "${format.name}$CANVAS_PREF_DELIMITER${orientation.name}"
+
+fun canvasConfigFromPreference(value: String?): CanvasConfig {
+    if (value.isNullOrBlank()) {
+        return CanvasConfig()
+    }
+
+    val parts = value.split(CANVAS_PREF_DELIMITER)
+    if (parts.size != 2) {
+        return CanvasConfig()
+    }
+
+    val format = try {
+        CanvasFormat.valueOf(parts[0])
+    } catch (_: IllegalArgumentException) {
+        CanvasFormat.INFINITE
+    }
+
+    val orientation = try {
+        CanvasOrientation.valueOf(parts[1])
+    } catch (_: IllegalArgumentException) {
+        CanvasOrientation.PORTRAIT
+    }
+
+    return CanvasConfig(format = format, orientation = orientation)
 }

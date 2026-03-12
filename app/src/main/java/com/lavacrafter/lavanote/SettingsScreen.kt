@@ -15,8 +15,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lavacrafter.lavanote.model.CanvasConfig
+import com.lavacrafter.lavanote.model.CanvasFormat
+import com.lavacrafter.lavanote.model.CanvasOrientation
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -26,6 +28,7 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var showPaperDialog by remember { mutableStateOf(false) }
+    var canvasDropdownExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -72,6 +75,18 @@ fun SettingsScreen(
                         icon = Icons.Default.GridOn,
                         onClick = { showPaperDialog = true }
                     )
+
+                    SettingsCanvasDropdownItem(
+                        title = "Default Canvas",
+                        icon = Icons.Default.Brush,
+                        selectedConfig = uiState.defaultCanvasConfig,
+                        expanded = canvasDropdownExpanded,
+                        onExpandedChange = { canvasDropdownExpanded = it },
+                        onSelect = {
+                            viewModel.setDefaultCanvasConfig(it)
+                            canvasDropdownExpanded = false
+                        }
+                    )
                 }
             }
         }
@@ -88,6 +103,19 @@ fun SettingsScreen(
         )
     }
 }
+
+private val defaultCanvasOptions = listOf(
+    "Infinite" to CanvasConfig(),
+    "A4 (Portrait)" to CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
+    "A4 (Landscape)" to CanvasConfig(CanvasFormat.A4, CanvasOrientation.LANDSCAPE),
+    "US Letter (Portrait)" to CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.PORTRAIT),
+    "US Letter (Landscape)" to CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.LANDSCAPE),
+    "US Legal (Portrait)" to CanvasConfig(CanvasFormat.US_LEGAL, CanvasOrientation.PORTRAIT),
+    "US Legal (Landscape)" to CanvasConfig(CanvasFormat.US_LEGAL, CanvasOrientation.LANDSCAPE)
+)
+
+private fun canvasConfigLabel(config: CanvasConfig): String =
+    defaultCanvasOptions.firstOrNull { it.second == config }?.first ?: "Infinite"
 
 @Composable
 fun SettingsGroup(
@@ -189,3 +217,48 @@ fun PaperStyleDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsCanvasDropdownItem(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selectedConfig: CanvasConfig,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelect: (CanvasConfig) -> Unit
+) {
+    ListItem(
+        leadingContent = { Icon(icon, contentDescription = null) },
+        headlineContent = { Text(title) },
+        supportingContent = {
+            ExposedDropdownMenuBox(
+                expanded = expanded,
+                onExpandedChange = onExpandedChange
+            ) {
+                OutlinedTextField(
+                    value = canvasConfigLabel(selectedConfig),
+                    onValueChange = {},
+                    readOnly = true,
+                    singleLine = true,
+                    modifier = Modifier
+                        .menuAnchor()
+                        .fillMaxWidth(),
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+                    }
+                )
+                ExposedDropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { onExpandedChange(false) }
+                ) {
+                    defaultCanvasOptions.forEach { (label, config) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = { onSelect(config) }
+                        )
+                    }
+                }
+            }
+        }
+    )
+}
