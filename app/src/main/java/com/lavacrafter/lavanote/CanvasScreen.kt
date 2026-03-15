@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.*
@@ -28,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
@@ -53,12 +53,14 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.lavanote.data.AppPreferences
 import com.lavacrafter.lavanote.data.HistoryAction
 import com.lavacrafter.lavanote.data.NoteContentRepository
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
+import com.lavacrafter.lavanote.model.CanvasConfig
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
@@ -132,6 +134,8 @@ fun CanvasScreen(
     var appliedLoadVersion by remember(noteId) { mutableStateOf(-1) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
+    val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
     val useSdkInProgressRenderer = true
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
@@ -221,7 +225,7 @@ fun CanvasScreen(
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
     var shapesModeEnabled by remember { mutableStateOf(false) }
     var lassoModeEnabled by remember { mutableStateOf(false) }
-    var moreMenuExpanded by remember { mutableStateOf(false) }
+    val canvasConfig = defaultCanvasConfig
     var quickDotMenuIndex by remember { mutableStateOf<Int?>(null) }
     var quickDotArmedIndex by remember { mutableStateOf<Int?>(null) }
     val quickColors = remember {
@@ -371,228 +375,249 @@ fun CanvasScreen(
         }
     }
 
+    val canvasDimensions = canvasConfig.dimensions
+    val drawingSurfaceModifier = if (canvasDimensions == null) {
+        Modifier.fillMaxSize()
+    } else {
+        with(density) {
+            Modifier.size(canvasDimensions.width.toDp(), canvasDimensions.height.toDp())
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFFCFCFC))) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize().padding(top = toolbarHeightDp),
-            factory = { ctx ->
-                HistoryCanvasView(ctx).apply {
-                    initData(drawingData)
-                    historyCanvasViewRef.value = this
-                }
-            },
-            update = { view ->
-                if (appliedLoadVersion != loadVersion) {
-                    appliedLoadVersion = loadVersion
-                    view.rebuildHistory()
-                }
-            }
-        )
-
-        if (useSdkInProgressRenderer) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize().padding(top = toolbarHeightDp),
-                factory = { ctx ->
-                    InProgressStrokesView(ctx).apply {
-                        setBackgroundColor(Color.TRANSPARENT)
-                        useHighLatencyRenderHelper = false
-                        
-                        // Fix: Use listener instead of immediate polling for finished strokes
-                        addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
-                            override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
-                                android.util.Log.d("CanvasScreen", "onStrokesFinished: count=${strokes.size}")
-                                if (strokes.isNotEmpty()) {
-                                    commitAndDrainFinishedSdkStrokes(this@apply, strokes)
-                                }
-                            }
-                        })
-
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = toolbarHeightDp),
+            contentAlignment = Alignment.TopStart
+        ) {
+            Box(modifier = drawingSurfaceModifier.clipToBounds()) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        HistoryCanvasView(ctx).apply {
+                            initData(drawingData)
+                            this.canvasConfig = canvasConfig
+                            historyCanvasViewRef.value = this
                         }
-                        inProgressViewRef.value = this
+                    },
+                    update = { view ->
+                        view.canvasConfig = canvasConfig
+                        if (appliedLoadVersion != loadVersion) {
+                            appliedLoadVersion = loadVersion
+                            view.rebuildHistory()
+                        }
+                    }
+                )
 
-                        setOnTouchListener { _, event ->
-                            val actionIndex = event.actionIndex
-                            val pointerId = event.getPointerId(actionIndex)
+                if (useSdkInProgressRenderer) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            InProgressStrokesView(ctx).apply {
+                                setBackgroundColor(Color.TRANSPARENT)
+                                useHighLatencyRenderHelper = false
 
-                            val toolCheckIndex = when (event.actionMasked) {
-                                MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
-                                else -> actionIndex
-                            }
+                                addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
+                                    override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
+                                        android.util.Log.d("CanvasScreen", "onStrokesFinished: count=${strokes.size}")
+                                        if (strokes.isNotEmpty()) {
+                                            commitAndDrainFinishedSdkStrokes(this@apply, strokes)
+                                        }
+                                    }
+                                })
 
-                            if (toolCheckIndex != -1) {
-                                val toolType = event.getToolType(toolCheckIndex)
-                                if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
-                                    return@setOnTouchListener false
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
                                 }
-                            }
+                                inProgressViewRef.value = this
 
-                            val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                            val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
+                                setOnTouchListener { _, event ->
+                                    val actionIndex = event.actionIndex
+                                    val pointerId = event.getPointerId(actionIndex)
 
-                            if (effectivelyEraser) {
-                                when (event.actionMasked) {
-                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                                    val toolCheckIndex = when (event.actionMasked) {
+                                        MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+                                        else -> actionIndex
+                                    }
+
+                                    if (toolCheckIndex != -1) {
+                                        val toolType = event.getToolType(toolCheckIndex)
+                                        if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                                            return@setOnTouchListener false
+                                        }
+                                    }
+
+                                    val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+                                    val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
+
+                                    if (effectivelyEraser) {
+                                        when (event.actionMasked) {
+                                            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                                                cursorPosition = null
+                                                isEraserActive = false
+                                            }
+
+                                            else -> {
+                                                val idx = if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+                                                if (idx != -1) {
+                                                    cursorPosition = Offset(event.getX(idx), event.getY(idx) + toolbarHeightPx)
+                                                }
+                                                isEraserActive = true
+                                            }
+                                        }
+                                    } else {
                                         cursorPosition = null
                                         isEraserActive = false
                                     }
-                                    else -> {
-                                        val idx = if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
-                                        if (idx != -1) {
-                                            cursorPosition = Offset(event.getX(idx), event.getY(idx) + toolbarHeightPx)
-                                        }
-                                        isEraserActive = true
-                                    }
-                                }
-                            } else {
-                                cursorPosition = null
-                                isEraserActive = false
-                            }
 
-                            when (event.actionMasked) {
-                                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                                    if (inProgressInkId == null) {
-                                        if (effectivelyEraser) {
-                                            android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
-                                            activePointerId = pointerId
-                                            val removedStrokes = eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
-                                            if (removedStrokes.isNotEmpty()) {
-                                                val removedIds = removedStrokes.map { it.id }
-                                                persistenceScope.launch {
-                                                    contentRepository.appendRemoveMany(noteId, removedIds)
-                                                    pendingOperationCount += 1
-                                                    if (pendingOperationCount >= 50) {
-                                                        compactNow()
+                                    when (event.actionMasked) {
+                                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                                            if (inProgressInkId == null) {
+                                                if (effectivelyEraser) {
+                                                    android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
+                                                    activePointerId = pointerId
+                                                    val removedStrokes = eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
+                                                    if (removedStrokes.isNotEmpty()) {
+                                                        val removedIds = removedStrokes.map { it.id }
+                                                        persistenceScope.launch {
+                                                            contentRepository.appendRemoveMany(noteId, removedIds)
+                                                            pendingOperationCount += 1
+                                                            if (pendingOperationCount >= 50) {
+                                                                compactNow()
+                                                            }
+                                                        }
                                                     }
+                                                    historyCanvasViewRef.value?.rebuildHistory()
+                                                } else {
+                                                    commitAndDrainFinishedSdkStrokes(this)
+                                                    if (event.findPointerIndex(pointerId) == -1) {
+                                                        android.util.Log.w("CanvasScreen", "ACTION_DOWN invalid pointerId=$pointerId")
+                                                        return@setOnTouchListener false
+                                                    }
+                                                    activePointerId = pointerId
+                                                    inProgressStrokeId = strokeManager.startStroke(event, currentBrush)
+                                                    val inkBrush = strokeManager.createInkBrush(currentBrush)
+                                                    inProgressInkId = this.startStroke(event, pointerId, inkBrush)
+                                                    inProgressInkId?.let { inProgressInkBrushes[it] = currentBrush }
+                                                    inProgressOverlayVisible = true
+                                                    android.util.Log.d(
+                                                        "CanvasScreen",
+                                                        "ACTION_DOWN startStroke activePointerId=$activePointerId strokeId=$inProgressStrokeId inkId=$inProgressInkId"
+                                                    )
                                                 }
                                             }
-                                            historyCanvasViewRef.value?.rebuildHistory()
-                                        } else {
-                                            commitAndDrainFinishedSdkStrokes(this)
-                                            if (event.findPointerIndex(pointerId) == -1) {
-                                                android.util.Log.w("CanvasScreen", "ACTION_DOWN invalid pointerId=$pointerId")
-                                                return@setOnTouchListener false
-                                            }
-                                            activePointerId = pointerId
-                                            inProgressStrokeId = strokeManager.startStroke(
-                                                event,
-                                                currentBrush
-                                            )
-                                            val inkBrush = strokeManager.createInkBrush(currentBrush)
-                                            inProgressInkId = this.startStroke(event, pointerId, inkBrush)
-                                            inProgressInkId?.let { inProgressInkBrushes[it] = currentBrush }
-                                            inProgressOverlayVisible = true
-                                            android.util.Log.d(
-                                                "CanvasScreen",
-                                                "ACTION_DOWN startStroke activePointerId=$activePointerId strokeId=$inProgressStrokeId inkId=$inProgressInkId"
-                                            )
+                                            true
                                         }
-                                    }
-                                    true
-                                }
-                                MotionEvent.ACTION_MOVE -> {
-                                    if (activePointerId != -1) {
-                                        val pointerIndex = event.findPointerIndex(activePointerId)
-                                        if (pointerIndex != -1) {
-                                            if (effectivelyEraser) {
-                                                val removedStrokes = eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
-                                                if (removedStrokes.isNotEmpty()) {
-                                                    val removedIds = removedStrokes.map { it.id }
-                                                    persistenceScope.launch {
-                                                        contentRepository.appendRemoveMany(noteId, removedIds)
-                                                        pendingOperationCount += 1
-                                                        if (pendingOperationCount >= 50) {
-                                                            compactNow()
+
+                                        MotionEvent.ACTION_MOVE -> {
+                                            if (activePointerId != -1) {
+                                                val pointerIndex = event.findPointerIndex(activePointerId)
+                                                if (pointerIndex != -1) {
+                                                    if (effectivelyEraser) {
+                                                        val removedStrokes = eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
+                                                        if (removedStrokes.isNotEmpty()) {
+                                                            val removedIds = removedStrokes.map { it.id }
+                                                            persistenceScope.launch {
+                                                                contentRepository.appendRemoveMany(noteId, removedIds)
+                                                                pendingOperationCount += 1
+                                                                if (pendingOperationCount >= 50) {
+                                                                    compactNow()
+                                                                }
+                                                            }
+                                                        }
+                                                        historyCanvasViewRef.value?.rebuildHistory()
+                                                    } else {
+                                                        inProgressInkId?.let { inkId ->
+                                                            this.addToStroke(event, activePointerId, inkId)
+                                                        }
+                                                        inProgressStrokeId?.let { id ->
+                                                            strokeManager.addToStroke(id, event, pointerIndex)
                                                         }
                                                     }
                                                 }
-                                                historyCanvasViewRef.value?.rebuildHistory()
+                                            }
+                                            true
+                                        }
+
+                                        MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                                            if (pointerId == activePointerId) {
+                                                val inkId = inProgressInkId
+                                                if (inkId != null) {
+                                                    android.util.Log.d(
+                                                        "CanvasScreen",
+                                                        "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
+                                                    )
+                                                    try {
+                                                        val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, event) }
+                                                        if (finishedStroke != null) {
+                                                            pendingStrokesByInkId[inkId] = finishedStroke
+                                                        }
+                                                        this.finishStroke(event, activePointerId, inkId)
+                                                        commitAndDrainFinishedSdkStrokes(this)
+                                                        android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
+                                                    } catch (t: Throwable) {
+                                                        android.util.Log.e("CanvasScreen", "ACTION_UP finishStroke failed", t)
+                                                        inProgressOverlayVisible = false
+                                                    }
+                                                } else {
+                                                    android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId")
+                                                    inProgressOverlayVisible = false
+                                                }
+                                                inProgressInkId = null
+                                                inProgressStrokeId = null
+                                                activePointerId = -1
+                                            }
+                                            true
+                                        }
+
+                                        MotionEvent.ACTION_CANCEL -> {
+                                            val canceledInkId = inProgressInkId
+                                            val canceledStrokeId = inProgressStrokeId
+                                            val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, event) }
+                                            if (canceledStroke != null) {
+                                                android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id}")
+                                            }
+
+                                            if (canceledInkId != null && canceledStroke != null) {
+                                                pendingStrokesByInkId[canceledInkId] = canceledStroke
+                                                try {
+                                                    this.finishStroke(event, activePointerId, canceledInkId)
+                                                    commitAndDrainFinishedSdkStrokes(this)
+                                                } catch (t: Throwable) {
+                                                    android.util.Log.w("CanvasScreen", "ACTION_CANCEL finish/commit failed, fallback commit", t)
+                                                    commitFinishedStroke(canceledStroke)
+                                                }
+                                            } else if (canceledStroke != null) {
+                                                commitFinishedStroke(canceledStroke)
                                             } else {
-                                                inProgressInkId?.let { inkId ->
-                                                    this.addToStroke(event, activePointerId, inkId)
-                                                }
-                                                inProgressStrokeId?.let { id ->
-                                                    strokeManager.addToStroke(id, event, pointerIndex)
-                                                }
+                                                canceledInkId?.let { this.cancelStroke(it, event) }
+                                                canceledStrokeId?.let { strokeManager.cancelStroke(it) }
                                             }
-                                        }
-                                    }
-                                    true
-                                }
-                                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                                    if (pointerId == activePointerId) {
-                                        val inkId = inProgressInkId
-                                        if (inkId != null) {
-                                            android.util.Log.d(
-                                                "CanvasScreen",
-                                                "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
-                                            )
-                                            try {
-                                                val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, event) }
-                                                if (finishedStroke != null) {
-                                                    pendingStrokesByInkId[inkId] = finishedStroke
-                                                }
-                                                this.finishStroke(event, activePointerId, inkId)
-                                                commitAndDrainFinishedSdkStrokes(this)
-                                                android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
-                                            } catch (t: Throwable) {
-                                                android.util.Log.e("CanvasScreen", "ACTION_UP finishStroke failed", t)
-                                                inProgressOverlayVisible = false
+
+                                            canceledInkId?.let {
+                                                inProgressInkBrushes.remove(it)
+                                                committedInkIds.remove(it)
+                                                pendingStrokesByInkId.remove(it)
                                             }
-                                        } else {
-                                            android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId")
+                                            inProgressInkId = null
+                                            inProgressStrokeId = null
                                             inProgressOverlayVisible = false
+                                            activePointerId = -1
+                                            true
                                         }
-                                        inProgressInkId = null
-                                        inProgressStrokeId = null
-                                        activePointerId = -1
-                                    }
-                                    true
-                                }
-                                MotionEvent.ACTION_CANCEL -> {
-                                    val canceledInkId = inProgressInkId
-                                    val canceledStrokeId = inProgressStrokeId
-                                    val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, event) }
-                                    if (canceledStroke != null) {
-                                        android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id}")
-                                    }
 
-                                    if (canceledInkId != null && canceledStroke != null) {
-                                        pendingStrokesByInkId[canceledInkId] = canceledStroke
-                                        try {
-                                            this.finishStroke(event, activePointerId, canceledInkId)
-                                            commitAndDrainFinishedSdkStrokes(this)
-                                        } catch (t: Throwable) {
-                                            android.util.Log.w("CanvasScreen", "ACTION_CANCEL finish/commit failed, fallback commit", t)
-                                            commitFinishedStroke(canceledStroke)
-                                        }
-                                    } else if (canceledStroke != null) {
-                                        commitFinishedStroke(canceledStroke)
-                                    } else {
-                                        canceledInkId?.let { this.cancelStroke(it, event) }
-                                        canceledStrokeId?.let { strokeManager.cancelStroke(it) }
+                                        else -> false
                                     }
-
-                                    canceledInkId?.let {
-                                        inProgressInkBrushes.remove(it)
-                                        committedInkIds.remove(it)
-                                        pendingStrokesByInkId.remove(it)
-                                    }
-                                    inProgressInkId = null
-                                    inProgressStrokeId = null
-                                    inProgressOverlayVisible = false
-                                    activePointerId = -1
-                                    true
                                 }
-                                else -> false
                             }
+                        },
+                        update = { inProgressView ->
+                            inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
                         }
-                    }
-                },
-                update = { inProgressView ->
-                    inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
+                    )
                 }
-            )
+            }
         }
 
         if (isEraserActive && cursorPosition != null) {
@@ -918,15 +943,6 @@ fun CanvasScreen(
                         } 
                     }
                 }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
-                Box {
-                    IconButton(onClick = { moreMenuExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More", tint = ComposeColor.White) }
-                    DropdownMenu(expanded = moreMenuExpanded, onDismissRequest = { moreMenuExpanded = false }) {
-                        DropdownMenuItem(text = { Text("画布大小") }, onClick = {}, enabled = false)
-                        DropdownMenuItem(text = { Text("画布图案") }, onClick = {}, enabled = false)
-                        DropdownMenuItem(text = { Text("工具栏自定义") }, onClick = {}, enabled = false)
-                        DropdownMenuItem(text = { Text("导出") }, onClick = {}, enabled = false)
-                    }
-                }
             }
         }
     }

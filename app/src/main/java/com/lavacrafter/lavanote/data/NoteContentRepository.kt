@@ -33,6 +33,8 @@ class NoteContentRepository(
     private val context: Context,
     private val strokeManager: StrokeManager
 ) {
+    // 2 MB upper bound to avoid OOM/crash when operation log is partially written after process kill.
+    private val maxOperationPayloadSize = 2 * 1024 * 1024
     private val proto = ProtoBuf
     private val fileStore = NoteContentFileStore(context)
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
@@ -180,12 +182,22 @@ class NoteContentRepository(
                 if (size <= 0) {
                     break
                 }
+                if (size > maxOperationPayloadSize) {
+                    android.util.Log.w("NoteContentRepository", "readOperations invalid payload size=$size noteId=$noteId")
+                    break
+                }
                 val payload = ByteArray(size)
-                input.readFully(payload)
+                try {
+                    input.readFully(payload)
+                } catch (endOfFile: EOFException) {
+                    android.util.Log.w("NoteContentRepository", "readOperations truncated payload noteId=$noteId size=$size")
+                    break
+                }
                 try {
                     val operation = proto.decodeFromByteArray(NoteOperation.serializer(), payload)
                     operations.add(operation)
                 } catch (exception: Exception) {
+                    android.util.Log.w("NoteContentRepository", "readOperations decode failure noteId=$noteId", exception)
                     break
                 }
             }
