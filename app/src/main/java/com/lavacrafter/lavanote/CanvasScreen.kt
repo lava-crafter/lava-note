@@ -10,6 +10,11 @@ import android.view.SurfaceView
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -32,6 +37,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -136,6 +144,7 @@ fun CanvasScreen(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
+    val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val useSdkInProgressRenderer = true
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
@@ -197,7 +206,14 @@ fun CanvasScreen(
         }
     }
 
+    var savedCanvasWidth by remember(noteId) { mutableStateOf<Float?>(null) }
+    var savedCanvasHeight by remember(noteId) { mutableStateOf<Float?>(null) }
+
     LaunchedEffect(noteId) {
+        val noteEntity = com.lavacrafter.lavanote.data.AppDatabase.getDatabase(context).noteDao().getNoteById(noteId)
+        savedCanvasWidth = noteEntity?.canvasWidth
+        savedCanvasHeight = noteEntity?.canvasHeight
+
         val result = contentRepository.loadNote(noteId)
         synchronized(drawingData.lock) {
             drawingData.strokes.clear()
@@ -211,7 +227,7 @@ fun CanvasScreen(
     }
     
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
-    var palmRejectionEnabled by remember { mutableStateOf(false) }
+    var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
     var penColor by remember { mutableStateOf(ComposeColor.Black) }
     var penSize by remember { mutableStateOf(5f) }
     var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) } 
@@ -375,44 +391,119 @@ fun CanvasScreen(
         }
     }
 
-    val canvasDimensions = canvasConfig.dimensions
-    val drawingSurfaceModifier = if (canvasDimensions == null) {
-        Modifier.fillMaxSize()
+    val canvasDimensions = if (savedCanvasWidth != null && savedCanvasHeight != null) {
+        android.util.Size(savedCanvasWidth!!.toInt(), savedCanvasHeight!!.toInt())
     } else {
-        with(density) {
-            Modifier.size(canvasDimensions.width.toDp(), canvasDimensions.height.toDp())
-        }
+        canvasConfig.dimensions
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFFCFCFC))) {
+    val drawingSurfaceModifier = Modifier.fillMaxSize()
+
+    var scale by remember { mutableStateOf(-1f) }
+    var offsetX by remember { mutableStateOf(0f) }
+    var offsetY by remember { mutableStateOf(0f) }
+    var isTransforming by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFF2B2B2B))) {
+        val maxWidth = constraints.maxWidth.toFloat()
+        val maxHeight = constraints.maxHeight.toFloat()
+        
+        LaunchedEffect(canvasDimensions, maxWidth) {
+            if (scale < 0f && canvasDimensions != null && maxWidth > 0f) {
+                scale = (maxWidth * 0.75f) / canvasDimensions.width.toFloat()
+                offsetX = (maxWidth - canvasDimensions.width * scale) / 2f
+                offsetY = toolbarHeightPx + 20f
+            } else if (scale < 0f && canvasDimensions == null) {
+                scale = 1f
+                offsetX = 0f
+                offsetY = toolbarHeightPx + 20f
+            }
+        }
+        
+        val viewportRect = remember(scale, offsetX, offsetY, maxWidth, maxHeight) {
+            val invScale = 1f / scale.coerceAtLeast(0.001f)
+            RectF(
+                -offsetX * invScale,
+                -offsetY * invScale,
+                (-offsetX + maxWidth) * invScale,
+                (-offsetY + maxHeight) * invScale
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = toolbarHeightDp),
+                .pointerInput(palmRejectionEnabled) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        isTransforming = true
+                        do {
+                            val event = awaitPointerEvent()
+                            val validChanges = event.changes.filter { !it.isConsumed }
+                            val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
+                            val isMultiTouch = validChanges.size >= 2
+                            val isFingerPan = validChanges.size == 1 && palmRejectionEnabled && !hasStylus
+                            
+                            if (validChanges.isNotEmpty() && (isMultiTouch || isFingerPan)) {
+                                val zoom = if (isMultiTouch) event.calculateZoom() else 1f
+                                val pan = event.calculatePan()
+                                
+                                if (zoom != 1f || pan != Offset.Zero) {
+                                    val oldScale = scale
+                                    scale = (scale * zoom).coerceIn(0.1f, 10f)
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    val scaleRatio = scale / oldScale
+                                    offsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
+                                    offsetY = (offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
+                                    validChanges.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                        isTransforming = false
+                    }
+                },
             contentAlignment = Alignment.TopStart
         ) {
-            Box(modifier = drawingSurfaceModifier.clipToBounds()) {
+            Box(modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+            ) {
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = drawingSurfaceModifier,
                     factory = { ctx ->
                         HistoryCanvasView(ctx).apply {
                             initData(drawingData)
                             this.canvasConfig = canvasConfig
+                            this.viewportRect = viewportRect
                             historyCanvasViewRef.value = this
                         }
                     },
                     update = { view ->
+                        val currentScale = if (scale < 0f) 1f else scale
+                        view.scaleX = currentScale
+                        view.scaleY = currentScale
+                        view.translationX = offsetX
+                        view.translationY = offsetY
+                        view.pivotX = 0f
+                        view.pivotY = 0f
+
                         view.canvasConfig = canvasConfig
+                        view.viewportRect = viewportRect
+                        
+                        view.setLayerType(if (isTransforming) android.view.View.LAYER_TYPE_HARDWARE else android.view.View.LAYER_TYPE_NONE, null)
+
                         if (appliedLoadVersion != loadVersion) {
                             appliedLoadVersion = loadVersion
                             view.rebuildHistory()
+                        } else if (!isTransforming) {
+                            view.invalidate()
                         }
                     }
                 )
 
                 if (useSdkInProgressRenderer) {
                     AndroidView(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = drawingSurfaceModifier,
                         factory = { ctx ->
                             InProgressStrokesView(ctx).apply {
                                 setBackgroundColor(Color.TRANSPARENT)
@@ -427,12 +518,16 @@ fun CanvasScreen(
                                     }
                                 })
 
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                    requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS or InputDevice.SOURCE_TOUCHSCREEN)
-                                }
+                                // Removed requestUnbufferedDispatch: It bypasses Compose pointer transformations, causing desync with graphicsLayer panning bounds. Compose fully handles scaling mapped hits now.
                                 inProgressViewRef.value = this
 
-                                setOnTouchListener { _, event ->
+                                setOnTouchListener { _, rawEvent ->
+                                    if (rawEvent.pointerCount >= 2) {
+                                        return@setOnTouchListener false
+                                    }
+
+                                    val event = rawEvent
+
                                     val actionIndex = event.actionIndex
                                     val pointerId = event.getPointerId(actionIndex)
 
@@ -459,9 +554,9 @@ fun CanvasScreen(
                                             }
 
                                             else -> {
-                                                val idx = if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
-                                                if (idx != -1) {
-                                                    cursorPosition = Offset(event.getX(idx), event.getY(idx) + toolbarHeightPx)
+                                                val rawIdx = if (activePointerId != -1) rawEvent.findPointerIndex(activePointerId).takeIf { it != -1 } ?: rawEvent.actionIndex else rawEvent.actionIndex
+                                                if (rawIdx != -1) {
+                                                    cursorPosition = Offset(rawEvent.getX(rawIdx), rawEvent.getY(rawIdx))
                                                 }
                                                 isEraserActive = true
                                             }
@@ -471,6 +566,7 @@ fun CanvasScreen(
                                         isEraserActive = false
                                     }
 
+                                    var handled = true
                                     when (event.actionMasked) {
                                         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                                             if (inProgressInkId == null) {
@@ -507,7 +603,6 @@ fun CanvasScreen(
                                                     )
                                                 }
                                             }
-                                            true
                                         }
 
                                         MotionEvent.ACTION_MOVE -> {
@@ -537,7 +632,6 @@ fun CanvasScreen(
                                                     }
                                                 }
                                             }
-                                            true
                                         }
 
                                         MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
@@ -568,7 +662,6 @@ fun CanvasScreen(
                                                 inProgressStrokeId = null
                                                 activePointerId = -1
                                             }
-                                            true
                                         }
 
                                         MotionEvent.ACTION_CANCEL -> {
@@ -604,15 +697,25 @@ fun CanvasScreen(
                                             inProgressStrokeId = null
                                             inProgressOverlayVisible = false
                                             activePointerId = -1
-                                            true
                                         }
 
-                                        else -> false
+                                        else -> {
+                                            handled = false
+                                        }
                                     }
+
+                                    return@setOnTouchListener handled
                                 }
                             }
                         },
                         update = { inProgressView ->
+                            val currentScale = if (scale < 0f) 1f else scale
+                            inProgressView.scaleX = currentScale
+                            inProgressView.scaleY = currentScale
+                            inProgressView.translationX = offsetX
+                            inProgressView.translationY = offsetY
+                            inProgressView.pivotX = 0f
+                            inProgressView.pivotY = 0f
                             inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
                         }
                     )
@@ -621,9 +724,16 @@ fun CanvasScreen(
         }
 
         if (isEraserActive && cursorPosition != null) {
-            ComposeCanvas(modifier = Modifier.fillMaxSize()) {
+            val currentScale = if (scale < 0f) 1f else scale
+            ComposeCanvas(modifier = Modifier.fillMaxSize().graphicsLayer(
+                scaleX = currentScale,
+                scaleY = currentScale,
+                translationX = offsetX,
+                translationY = offsetY,
+                transformOrigin = TransformOrigin(0f, 0f)
+            )) {
                 drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = eraserSize / 2, center = cursorPosition!!)
-                drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition!!, style = ComposeStroke(width = 1.dp.toPx()))
+                drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition!!, style = ComposeStroke(width = 1.dp.toPx() / currentScale))
             }
         }
 
@@ -652,7 +762,6 @@ fun CanvasScreen(
                     ToolButtonWithMenu(icon = Icons.Default.AutoFixOff, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
                         Column(modifier = Modifier.width(200.dp).padding(16.dp)) { Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall); HorizontalDivider(); Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f) }
                     }
-                    IconButton(onClick = { palmRejectionEnabled = !palmRejectionEnabled }) { Icon(imageVector = if (palmRejectionEnabled) Icons.Default.DoNotTouch else Icons.Default.Fingerprint, contentDescription = "Palm Rejection", tint = if (palmRejectionEnabled) ComposeColor.Green else ComposeColor.Gray) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconButton(onClick = { 
@@ -901,7 +1010,6 @@ fun CanvasScreen(
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = { palmRejectionEnabled = !palmRejectionEnabled }) { Icon(imageVector = if (palmRejectionEnabled) Icons.Default.DoNotTouch else Icons.Default.Fingerprint, contentDescription = "Palm Rejection", tint = if (palmRejectionEnabled) ComposeColor.Green else ComposeColor.Gray) }
                 IconButton(onClick = { 
                     synchronized(drawingData.lock) { 
                         if (drawingData.undoStack.isNotEmpty()) { 

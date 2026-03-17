@@ -23,5 +23,7 @@ data class NoteEntity(
     val folderId: Long?,
     val createdAt: Long = System.currentTimeMillis(),
     val deletedAt: Long? = null,
-    val previewPath: String? = null
+    val previewPath: String? = null,
+    val canvasWidth: Float? = null,
+    val canvasHeight: Float? = null
 )

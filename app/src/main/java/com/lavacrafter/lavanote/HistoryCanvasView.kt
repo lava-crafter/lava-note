@@ -294,6 +294,8 @@ class HistoryCanvasView @JvmOverloads constructor(
         android.util.Log.d("HistoryCanvasView", "Drew ${drawnTriangles}/${indices.size / 3} triangles using Path method")
     }
 
+    var viewportRect: RectF? = null
+
     override fun onDraw(canvas: Canvas) {
         android.util.Log.d("HistoryCanvasView", "onDraw: forcing direct draw")
 
@@ -309,7 +311,13 @@ class HistoryCanvasView @JvmOverloads constructor(
         drawingData?.let { data ->
             synchronized(data.lock) {
                 val currentStrokes = ArrayList(data.strokes)
-                currentStrokes.forEach { drawStrokeToCanvas(canvas, it) }
+                val vp = viewportRect
+                currentStrokes.forEach { stroke -> 
+                    if (vp != null && stroke.bounds != null) {
+                        if (!RectF.intersects(vp, stroke.bounds!!)) return@forEach
+                    }
+                    drawStrokeToCanvas(canvas, stroke) 
+                }
             }
         }
         canvas.restore()

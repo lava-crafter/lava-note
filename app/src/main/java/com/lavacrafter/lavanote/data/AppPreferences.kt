@@ -26,7 +26,7 @@ class AppPreferences(private val context: Context) {
 
     val isStylusOnly: Flow<Boolean> = context.dataStore.data
         .map { preferences ->
-            preferences[IS_STYLUS_ONLY] ?: false
+            preferences[IS_STYLUS_ONLY] ?: true
         }
 
     val isDarkMode: Flow<Boolean> = context.dataStore.data
