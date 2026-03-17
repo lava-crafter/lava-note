@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.RenderNode
 import android.os.Build
 import android.util.AttributeSet
@@ -13,6 +14,7 @@ import androidx.ink.geometry.outlinesToPath
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.MeshGeom
 import com.lavacrafter.lavanote.data.DrawingData
+import com.lavacrafter.lavanote.model.CanvasConfig
 
 class HistoryCanvasView @JvmOverloads constructor(
     context: Context,
@@ -23,6 +25,20 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var rootRenderNode: RenderNode? = null
     private val transformMatrix = Matrix()
     private var drawingData: DrawingData? = null
+    var canvasConfig: CanvasConfig = CanvasConfig()
+        set(value) {
+            field = value
+            setLayerType(
+                if (value.dimensions != null) LAYER_TYPE_SOFTWARE else LAYER_TYPE_HARDWARE,
+                null
+            )
+            postInvalidate()
+        }
+    private val paperBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.FILL
+        setShadowLayer(10f, 5f, 5f, android.graphics.Color.argb(80, 0, 0, 0))
+    }
     
     // Maintain a list of internal RenderNodes or placeholders for each stroke
     private val strokeNodes = mutableListOf<RenderNode>()
@@ -278,16 +294,30 @@ class HistoryCanvasView @JvmOverloads constructor(
         android.util.Log.d("HistoryCanvasView", "Drew ${drawnTriangles}/${indices.size / 3} triangles using Path method")
     }
 
+    var viewportRect: RectF? = null
+
     override fun onDraw(canvas: Canvas) {
         android.util.Log.d("HistoryCanvasView", "onDraw: forcing direct draw")
 
         // Bypassing RenderNode for debugging
         canvas.save()
         canvas.concat(transformMatrix)
+        val dimensions = canvasConfig.dimensions
+        if (dimensions != null) {
+            val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
+            canvas.drawRect(paperRect, paperBackgroundPaint)
+            canvas.clipRect(paperRect)
+        }
         drawingData?.let { data ->
             synchronized(data.lock) {
                 val currentStrokes = ArrayList(data.strokes)
-                currentStrokes.forEach { drawStrokeToCanvas(canvas, it) }
+                val vp = viewportRect
+                currentStrokes.forEach { stroke -> 
+                    if (vp != null && stroke.bounds != null) {
+                        if (!RectF.intersects(vp, stroke.bounds!!)) return@forEach
+                    }
+                    drawStrokeToCanvas(canvas, stroke) 
+                }
             }
         }
         canvas.restore()

@@ -47,7 +47,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun createNote(title: String, folderId: Long?): Flow<Long> = flow {
-        val id = dao.insertNote(NoteEntity(title = title, folderId = folderId))
+        val prefs = com.lavacrafter.lavanote.data.AppPreferences(getApplication())
+        val config = prefs.defaultCanvasConfig.first()
+        val width = config.dimensions?.width?.toFloat()
+        val height = config.dimensions?.height?.toFloat()
+        
+        val id = dao.insertNote(NoteEntity(
+            title = title, 
+            folderId = folderId,
+            canvasWidth = width,
+            canvasHeight = height
+        ))
         emit(id)
     }
 
@@ -77,7 +87,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 title = "${note.title} (Copy)",
                 createdAt = System.currentTimeMillis(),
                 deletedAt = null,
-                previewPath = null
+                previewPath = null,
+                canvasWidth = note.canvasWidth,
+                canvasHeight = note.canvasHeight
             )
             val newId = dao.insertNote(draftNote)
             contentFileStore.copyNoteFiles(note.id, newId)
@@ -101,7 +113,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 folderId = targetFolderId,
                 createdAt = System.currentTimeMillis(),
                 deletedAt = null,
-                previewPath = null
+                previewPath = null,
+                canvasWidth = note.canvasWidth,
+                canvasHeight = note.canvasHeight
             )
             val newId = dao.insertNote(draftNote)
             contentFileStore.copyNoteFiles(note.id, newId)

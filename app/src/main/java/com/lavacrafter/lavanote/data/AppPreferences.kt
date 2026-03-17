@@ -7,6 +7,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.lavacrafter.lavanote.model.CanvasConfig
+import com.lavacrafter.lavanote.model.canvasConfigFromPreference
+import com.lavacrafter.lavanote.model.toPreferenceValue
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -18,11 +21,12 @@ class AppPreferences(private val context: Context) {
         val IS_STYLUS_ONLY = booleanPreferencesKey("is_stylus_only")
         val IS_DARK_MODE = booleanPreferencesKey("is_dark_mode")
         val GRID_TYPE = stringPreferencesKey("grid_type")
+        val DEFAULT_CANVAS_CONFIG = stringPreferencesKey("default_canvas_config")
     }
 
     val isStylusOnly: Flow<Boolean> = context.dataStore.data
         .map { preferences ->
-            preferences[IS_STYLUS_ONLY] ?: false
+            preferences[IS_STYLUS_ONLY] ?: true
         }
 
     val isDarkMode: Flow<Boolean> = context.dataStore.data
@@ -33,6 +37,11 @@ class AppPreferences(private val context: Context) {
     val gridType: Flow<String> = context.dataStore.data
         .map { preferences ->
             preferences[GRID_TYPE] ?: "Graph"
+        }
+
+    val defaultCanvasConfig: Flow<CanvasConfig> = context.dataStore.data
+        .map { preferences ->
+            canvasConfigFromPreference(preferences[DEFAULT_CANVAS_CONFIG])
         }
 
     suspend fun setStylusOnly(enabled: Boolean) {
@@ -50,6 +59,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setGridType(type: String) {
         context.dataStore.edit { preferences ->
             preferences[GRID_TYPE] = type
+        }
+    }
+
+    suspend fun setDefaultCanvasConfig(config: CanvasConfig) {
+        context.dataStore.edit { preferences ->
+            preferences[DEFAULT_CANVAS_CONFIG] = config.toPreferenceValue()
         }
     }
 }

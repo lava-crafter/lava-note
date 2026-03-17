@@ -209,7 +209,15 @@ class StrokeManager {
             ToolType.ERASER -> androidx.ink.brush.InputToolType.TOUCH
         }
 
+        var lastX = Float.NaN
+        var lastY = Float.NaN
+        var lastTime = -1L
+
         points.forEach { point ->
+            if (point.x == lastX && point.y == lastY && point.elapsedTimeMillis == lastTime) {
+                return@forEach
+            }
+
             inputBatch.add(
                 StrokeInput.create(
                     x = point.x,
@@ -220,6 +228,10 @@ class StrokeManager {
                     pressure = point.pressure
                 )
             )
+            
+            lastX = point.x
+            lastY = point.y
+            lastTime = point.elapsedTimeMillis
         }
 
         inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
