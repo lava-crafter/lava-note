@@ -75,6 +75,7 @@ import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.CanvasConfig
+import com.lavacrafter.lavanote.model.CanvasViewportTransform
 import com.lavacrafter.lavanote.model.PageLayout
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
@@ -572,6 +573,17 @@ fun CanvasScreen(
         return if (scale < 0f) 1f else scale
     }
 
+    val viewportScale = currentCanvasScale()
+    val viewportTransform = remember(viewportScale, offsetX, offsetY) {
+        CanvasViewportTransform(
+            scale = viewportScale,
+            offsetX = offsetX,
+            offsetY = offsetY
+        )
+    }
+    val documentToScreenMatrix = viewportTransform.documentToScreenMatrix()
+    val screenToDocumentMatrix = viewportTransform.screenToDocumentMatrix()
+
     fun selectedStrokesSnapshot(): List<Stroke> {
         val selectedIds = selectionController.selectedStrokeIds.toSet()
         if (selectedIds.isEmpty()) {
@@ -847,7 +859,7 @@ fun CanvasScreen(
         }
 
         val currentScale = currentCanvasScale()
-        val currentPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+        val currentPoint = viewportTransform.screenToDocument(Offset(event.getX(actionIndex), event.getY(actionIndex)))
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -880,7 +892,7 @@ fun CanvasScreen(
                 if (activePointerId != -1) {
                     val pointerIndex = event.findPointerIndex(activePointerId)
                     if (pointerIndex != -1) {
-                        val movePoint = Offset(event.getX(pointerIndex), event.getY(pointerIndex))
+                        val movePoint = viewportTransform.screenToDocument(Offset(event.getX(pointerIndex), event.getY(pointerIndex)))
                         when (selectionController.mode) {
                             SelectionMode.LASSOING -> appendLassoPoint(movePoint)
                             SelectionMode.TRANSFORMING -> {
@@ -1252,8 +1264,8 @@ fun CanvasScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer(
-                            scaleX = currentCanvasScale(),
-                            scaleY = currentCanvasScale(),
+                            scaleX = viewportScale,
+                            scaleY = viewportScale,
                             translationX = offsetX,
                             translationY = offsetY,
                             transformOrigin = TransformOrigin(0f, 0f)
@@ -1291,13 +1303,13 @@ fun CanvasScreen(
                         }
                     },
                     update = { view ->
-                        val currentScale = if (scale < 0f) 1f else scale
-                        view.scaleX = currentScale
-                        view.scaleY = currentScale
-                        view.translationX = offsetX
-                        view.translationY = offsetY
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                        view.translationX = 0f
+                        view.translationY = 0f
                         view.pivotX = 0f
                         view.pivotY = 0f
+                        view.setTransform(documentToScreenMatrix)
 
                         view.canvasConfig = canvasConfig
                         view.viewportRect = viewportRect
@@ -1343,6 +1355,12 @@ fun CanvasScreen(
 
                                     val event = rawEvent
 
+                                    val currentScale = viewportScale
+                                    val inverseMatrix = screenToDocumentMatrix
+                                    val forwardMatrix = documentToScreenMatrix
+                                    val documentEvent = MotionEvent.obtain(event)
+                                    documentEvent.transform(inverseMatrix)
+
                                     val actionIndex = event.actionIndex
                                     val pointerId = event.getPointerId(actionIndex)
 
@@ -1354,7 +1372,7 @@ fun CanvasScreen(
                                     if (toolCheckIndex != -1) {
                                         val toolType = event.getToolType(toolCheckIndex)
                                         if (palmRejectionEnabled && selectedToolType != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
-                                            return@setOnTouchListener false
+                                            documentEvent.recycle(); return@setOnTouchListener false
                                         }
                                     }
 
@@ -1363,7 +1381,7 @@ fun CanvasScreen(
                                     val isLassoTool = selectedToolType == ToolType.LASSO
 
                                     if (isLassoTool) {
-                                        return@setOnTouchListener false
+                                        documentEvent.recycle(); return@setOnTouchListener false
                                     }
 
                                     if (effectivelyEraser) {
@@ -1376,7 +1394,7 @@ fun CanvasScreen(
                                             else -> {
                                                 val rawIdx = if (activePointerId != -1) rawEvent.findPointerIndex(activePointerId).takeIf { it != -1 } ?: rawEvent.actionIndex else rawEvent.actionIndex
                                                 if (rawIdx != -1) {
-                                                    cursorPosition = Offset(rawEvent.getX(rawIdx), rawEvent.getY(rawIdx))
+                                                    cursorPosition = Offset(documentEvent.getX(rawIdx), documentEvent.getY(rawIdx))
                                                 }
                                                 isEraserActive = true
                                             }
@@ -1393,7 +1411,7 @@ fun CanvasScreen(
                                                 if (effectivelyEraser) {
                                                     android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
                                                     activePointerId = pointerId
-                                                    val removedStrokes = eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
+                                                    val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), (eraserSize / 2) / currentScale, drawingData)
                                                     if (removedStrokes.isNotEmpty()) {
                                                         val removedIds = removedStrokes.map { it.id }
                                                         persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
@@ -1409,12 +1427,12 @@ fun CanvasScreen(
                                                     commitAndDrainFinishedSdkStrokes(this)
                                                     if (event.findPointerIndex(pointerId) == -1) {
                                                         android.util.Log.w("CanvasScreen", "ACTION_DOWN invalid pointerId=$pointerId")
-                                                        return@setOnTouchListener false
+                                                        documentEvent.recycle(); return@setOnTouchListener false
                                                     }
                                                     activePointerId = pointerId
-                                                    inProgressStrokeId = strokeManager.startStroke(event, currentBrush)
+                                                    inProgressStrokeId = strokeManager.startStroke(documentEvent, currentBrush)
                                                     val inkBrush = strokeManager.createInkBrush(currentBrush)
-                                                    inProgressInkId = this.startStroke(event, pointerId, inkBrush)
+                                                    inProgressInkId = this.startStroke(event, pointerId, inkBrush, inverseMatrix, forwardMatrix)
                                                     inProgressInkId?.let { inProgressInkBrushes[it] = currentBrush }
                                                     inProgressOverlayVisible = true
                                                     android.util.Log.d(
@@ -1430,7 +1448,7 @@ fun CanvasScreen(
                                                 val pointerIndex = event.findPointerIndex(activePointerId)
                                                 if (pointerIndex != -1) {
                                                     if (effectivelyEraser) {
-                                                        val removedStrokes = eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
+                                                        val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), (eraserSize / 2) / currentScale, drawingData)
                                                         if (removedStrokes.isNotEmpty()) {
                                                             val removedIds = removedStrokes.map { it.id }
                                                             persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
@@ -1447,7 +1465,7 @@ fun CanvasScreen(
                                                             this.addToStroke(event, activePointerId, inkId)
                                                         }
                                                         inProgressStrokeId?.let { id ->
-                                                            strokeManager.addToStroke(id, event, pointerIndex)
+                                                            strokeManager.addToStroke(id, documentEvent, pointerIndex)
                                                         }
                                                     }
                                                 }
@@ -1463,7 +1481,7 @@ fun CanvasScreen(
                                                         "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
                                                     )
                                                     try {
-                                                        val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, event) }
+                                                        val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
                                                         if (finishedStroke != null) {
                                                             pendingStrokesByInkId[inkId] = finishedStroke
                                                         }
@@ -1487,7 +1505,7 @@ fun CanvasScreen(
                                         MotionEvent.ACTION_CANCEL -> {
                                             val canceledInkId = inProgressInkId
                                             val canceledStrokeId = inProgressStrokeId
-                                            val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, event) }
+                                            val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
                                             if (canceledStroke != null) {
                                                 android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id}")
                                             }
@@ -1524,16 +1542,15 @@ fun CanvasScreen(
                                         }
                                     }
 
-                                    return@setOnTouchListener handled
+                                    documentEvent.recycle(); return@setOnTouchListener handled
                                 }
                             }
                         },
                         update = { inProgressView ->
-                            val currentScale = if (scale < 0f) 1f else scale
-                            inProgressView.scaleX = currentScale
-                            inProgressView.scaleY = currentScale
-                            inProgressView.translationX = offsetX
-                            inProgressView.translationY = offsetY
+                            inProgressView.scaleX = 1f
+                            inProgressView.scaleY = 1f
+                            inProgressView.translationX = 0f
+                            inProgressView.translationY = 0f
                             inProgressView.pivotX = 0f
                             inProgressView.pivotY = 0f
                             inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
@@ -1568,13 +1585,13 @@ fun CanvasScreen(
                         }
                     },
                     update = { overlayView ->
-                        val currentScale = currentCanvasScale()
-                        overlayView.scaleX = currentScale
-                        overlayView.scaleY = currentScale
-                        overlayView.translationX = offsetX
-                        overlayView.translationY = offsetY
+                        overlayView.scaleX = 1f
+                        overlayView.scaleY = 1f
+                        overlayView.translationX = 0f
+                        overlayView.translationY = 0f
                         overlayView.pivotX = 0f
                         overlayView.pivotY = 0f
+                        overlayView.setTransform(documentToScreenMatrix)
                         refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
                     }
                 )
@@ -1591,16 +1608,15 @@ fun CanvasScreen(
         }
 
         if (isEraserActive && cursorPosition != null) {
-            val currentScale = if (scale < 0f) 1f else scale
             ComposeCanvas(modifier = Modifier.fillMaxSize().graphicsLayer(
-                scaleX = currentScale,
-                scaleY = currentScale,
+                scaleX = viewportScale,
+                scaleY = viewportScale,
                 translationX = offsetX,
                 translationY = offsetY,
                 transformOrigin = TransformOrigin(0f, 0f)
             )) {
                 drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = eraserSize / 2, center = cursorPosition!!)
-                drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition!!, style = ComposeStroke(width = 1.dp.toPx() / currentScale))
+                drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition!!, style = ComposeStroke(width = 1.dp.toPx() / viewportScale))
             }
         }
 

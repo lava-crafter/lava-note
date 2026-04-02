@@ -76,6 +76,16 @@ class HistoryCanvasView @JvmOverloads constructor(
             field = value
             postInvalidate()
         }
+
+    private fun intersectsViewport(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float
+    ): Boolean {
+        val viewport = viewportRect ?: return true
+        return left < viewport.right && right > viewport.left && top < viewport.bottom && bottom > viewport.top
+    }
     
     // Maintain a list of internal RenderNodes or placeholders for each stroke
     private val strokeNodes = mutableListOf<RenderNode>()
@@ -339,7 +349,6 @@ class HistoryCanvasView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         android.util.Log.d("HistoryCanvasView", "onDraw: forcing direct draw")
 
-        // Bypassing RenderNode for debugging
         canvas.save()
         canvas.concat(transformMatrix)
         val pageSize = pageSize
@@ -348,20 +357,21 @@ class HistoryCanvasView @JvmOverloads constructor(
             val pageWidth = pageSize.width.toFloat()
             val pageHeight = pageSize.height.toFloat()
             val effectiveDocumentHeight = (totalHeight ?: pageHeight).coerceAtLeast(pageHeight)
+            val visibleRect = viewportRect
             var pageTop = 0f
             while (pageTop < effectiveDocumentHeight) {
                 val pageBottom = min(pageTop + pageHeight, effectiveDocumentHeight)
-                val paperRect = RectF(0f, pageTop, pageWidth, pageBottom)
-                canvas.drawRect(paperRect, paperBackgroundPaint)
+                if (visibleRect == null || intersectsViewport(0f, pageTop, pageWidth, pageBottom)) {
+                    val paperRect = RectF(0f, pageTop, pageWidth, pageBottom)
+                    canvas.drawRect(paperRect, paperBackgroundPaint)
+                }
                 pageTop += pageHeight + pageGapPx
             }
-            canvas.clipRect(RectF(0f, 0f, pageWidth, effectiveDocumentHeight))
         } else {
             val dimensions = canvasConfig.dimensions
             if (dimensions != null) {
                 val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
                 canvas.drawRect(paperRect, paperBackgroundPaint)
-                canvas.clipRect(paperRect)
             }
         }
         drawingData?.let { data ->
@@ -369,8 +379,9 @@ class HistoryCanvasView @JvmOverloads constructor(
                 val currentStrokes = ArrayList(data.strokes)
                 val vp = viewportRect
                 currentStrokes.forEach { stroke -> 
-                    if (vp != null && stroke.bounds != null) {
-                        if (!RectF.intersects(vp, stroke.bounds!!)) return@forEach
+                    val bounds = stroke.bounds
+                    if (vp != null && bounds != null) {
+                        if (!intersectsViewport(bounds.left, bounds.top, bounds.right, bounds.bottom)) return@forEach
                     }
                     drawStrokeToCanvas(canvas, stroke) 
                 }

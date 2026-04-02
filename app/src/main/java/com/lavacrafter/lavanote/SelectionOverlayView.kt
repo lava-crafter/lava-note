@@ -55,6 +55,12 @@ class SelectionOverlayView @JvmOverloads constructor(
     private var previewStrokes: List<Stroke> = emptyList()
     private var previewVisible: Boolean = false
     private var displayScale: Float = 1f
+    private val transformMatrix = Matrix()
+
+    fun setTransform(matrix: Matrix) {
+        transformMatrix.set(matrix)
+        invalidate()
+    }
 
     fun updateSelection(
         bounds: SelectionBounds?,
@@ -91,16 +97,15 @@ class SelectionOverlayView @JvmOverloads constructor(
         handleStrokePaint.strokeWidth = 1f * strokeScale
         connectorPaint.strokeWidth = 1f * strokeScale
 
+        canvas.save()
+        canvas.concat(transformMatrix)
+
         if (previewVisible && previewStrokes.isNotEmpty()) {
             val previewBounds = selectionBounds
             if (previewBounds != null) {
-                val matrix = buildSelectionMatrix(previewBounds, selectionTransform)
-                canvas.save()
-                canvas.concat(matrix)
                 previewStrokes.forEach { stroke ->
                     StrokePreviewRenderer.drawStroke(canvas, stroke, alphaMultiplier = 0.85f)
                 }
-                canvas.restore()
             }
         }
 
@@ -113,6 +118,8 @@ class SelectionOverlayView @JvmOverloads constructor(
             val matrix = buildSelectionMatrix(bounds, selectionTransform)
             drawSelectionChrome(canvas, bounds, matrix, strokeScale)
         }
+
+        canvas.restore()
     }
 
     private fun drawSelectionChrome(
