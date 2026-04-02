@@ -32,4 +32,16 @@ data class CanvasViewportTransform(
     fun screenToDocument(point: Offset): Offset {
         return Offset((point.x - offsetX) / safeScale, (point.y - offsetY) / safeScale)
     }
+
+    fun inkInputTransform(): InkInputTransform {
+        return InkInputTransform(
+            motionEventToWorldMatrix = screenToDocumentMatrix(),
+            strokeToWorldMatrix = Matrix()
+        )
+    }
 }
+
+data class InkInputTransform(
+    val motionEventToWorldMatrix: Matrix,
+    val strokeToWorldMatrix: Matrix
+)

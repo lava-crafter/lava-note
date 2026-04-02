@@ -16,6 +16,7 @@ import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.MeshGeom
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.model.CanvasConfig
+import com.lavacrafter.lavanote.model.CanvasViewportTransform
 import kotlin.math.min
 
 class HistoryCanvasView @JvmOverloads constructor(
@@ -112,6 +113,12 @@ class HistoryCanvasView @JvmOverloads constructor(
         rebuildHistory()
     }
 
+    fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
+        transformMatrix.set(viewportTransform.documentToScreenMatrix())
+        postInvalidate()
+    }
+
+    @Deprecated("Use setViewportTransform")
     fun setTransform(matrix: Matrix) {
         transformMatrix.set(matrix)
         postInvalidate()

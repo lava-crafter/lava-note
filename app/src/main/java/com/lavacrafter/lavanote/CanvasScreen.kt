@@ -114,10 +114,6 @@ private fun addUndoAction(drawingData: DrawingData, action: HistoryAction) {
     }
 }
 
-private fun canvasToScreen(point: Offset, scale: Float, offsetX: Float, offsetY: Float): Offset {
-    return Offset(point.x * scale + offsetX, point.y * scale + offsetY)
-}
-
 private fun removeStrokeById(strokes: MutableList<Stroke>, id: Int) {
     val idx = strokes.indexOfFirst { it.id == id }
     if (idx != -1) {
@@ -134,13 +130,11 @@ private fun removeStrokesById(strokes: MutableList<Stroke>, toRemove: List<Strok
 private fun selectionMenuAnchorForBounds(
     bounds: SelectionBounds?,
     transform: SelectionTransform,
-    scale: Float,
-    offsetX: Float,
-    offsetY: Float
+    viewportTransform: CanvasViewportTransform
 ): Offset? {
     val currentBounds = bounds ?: return null
-    val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / scale.coerceAtLeast(0.001f))
-    return canvasToScreen(handlePositions.topRight, scale.coerceAtLeast(0.001f), offsetX, offsetY)
+    val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / viewportTransform.safeScale)
+    return viewportTransform.documentToScreen(handlePositions.topRight)
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
@@ -522,6 +516,9 @@ fun CanvasScreen(
             ToolType.LASSO -> Brush.createDefault()
         }
     }
+    val selectedToolTypeState = rememberUpdatedState(selectedToolType)
+    val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
+    val currentBrushState = rememberUpdatedState(currentBrush)
 
     fun pushRecentColor(color: ComposeColor) {
         val existingIndex = recentColors.indexOfFirst { it == color }
@@ -581,8 +578,7 @@ fun CanvasScreen(
             offsetY = offsetY
         )
     }
-    val documentToScreenMatrix = viewportTransform.documentToScreenMatrix()
-    val screenToDocumentMatrix = viewportTransform.screenToDocumentMatrix()
+    val viewportTransformState = rememberUpdatedState(viewportTransform)
 
     fun selectedStrokesSnapshot(): List<Stroke> {
         val selectedIds = selectionController.selectedStrokeIds.toSet()
@@ -608,9 +604,7 @@ fun CanvasScreen(
             selectionMenuAnchor = selectionMenuAnchorForBounds(
                 selectionController.selectionBounds,
                 selectionController.transform,
-                currentCanvasScale(),
-                offsetX,
-                offsetY
+                viewportTransform
             )
         }
     }
@@ -648,8 +642,7 @@ fun CanvasScreen(
         refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
 
         if (showMenu) {
-            val menuAnchorCanvas = selectionHandlePositions(bounds, selectionController.transform, 34f / currentCanvasScale()).topRight
-            selectionMenuAnchor = canvasToScreen(menuAnchorCanvas, currentCanvasScale(), offsetX, offsetY)
+            selectionMenuAnchor = selectionMenuAnchorForBounds(bounds, selectionController.transform, viewportTransform)
             selectionMenuVisible = true
         }
     }
@@ -658,9 +651,7 @@ fun CanvasScreen(
         selectionMenuAnchor = selectionMenuAnchorForBounds(
             selectionController.selectionBounds,
             selectionController.transform,
-            currentCanvasScale(),
-            offsetX,
-            offsetY
+            viewportTransform
         )
         selectionMenuVisible = selectionMenuAnchor != null
     }
@@ -684,15 +675,15 @@ fun CanvasScreen(
         }
     }
 
-    fun pasteSelectionAt(anchorCanvas: Offset): Boolean {
+    fun pasteSelectionAt(anchorDocument: Offset): Boolean {
         val clipboardStrokeData = selectionController.clipboardStrokeData
         if (clipboardStrokeData.isEmpty()) {
             return false
         }
 
         val sourceBounds = selectionBoundsFromStrokeData(clipboardStrokeData) ?: return false
-        val translationX = anchorCanvas.x - sourceBounds.centerX
-        val translationY = anchorCanvas.y - sourceBounds.centerY
+        val translationX = anchorDocument.x - sourceBounds.centerX
+        val translationY = anchorDocument.y - sourceBounds.centerY
         val pastedStrokes = clipboardStrokeData.mapNotNull { strokeData ->
             strokeManager.buildStrokeFromData(
                 strokeData = strokeData,
@@ -835,9 +826,7 @@ fun CanvasScreen(
         selectionMenuAnchor = selectionMenuAnchorForBounds(
             selectionController.selectionBounds,
             selectionController.transform,
-            currentCanvasScale(),
-            offsetX,
-            offsetY
+            viewportTransform
         )
         refreshSelectionOverlay(previewVisible = false)
     }
@@ -1309,7 +1298,7 @@ fun CanvasScreen(
                         view.translationY = 0f
                         view.pivotX = 0f
                         view.pivotY = 0f
-                        view.setTransform(documentToScreenMatrix)
+                        view.setViewportTransform(viewportTransform)
 
                         view.canvasConfig = canvasConfig
                         view.viewportRect = viewportRect
@@ -1355,9 +1344,9 @@ fun CanvasScreen(
 
                                     val event = rawEvent
 
-                                    val currentScale = viewportScale
-                                    val inverseMatrix = screenToDocumentMatrix
-                                    val forwardMatrix = documentToScreenMatrix
+                                    val viewport = viewportTransformState.value
+                                    val currentScale = viewport.safeScale
+                                    val inverseMatrix = viewport.screenToDocumentMatrix()
                                     val documentEvent = MotionEvent.obtain(event)
                                     documentEvent.transform(inverseMatrix)
 
@@ -1371,14 +1360,14 @@ fun CanvasScreen(
 
                                     if (toolCheckIndex != -1) {
                                         val toolType = event.getToolType(toolCheckIndex)
-                                        if (palmRejectionEnabled && selectedToolType != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                                        if (palmRejectionEnabledState.value && selectedToolTypeState.value != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
                                             documentEvent.recycle(); return@setOnTouchListener false
                                         }
                                     }
 
                                     val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                                    val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
-                                    val isLassoTool = selectedToolType == ToolType.LASSO
+                                    val effectivelyEraser = selectedToolTypeState.value == ToolType.ERASER || isSideButtonPressed
+                                    val isLassoTool = selectedToolTypeState.value == ToolType.LASSO
 
                                     if (isLassoTool) {
                                         documentEvent.recycle(); return@setOnTouchListener false
@@ -1430,10 +1419,12 @@ fun CanvasScreen(
                                                         documentEvent.recycle(); return@setOnTouchListener false
                                                     }
                                                     activePointerId = pointerId
-                                                    inProgressStrokeId = strokeManager.startStroke(documentEvent, currentBrush)
-                                                    val inkBrush = strokeManager.createInkBrush(currentBrush)
-                                                    inProgressInkId = this.startStroke(event, pointerId, inkBrush, inverseMatrix, forwardMatrix)
-                                                    inProgressInkId?.let { inProgressInkBrushes[it] = currentBrush }
+                                                    val activeBrush = currentBrushState.value
+                                                    inProgressStrokeId = strokeManager.startStroke(documentEvent, activeBrush)
+                                                    val inkBrush = strokeManager.createInkBrush(activeBrush)
+                                                    val inkInputTransform = viewport.inkInputTransform()
+                                                    inProgressInkId = this.startStroke(event, pointerId, inkBrush, inkInputTransform.motionEventToWorldMatrix, inkInputTransform.strokeToWorldMatrix)
+                                                    inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
                                                     inProgressOverlayVisible = true
                                                     android.util.Log.d(
                                                         "CanvasScreen",
@@ -1569,7 +1560,7 @@ fun CanvasScreen(
                                 }
 
                                 override fun onLongPress(e: MotionEvent) {
-                                    if (selectedToolType != ToolType.LASSO) {
+                                    if (selectedToolTypeState.value != ToolType.LASSO) {
                                         return
                                     }
                                     if (selectionController.mode == SelectionMode.TRANSFORMING) {
@@ -1578,7 +1569,7 @@ fun CanvasScreen(
                                     if (selectionController.clipboardStrokeData.isEmpty()) {
                                         return
                                     }
-                                    pasteSelectionAt(Offset(e.x, e.y))
+                                    pasteSelectionAt(viewportTransformState.value.screenToDocument(Offset(e.x, e.y)))
                                 }
                             })
                             selectionOverlayViewRef.value = this
@@ -1591,7 +1582,7 @@ fun CanvasScreen(
                         overlayView.translationY = 0f
                         overlayView.pivotX = 0f
                         overlayView.pivotY = 0f
-                        overlayView.setTransform(documentToScreenMatrix)
+                        overlayView.setViewportTransform(viewportTransform)
                         refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
                     }
                 )

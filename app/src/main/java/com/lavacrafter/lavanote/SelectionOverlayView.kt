@@ -10,6 +10,7 @@ import android.util.AttributeSet
 import android.view.View
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.lavanote.manager.Stroke
+import com.lavacrafter.lavanote.model.CanvasViewportTransform
 
 class SelectionOverlayView @JvmOverloads constructor(
     context: Context,
@@ -57,6 +58,12 @@ class SelectionOverlayView @JvmOverloads constructor(
     private var displayScale: Float = 1f
     private val transformMatrix = Matrix()
 
+    fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
+        transformMatrix.set(viewportTransform.documentToScreenMatrix())
+        invalidate()
+    }
+
+    @Deprecated("Use setViewportTransform")
     fun setTransform(matrix: Matrix) {
         transformMatrix.set(matrix)
         invalidate()
