@@ -25,5 +25,6 @@ data class NoteEntity(
     val deletedAt: Long? = null,
     val previewPath: String? = null,
     val canvasWidth: Float? = null,
-    val canvasHeight: Float? = null
+    val canvasHeight: Float? = null,
+    val canvasPageHeight: Float? = null
 )

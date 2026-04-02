@@ -8,6 +8,7 @@ import android.view.GestureDetector
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceView
+import android.widget.OverScroller
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Draw
@@ -33,6 +35,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.toArgb
@@ -40,6 +43,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
@@ -48,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.runtime.withFrameNanos
 import androidx.graphics.lowlatency.GLFrontBufferedRenderer
 import androidx.graphics.opengl.egl.EGLManager
 import androidx.ink.geometry.ImmutableBox
@@ -70,6 +75,7 @@ import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.CanvasConfig
+import com.lavacrafter.lavanote.model.PageLayout
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
@@ -81,6 +87,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlin.math.roundToInt
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -189,6 +196,7 @@ fun CanvasScreen(
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val useSdkInProgressRenderer = true
+    val noteDao = remember(context.applicationContext) { com.lavacrafter.lavanote.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePointerId by remember { mutableStateOf(-1) }
@@ -199,6 +207,11 @@ fun CanvasScreen(
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
+    var savedCanvasPageHeight by remember(noteId) { mutableStateOf<Float?>(null) }
+    var viewportFlingJob by remember(noteId) { mutableStateOf<Job?>(null) }
+    val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
+    val canvasTopGapPx = with(density) { 12.dp.toPx() }
+    val canvasPageGapPx = with(density) { 18.dp.toPx() }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
@@ -279,9 +292,10 @@ fun CanvasScreen(
     var savedCanvasHeight by remember(noteId) { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(noteId) {
-        val noteEntity = com.lavacrafter.lavanote.data.AppDatabase.getDatabase(context).noteDao().getNoteById(noteId)
+        val noteEntity = noteDao.getNoteById(noteId)
         savedCanvasWidth = noteEntity?.canvasWidth
         savedCanvasHeight = noteEntity?.canvasHeight
+        savedCanvasPageHeight = noteEntity?.canvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
 
         val result = try {
             contentRepository.loadNote(noteId)
@@ -355,6 +369,136 @@ fun CanvasScreen(
     val toolbarHeightDp = 60.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
+
+    fun cancelViewportFling() {
+        viewportFlingJob?.cancel()
+        viewportFlingJob = null
+        viewportScroller.abortAnimation()
+    }
+
+    fun currentDocumentHeightPx(): Float? {
+        return savedCanvasHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
+    }
+
+    fun currentPageHeightPx(): Float? {
+        return savedCanvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
+    }
+
+    fun persistCanvasHeight(totalHeight: Float, pageHeight: Float) {
+        val currentWidth = savedCanvasWidth ?: return
+        if (savedCanvasHeight != null && kotlin.math.abs(savedCanvasHeight!! - totalHeight) < 0.5f) {
+            return
+        }
+        savedCanvasHeight = totalHeight
+        savedCanvasPageHeight = pageHeight
+        historyCanvasViewRef.value?.documentHeightPx = totalHeight
+        historyCanvasViewRef.value?.pageSize = android.util.Size(currentWidth.toInt(), pageHeight.toInt())
+        persistChanges("updateCanvasSize noteId=$noteId") {
+            val note = noteDao.getNoteById(noteId) ?: return@persistChanges
+            if (note.canvasHeight != totalHeight || note.canvasPageHeight != pageHeight || note.canvasWidth != currentWidth) {
+                noteDao.updateNote(
+                    note.copy(
+                        canvasWidth = currentWidth,
+                        canvasHeight = totalHeight,
+                        canvasPageHeight = pageHeight
+                    )
+                )
+            }
+        }
+    }
+
+    fun normalizedViewportOffsets(
+        proposedOffsetX: Float,
+        proposedOffsetY: Float,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float
+    ): Offset {
+        val pageWidthPx = savedCanvasWidth ?: defaultCanvasConfig.dimensions?.width?.toFloat()
+            ?: return Offset(proposedOffsetX, proposedOffsetY)
+        val pageHeightPx = currentPageHeightPx() ?: return Offset(proposedOffsetX, proposedOffsetY)
+        val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(pageHeightPx) ?: pageHeightPx
+        val contentWidthPx = pageWidthPx * currentScale
+        val contentHeightPx = documentHeightPx * currentScale
+        val topAnchorY = toolbarHeightPx + canvasTopGapPx
+        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
+
+        val clampedX = if (contentWidthPx <= viewportWidth) {
+            (viewportWidth - contentWidthPx) / 2f
+        } else {
+            proposedOffsetX.coerceIn(viewportWidth - contentWidthPx, 0f)
+        }
+
+        val bottomLimitY = if (contentHeightPx <= visibleHeightPx) {
+            topAnchorY
+        } else {
+            topAnchorY - (contentHeightPx - visibleHeightPx)
+        }
+
+        val clampedY = proposedOffsetY.coerceIn(bottomLimitY, topAnchorY)
+        return Offset(clampedX, clampedY)
+    }
+
+    fun startViewportFling(velocityX: Float, velocityY: Float, viewportWidth: Float, viewportHeight: Float) {
+        val pageWidthPx = savedCanvasWidth ?: defaultCanvasConfig.dimensions?.width?.toFloat() ?: return
+        val pageHeightPx = currentPageHeightPx() ?: return
+        val currentScale = if (scale < 0f) 1f else scale
+        val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(pageHeightPx) ?: pageHeightPx
+        val topAnchorY = toolbarHeightPx + canvasTopGapPx
+        val contentWidthPx = pageWidthPx * currentScale
+        val contentHeightPx = documentHeightPx * currentScale
+        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
+        val minX = if (contentWidthPx <= viewportWidth) {
+            ((viewportWidth - contentWidthPx) / 2f).roundToInt()
+        } else {
+            (viewportWidth - contentWidthPx).roundToInt()
+        }
+        val maxX = if (contentWidthPx <= viewportWidth) {
+            ((viewportWidth - contentWidthPx) / 2f).roundToInt()
+        } else {
+            0
+        }
+        val minY = if (contentHeightPx <= visibleHeightPx) {
+            topAnchorY.roundToInt()
+        } else {
+            (topAnchorY - (contentHeightPx - visibleHeightPx)).roundToInt()
+        }
+        val maxY = topAnchorY.roundToInt()
+
+        cancelViewportFling()
+        viewportScroller.fling(
+            offsetX.roundToInt(),
+            offsetY.roundToInt(),
+            velocityX.roundToInt(),
+            velocityY.roundToInt(),
+            minX,
+            maxX,
+            minY,
+            maxY,
+            0,
+            0
+        )
+        viewportFlingJob = scope.launch {
+            isTransforming = true
+            try {
+                while (viewportScroller.computeScrollOffset()) {
+                    val updatedOffsets = normalizedViewportOffsets(
+                        proposedOffsetX = viewportScroller.currX.toFloat(),
+                        proposedOffsetY = viewportScroller.currY.toFloat(),
+                        currentScale = if (scale < 0f) 1f else scale,
+                        viewportWidth = viewportWidth,
+                        viewportHeight = viewportHeight
+                    )
+                    offsetX = updatedOffsets.x
+                    offsetY = updatedOffsets.y
+                    withFrameNanos { }
+                }
+            } finally {
+                isTransforming = false
+                viewportFlingJob = null
+            }
+        }
+    }
 
     BackHandler {
         if (!exitNavigationInProgress.compareAndSet(false, true)) {
@@ -965,21 +1109,67 @@ fun CanvasScreen(
         canvasConfig.dimensions
     }
 
+    val canvasPageSize = if (savedCanvasWidth != null && currentPageHeightPx() != null) {
+        android.util.Size(savedCanvasWidth!!.toInt(), currentPageHeightPx()!!.toInt())
+    } else {
+        canvasConfig.dimensions
+    }
+
+    val pageLayout = canvasPageSize?.let { pageSize ->
+        PageLayout(
+            pageWidthPx = pageSize.width.toFloat(),
+            pageHeightPx = pageSize.height.toFloat(),
+            pageGapPx = canvasPageGapPx
+        )
+    }
+
     val drawingSurfaceModifier = Modifier.fillMaxSize()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFF2B2B2B))) {
         val maxWidth = constraints.maxWidth.toFloat()
         val maxHeight = constraints.maxHeight.toFloat()
+        val topAnchorY = toolbarHeightPx + canvasTopGapPx
+        val minCanvasScale = pageLayout?.minScaleToFit(maxWidth, maxHeight, topAnchorY)?.coerceAtLeast(0.1f) ?: 1f
+        val pageCount = pageLayout?.pageCountForDocumentHeight(currentDocumentHeightPx() ?: 0f) ?: 0
+        val currentPageIndex = pageLayout?.pageIndexForViewport(
+            offsetY = offsetY,
+            scale = currentCanvasScale(),
+            viewportHeightPx = maxHeight,
+            topInsetPx = topAnchorY,
+            pageCount = pageCount
+        ) ?: 0
+
+        fun addNextPage() {
+            val layout = pageLayout ?: return
+            val pageHeightPx = currentPageHeightPx() ?: return
+            val currentScale = currentCanvasScale()
+            val currentDocumentHeight = currentDocumentHeightPx()?.coerceAtLeast(pageHeightPx) ?: pageHeightPx
+            val newDocumentHeight = layout.appendPage(currentDocumentHeight)
+            val newPageIndex = layout.pageCountForDocumentHeight(newDocumentHeight) - 1
+            persistCanvasHeight(newDocumentHeight, pageHeightPx)
+            selectionMenuVisible = false
+            selectionMenuAnchor = null
+            val targetOffsetY = topAnchorY - layout.pageTop(newPageIndex) * currentScale
+            val normalizedOffsets = normalizedViewportOffsets(
+                proposedOffsetX = offsetX,
+                proposedOffsetY = targetOffsetY,
+                currentScale = currentScale,
+                viewportWidth = maxWidth,
+                viewportHeight = maxHeight
+            )
+            offsetX = normalizedOffsets.x
+            offsetY = normalizedOffsets.y
+        }
         
         LaunchedEffect(canvasDimensions, maxWidth) {
             if (scale < 0f && canvasDimensions != null && maxWidth > 0f) {
-                scale = (maxWidth * 0.75f) / canvasDimensions.width.toFloat()
+                scale = minCanvasScale
                 offsetX = (maxWidth - canvasDimensions.width * scale) / 2f
-                offsetY = toolbarHeightPx + 20f
+                offsetY = topAnchorY
             } else if (scale < 0f && canvasDimensions == null) {
                 scale = 1f
                 offsetX = 0f
-                offsetY = toolbarHeightPx + 20f
+                offsetY = topAnchorY
             }
         }
         
@@ -998,8 +1188,12 @@ fun CanvasScreen(
                 .fillMaxSize()
                 .pointerInput(palmRejectionEnabled, selectedToolType) {
                     awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
+                        cancelViewportFling()
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
                         var canvasTransformActive = false
+                        var gestureHadMultiTouch = false
                         do {
                             val event = awaitPointerEvent()
                             val validChanges = event.changes.filter { !it.isConsumed }
@@ -1012,27 +1206,73 @@ fun CanvasScreen(
                                     canvasTransformActive = true
                                     isTransforming = true
                                 }
+                                if (isMultiTouch) {
+                                    gestureHadMultiTouch = true
+                                }
                                 val zoom = if (isMultiTouch) event.calculateZoom() else 1f
                                 val pan = event.calculatePan()
                                 
                                 if (zoom != 1f || pan != Offset.Zero) {
                                     val oldScale = scale
-                                    scale = (scale * zoom).coerceIn(0.1f, 10f)
+                                    scale = (scale * zoom).coerceIn(minCanvasScale, 10f)
                                     val centroid = event.calculateCentroid(useCurrent = false)
                                     val scaleRatio = scale / oldScale
-                                    offsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
-                                    offsetY = (offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
+                                    val proposedOffsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
+                                    val proposedOffsetY = (offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
+                                    val normalizedOffsets = normalizedViewportOffsets(
+                                        proposedOffsetX = proposedOffsetX,
+                                        proposedOffsetY = proposedOffsetY,
+                                        currentScale = scale,
+                                        viewportWidth = maxWidth,
+                                        viewportHeight = maxHeight
+                                    )
+                                    offsetX = normalizedOffsets.x
+                                    offsetY = normalizedOffsets.y
                                     validChanges.forEach { it.consume() }
+                                    if (isFingerPan && validChanges.size == 1) {
+                                        val change = validChanges.first()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
                         if (canvasTransformActive) {
                             isTransforming = false
+                            if (!gestureHadMultiTouch && canvasDimensions != null && currentPageHeightPx() != null) {
+                                val velocity = velocityTracker.calculateVelocity()
+                                startViewportFling(velocity.x, velocity.y, maxWidth, maxHeight)
+                            }
                         }
                     }
                 },
             contentAlignment = Alignment.TopStart
         ) {
+            if (pageLayout != null) {
+                ComposeCanvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = currentCanvasScale(),
+                            scaleY = currentCanvasScale(),
+                            translationX = offsetX,
+                            translationY = offsetY,
+                            transformOrigin = TransformOrigin(0f, 0f)
+                        )
+                ) {
+                    val pageSpecs = pageLayout.pageSpecs(currentDocumentHeightPx() ?: 0f)
+                    pageSpecs.forEach { pageSpec ->
+                        drawRect(
+                            color = ComposeColor.White,
+                            topLeft = Offset(0f, pageSpec.topPx),
+                            size = ComposeSize(
+                                width = pageLayout.pageWidthPx,
+                                height = (pageSpec.bottomPx - pageSpec.topPx).coerceAtLeast(0f)
+                            )
+                        )
+                    }
+                }
+            }
+
             Box(modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds()
@@ -1044,6 +1284,9 @@ fun CanvasScreen(
                             initData(drawingData)
                             this.canvasConfig = canvasConfig
                             this.viewportRect = viewportRect
+                            this.pageSize = canvasPageSize
+                            this.documentHeightPx = currentDocumentHeightPx()
+                            this.pageGapPx = canvasPageGapPx
                             historyCanvasViewRef.value = this
                         }
                     },
@@ -1058,6 +1301,9 @@ fun CanvasScreen(
 
                         view.canvasConfig = canvasConfig
                         view.viewportRect = viewportRect
+                        view.pageSize = canvasPageSize
+                        view.documentHeightPx = currentDocumentHeightPx()
+                        view.pageGapPx = canvasPageGapPx
                         
                         view.setLayerType(if (isTransforming) android.view.View.LAYER_TYPE_HARDWARE else android.view.View.LAYER_TYPE_NONE, null)
 
@@ -1424,6 +1670,17 @@ fun CanvasScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (pageLayout != null) {
+                        Text(
+                            text = "页 ${currentPageIndex + 1} / $pageCount",
+                            color = ComposeColor.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        )
+                        IconButton(onClick = { addNextPage() }) {
+                            Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
+                        }
+                    }
                     IconButton(onClick = { performUndo() }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
                     IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
                 }

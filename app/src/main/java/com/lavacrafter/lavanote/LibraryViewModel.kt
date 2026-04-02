@@ -56,7 +56,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             title = title, 
             folderId = folderId,
             canvasWidth = width,
-            canvasHeight = height
+            canvasHeight = height,
+            canvasPageHeight = height
         ))
         emit(id)
     }
@@ -89,7 +90,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 deletedAt = null,
                 previewPath = null,
                 canvasWidth = note.canvasWidth,
-                canvasHeight = note.canvasHeight
+                canvasHeight = note.canvasHeight,
+                canvasPageHeight = note.canvasPageHeight ?: note.canvasHeight
             )
             val newId = dao.insertNote(draftNote)
             contentFileStore.copyNoteFiles(note.id, newId)
@@ -115,7 +117,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 deletedAt = null,
                 previewPath = null,
                 canvasWidth = note.canvasWidth,
-                canvasHeight = note.canvasHeight
+                canvasHeight = note.canvasHeight,
+                canvasPageHeight = note.canvasPageHeight ?: note.canvasHeight
             )
             val newId = dao.insertNote(draftNote)
             contentFileStore.copyNoteFiles(note.id, newId)

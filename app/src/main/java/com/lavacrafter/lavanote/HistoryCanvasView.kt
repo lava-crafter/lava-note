@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.graphics.RenderNode
 import android.os.Build
 import android.util.AttributeSet
+import android.util.Size
 import android.view.View
 import androidx.annotation.RequiresApi
 import androidx.ink.geometry.outlinesToPath
@@ -15,6 +16,7 @@ import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.MeshGeom
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.model.CanvasConfig
+import kotlin.math.min
 
 class HistoryCanvasView @JvmOverloads constructor(
     context: Context,
@@ -47,6 +49,33 @@ class HistoryCanvasView @JvmOverloads constructor(
         style = Paint.Style.FILL
         setShadowLayer(10f, 5f, 5f, android.graphics.Color.argb(80, 0, 0, 0))
     }
+
+    var pageSize: Size? = null
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
+    var documentHeightPx: Float? = null
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
+    var pageGapPx: Float = 0f
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
     
     // Maintain a list of internal RenderNodes or placeholders for each stroke
     private val strokeNodes = mutableListOf<RenderNode>()
@@ -313,11 +342,27 @@ class HistoryCanvasView @JvmOverloads constructor(
         // Bypassing RenderNode for debugging
         canvas.save()
         canvas.concat(transformMatrix)
-        val dimensions = canvasConfig.dimensions
-        if (dimensions != null) {
-            val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
-            canvas.drawRect(paperRect, paperBackgroundPaint)
-            canvas.clipRect(paperRect)
+        val pageSize = pageSize
+        val totalHeight = documentHeightPx
+        if (pageSize != null) {
+            val pageWidth = pageSize.width.toFloat()
+            val pageHeight = pageSize.height.toFloat()
+            val effectiveDocumentHeight = (totalHeight ?: pageHeight).coerceAtLeast(pageHeight)
+            var pageTop = 0f
+            while (pageTop < effectiveDocumentHeight) {
+                val pageBottom = min(pageTop + pageHeight, effectiveDocumentHeight)
+                val paperRect = RectF(0f, pageTop, pageWidth, pageBottom)
+                canvas.drawRect(paperRect, paperBackgroundPaint)
+                pageTop += pageHeight + pageGapPx
+            }
+            canvas.clipRect(RectF(0f, 0f, pageWidth, effectiveDocumentHeight))
+        } else {
+            val dimensions = canvasConfig.dimensions
+            if (dimensions != null) {
+                val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
+                canvas.drawRect(paperRect, paperBackgroundPaint)
+                canvas.clipRect(paperRect)
+            }
         }
         drawingData?.let { data ->
             synchronized(data.lock) {
