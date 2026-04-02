@@ -52,15 +52,22 @@ class MainActivity : ComponentActivity() {
                             noteId = noteId,
                             strokeManager = strokeManager,
                             contentRepository = contentRepository,
+                            onNavigateBack = { navController.popBackStack() },
                             onPreviewPathUpdated = { previewPath ->
                                 lifecycleScope.launch {
-                                    val note = noteDao.getNoteById(noteId)
-                                    if (note != null && note.previewPath != previewPath) {
-                                        noteDao.updateNote(note.copy(previewPath = previewPath))
+                                    try {
+                                        val note = noteDao.getNoteById(noteId)
+                                        if (note != null && note.previewPath != previewPath) {
+                                            noteDao.updateNote(note.copy(previewPath = previewPath))
+                                        }
+                                    } catch (t: Throwable) {
+                                        if (t is java.util.concurrent.CancellationException) {
+                                            throw t
+                                        }
+                                        Log.e("LavaNote", "Failed to update preview path for noteId=$noteId", t)
                                     }
                                 }
                             },
-                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
                 }

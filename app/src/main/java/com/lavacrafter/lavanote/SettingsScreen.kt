@@ -5,9 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,7 +52,7 @@ fun SettingsScreen(
                     SettingsSwitchItem(
                         title = "Stylus Only Mode",
                         description = "Prevent finger drawing on canvas",
-                        icon = Icons.Default.Edit,
+                        icon = Icons.Default.DoNotTouch,
                         checked = uiState.isStylusOnly,
                         onCheckedChange = { viewModel.toggleStylusOnly(it) }
                     )
@@ -78,7 +78,7 @@ fun SettingsScreen(
 
                     SettingsCanvasDropdownItem(
                         title = "Default Canvas",
-                        icon = Icons.Default.Brush,
+                        icon = Icons.Default.AspectRatio,
                         selectedConfig = uiState.defaultCanvasConfig,
                         expanded = canvasDropdownExpanded,
                         onExpandedChange = { canvasDropdownExpanded = it },

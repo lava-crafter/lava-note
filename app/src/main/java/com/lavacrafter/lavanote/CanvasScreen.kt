@@ -222,12 +222,12 @@ fun CanvasScreen(
         if (!compactInFlight.compareAndSet(false, true)) {
             return compactJobRef.get()?.takeIf { it.isActive }
         }
-        var unfinishedStroke: Stroke? = null
         val activeStrokeId = inProgressStrokeId
         if (activeStrokeId == null && pendingOperationCount.get() == 0) {
             compactInFlight.set(false)
             return compactJobRef.get()?.takeIf { it.isActive }
         }
+        var unfinishedStroke: Stroke? = null
         if (activeStrokeId != null) {
             unfinishedStroke = strokeManager.finishStroke(activeStrokeId, null)
             val activeInkId = inProgressInkId
@@ -355,6 +355,19 @@ fun CanvasScreen(
     val toolbarHeightDp = 60.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
+
+    BackHandler {
+        if (!exitNavigationInProgress.compareAndSet(false, true)) {
+            return@BackHandler
+        }
+        persistenceScope.launch {
+            try {
+                compactNow()?.join()
+            } finally {
+                onNavigateBack()
+            }
+        }
+    }
 
     val currentBrush = remember(selectedToolType, penColor, penSize, penMode, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
         when (selectedToolType) {
@@ -1417,6 +1430,7 @@ fun CanvasScreen(
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                    
                     var brushMenuExpanded by remember { mutableStateOf(false) }
                     Column(modifier = Modifier.width(360.dp).padding(16.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {

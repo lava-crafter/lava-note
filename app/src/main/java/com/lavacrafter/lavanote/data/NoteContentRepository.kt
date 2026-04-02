@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
+import java.io.File
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -23,6 +24,7 @@ import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.LinkedHashMap
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -91,7 +93,7 @@ class NoteContentRepository(
         mutexFor(noteId).withLock {
             fileStore.ensureNoteDir(noteId)
             val snapshotFile = fileStore.snapshotFile(noteId)
-            val tempFile = java.io.File(snapshotFile.parentFile, "snapshot.bin.tmp")
+            val operationFile = fileStore.operationFile(noteId)
             val persistedSnapshot = readSnapshot(noteId)
             val persistedOperations = readOperations(noteId)
 
@@ -110,21 +112,20 @@ class NoteContentRepository(
             val mergedStrokes = mergedStrokeMap.values.toList()
             val snapshot = NoteSnapshot(strokes = mergedStrokes)
 
-            GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-                outputStream.write(proto.encodeToByteArray(NoteSnapshot.serializer(), snapshot))
-                outputStream.flush()
-            }
-
-            if (snapshotFile.exists()) {
-                snapshotFile.delete()
-            }
-            tempFile.renameTo(snapshotFile)
-            fileStore.operationFile(noteId).writeBytes(ByteArray(0))
+            writeSnapshotAtomically(snapshotFile, operationFile, snapshot)
             android.util.Log.d("NoteContentRepository", "compact noteId=$noteId snapshotStrokes=${mergedStrokes.size}")
-            val previewStrokes = mergedStrokes.mapNotNull { strokeData ->
-                strokeManager.buildStrokeFromData(strokeData)
+            return@withLock try {
+                val previewStrokes = mergedStrokes.mapNotNull { strokeData ->
+                    strokeManager.buildStrokeFromData(strokeData)
+                }
+                generatePreview(noteId, previewStrokes)
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.w("NoteContentRepository", "generatePreview failed noteId=$noteId", t)
+                null
             }
-            return@withLock generatePreview(noteId, previewStrokes)
         }
     }
 
@@ -161,6 +162,7 @@ class NoteContentRepository(
                 proto.decodeFromByteArray(NoteSnapshot.serializer(), bytes)
             }
         } catch (exception: Exception) {
+            android.util.Log.w("NoteContentRepository", "readSnapshot failed noteId=$noteId", exception)
             null
         }
     }
@@ -218,6 +220,52 @@ class NoteContentRepository(
             }
             OpType.CLEAR -> {
                 strokeMap.clear()
+            }
+        }
+    }
+
+    private fun writeSnapshotAtomically(snapshotFile: File, operationFile: File, snapshot: NoteSnapshot) {
+        val parentFile = snapshotFile.parentFile ?: throw IOException("snapshot file missing parent directory")
+        val tempFile = File(parentFile, "snapshot.bin.tmp")
+        val backupFile = File(parentFile, "snapshot.bin.bak")
+
+        if (backupFile.exists() && !backupFile.delete()) {
+            throw IOException("Unable to clear stale snapshot backup")
+        }
+
+        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
+            outputStream.write(proto.encodeToByteArray(NoteSnapshot.serializer(), snapshot))
+            outputStream.flush()
+        }
+
+        var replacedSnapshot = false
+        try {
+            if (snapshotFile.exists() && !snapshotFile.renameTo(backupFile)) {
+                throw IOException("Unable to back up existing snapshot")
+            }
+            if (!tempFile.renameTo(snapshotFile)) {
+                throw IOException("Unable to replace snapshot")
+            }
+            replacedSnapshot = true
+
+            FileOutputStream(operationFile, false).use { }
+        } catch (exception: Exception) {
+            if (exception is java.util.concurrent.CancellationException) {
+                throw exception
+            }
+            if (replacedSnapshot) {
+                snapshotFile.delete()
+                if (backupFile.exists()) {
+                    backupFile.renameTo(snapshotFile)
+                }
+            }
+            throw exception
+        } finally {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+            if (backupFile.exists() && replacedSnapshot) {
+                backupFile.delete()
             }
         }
     }
@@ -350,7 +398,23 @@ private fun StrokeManager.toStrokeData(stroke: Stroke): StrokeData {
     )
 }
 
+private fun StrokeData.isRebuildable(): Boolean {
+    if (id <= 0 || width <= 0f || !width.isFinite()) {
+        return false
+    }
+    if (points.isEmpty()) {
+        return false
+    }
+    return points.all { point ->
+        point.x.isFinite() && point.y.isFinite() && point.p.isFinite() && point.t >= 0L
+    }
+}
+
 private fun StrokeManager.buildStrokeFromData(strokeData: StrokeData): Stroke? {
+    if (!strokeData.isRebuildable()) {
+        android.util.Log.w("NoteContentRepository", "Skipping invalid strokeData id=${strokeData.id}")
+        return null
+    }
     val toolType = when (strokeData.toolType) {
         0 -> ToolType.PEN
         1 -> ToolType.HIGHLIGHTER
@@ -371,5 +435,13 @@ private fun StrokeManager.buildStrokeFromData(strokeData: StrokeData): Stroke? {
         color = strokeData.color,
         size = strokeData.width
     )
-    return buildStrokeFromPoints(strokeData.id, brush, points)
+    return try {
+        buildStrokeFromPoints(strokeData.id, brush, points)
+    } catch (t: Throwable) {
+        if (t is java.util.concurrent.CancellationException) {
+            throw t
+        }
+        android.util.Log.w("NoteContentRepository", "buildStrokeFromData failed strokeId=${strokeData.id}", t)
+        null
+    }
 }
