@@ -21,13 +21,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.AutoFixOff
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.DoNotTouch
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.CropFree
-import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -54,6 +52,8 @@ import androidx.graphics.lowlatency.GLFrontBufferedRenderer
 import androidx.graphics.opengl.egl.EGLManager
 import androidx.ink.geometry.ImmutableBox
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import androidx.ink.geometry.ImmutableVec
 import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.geometry.AffineTransform
@@ -74,11 +74,13 @@ import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
 import android.view.SurfaceHolder
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -160,14 +162,17 @@ fun CanvasScreen(
     noteId: Long,
     strokeManager: StrokeManager,
     contentRepository: NoteContentRepository,
-    onPreviewPathUpdated: (String?) -> Unit
+    onPreviewPathUpdated: (String?) -> Unit,
+    onNavigateBack: () -> Unit = {}
 ) {
     val drawingData = remember(noteId) { DrawingData() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
-    var pendingOperationCount by remember(noteId) { mutableStateOf(0) }
-    var compactInFlight by remember(noteId) { mutableStateOf(false) }
+    val pendingOperationCount = remember(noteId) { AtomicInteger(0) }
+    val compactInFlight = remember(noteId) { AtomicBoolean(false) }
+    val compactJobRef = remember(noteId) { AtomicReference<Job?>(null) }
+    val exitNavigationInProgress = remember(noteId) { AtomicBoolean(false) }
     var loadVersion by remember(noteId) { mutableStateOf(0) }
     var appliedLoadVersion by remember(noteId) { mutableStateOf(-1) }
     val selectionController = remember(noteId) { SelectionController() }
@@ -197,12 +202,32 @@ fun CanvasScreen(
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
-    fun compactNow() {
-        if (compactInFlight) {
-            return
+    fun persistChanges(label: String, block: suspend () -> Unit): Job = persistenceScope.launch {
+        try {
+            block()
+        } catch (t: Throwable) {
+            if (t is java.util.concurrent.CancellationException) {
+                throw t
+            }
+            android.util.Log.e("CanvasScreen", "$label failed", t)
+        }
+    }
+
+    fun recordPendingOperation() {
+        pendingOperationCount.incrementAndGet()
+    }
+
+    fun compactNow(): Job? {
+        compactJobRef.get()?.takeIf { it.isActive }?.let { return it }
+        if (!compactInFlight.compareAndSet(false, true)) {
+            return compactJobRef.get()?.takeIf { it.isActive }
         }
         var unfinishedStroke: Stroke? = null
         val activeStrokeId = inProgressStrokeId
+        if (activeStrokeId == null && pendingOperationCount.get() == 0) {
+            compactInFlight.set(false)
+            return compactJobRef.get()?.takeIf { it.isActive }
+        }
         if (activeStrokeId != null) {
             unfinishedStroke = strokeManager.finishStroke(activeStrokeId, null)
             val activeInkId = inProgressInkId
@@ -229,20 +254,25 @@ fun CanvasScreen(
         }
 
         val currentStrokes = snapshotCurrentStrokes()
-        persistenceScope.launch {
-            compactInFlight = true
+        val job = persistChanges("compact noteId=$noteId") {
+            var compactSucceeded = false
             try {
                 unfinishedStroke?.let { stroke ->
                     contentRepository.appendAdd(noteId, stroke)
-                    pendingOperationCount += 1
+                    recordPendingOperation()
                 }
                 val previewPath = contentRepository.compact(noteId, currentStrokes)
-                pendingOperationCount = 0
+                compactSucceeded = true
                 onPreviewPathUpdated(previewPath)
             } finally {
-                compactInFlight = false
+                if (compactSucceeded) {
+                    pendingOperationCount.set(0)
+                }
+                compactInFlight.set(false)
             }
         }
+        compactJobRef.set(job)
+        return job
     }
 
     var savedCanvasWidth by remember(noteId) { mutableStateOf<Float?>(null) }
@@ -253,7 +283,15 @@ fun CanvasScreen(
         savedCanvasWidth = noteEntity?.canvasWidth
         savedCanvasHeight = noteEntity?.canvasHeight
 
-        val result = contentRepository.loadNote(noteId)
+        val result = try {
+            contentRepository.loadNote(noteId)
+        } catch (t: Throwable) {
+            if (t is java.util.concurrent.CancellationException) {
+                throw t
+            }
+            android.util.Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
+            com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), pendingOperationCount = 0)
+        }
         synchronized(drawingData.lock) {
             drawingData.strokes.clear()
             drawingData.strokes.addAll(result.strokes)
@@ -265,7 +303,7 @@ fun CanvasScreen(
         selectionMenuAnchor = null
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         selectionOverlayViewRef.value?.clearSelection()
-        pendingOperationCount = result.pendingOperationCount
+        pendingOperationCount.set(result.pendingOperationCount)
         loadVersion += 1
         historyCanvasViewRef.value?.rebuildHistory()
     }
@@ -360,6 +398,19 @@ fun CanvasScreen(
         }
     }
 
+    BackHandler {
+        if (!exitNavigationInProgress.compareAndSet(false, true)) {
+            return@BackHandler
+        }
+        persistenceScope.launch {
+            try {
+                compactNow()?.join()
+            } finally {
+                onNavigateBack()
+            }
+        }
+    }
+
     fun currentCanvasScale(): Float {
         return if (scale < 0f) 1f else scale
     }
@@ -449,15 +500,16 @@ fun CanvasScreen(
         if (removedIds.isEmpty() && addedStrokes.isEmpty()) {
             return
         }
-        persistenceScope.launch {
+        persistChanges("selection mutation noteId=$noteId") {
             if (removedIds.isNotEmpty()) {
                 contentRepository.appendRemoveMany(noteId, removedIds)
+                recordPendingOperation()
             }
             for (stroke in addedStrokes) {
                 contentRepository.appendAdd(noteId, stroke)
+                recordPendingOperation()
             }
-            pendingOperationCount += removedIds.size + addedStrokes.size
-            if (pendingOperationCount >= 50) {
+            if (pendingOperationCount.get() >= 50) {
                 compactNow()
             }
         }
@@ -834,10 +886,10 @@ fun CanvasScreen(
             android.util.Log.e("CanvasScreen", "commitFinishedStroke: historyCanvasViewRef is NULL!")
         }
         historyCanvasViewRef.value?.addStroke(s)
-        persistenceScope.launch {
+        persistChanges("appendAdd noteId=$noteId strokeId=${s.id}") {
             contentRepository.appendAdd(noteId, s)
-            pendingOperationCount += 1
-            if (pendingOperationCount >= 50) {
+            recordPendingOperation()
+            if (pendingOperationCount.get() >= 50) {
                 compactNow()
             }
         }
@@ -888,7 +940,9 @@ fun CanvasScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            compactNow()
+            if (!exitNavigationInProgress.get()) {
+                compactNow()
+            }
         }
     }
 
@@ -1083,10 +1137,10 @@ fun CanvasScreen(
                                                     val removedStrokes = eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
                                                     if (removedStrokes.isNotEmpty()) {
                                                         val removedIds = removedStrokes.map { it.id }
-                                                        persistenceScope.launch {
+                                                        persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
                                                             contentRepository.appendRemoveMany(noteId, removedIds)
-                                                            pendingOperationCount += 1
-                                                            if (pendingOperationCount >= 50) {
+                                                            recordPendingOperation()
+                                                            if (pendingOperationCount.get() >= 50) {
                                                                 compactNow()
                                                             }
                                                         }
@@ -1120,10 +1174,10 @@ fun CanvasScreen(
                                                         val removedStrokes = eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
                                                         if (removedStrokes.isNotEmpty()) {
                                                             val removedIds = removedStrokes.map { it.id }
-                                                            persistenceScope.launch {
+                                                            persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
                                                                 contentRepository.appendRemoveMany(noteId, removedIds)
-                                                                pendingOperationCount += 1
-                                                                if (pendingOperationCount >= 50) {
+                                                                recordPendingOperation()
+                                                                if (pendingOperationCount.get() >= 50) {
                                                                     compactNow()
                                                                 }
                                                             }
@@ -1333,7 +1387,7 @@ fun CanvasScreen(
         Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(60.dp).background(ComposeColor(0xFF333333)).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ToolButtonWithMenu(icon = Icons.Default.Edit, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                    ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
                         Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
                             Text("钢笔设置", style = MaterialTheme.typography.titleSmall)
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
@@ -1352,7 +1406,7 @@ fun CanvasScreen(
                             Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp); Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
                         }
                     }
-                    ToolButtonWithMenu(icon = Icons.Default.AutoFixOff, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
+                    ToolButtonWithMenu(icon = Icons.Default.CleaningServices, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
                         Column(modifier = Modifier.width(200.dp).padding(16.dp)) { Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall); HorizontalDivider(); Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f) }
                     }
                 }
@@ -1362,7 +1416,7 @@ fun CanvasScreen(
                 }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ToolButtonWithMenu(icon = Icons.Default.Edit, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
                     var brushMenuExpanded by remember { mutableStateOf(false) }
                     Column(modifier = Modifier.width(360.dp).padding(16.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1448,7 +1502,7 @@ fun CanvasScreen(
                         Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
                     }
                 }
-                ToolButtonWithMenu(icon = Icons.Default.AutoFixOff, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
+                ToolButtonWithMenu(icon = Icons.Default.CleaningServices, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
                     Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
                         Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
                         HorizontalDivider()
@@ -1457,10 +1511,10 @@ fun CanvasScreen(
                     }
                 }
                 IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
-                    Icon(imageVector = Icons.Default.CropFree, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
+                    Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                 }
                 IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
-                    Icon(imageVector = Icons.Default.Widgets, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
+                    Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     quickColors.forEachIndexed { index, c ->

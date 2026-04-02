@@ -59,7 +59,8 @@ class MainActivity : ComponentActivity() {
                                         noteDao.updateNote(note.copy(previewPath = previewPath))
                                     }
                                 }
-                            }
+                            },
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
                 }
