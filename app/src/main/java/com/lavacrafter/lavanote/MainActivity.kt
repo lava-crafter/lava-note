@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
                                         Log.e("LavaNote", "Failed to update preview path for noteId=$noteId", t)
                                     }
                                 }
-                            }
+                            },
                         )
                     }
                 }

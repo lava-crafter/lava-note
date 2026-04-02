@@ -10,10 +10,13 @@ import androidx.ink.strokes.InProgressStroke
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke as InkStroke
 import androidx.ink.strokes.StrokeInput
+import com.lavacrafter.lavanote.data.PointData
+import com.lavacrafter.lavanote.data.StrokeData
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.ToolType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.round
 
 class StrokeManager {
     private val nextId = AtomicInteger(1)
@@ -36,6 +39,83 @@ class StrokeManager {
                 return
             }
         }
+    }
+
+    fun toStrokeData(stroke: Stroke): StrokeData {
+        val typeCode = when (stroke.brush.type) {
+            ToolType.PEN -> 0
+            ToolType.HIGHLIGHTER -> 1
+            ToolType.ERASER -> 2
+            ToolType.LASSO -> 0
+        }
+
+        val normalizedPoints = if (stroke.points.isNotEmpty()) {
+            stroke.points
+        } else {
+            val fallbackPoint = stroke.bounds?.let { bounds ->
+                StrokePoint(
+                    x = (bounds.left + bounds.right) * 0.5f,
+                    y = (bounds.top + bounds.bottom) * 0.5f,
+                    pressure = 1f,
+                    elapsedTimeMillis = 0L
+                )
+            }
+            if (fallbackPoint != null) listOf(fallbackPoint) else emptyList()
+        }
+
+        val points = normalizedPoints.map { point ->
+            PointData(
+                x = round(point.x * 100f) / 100f,
+                y = round(point.y * 100f) / 100f,
+                p = round(point.pressure * 100f) / 100f,
+                t = point.elapsedTimeMillis
+            )
+        }
+
+        return StrokeData(
+            id = stroke.id,
+            points = points,
+            color = stroke.brush.color,
+            width = stroke.brush.size,
+            toolType = typeCode
+        )
+    }
+
+    fun buildStrokeFromData(strokeData: StrokeData): Stroke? {
+        return buildStrokeFromData(strokeData, strokeData.id)
+    }
+
+    fun buildStrokeFromData(
+        strokeData: StrokeData,
+        strokeId: Int,
+        translationX: Float = 0f,
+        translationY: Float = 0f
+    ): Stroke? {
+        val toolType = when (strokeData.toolType) {
+            0 -> ToolType.PEN
+            1 -> ToolType.HIGHLIGHTER
+            2 -> ToolType.ERASER
+            3 -> ToolType.LASSO
+            else -> ToolType.PEN
+        }
+        val points = strokeData.points.map { point ->
+            StrokePoint(
+                x = point.x + translationX,
+                y = point.y + translationY,
+                pressure = point.p,
+                elapsedTimeMillis = point.t
+            )
+        }
+        val brush = Brush(
+            type = toolType,
+            color = strokeData.color,
+            size = strokeData.width
+        )
+        return buildStrokeFromPoints(strokeId, brush, points)
+    }
+
+    fun allocateStrokeId(): Int {
+        return nextId.getAndIncrement()
     }
 
     fun startStroke(event: MotionEvent, brush: Brush): Int {
@@ -207,6 +287,7 @@ class StrokeManager {
             ToolType.PEN -> androidx.ink.brush.InputToolType.STYLUS
             ToolType.HIGHLIGHTER -> androidx.ink.brush.InputToolType.STYLUS
             ToolType.ERASER -> androidx.ink.brush.InputToolType.TOUCH
+            ToolType.LASSO -> androidx.ink.brush.InputToolType.STYLUS
         }
 
         var lastX = Float.NaN
@@ -410,7 +491,7 @@ class StrokeManager {
             ToolType.PEN -> StockBrushes.marker()
             ToolType.HIGHLIGHTER -> StockBrushes.highlighter()
             ToolType.ERASER -> StockBrushes.marker()
-            else -> StockBrushes.marker()
+            ToolType.LASSO -> StockBrushes.marker()
         }
         
         return InkBrush.createWithColorIntArgb(

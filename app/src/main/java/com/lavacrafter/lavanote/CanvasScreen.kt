@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.os.Build
+import android.view.GestureDetector
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceView
@@ -105,6 +106,35 @@ private fun addUndoAction(drawingData: DrawingData, action: HistoryAction) {
     }
 }
 
+private fun canvasToScreen(point: Offset, scale: Float, offsetX: Float, offsetY: Float): Offset {
+    return Offset(point.x * scale + offsetX, point.y * scale + offsetY)
+}
+
+private fun removeStrokeById(strokes: MutableList<Stroke>, id: Int) {
+    val idx = strokes.indexOfFirst { it.id == id }
+    if (idx != -1) {
+        strokes.removeAt(idx)
+    }
+}
+
+private fun removeStrokesById(strokes: MutableList<Stroke>, toRemove: List<Stroke>) {
+    if (toRemove.isEmpty()) return
+    val ids = toRemove.map { it.id }.toHashSet()
+    strokes.removeAll { it.id in ids }
+}
+
+private fun selectionMenuAnchorForBounds(
+    bounds: SelectionBounds?,
+    transform: SelectionTransform,
+    scale: Float,
+    offsetX: Float,
+    offsetY: Float
+): Offset? {
+    val currentBounds = bounds ?: return null
+    val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / scale.coerceAtLeast(0.001f))
+    return canvasToScreen(handlePositions.topRight, scale.coerceAtLeast(0.001f), offsetX, offsetY)
+}
+
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData): List<Stroke> {
     synchronized(drawingData.lock) {
@@ -145,6 +175,14 @@ fun CanvasScreen(
     val exitNavigationInProgress = remember(noteId) { AtomicBoolean(false) }
     var loadVersion by remember(noteId) { mutableStateOf(0) }
     var appliedLoadVersion by remember(noteId) { mutableStateOf(-1) }
+    val selectionController = remember(noteId) { SelectionController() }
+    val selectionOverlayViewRef = remember { mutableStateOf<SelectionOverlayView?>(null) }
+    var selectionMenuVisible by remember { mutableStateOf(false) }
+    var selectionMenuAnchor by remember { mutableStateOf<Offset?>(null) }
+    var scale by remember { mutableStateOf(-1f) }
+    var offsetX by remember { mutableStateOf(0f) }
+    var offsetY by remember { mutableStateOf(0f) }
+    var isTransforming by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
@@ -160,6 +198,7 @@ fun CanvasScreen(
     val pendingStrokesByInkId = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Stroke>() }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
+    var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
@@ -259,6 +298,11 @@ fun CanvasScreen(
             drawingData.undoStack.clear()
             drawingData.redoStack.clear()
         }
+        selectionController.clearSelection()
+        selectionMenuVisible = false
+        selectionMenuAnchor = null
+        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+        selectionOverlayViewRef.value?.clearSelection()
         pendingOperationCount.set(result.pendingOperationCount)
         loadVersion += 1
         historyCanvasViewRef.value?.rebuildHistory()
@@ -278,7 +322,6 @@ fun CanvasScreen(
     var isEraserActive by remember { mutableStateOf(false) }
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
     var shapesModeEnabled by remember { mutableStateOf(false) }
-    var lassoModeEnabled by remember { mutableStateOf(false) }
     val canvasConfig = defaultCanvasConfig
     var quickDotMenuIndex by remember { mutableStateOf<Int?>(null) }
     var quickDotArmedIndex by remember { mutableStateOf<Int?>(null) }
@@ -311,6 +354,7 @@ fun CanvasScreen(
     var quickPaletteBrightness by remember { mutableStateOf(1f) }
     val toolbarHeightDp = 60.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
+    val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
 
     BackHandler {
         if (!exitNavigationInProgress.compareAndSet(false, true)) {
@@ -330,7 +374,7 @@ fun CanvasScreen(
             ToolType.PEN -> Brush(ToolType.PEN, penColor.toArgb(), penSize, 1f, penMode)
             ToolType.HIGHLIGHTER -> Brush(ToolType.HIGHLIGHTER, highlighterColor.copy(alpha = highlighterAlpha).toArgb(), highlighterSize, highlighterAlpha, PenMode.FIXED)
             ToolType.ERASER -> Brush(ToolType.ERASER, Color.WHITE, eraserSize, 1f, PenMode.FIXED)
-            else -> Brush.createDefault()
+            ToolType.LASSO -> Brush.createDefault()
         }
     }
 
@@ -361,17 +405,488 @@ fun CanvasScreen(
         brushPaletteBrightness = colorBrightness(penColor)
     }
 
-    fun removeStrokeById(strokes: MutableList<Stroke>, id: Int) {
-        val idx = strokes.indexOfFirst { it.id == id }
-        if (idx != -1) {
-            strokes.removeAt(idx)
+    LaunchedEffect(selectedToolType) {
+        if (selectedToolType != ToolType.LASSO) {
+            selectionMenuVisible = false
         }
     }
 
-    fun removeStrokesById(strokes: MutableList<Stroke>, toRemove: List<Stroke>) {
-        if (toRemove.isEmpty()) return
-        val ids = toRemove.map { it.id }.toHashSet()
-        strokes.removeAll { it.id in ids }
+    BackHandler {
+        if (!exitNavigationInProgress.compareAndSet(false, true)) {
+            return@BackHandler
+        }
+        persistenceScope.launch {
+            try {
+                compactNow()?.join()
+            } finally {
+                onNavigateBack()
+            }
+        }
+    }
+
+    fun currentCanvasScale(): Float {
+        return if (scale < 0f) 1f else scale
+    }
+
+    fun selectedStrokesSnapshot(): List<Stroke> {
+        val selectedIds = selectionController.selectedStrokeIds.toSet()
+        if (selectedIds.isEmpty()) {
+            return emptyList()
+        }
+        return synchronized(drawingData.lock) {
+            drawingData.strokes.filter { it.id in selectedIds }
+        }
+    }
+
+    fun refreshSelectionOverlay(previewVisible: Boolean = selectionController.mode == SelectionMode.TRANSFORMING) {
+        val overlayView = selectionOverlayViewRef.value ?: return
+        overlayView.updateSelection(
+            bounds = selectionController.selectionBounds,
+            transform = selectionController.transform,
+            lassoPoints = selectionController.lassoPoints,
+            previewStrokes = if (previewVisible) selectedStrokesSnapshot() else emptyList(),
+            previewVisible = previewVisible,
+            displayScale = currentCanvasScale()
+        )
+        if (selectionMenuVisible) {
+            selectionMenuAnchor = selectionMenuAnchorForBounds(
+                selectionController.selectionBounds,
+                selectionController.transform,
+                currentCanvasScale(),
+                offsetX,
+                offsetY
+            )
+        }
+    }
+
+    fun clearSelectionUi() {
+        selectionController.clearSelection()
+        selectionMenuVisible = false
+        selectionMenuAnchor = null
+        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+        selectionOverlayViewRef.value?.clearSelection()
+    }
+
+    fun keepSelectionVisible() {
+        selectionMenuVisible = false
+        selectionMenuAnchor = null
+        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
+    }
+
+    fun rebuildSelectionFromCurrentStrokes(showMenu: Boolean = false) {
+        val selectedIds = selectionController.selectedStrokeIds.toList()
+        if (selectedIds.isEmpty()) {
+            clearSelectionUi()
+            return
+        }
+
+        val selectedStrokes = selectedStrokesSnapshot()
+        val bounds = selectionBoundsFromStrokes(selectedStrokes)
+        if (selectedStrokes.isEmpty() || bounds == null) {
+            clearSelectionUi()
+            return
+        }
+
+        selectionController.setSelection(selectedIds, bounds)
+        historyCanvasViewRef.value?.hiddenStrokeIds = if (selectionController.mode == SelectionMode.TRANSFORMING) selectedIds.toSet() else emptySet()
+        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
+
+        if (showMenu) {
+            val menuAnchorCanvas = selectionHandlePositions(bounds, selectionController.transform, 34f / currentCanvasScale()).topRight
+            selectionMenuAnchor = canvasToScreen(menuAnchorCanvas, currentCanvasScale(), offsetX, offsetY)
+            selectionMenuVisible = true
+        }
+    }
+
+    fun openSelectionMenu() {
+        selectionMenuAnchor = selectionMenuAnchorForBounds(
+            selectionController.selectionBounds,
+            selectionController.transform,
+            currentCanvasScale(),
+            offsetX,
+            offsetY
+        )
+        selectionMenuVisible = selectionMenuAnchor != null
+    }
+
+    fun persistSelectionMutation(removedIds: List<Int> = emptyList(), addedStrokes: List<Stroke> = emptyList()) {
+        if (removedIds.isEmpty() && addedStrokes.isEmpty()) {
+            return
+        }
+        persistChanges("selection mutation noteId=$noteId") {
+            if (removedIds.isNotEmpty()) {
+                contentRepository.appendRemoveMany(noteId, removedIds)
+                recordPendingOperation()
+            }
+            for (stroke in addedStrokes) {
+                contentRepository.appendAdd(noteId, stroke)
+                recordPendingOperation()
+            }
+            if (pendingOperationCount.get() >= 50) {
+                compactNow()
+            }
+        }
+    }
+
+    fun pasteSelectionAt(anchorCanvas: Offset): Boolean {
+        val clipboardStrokeData = selectionController.clipboardStrokeData
+        if (clipboardStrokeData.isEmpty()) {
+            return false
+        }
+
+        val sourceBounds = selectionBoundsFromStrokeData(clipboardStrokeData) ?: return false
+        val translationX = anchorCanvas.x - sourceBounds.centerX
+        val translationY = anchorCanvas.y - sourceBounds.centerY
+        val pastedStrokes = clipboardStrokeData.mapNotNull { strokeData ->
+            strokeManager.buildStrokeFromData(
+                strokeData = strokeData,
+                strokeId = strokeManager.allocateStrokeId(),
+                translationX = translationX,
+                translationY = translationY
+            )
+        }
+        if (pastedStrokes.isEmpty()) {
+            return false
+        }
+
+        clearSelectionUi()
+        synchronized(drawingData.lock) {
+            drawingData.strokes.addAll(pastedStrokes)
+            addUndoAction(drawingData, HistoryAction.ReplaceStrokes(emptyList(), pastedStrokes))
+            drawingData.redoStack.clear()
+        }
+        persistSelectionMutation(addedStrokes = pastedStrokes)
+        selectionController.setSelection(
+            pastedStrokes.map { it.id },
+            selectionBoundsFromStrokes(pastedStrokes)
+        )
+        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+        historyCanvasViewRef.value?.rebuildHistory()
+        refreshSelectionOverlay(previewVisible = false)
+        openSelectionMenu()
+        return true
+    }
+
+    fun beginSelectionMoveOrTransform(handle: SelectionHandle, pointerCanvas: Offset) {
+        selectionMenuVisible = false
+        selectionMenuAnchor = null
+        selectionController.beginTransform(handle, pointerCanvas)
+        historyCanvasViewRef.value?.hiddenStrokeIds = selectionController.selectedStrokeIds.toSet()
+        refreshSelectionOverlay(previewVisible = true)
+    }
+
+    fun beginNewLasso(pointerCanvas: Offset) {
+        clearSelectionUi()
+        selectionController.beginLasso()
+        selectionController.lassoPoints.add(pointerCanvas)
+        refreshSelectionOverlay(previewVisible = false)
+    }
+
+    fun appendLassoPoint(pointerCanvas: Offset) {
+        if (selectionController.lassoPoints.isEmpty()) {
+            selectionController.lassoPoints.add(pointerCanvas)
+            refreshSelectionOverlay(previewVisible = false)
+            return
+        }
+
+        val lastPoint = selectionController.lassoPoints.last()
+        val deltaX = pointerCanvas.x - lastPoint.x
+        val deltaY = pointerCanvas.y - lastPoint.y
+        if (deltaX * deltaX + deltaY * deltaY >= 9f) {
+            selectionController.lassoPoints.add(pointerCanvas)
+            refreshSelectionOverlay(previewVisible = false)
+        }
+    }
+
+    fun finalizeLassoSelection() {
+        val lassoPoints = selectionController.lassoPoints.toList()
+        selectionController.finishLasso()
+        if (lassoPoints.isEmpty()) {
+            clearSelectionUi()
+            return
+        }
+
+        val selectedStrokes = synchronized(drawingData.lock) {
+            drawingData.strokes.filter { strokeIntersectsLasso(it, lassoPoints) }
+        }
+        if (selectedStrokes.isEmpty()) {
+            clearSelectionUi()
+            return
+        }
+
+        val selectedIds = selectedStrokes.map { it.id }
+        val bounds = selectionBoundsFromStrokes(selectedStrokes)
+        if (bounds == null) {
+            clearSelectionUi()
+            return
+        }
+
+        selectionController.setSelection(selectedIds, bounds)
+        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+        refreshSelectionOverlay(previewVisible = false)
+        openSelectionMenu()
+    }
+
+    fun commitSelectionTransform() {
+        val gestureStart = selectionController.gestureStart ?: return
+        val currentBounds = selectionController.selectionBounds ?: return
+        val selectedIds = selectionController.selectedStrokeIds.toList()
+        if (selectedIds.isEmpty()) {
+            clearSelectionUi()
+            return
+        }
+
+        val sourceStrokes = synchronized(drawingData.lock) {
+            drawingData.strokes.filter { it.id in selectedIds }
+        }
+        if (sourceStrokes.isEmpty()) {
+            clearSelectionUi()
+            return
+        }
+
+        val matrix = buildSelectionMatrix(currentBounds, selectionController.transform)
+        val transformedStrokes = sourceStrokes.mapNotNull { stroke -> transformStroke(stroke, matrix, strokeManager) }
+        if (transformedStrokes.isEmpty()) {
+            selectionController.cancelTransform()
+            historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+            refreshSelectionOverlay(previewVisible = false)
+            return
+        }
+
+        synchronized(drawingData.lock) {
+            removeStrokesById(drawingData.strokes, sourceStrokes)
+            drawingData.strokes.addAll(transformedStrokes)
+            addUndoAction(drawingData, HistoryAction.ReplaceStrokes(sourceStrokes, transformedStrokes))
+            drawingData.redoStack.clear()
+        }
+        persistSelectionMutation(
+            removedIds = sourceStrokes.map { it.id },
+            addedStrokes = transformedStrokes
+        )
+        selectionController.setSelection(selectedIds, selectionBoundsFromStrokes(transformedStrokes))
+        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+        historyCanvasViewRef.value?.rebuildHistory()
+        selectionMenuVisible = false
+        selectionMenuAnchor = null
+        refreshSelectionOverlay(previewVisible = false)
+        android.util.Log.d("CanvasScreen", "commitSelectionTransform handle=${gestureStart.handle} strokes=${transformedStrokes.size}")
+    }
+
+    fun cancelSelectionTransform() {
+        selectionController.cancelTransform()
+        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+        selectionMenuVisible = false
+        selectionMenuAnchor = selectionMenuAnchorForBounds(
+            selectionController.selectionBounds,
+            selectionController.transform,
+            currentCanvasScale(),
+            offsetX,
+            offsetY
+        )
+        refreshSelectionOverlay(previewVisible = false)
+    }
+
+    fun handleLassoTouchEvent(event: MotionEvent): Boolean {
+        val actionIndex = event.actionIndex
+        val pointerId = event.getPointerId(actionIndex)
+
+        val toolCheckIndex = when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+            else -> actionIndex
+        }
+
+        if (toolCheckIndex != -1) {
+            val toolType = event.getToolType(toolCheckIndex)
+            if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                return false
+            }
+        }
+
+        val currentScale = currentCanvasScale()
+        val currentPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(true)
+                activePointerId = pointerId
+                val bounds = selectionController.selectionBounds
+                if (bounds != null && selectionController.hasSelection()) {
+                    val handle = hitTestSelectionHandle(
+                        point = currentPoint,
+                        bounds = bounds,
+                        transform = selectionController.transform,
+                        handleRadius = selectionHandleTouchRadiusPx / currentScale,
+                        rotationHandleOffset = 34f / currentScale
+                    )
+                    if (handle != SelectionHandle.NONE) {
+                        beginSelectionMoveOrTransform(handle, currentPoint)
+                        return true
+                    }
+
+                    if (hitTestSelectionBody(currentPoint, bounds, selectionController.transform)) {
+                        beginSelectionMoveOrTransform(SelectionHandle.MOVE, currentPoint)
+                        return true
+                    }
+                }
+
+                beginNewLasso(currentPoint)
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (activePointerId != -1) {
+                    val pointerIndex = event.findPointerIndex(activePointerId)
+                    if (pointerIndex != -1) {
+                        val movePoint = Offset(event.getX(pointerIndex), event.getY(pointerIndex))
+                        when (selectionController.mode) {
+                            SelectionMode.LASSOING -> appendLassoPoint(movePoint)
+                            SelectionMode.TRANSFORMING -> {
+                                val gestureStart = selectionController.gestureStart
+                                if (gestureStart != null) {
+                                    selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
+                                    refreshSelectionOverlay(previewVisible = true)
+                                }
+                            }
+
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (pointerId == activePointerId) {
+                    when (selectionController.mode) {
+                        SelectionMode.LASSOING -> finalizeLassoSelection()
+                        SelectionMode.TRANSFORMING -> commitSelectionTransform()
+                        else -> Unit
+                    }
+                    activePointerId = -1
+                }
+                selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                when (selectionController.mode) {
+                    SelectionMode.LASSOING -> clearSelectionUi()
+                    SelectionMode.TRANSFORMING -> cancelSelectionTransform()
+                    else -> Unit
+                }
+                activePointerId = -1
+                selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
+
+        return true
+    }
+
+    fun copySelection() {
+        val selectedStrokes = selectedStrokesSnapshot()
+        if (selectedStrokes.isEmpty()) {
+            return
+        }
+        selectionController.clipboardStrokeData = selectedStrokes.map { strokeManager.toStrokeData(it) }
+        selectionMenuVisible = false
+    }
+
+    fun deleteSelection(keepClipboard: Boolean = false) {
+        val selectedStrokes = selectedStrokesSnapshot()
+        if (selectedStrokes.isEmpty()) {
+            return
+        }
+        if (!keepClipboard) {
+            selectionController.clipboardStrokeData = emptyList()
+        }
+        synchronized(drawingData.lock) {
+            removeStrokesById(drawingData.strokes, selectedStrokes)
+            addUndoAction(drawingData, HistoryAction.RemoveStrokes(selectedStrokes))
+            drawingData.redoStack.clear()
+        }
+        persistSelectionMutation(removedIds = selectedStrokes.map { it.id })
+        selectionController.clearSelection()
+        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+        historyCanvasViewRef.value?.rebuildHistory()
+        selectionMenuVisible = false
+        selectionMenuAnchor = null
+        selectionOverlayViewRef.value?.clearSelection()
+    }
+
+    fun cutSelection() {
+        copySelection()
+        deleteSelection(keepClipboard = true)
+    }
+
+    fun performUndo() {
+        var removedIds: List<Int> = emptyList()
+        var addedStrokes: List<Stroke> = emptyList()
+        synchronized(drawingData.lock) {
+            if (drawingData.undoStack.isEmpty()) {
+                return
+            }
+            val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
+            when (action) {
+                is HistoryAction.AddStroke -> {
+                    removeStrokeById(drawingData.strokes, action.stroke.id)
+                    removedIds = listOf(action.stroke.id)
+                }
+
+                is HistoryAction.RemoveStrokes -> {
+                    drawingData.strokes.addAll(action.strokes)
+                    addedStrokes = action.strokes
+                }
+
+                is HistoryAction.ReplaceStrokes -> {
+                    removeStrokesById(drawingData.strokes, action.added)
+                    drawingData.strokes.addAll(action.removed)
+                    removedIds = action.added.map { it.id }
+                    addedStrokes = action.removed
+                }
+            }
+            drawingData.redoStack.add(action)
+            historyCanvasViewRef.value?.rebuildHistory()
+        }
+
+        if (removedIds.isNotEmpty() || addedStrokes.isNotEmpty()) {
+            persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
+        }
+        selectionMenuVisible = false
+        rebuildSelectionFromCurrentStrokes(showMenu = false)
+    }
+
+    fun performRedo() {
+        var removedIds: List<Int> = emptyList()
+        var addedStrokes: List<Stroke> = emptyList()
+        synchronized(drawingData.lock) {
+            if (drawingData.redoStack.isEmpty()) {
+                return
+            }
+            val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
+            when (action) {
+                is HistoryAction.AddStroke -> {
+                    drawingData.strokes.add(action.stroke)
+                    addedStrokes = listOf(action.stroke)
+                }
+
+                is HistoryAction.RemoveStrokes -> {
+                    removeStrokesById(drawingData.strokes, action.strokes)
+                    removedIds = action.strokes.map { it.id }
+                }
+
+                is HistoryAction.ReplaceStrokes -> {
+                    removeStrokesById(drawingData.strokes, action.removed)
+                    drawingData.strokes.addAll(action.added)
+                    removedIds = action.removed.map { it.id }
+                    addedStrokes = action.added
+                }
+            }
+            addUndoAction(drawingData, action)
+            historyCanvasViewRef.value?.rebuildHistory()
+        }
+
+        if (removedIds.isNotEmpty() || addedStrokes.isNotEmpty()) {
+            persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
+        }
+        selectionMenuVisible = false
+        rebuildSelectionFromCurrentStrokes(showMenu = false)
     }
 
     fun commitFinishedStroke(s: Stroke) {
@@ -452,11 +967,6 @@ fun CanvasScreen(
 
     val drawingSurfaceModifier = Modifier.fillMaxSize()
 
-    var scale by remember { mutableStateOf(-1f) }
-    var offsetX by remember { mutableStateOf(0f) }
-    var offsetY by remember { mutableStateOf(0f) }
-    var isTransforming by remember { mutableStateOf(false) }
-
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFF2B2B2B))) {
         val maxWidth = constraints.maxWidth.toFloat()
         val maxHeight = constraints.maxHeight.toFloat()
@@ -486,18 +996,22 @@ fun CanvasScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(palmRejectionEnabled) {
+                .pointerInput(palmRejectionEnabled, selectedToolType) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
-                        isTransforming = true
+                        var canvasTransformActive = false
                         do {
                             val event = awaitPointerEvent()
                             val validChanges = event.changes.filter { !it.isConsumed }
                             val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
                             val isMultiTouch = validChanges.size >= 2
-                            val isFingerPan = validChanges.size == 1 && palmRejectionEnabled && !hasStylus
+                            val isFingerPan = validChanges.size == 1 && palmRejectionEnabled && !hasStylus && selectedToolType != ToolType.LASSO
                             
                             if (validChanges.isNotEmpty() && (isMultiTouch || isFingerPan)) {
+                                if (!canvasTransformActive) {
+                                    canvasTransformActive = true
+                                    isTransforming = true
+                                }
                                 val zoom = if (isMultiTouch) event.calculateZoom() else 1f
                                 val pan = event.calculatePan()
                                 
@@ -512,7 +1026,9 @@ fun CanvasScreen(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
-                        isTransforming = false
+                        if (canvasTransformActive) {
+                            isTransforming = false
+                        }
                     }
                 },
             contentAlignment = Alignment.TopStart
@@ -591,13 +1107,18 @@ fun CanvasScreen(
 
                                     if (toolCheckIndex != -1) {
                                         val toolType = event.getToolType(toolCheckIndex)
-                                        if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                                        if (palmRejectionEnabled && selectedToolType != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
                                             return@setOnTouchListener false
                                         }
                                     }
 
                                     val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
                                     val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
+                                    val isLassoTool = selectedToolType == ToolType.LASSO
+
+                                    if (isLassoTool) {
+                                        return@setOnTouchListener false
+                                    }
 
                                     if (effectivelyEraser) {
                                         when (event.actionMasked) {
@@ -773,6 +1294,53 @@ fun CanvasScreen(
                         }
                     )
                 }
+
+                AndroidView(
+                    modifier = drawingSurfaceModifier,
+                    factory = { ctx ->
+                        SelectionOverlayView(ctx).apply {
+                            setBackgroundColor(Color.TRANSPARENT)
+                            selectionOverlayLongPressDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
+                                override fun onDown(e: MotionEvent): Boolean {
+                                    return true
+                                }
+
+                                override fun onLongPress(e: MotionEvent) {
+                                    if (selectedToolType != ToolType.LASSO) {
+                                        return
+                                    }
+                                    if (selectionController.mode == SelectionMode.TRANSFORMING) {
+                                        return
+                                    }
+                                    if (selectionController.clipboardStrokeData.isEmpty()) {
+                                        return
+                                    }
+                                    pasteSelectionAt(Offset(e.x, e.y))
+                                }
+                            })
+                            selectionOverlayViewRef.value = this
+                        }
+                    },
+                    update = { overlayView ->
+                        val currentScale = currentCanvasScale()
+                        overlayView.scaleX = currentScale
+                        overlayView.scaleY = currentScale
+                        overlayView.translationX = offsetX
+                        overlayView.translationY = offsetY
+                        overlayView.pivotX = 0f
+                        overlayView.pivotY = 0f
+                        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
+                    }
+                )
+
+                if (selectedToolType == ToolType.LASSO) {
+                    Box(
+                        modifier = drawingSurfaceModifier.pointerInteropFilter { event ->
+                            selectionOverlayLongPressDetector?.onTouchEvent(event)
+                            handleLassoTouchEvent(event)
+                        }
+                    )
+                }
             }
         }
 
@@ -787,6 +1355,45 @@ fun CanvasScreen(
             )) {
                 drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = eraserSize / 2, center = cursorPosition!!)
                 drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition!!, style = ComposeStroke(width = 1.dp.toPx() / currentScale))
+            }
+        }
+
+        if (selectionMenuVisible && selectionMenuAnchor != null) {
+            val menuAnchor = selectionMenuAnchor!!
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset {
+                        androidx.compose.ui.unit.IntOffset(menuAnchor.x.toInt(), menuAnchor.y.toInt())
+                    }
+            ) {
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = {
+                        selectionMenuVisible = false
+                    },
+                    offset = DpOffset(0.dp, 0.dp),
+                    properties = PopupProperties(focusable = true)
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("剪切") },
+                        onClick = {
+                            cutSelection()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("复制") },
+                        onClick = {
+                            copySelection()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除") },
+                        onClick = {
+                            deleteSelection()
+                        }
+                    )
+                }
             }
         }
 
@@ -817,98 +1424,13 @@ fun CanvasScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconButton(onClick = { 
-                        var appendAddStrokes: List<Stroke> = emptyList()
-                        var appendRemoveIds: List<Int> = emptyList()
-                        synchronized(drawingData.lock) { 
-                            if (drawingData.undoStack.isNotEmpty()) { 
-                                val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
-                                var affectedBounds: android.graphics.RectF? = null
-                                when (action) { 
-                                    is HistoryAction.AddStroke -> {
-                                        affectedBounds = action.stroke.bounds
-                                        removeStrokeById(drawingData.strokes, action.stroke.id)
-                                        appendRemoveIds = listOf(action.stroke.id)
-                                    }
-                                    is HistoryAction.RemoveStrokes -> {
-                                        action.strokes.forEach { s ->
-                                            val b = s.bounds ?: return@forEach
-                                            if (affectedBounds == null) affectedBounds = android.graphics.RectF(b) 
-                                            else affectedBounds!!.union(b)
-                                        }
-                                        drawingData.strokes.addAll(action.strokes)
-                                        appendAddStrokes = action.strokes
-                                    }
-                                }
-                                drawingData.redoStack.add(action)
-                                historyCanvasViewRef.value?.rebuildHistory() 
-                            } 
-                        }
-                        if (appendRemoveIds.isNotEmpty()) {
-                            persistChanges("appendRemoveMany noteId=$noteId ids=${appendRemoveIds.size}") {
-                                contentRepository.appendRemoveMany(noteId, appendRemoveIds)
-                                recordPendingOperation()
-                                if (pendingOperationCount.get() >= 50) {
-                                    compactNow()
-                                }
-                            }
-                        }
-                        if (appendAddStrokes.isNotEmpty()) {
-                            persistChanges("appendAdd batch noteId=$noteId count=${appendAddStrokes.size}") {
-                                appendAddStrokes.forEach { stroke ->
-                                    contentRepository.appendAdd(noteId, stroke)
-                                }
-                                recordPendingOperation()
-                                if (pendingOperationCount.get() >= 50) {
-                                    compactNow()
-                                }
-                            }
-                        }
-                    }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
-                    
-                    IconButton(onClick = { 
-                        var appendAddStroke: Stroke? = null
-                        var appendRemoveIds: List<Int> = emptyList()
-                        synchronized(drawingData.lock) { 
-                            if (drawingData.redoStack.isNotEmpty()) { 
-                                val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
-                                when (action) { 
-                                    is HistoryAction.AddStroke -> {
-                                        drawingData.strokes.add(action.stroke)
-                                        appendAddStroke = action.stroke
-                                    }
-                                    is HistoryAction.RemoveStrokes -> {
-                                        removeStrokesById(drawingData.strokes, action.strokes)
-                                        appendRemoveIds = action.strokes.map { it.id }
-                                    }
-                                }
-                                addUndoAction(drawingData, action)
-                                historyCanvasViewRef.value?.rebuildHistory()
-                            } 
-                        }
-                        appendAddStroke?.let { stroke ->
-                            persistChanges("appendAdd noteId=$noteId strokeId=${stroke.id}") {
-                                contentRepository.appendAdd(noteId, stroke)
-                                recordPendingOperation()
-                                if (pendingOperationCount.get() >= 50) {
-                                    compactNow()
-                                }
-                            }
-                        }
-                        if (appendRemoveIds.isNotEmpty()) {
-                            persistChanges("appendRemoveMany noteId=$noteId ids=${appendRemoveIds.size}") {
-                                contentRepository.appendRemoveMany(noteId, appendRemoveIds)
-                                recordPendingOperation()
-                                if (pendingOperationCount.get() >= 50) {
-                                    compactNow()
-                                }
-                            }
-                        }
-                    }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+                    IconButton(onClick = { performUndo() }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
+                    IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
                 }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                    
                     var brushMenuExpanded by remember { mutableStateOf(false) }
                     Column(modifier = Modifier.width(360.dp).padding(16.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1002,8 +1524,8 @@ fun CanvasScreen(
                         Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f)
                     }
                 }
-                IconToggleButton(checked = lassoModeEnabled, onCheckedChange = { lassoModeEnabled = it }) {
-                    Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (lassoModeEnabled) ComposeColor.Yellow else ComposeColor.White)
+                IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
+                    Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                 }
                 IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
                     Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
@@ -1063,47 +1585,8 @@ fun CanvasScreen(
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = { 
-                    synchronized(drawingData.lock) { 
-                        if (drawingData.undoStack.isNotEmpty()) { 
-                            val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
-                            var affectedBounds: android.graphics.RectF? = null
-                            when (action) { 
-                                is HistoryAction.AddStroke -> {
-                                    affectedBounds = action.stroke.bounds
-                                    removeStrokeById(drawingData.strokes, action.stroke.id)
-                                }
-                                is HistoryAction.RemoveStrokes -> {
-                                    action.strokes.forEach { s ->
-                                        val b = s.bounds ?: return@forEach
-                                        if (affectedBounds == null) affectedBounds = android.graphics.RectF(b) 
-                                        else affectedBounds!!.union(b)
-                                    }
-                                    drawingData.strokes.addAll(action.strokes)
-                                }
-                            }
-                            drawingData.redoStack.add(action)
-                            historyCanvasViewRef.value?.rebuildHistory() 
-                        } 
-                    }
-                }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
-                IconButton(onClick = { 
-                    synchronized(drawingData.lock) { 
-                        if (drawingData.redoStack.isNotEmpty()) { 
-                            val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
-                            when (action) { 
-                                is HistoryAction.AddStroke -> {
-                                    drawingData.strokes.add(action.stroke)
-                                }
-                                is HistoryAction.RemoveStrokes -> {
-                                    removeStrokesById(drawingData.strokes, action.strokes)
-                                }
-                            }
-                            addUndoAction(drawingData, action)
-                            historyCanvasViewRef.value?.rebuildHistory()
-                        } 
-                    }
-                }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+                IconButton(onClick = { performUndo() }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
+                IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
             }
         }
     }

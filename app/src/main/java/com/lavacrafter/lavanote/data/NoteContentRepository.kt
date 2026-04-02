@@ -363,6 +363,7 @@ private fun StrokeManager.toStrokeData(stroke: Stroke): StrokeData {
         ToolType.PEN -> 0
         ToolType.HIGHLIGHTER -> 1
         ToolType.ERASER -> 2
+            ToolType.LASSO -> 0
     }
 
     val normalizedPoints = if (stroke.points.isNotEmpty()) {
@@ -418,6 +419,7 @@ private fun StrokeManager.buildStrokeFromData(strokeData: StrokeData): Stroke? {
         0 -> ToolType.PEN
         1 -> ToolType.HIGHLIGHTER
         2 -> ToolType.ERASER
+        3 -> ToolType.LASSO
         else -> ToolType.PEN
     }
     val points = strokeData.points.map { point ->
