@@ -25,6 +25,14 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var rootRenderNode: RenderNode? = null
     private val transformMatrix = Matrix()
     private var drawingData: DrawingData? = null
+    var hiddenStrokeIds: Set<Int> = emptySet()
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value.toSet()
+            rebuildHistory()
+        }
     var canvasConfig: CanvasConfig = CanvasConfig()
         set(value) {
             field = value
@@ -91,6 +99,9 @@ class HistoryCanvasView @JvmOverloads constructor(
                 synchronized(data.lock) {
                     val currentStrokes = ArrayList(data.strokes)
                     currentStrokes.forEach { stroke ->
+                        if (stroke.id in hiddenStrokeIds) {
+                            return@forEach
+                        }
                         strokeNodes.add(createStrokeRenderNode(stroke))
                     }
                 }

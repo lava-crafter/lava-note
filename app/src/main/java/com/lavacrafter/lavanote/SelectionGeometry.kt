@@ -1,0 +1,460 @@
+package com.lavacrafter.lavanote
+
+import android.graphics.Matrix
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Region
+import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.lavanote.manager.Stroke
+import com.lavacrafter.lavanote.manager.StrokeManager
+import com.lavacrafter.lavanote.manager.StrokePoint
+import kotlin.math.ceil
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.roundToInt
+
+private const val DEFAULT_LASSO_TOUCH_TOLERANCE = 12f
+
+fun SelectionBounds.toRectF(): RectF = RectF(left, top, right, bottom)
+
+fun SelectionBounds.centerOffset(): Offset = Offset(centerX, centerY)
+
+fun SelectionTransform.isIdentity(): Boolean {
+    return translationX == 0f && translationY == 0f && scaleX == 1f && scaleY == 1f && rotationDegrees == 0f
+}
+
+fun buildSelectionMatrix(bounds: SelectionBounds, transform: SelectionTransform): Matrix {
+    val matrix = Matrix()
+    val centerX = bounds.centerX
+    val centerY = bounds.centerY
+    matrix.postTranslate(-centerX, -centerY)
+    matrix.postScale(transform.scaleX, transform.scaleY)
+    matrix.postRotate(transform.rotationDegrees)
+    matrix.postTranslate(centerX + transform.translationX, centerY + transform.translationY)
+    return matrix
+}
+
+fun selectionHandlePositions(
+    bounds: SelectionBounds,
+    transform: SelectionTransform,
+    rotationHandleOffset: Float
+): SelectionHandlePositions {
+    val matrix = buildSelectionMatrix(bounds, transform)
+    return SelectionHandlePositions(
+        topLeft = mapPoint(matrix, bounds.left, bounds.top),
+        topCenter = mapPoint(matrix, bounds.centerX, bounds.top),
+        topRight = mapPoint(matrix, bounds.right, bounds.top),
+        rightCenter = mapPoint(matrix, bounds.right, bounds.centerY),
+        bottomRight = mapPoint(matrix, bounds.right, bounds.bottom),
+        bottomCenter = mapPoint(matrix, bounds.centerX, bounds.bottom),
+        bottomLeft = mapPoint(matrix, bounds.left, bounds.bottom),
+        leftCenter = mapPoint(matrix, bounds.left, bounds.centerY),
+        rotation = mapPoint(matrix, bounds.centerX, bounds.top - rotationHandleOffset),
+        center = mapPoint(matrix, bounds.centerX, bounds.centerY)
+    )
+}
+
+fun hitTestSelectionHandle(
+    point: Offset,
+    bounds: SelectionBounds,
+    transform: SelectionTransform,
+    handleRadius: Float,
+    rotationHandleOffset: Float
+): SelectionHandle {
+    val positions = selectionHandlePositions(bounds, transform, rotationHandleOffset)
+    return when {
+        distance(point, positions.rotation) <= handleRadius -> SelectionHandle.ROTATE
+        distance(point, positions.topLeft) <= handleRadius -> SelectionHandle.TOP_LEFT
+        distance(point, positions.topCenter) <= handleRadius -> SelectionHandle.TOP_CENTER
+        distance(point, positions.topRight) <= handleRadius -> SelectionHandle.TOP_RIGHT
+        distance(point, positions.rightCenter) <= handleRadius -> SelectionHandle.RIGHT_CENTER
+        distance(point, positions.bottomRight) <= handleRadius -> SelectionHandle.BOTTOM_RIGHT
+        distance(point, positions.bottomCenter) <= handleRadius -> SelectionHandle.BOTTOM_CENTER
+        distance(point, positions.bottomLeft) <= handleRadius -> SelectionHandle.BOTTOM_LEFT
+        distance(point, positions.leftCenter) <= handleRadius -> SelectionHandle.LEFT_CENTER
+        else -> SelectionHandle.NONE
+    }
+}
+
+fun hitTestSelectionBody(point: Offset, bounds: SelectionBounds, transform: SelectionTransform): Boolean {
+    val matrix = buildSelectionMatrix(bounds, transform)
+    val path = buildSelectionPath(bounds, matrix)
+    val region = regionFromPath(path)
+    return region.contains(point.x.roundToInt(), point.y.roundToInt())
+}
+
+fun buildSelectionPath(bounds: SelectionBounds, matrix: Matrix): Path {
+    val path = Path()
+    val points = floatArrayOf(
+        bounds.left, bounds.top,
+        bounds.right, bounds.top,
+        bounds.right, bounds.bottom,
+        bounds.left, bounds.bottom
+    )
+    matrix.mapPoints(points)
+    path.moveTo(points[0], points[1])
+    path.lineTo(points[2], points[3])
+    path.lineTo(points[4], points[5])
+    path.lineTo(points[6], points[7])
+    path.close()
+    return path
+}
+
+fun buildLassoPath(points: List<Offset>): Path {
+    val path = Path()
+    if (points.isEmpty()) {
+        return path
+    }
+    if (points.size == 1) {
+        val point = points[0]
+        path.addCircle(point.x, point.y, DEFAULT_LASSO_TOUCH_TOLERANCE * 1.5f, Path.Direction.CW)
+        return path
+    }
+
+    path.moveTo(points[0].x, points[0].y)
+    for (index in 1 until points.size) {
+        val point = points[index]
+        path.lineTo(point.x, point.y)
+    }
+    path.close()
+    return path
+}
+
+fun strokeSelectionBounds(stroke: Stroke): SelectionBounds? {
+    stroke.bounds?.let { bounds ->
+        if (bounds.width() > 0f && bounds.height() > 0f) {
+            return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        }
+    }
+
+    val points = stroke.points
+    if (points.isNotEmpty()) {
+        var left = points[0].x
+        var top = points[0].y
+        var right = points[0].x
+        var bottom = points[0].y
+        for (index in 1 until points.size) {
+            val point = points[index]
+            left = min(left, point.x)
+            top = min(top, point.y)
+            right = max(right, point.x)
+            bottom = max(bottom, point.y)
+        }
+        return SelectionBounds(left, top, right, bottom)
+    }
+
+    return null
+}
+
+fun selectionBoundsFromStrokes(strokes: List<Stroke>): SelectionBounds? {
+    var bounds: SelectionBounds? = null
+    for (stroke in strokes) {
+        val strokeBounds = strokeSelectionBounds(stroke) ?: continue
+        bounds = if (bounds == null) {
+            strokeBounds
+        } else {
+            SelectionBounds(
+                left = min(bounds.left, strokeBounds.left),
+                top = min(bounds.top, strokeBounds.top),
+                right = max(bounds.right, strokeBounds.right),
+                bottom = max(bounds.bottom, strokeBounds.bottom)
+            )
+        }
+    }
+    return bounds
+}
+
+fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>): Boolean {
+    if (lassoPoints.isEmpty()) {
+        return false
+    }
+
+    if (lassoPoints.size < 3) {
+        return strokePointsTouchPolyline(stroke.points, lassoPoints, DEFAULT_LASSO_TOUCH_TOLERANCE * 1.5f)
+    }
+
+    val strokeBounds = strokeSelectionBounds(stroke) ?: return false
+    val lassoBounds = selectionBoundsFromPoints(lassoPoints) ?: return false
+    if (!RectF.intersects(strokeBounds.toRectF(), lassoBounds.toRectF())) {
+        return false
+    }
+
+    val path = buildLassoPath(lassoPoints)
+    val region = regionFromPath(path)
+    val points = stroke.points
+    if (points.isNotEmpty()) {
+        if (points.any { region.contains(it.x.roundToInt(), it.y.roundToInt()) }) {
+            return true
+        }
+
+        for (index in 1 until points.size) {
+            val start = points[index - 1]
+            val end = points[index]
+            if (segmentTouchesRegion(start, end, region)) {
+                return true
+            }
+        }
+    }
+
+    return false
+}
+
+fun transformStroke(stroke: Stroke, matrix: Matrix, strokeManager: StrokeManager): Stroke? {
+    if (stroke.points.isEmpty()) {
+        return stroke
+    }
+
+    val mappedPoints = stroke.points.map { point ->
+        val pointArray = floatArrayOf(point.x, point.y)
+        matrix.mapPoints(pointArray)
+        StrokePoint(
+            x = pointArray[0],
+            y = pointArray[1],
+            pressure = point.pressure,
+            elapsedTimeMillis = point.elapsedTimeMillis
+        )
+    }
+    return strokeManager.buildStrokeFromPoints(stroke.id, stroke.brush, mappedPoints)
+}
+
+fun computeSelectionTransform(start: SelectionGestureStart, currentPointer: Offset): SelectionTransform {
+    val bounds = start.bounds
+    return when (start.handle) {
+        SelectionHandle.MOVE -> {
+            val deltaX = currentPointer.x - start.pointerCanvas.x
+            val deltaY = currentPointer.y - start.pointerCanvas.y
+            SelectionTransform(
+                translationX = start.transform.translationX + deltaX,
+                translationY = start.transform.translationY + deltaY,
+                scaleX = start.transform.scaleX,
+                scaleY = start.transform.scaleY,
+                rotationDegrees = start.transform.rotationDegrees
+            )
+        }
+
+        SelectionHandle.ROTATE -> {
+            val center = Offset(bounds.centerX + start.transform.translationX, bounds.centerY + start.transform.translationY)
+            val startAngle = angleDegrees(start.pointerCanvas, center)
+            val currentAngle = angleDegrees(currentPointer, center)
+            SelectionTransform(
+                translationX = start.transform.translationX,
+                translationY = start.transform.translationY,
+                scaleX = start.transform.scaleX,
+                scaleY = start.transform.scaleY,
+                rotationDegrees = start.transform.rotationDegrees + (currentAngle - startAngle)
+            )
+        }
+
+        SelectionHandle.TOP_LEFT,
+        SelectionHandle.TOP_CENTER,
+        SelectionHandle.TOP_RIGHT,
+        SelectionHandle.RIGHT_CENTER,
+        SelectionHandle.BOTTOM_RIGHT,
+        SelectionHandle.BOTTOM_CENTER,
+        SelectionHandle.BOTTOM_LEFT,
+        SelectionHandle.LEFT_CENTER -> {
+            val center = Offset(bounds.centerX + start.transform.translationX, bounds.centerY + start.transform.translationY)
+            val rotatedLocal = inverseRotateAroundCenter(currentPointer, center, start.transform.rotationDegrees)
+            val halfWidth = max(bounds.width * 0.5f, 1f)
+            val halfHeight = max(bounds.height * 0.5f, 1f)
+            val localX = rotatedLocal.x - center.x
+            val localY = rotatedLocal.y - center.y
+            val currentScaleX = when (start.handle) {
+                SelectionHandle.LEFT_CENTER, SelectionHandle.RIGHT_CENTER -> max(abs(localX) / halfWidth, 0.1f)
+                else -> max(abs(localX) / halfWidth, 0.1f)
+            }
+            val currentScaleY = when (start.handle) {
+                SelectionHandle.TOP_CENTER, SelectionHandle.BOTTOM_CENTER -> max(abs(localY) / halfHeight, 0.1f)
+                else -> max(abs(localY) / halfHeight, 0.1f)
+            }
+            val uniformScale = when (start.handle) {
+                SelectionHandle.TOP_LEFT,
+                SelectionHandle.TOP_RIGHT,
+                SelectionHandle.BOTTOM_LEFT,
+                SelectionHandle.BOTTOM_RIGHT -> max(currentScaleX, currentScaleY)
+                else -> 1f
+            }
+
+            SelectionTransform(
+                translationX = start.transform.translationX,
+                translationY = start.transform.translationY,
+                scaleX = when (start.handle) {
+                    SelectionHandle.LEFT_CENTER,
+                    SelectionHandle.RIGHT_CENTER -> max(currentScaleX, 0.1f)
+                    SelectionHandle.TOP_CENTER,
+                    SelectionHandle.BOTTOM_CENTER -> max(start.transform.scaleX, 0.1f)
+                    else -> max(uniformScale, 0.1f)
+                },
+                scaleY = when (start.handle) {
+                    SelectionHandle.TOP_CENTER,
+                    SelectionHandle.BOTTOM_CENTER -> max(currentScaleY, 0.1f)
+                    SelectionHandle.LEFT_CENTER,
+                    SelectionHandle.RIGHT_CENTER -> max(start.transform.scaleY, 0.1f)
+                    else -> max(uniformScale, 0.1f)
+                },
+                rotationDegrees = start.transform.rotationDegrees
+            )
+        }
+
+        SelectionHandle.NONE -> start.transform
+    }
+}
+
+fun selectionBoundsFromPoints(points: List<Offset>): SelectionBounds? {
+    if (points.isEmpty()) {
+        return null
+    }
+    var left = points[0].x
+    var top = points[0].y
+    var right = points[0].x
+    var bottom = points[0].y
+    for (index in 1 until points.size) {
+        val point = points[index]
+        left = min(left, point.x)
+        top = min(top, point.y)
+        right = max(right, point.x)
+        bottom = max(bottom, point.y)
+    }
+    return SelectionBounds(left, top, right, bottom)
+}
+
+private fun regionFromPath(path: Path): Region {
+    val bounds = RectF()
+    path.computeBounds(bounds, true)
+    val regionBounds = RectF(
+        bounds.left - DEFAULT_LASSO_TOUCH_TOLERANCE,
+        bounds.top - DEFAULT_LASSO_TOUCH_TOLERANCE,
+        bounds.right + DEFAULT_LASSO_TOUCH_TOLERANCE,
+        bounds.bottom + DEFAULT_LASSO_TOUCH_TOLERANCE
+    )
+    val region = Region()
+    region.setPath(path, Region(
+        regionBounds.left.roundToInt(),
+        regionBounds.top.roundToInt(),
+        regionBounds.right.roundToInt(),
+        regionBounds.bottom.roundToInt()
+    ))
+    return region
+}
+
+private fun segmentTouchesRegion(start: StrokePoint, end: StrokePoint, region: Region): Boolean {
+    val dx = end.x - start.x
+    val dy = end.y - start.y
+    val segmentLength = hypot(dx, dy)
+    val sampleCount = max(2, ceil(segmentLength / DEFAULT_LASSO_TOUCH_TOLERANCE).toInt())
+    for (sampleIndex in 0..sampleCount) {
+        val t = sampleIndex.toFloat() / sampleCount.toFloat()
+        val x = start.x + dx * t
+        val y = start.y + dy * t
+        if (region.contains(x.roundToInt(), y.roundToInt())) {
+            return true
+        }
+    }
+    return false
+}
+
+private fun strokePointsTouchPolyline(points: List<StrokePoint>, polyline: List<Offset>, tolerance: Float): Boolean {
+    if (points.isEmpty() || polyline.isEmpty()) {
+        return false
+    }
+
+    for (index in 1 until points.size) {
+        val start = points[index - 1]
+        val end = points[index]
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val segmentLength = hypot(dx, dy)
+        val sampleCount = max(2, ceil(segmentLength / tolerance).toInt())
+        for (sampleIndex in 0..sampleCount) {
+            val t = sampleIndex.toFloat() / sampleCount.toFloat()
+            val x = start.x + dx * t
+            val y = start.y + dy * t
+            if (pointTouchesPolyline(Offset(x, y), polyline, tolerance)) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+private fun pointTouchesPolyline(point: Offset, polyline: List<Offset>, tolerance: Float): Boolean {
+    if (polyline.size == 1) {
+        return hypot(point.x - polyline[0].x, point.y - polyline[0].y) <= tolerance
+    }
+
+    for (index in 1 until polyline.size) {
+        val start = polyline[index - 1]
+        val end = polyline[index]
+        if (distancePointToSegment(point, start, end) <= tolerance) {
+            return true
+        }
+    }
+
+    if (polyline.size > 2) {
+        val start = polyline.last()
+        val end = polyline.first()
+        if (distancePointToSegment(point, start, end) <= tolerance) {
+            return true
+        }
+    }
+
+    return false
+}
+
+private fun distancePointToSegment(point: Offset, start: Offset, end: Offset): Float {
+    val dx = end.x - start.x
+    val dy = end.y - start.y
+    if (dx == 0f && dy == 0f) {
+        return hypot(point.x - start.x, point.y - start.y)
+    }
+    val lengthSquared = dx * dx + dy * dy
+    val projection = (((point.x - start.x) * dx) + ((point.y - start.y) * dy)) / lengthSquared
+    val clamped = projection.coerceIn(0f, 1f)
+    val projectedX = start.x + clamped * dx
+    val projectedY = start.y + clamped * dy
+    return hypot(point.x - projectedX, point.y - projectedY)
+}
+
+private fun mapPoint(matrix: Matrix, x: Float, y: Float): Offset {
+    val values = floatArrayOf(x, y)
+    matrix.mapPoints(values)
+    return Offset(values[0], values[1])
+}
+
+private fun inverseRotateAroundCenter(point: Offset, center: Offset, degrees: Float): Offset {
+    if (degrees == 0f) {
+        return point
+    }
+    val radians = Math.toRadians((-degrees).toDouble())
+    val dx = point.x - center.x
+    val dy = point.y - center.y
+    val rotatedX = (dx * cos(radians) - dy * sin(radians)).toFloat()
+    val rotatedY = (dx * sin(radians) + dy * cos(radians)).toFloat()
+    return Offset(center.x + rotatedX, center.y + rotatedY)
+}
+
+private fun angleDegrees(point: Offset, center: Offset): Float {
+    return Math.toDegrees(atan2((point.y - center.y).toDouble(), (point.x - center.x).toDouble())).toFloat()
+}
+
+private fun distance(first: Offset, second: Offset): Float {
+    return hypot(first.x - second.x, first.y - second.y)
+}
+
+data class SelectionHandlePositions(
+    val topLeft: Offset,
+    val topCenter: Offset,
+    val topRight: Offset,
+    val rightCenter: Offset,
+    val bottomRight: Offset,
+    val bottomCenter: Offset,
+    val bottomLeft: Offset,
+    val leftCenter: Offset,
+    val rotation: Offset,
+    val center: Offset
+)

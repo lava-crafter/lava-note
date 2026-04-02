@@ -1,6 +1,6 @@
 package com.lavacrafter.lavanote.model
 
-enum class ToolType { PEN, HIGHLIGHTER, ERASER }
+enum class ToolType { PEN, HIGHLIGHTER, ERASER, LASSO }
 enum class PenMode { FOUNTAIN_PEN, BALLPOINT_PEN, FIXED }
 
 data class Brush(

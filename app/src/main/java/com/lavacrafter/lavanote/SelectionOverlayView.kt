@@ -1,0 +1,163 @@
+package com.lavacrafter.lavanote
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.DashPathEffect
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.util.AttributeSet
+import android.view.View
+import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.lavanote.manager.Stroke
+
+class SelectionOverlayView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : View(context, attrs, defStyleAttr) {
+    private val selectionPath = Path()
+    private val lassoPath = Path()
+    private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
+    }
+    private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
+    }
+    private val selectionFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(32, 255, 255, 255)
+        style = Paint.Style.FILL
+    }
+    private val handleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.FILL
+    }
+    private val handleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.BLACK
+        style = Paint.Style.STROKE
+        strokeWidth = 1f
+    }
+    private val connectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 1f
+    }
+
+    private var selectionBounds: SelectionBounds? = null
+    private var selectionTransform: SelectionTransform = SelectionTransform()
+    private var lassoPoints: List<Offset> = emptyList()
+    private var previewStrokes: List<Stroke> = emptyList()
+    private var previewVisible: Boolean = false
+    private var displayScale: Float = 1f
+
+    fun updateSelection(
+        bounds: SelectionBounds?,
+        transform: SelectionTransform,
+        lassoPoints: List<Offset>,
+        previewStrokes: List<Stroke>,
+        previewVisible: Boolean,
+        displayScale: Float
+    ) {
+        this.selectionBounds = bounds
+        this.selectionTransform = transform
+        this.lassoPoints = lassoPoints.toList()
+        this.previewStrokes = previewStrokes.toList()
+        this.previewVisible = previewVisible
+        this.displayScale = displayScale.coerceAtLeast(0.001f)
+        invalidate()
+    }
+
+    fun clearSelection() {
+        selectionBounds = null
+        selectionTransform = SelectionTransform()
+        lassoPoints = emptyList()
+        previewStrokes = emptyList()
+        previewVisible = false
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+
+        val strokeScale = 1f / displayScale
+        selectionPaint.strokeWidth = 2f * strokeScale
+        lassoPaint.strokeWidth = 2f * strokeScale
+        handleStrokePaint.strokeWidth = 1f * strokeScale
+        connectorPaint.strokeWidth = 1f * strokeScale
+
+        if (previewVisible && previewStrokes.isNotEmpty()) {
+            val previewBounds = selectionBounds
+            if (previewBounds != null) {
+                val matrix = buildSelectionMatrix(previewBounds, selectionTransform)
+                canvas.save()
+                canvas.concat(matrix)
+                previewStrokes.forEach { stroke ->
+                    StrokePreviewRenderer.drawStroke(canvas, stroke, alphaMultiplier = 0.85f)
+                }
+                canvas.restore()
+            }
+        }
+
+        if (lassoPoints.isNotEmpty()) {
+            drawLasso(canvas)
+        }
+
+        val bounds = selectionBounds
+        if (bounds != null) {
+            val matrix = buildSelectionMatrix(bounds, selectionTransform)
+            drawSelectionChrome(canvas, bounds, matrix, strokeScale)
+        }
+    }
+
+    private fun drawSelectionChrome(
+        canvas: Canvas,
+        bounds: SelectionBounds,
+        matrix: Matrix,
+        strokeScale: Float
+    ) {
+        val path = buildSelectionPath(bounds, matrix)
+        canvas.drawPath(path, selectionFillPaint)
+        canvas.drawPath(path, selectionPaint)
+
+        val rotationHandleOffset = 34f * strokeScale
+        val handleRadius = 7f * strokeScale
+        val positions = selectionHandlePositions(bounds, selectionTransform, rotationHandleOffset)
+
+        canvas.drawLine(positions.topCenter.x, positions.topCenter.y, positions.rotation.x, positions.rotation.y, connectorPaint)
+        drawHandle(canvas, positions.topLeft, handleRadius)
+        drawHandle(canvas, positions.topCenter, handleRadius)
+        drawHandle(canvas, positions.topRight, handleRadius)
+        drawHandle(canvas, positions.rightCenter, handleRadius)
+        drawHandle(canvas, positions.bottomRight, handleRadius)
+        drawHandle(canvas, positions.bottomCenter, handleRadius)
+        drawHandle(canvas, positions.bottomLeft, handleRadius)
+        drawHandle(canvas, positions.leftCenter, handleRadius)
+        drawHandle(canvas, positions.rotation, handleRadius * 0.95f)
+    }
+
+    private fun drawHandle(canvas: Canvas, point: Offset, radius: Float) {
+        canvas.drawCircle(point.x, point.y, radius, handleFillPaint)
+        canvas.drawCircle(point.x, point.y, radius, handleStrokePaint)
+    }
+
+    private fun drawLasso(canvas: Canvas) {
+        if (lassoPoints.size == 1) {
+            val point = lassoPoints[0]
+            canvas.drawCircle(point.x, point.y, 18f / displayScale, lassoPaint)
+            return
+        }
+        lassoPath.reset()
+        lassoPath.moveTo(lassoPoints[0].x, lassoPoints[0].y)
+        for (index in 1 until lassoPoints.size) {
+            val point = lassoPoints[index]
+            lassoPath.lineTo(point.x, point.y)
+        }
+        canvas.drawPath(lassoPath, lassoPaint)
+    }
+}
