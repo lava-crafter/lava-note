@@ -5,6 +5,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Region
 import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.lavanote.data.StrokeData
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.manager.StrokePoint
@@ -169,6 +170,42 @@ fun selectionBoundsFromStrokes(strokes: List<Stroke>): SelectionBounds? {
     return bounds
 }
 
+fun selectionBoundsFromStrokeData(strokeData: List<StrokeData>): SelectionBounds? {
+    var bounds: SelectionBounds? = null
+    for (stroke in strokeData) {
+        val points = stroke.points
+        if (points.isEmpty()) {
+            continue
+        }
+
+        var left = points[0].x
+        var top = points[0].y
+        var right = points[0].x
+        var bottom = points[0].y
+
+        for (index in 1 until points.size) {
+            val point = points[index]
+            left = min(left, point.x)
+            top = min(top, point.y)
+            right = max(right, point.x)
+            bottom = max(bottom, point.y)
+        }
+
+        val strokeBounds = SelectionBounds(left, top, right, bottom)
+        bounds = if (bounds == null) {
+            strokeBounds
+        } else {
+            SelectionBounds(
+                left = min(bounds.left, strokeBounds.left),
+                top = min(bounds.top, strokeBounds.top),
+                right = max(bounds.right, strokeBounds.right),
+                bottom = max(bounds.bottom, strokeBounds.bottom)
+            )
+        }
+    }
+    return bounds
+}
+
 fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>): Boolean {
     if (lassoPoints.isEmpty()) {
         return false
@@ -258,45 +295,100 @@ fun computeSelectionTransform(start: SelectionGestureStart, currentPointer: Offs
         SelectionHandle.BOTTOM_CENTER,
         SelectionHandle.BOTTOM_LEFT,
         SelectionHandle.LEFT_CENTER -> {
-            val center = Offset(bounds.centerX + start.transform.translationX, bounds.centerY + start.transform.translationY)
-            val rotatedLocal = inverseRotateAroundCenter(currentPointer, center, start.transform.rotationDegrees)
-            val halfWidth = max(bounds.width * 0.5f, 1f)
-            val halfHeight = max(bounds.height * 0.5f, 1f)
-            val localX = rotatedLocal.x - center.x
-            val localY = rotatedLocal.y - center.y
-            val currentScaleX = when (start.handle) {
-                SelectionHandle.LEFT_CENTER, SelectionHandle.RIGHT_CENTER -> max(abs(localX) / halfWidth, 0.1f)
-                else -> max(abs(localX) / halfWidth, 0.1f)
-            }
-            val currentScaleY = when (start.handle) {
-                SelectionHandle.TOP_CENTER, SelectionHandle.BOTTOM_CENTER -> max(abs(localY) / halfHeight, 0.1f)
-                else -> max(abs(localY) / halfHeight, 0.1f)
-            }
-            val uniformScale = when (start.handle) {
-                SelectionHandle.TOP_LEFT,
-                SelectionHandle.TOP_RIGHT,
-                SelectionHandle.BOTTOM_LEFT,
-                SelectionHandle.BOTTOM_RIGHT -> max(currentScaleX, currentScaleY)
-                else -> 1f
+            val startCenter = Offset(bounds.centerX + start.transform.translationX, bounds.centerY + start.transform.translationY)
+            val localPointer = inverseRotateAroundCenter(currentPointer, startCenter, start.transform.rotationDegrees)
+            
+            val baseWidth = max(bounds.width, 1f)
+            val baseHeight = max(bounds.height, 1f)
+            
+            val hw = baseWidth * 0.5f * start.transform.scaleX
+            val hh = baseHeight * 0.5f * start.transform.scaleY
+            
+            val left = startCenter.x - hw
+            val right = startCenter.x + hw
+            val top = startCenter.y - hh
+            val bottom = startCenter.y + hh
+            
+            val minDimX = baseWidth * 0.05f
+            val minDimY = baseHeight * 0.05f
+            
+            var newLeft = left
+            var newRight = right
+            var newTop = top
+            var newBottom = bottom
+
+            when (start.handle) {
+                SelectionHandle.TOP_LEFT -> {
+                    newLeft = min(localPointer.x, right - minDimX)
+                    newTop = min(localPointer.y, bottom - minDimY)
+                }
+                SelectionHandle.TOP_CENTER -> {
+                    newTop = min(localPointer.y, bottom - minDimY)
+                }
+                SelectionHandle.TOP_RIGHT -> {
+                    newRight = max(localPointer.x, left + minDimX)
+                    newTop = min(localPointer.y, bottom - minDimY)
+                }
+                SelectionHandle.RIGHT_CENTER -> {
+                    newRight = max(localPointer.x, left + minDimX)
+                }
+                SelectionHandle.BOTTOM_RIGHT -> {
+                    newRight = max(localPointer.x, left + minDimX)
+                    newBottom = max(localPointer.y, top + minDimY)
+                }
+                SelectionHandle.BOTTOM_CENTER -> {
+                    newBottom = max(localPointer.y, top + minDimY)
+                }
+                SelectionHandle.BOTTOM_LEFT -> {
+                    newLeft = min(localPointer.x, right - minDimX)
+                    newBottom = max(localPointer.y, top + minDimY)
+                }
+                SelectionHandle.LEFT_CENTER -> {
+                    newLeft = min(localPointer.x, right - minDimX)
+                }
+                else -> Unit
             }
 
+            val isCorner = start.handle == SelectionHandle.TOP_LEFT || start.handle == SelectionHandle.TOP_RIGHT || 
+                           start.handle == SelectionHandle.BOTTOM_LEFT || start.handle == SelectionHandle.BOTTOM_RIGHT
+            
+            if (isCorner) {
+                val scaleRatioX = (newRight - newLeft) / (right - left)
+                val scaleRatioY = (newBottom - newTop) / (bottom - top)
+                val uniformScaleRatio = max(scaleRatioX, scaleRatioY)
+                
+                val newW = (right - left) * uniformScaleRatio
+                val newH = (bottom - top) * uniformScaleRatio
+                
+                when (start.handle) {
+                    SelectionHandle.TOP_LEFT -> {
+                        newLeft = right - newW
+                        newTop = bottom - newH
+                    }
+                    SelectionHandle.TOP_RIGHT -> {
+                        newRight = left + newW
+                        newTop = bottom - newH
+                    }
+                    SelectionHandle.BOTTOM_LEFT -> {
+                        newLeft = right - newW
+                        newBottom = top + newH
+                    }
+                    SelectionHandle.BOTTOM_RIGHT -> {
+                        newRight = left + newW
+                        newBottom = top + newH
+                    }
+                    else -> Unit
+                }
+            }
+
+            val newCenterLocal = Offset((newLeft + newRight) / 2f, (newTop + newBottom) / 2f)
+            val newCenterWorld = inverseRotateAroundCenter(newCenterLocal, startCenter, -start.transform.rotationDegrees)
+
             SelectionTransform(
-                translationX = start.transform.translationX,
-                translationY = start.transform.translationY,
-                scaleX = when (start.handle) {
-                    SelectionHandle.LEFT_CENTER,
-                    SelectionHandle.RIGHT_CENTER -> max(currentScaleX, 0.1f)
-                    SelectionHandle.TOP_CENTER,
-                    SelectionHandle.BOTTOM_CENTER -> max(start.transform.scaleX, 0.1f)
-                    else -> max(uniformScale, 0.1f)
-                },
-                scaleY = when (start.handle) {
-                    SelectionHandle.TOP_CENTER,
-                    SelectionHandle.BOTTOM_CENTER -> max(currentScaleY, 0.1f)
-                    SelectionHandle.LEFT_CENTER,
-                    SelectionHandle.RIGHT_CENTER -> max(start.transform.scaleY, 0.1f)
-                    else -> max(uniformScale, 0.1f)
-                },
+                translationX = newCenterWorld.x - bounds.centerX,
+                translationY = newCenterWorld.y - bounds.centerY,
+                scaleX = (newRight - newLeft) / baseWidth,
+                scaleY = (newBottom - newTop) / baseHeight,
                 rotationDegrees = start.transform.rotationDegrees
             )
         }

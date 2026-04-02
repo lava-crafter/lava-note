@@ -82,6 +82,15 @@ class StrokeManager {
     }
 
     fun buildStrokeFromData(strokeData: StrokeData): Stroke? {
+        return buildStrokeFromData(strokeData, strokeData.id)
+    }
+
+    fun buildStrokeFromData(
+        strokeData: StrokeData,
+        strokeId: Int,
+        translationX: Float = 0f,
+        translationY: Float = 0f
+    ): Stroke? {
         val toolType = when (strokeData.toolType) {
             0 -> ToolType.PEN
             1 -> ToolType.HIGHLIGHTER
@@ -91,8 +100,8 @@ class StrokeManager {
         }
         val points = strokeData.points.map { point ->
             StrokePoint(
-                x = point.x,
-                y = point.y,
+                x = point.x + translationX,
+                y = point.y + translationY,
                 pressure = point.p,
                 elapsedTimeMillis = point.t
             )
@@ -102,7 +111,11 @@ class StrokeManager {
             color = strokeData.color,
             size = strokeData.width
         )
-        return buildStrokeFromPoints(strokeData.id, brush, points)
+        return buildStrokeFromPoints(strokeId, brush, points)
+    }
+
+    fun allocateStrokeId(): Int {
+        return nextId.getAndIncrement()
     }
 
     fun startStroke(event: MotionEvent, brush: Brush): Int {

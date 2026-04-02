@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.os.Build
+import android.view.GestureDetector
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceView
@@ -192,6 +193,7 @@ fun CanvasScreen(
     val pendingStrokesByInkId = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Stroke>() }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
+    var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
@@ -314,6 +316,7 @@ fun CanvasScreen(
     var quickPaletteBrightness by remember { mutableStateOf(1f) }
     val toolbarHeightDp = 60.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
+    val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
 
     val currentBrush = remember(selectedToolType, penColor, penSize, penMode, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
         when (selectedToolType) {
@@ -460,6 +463,45 @@ fun CanvasScreen(
         }
     }
 
+    fun pasteSelectionAt(anchorCanvas: Offset): Boolean {
+        val clipboardStrokeData = selectionController.clipboardStrokeData
+        if (clipboardStrokeData.isEmpty()) {
+            return false
+        }
+
+        val sourceBounds = selectionBoundsFromStrokeData(clipboardStrokeData) ?: return false
+        val translationX = anchorCanvas.x - sourceBounds.centerX
+        val translationY = anchorCanvas.y - sourceBounds.centerY
+        val pastedStrokes = clipboardStrokeData.mapNotNull { strokeData ->
+            strokeManager.buildStrokeFromData(
+                strokeData = strokeData,
+                strokeId = strokeManager.allocateStrokeId(),
+                translationX = translationX,
+                translationY = translationY
+            )
+        }
+        if (pastedStrokes.isEmpty()) {
+            return false
+        }
+
+        clearSelectionUi()
+        synchronized(drawingData.lock) {
+            drawingData.strokes.addAll(pastedStrokes)
+            addUndoAction(drawingData, HistoryAction.ReplaceStrokes(emptyList(), pastedStrokes))
+            drawingData.redoStack.clear()
+        }
+        persistSelectionMutation(addedStrokes = pastedStrokes)
+        selectionController.setSelection(
+            pastedStrokes.map { it.id },
+            selectionBoundsFromStrokes(pastedStrokes)
+        )
+        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+        historyCanvasViewRef.value?.rebuildHistory()
+        refreshSelectionOverlay(previewVisible = false)
+        openSelectionMenu()
+        return true
+    }
+
     fun beginSelectionMoveOrTransform(handle: SelectionHandle, pointerCanvas: Offset) {
         selectionMenuVisible = false
         selectionMenuAnchor = null
@@ -577,6 +619,99 @@ fun CanvasScreen(
             offsetY
         )
         refreshSelectionOverlay(previewVisible = false)
+    }
+
+    fun handleLassoTouchEvent(event: MotionEvent): Boolean {
+        val actionIndex = event.actionIndex
+        val pointerId = event.getPointerId(actionIndex)
+
+        val toolCheckIndex = when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+            else -> actionIndex
+        }
+
+        if (toolCheckIndex != -1) {
+            val toolType = event.getToolType(toolCheckIndex)
+            if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                return false
+            }
+        }
+
+        val currentScale = currentCanvasScale()
+        val currentPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(true)
+                activePointerId = pointerId
+                val bounds = selectionController.selectionBounds
+                if (bounds != null && selectionController.hasSelection()) {
+                    val handle = hitTestSelectionHandle(
+                        point = currentPoint,
+                        bounds = bounds,
+                        transform = selectionController.transform,
+                        handleRadius = selectionHandleTouchRadiusPx / currentScale,
+                        rotationHandleOffset = 34f / currentScale
+                    )
+                    if (handle != SelectionHandle.NONE) {
+                        beginSelectionMoveOrTransform(handle, currentPoint)
+                        return true
+                    }
+
+                    if (hitTestSelectionBody(currentPoint, bounds, selectionController.transform)) {
+                        beginSelectionMoveOrTransform(SelectionHandle.MOVE, currentPoint)
+                        return true
+                    }
+                }
+
+                beginNewLasso(currentPoint)
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (activePointerId != -1) {
+                    val pointerIndex = event.findPointerIndex(activePointerId)
+                    if (pointerIndex != -1) {
+                        val movePoint = Offset(event.getX(pointerIndex), event.getY(pointerIndex))
+                        when (selectionController.mode) {
+                            SelectionMode.LASSOING -> appendLassoPoint(movePoint)
+                            SelectionMode.TRANSFORMING -> {
+                                val gestureStart = selectionController.gestureStart
+                                if (gestureStart != null) {
+                                    selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
+                                    refreshSelectionOverlay(previewVisible = true)
+                                }
+                            }
+
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (pointerId == activePointerId) {
+                    when (selectionController.mode) {
+                        SelectionMode.LASSOING -> finalizeLassoSelection()
+                        SelectionMode.TRANSFORMING -> commitSelectionTransform()
+                        else -> Unit
+                    }
+                    activePointerId = -1
+                }
+                selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                when (selectionController.mode) {
+                    SelectionMode.LASSOING -> clearSelectionUi()
+                    SelectionMode.TRANSFORMING -> cancelSelectionTransform()
+                    else -> Unit
+                }
+                activePointerId = -1
+                selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
+
+        return true
     }
 
     fun copySelection() {
@@ -794,18 +929,22 @@ fun CanvasScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(palmRejectionEnabled) {
+                .pointerInput(palmRejectionEnabled, selectedToolType) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
-                        isTransforming = true
+                        var canvasTransformActive = false
                         do {
                             val event = awaitPointerEvent()
                             val validChanges = event.changes.filter { !it.isConsumed }
                             val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
                             val isMultiTouch = validChanges.size >= 2
-                            val isFingerPan = validChanges.size == 1 && palmRejectionEnabled && !hasStylus
+                            val isFingerPan = validChanges.size == 1 && palmRejectionEnabled && !hasStylus && selectedToolType != ToolType.LASSO
                             
                             if (validChanges.isNotEmpty() && (isMultiTouch || isFingerPan)) {
+                                if (!canvasTransformActive) {
+                                    canvasTransformActive = true
+                                    isTransforming = true
+                                }
                                 val zoom = if (isMultiTouch) event.calculateZoom() else 1f
                                 val pan = event.calculatePan()
                                 
@@ -820,7 +959,9 @@ fun CanvasScreen(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
-                        isTransforming = false
+                        if (canvasTransformActive) {
+                            isTransforming = false
+                        }
                     }
                 },
             contentAlignment = Alignment.TopStart
@@ -899,7 +1040,7 @@ fun CanvasScreen(
 
                                     if (toolCheckIndex != -1) {
                                         val toolType = event.getToolType(toolCheckIndex)
-                                        if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                                        if (palmRejectionEnabled && selectedToolType != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
                                             return@setOnTouchListener false
                                         }
                                     }
@@ -909,78 +1050,7 @@ fun CanvasScreen(
                                     val isLassoTool = selectedToolType == ToolType.LASSO
 
                                     if (isLassoTool) {
-                                        val currentScale = currentCanvasScale()
-                                        val currentPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
-
-                                        when (event.actionMasked) {
-                                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                                                activePointerId = pointerId
-                                                val bounds = selectionController.selectionBounds
-                                                if (bounds != null && selectionController.hasSelection()) {
-                                                    val handle = hitTestSelectionHandle(
-                                                        point = currentPoint,
-                                                        bounds = bounds,
-                                                        transform = selectionController.transform,
-                                                        handleRadius = 12f / currentScale,
-                                                        rotationHandleOffset = 34f / currentScale
-                                                    )
-                                                    if (handle != SelectionHandle.NONE) {
-                                                        beginSelectionMoveOrTransform(handle, currentPoint)
-                                                        return@setOnTouchListener true
-                                                    }
-
-                                                    if (hitTestSelectionBody(currentPoint, bounds, selectionController.transform)) {
-                                                        beginSelectionMoveOrTransform(SelectionHandle.MOVE, currentPoint)
-                                                        return@setOnTouchListener true
-                                                    }
-                                                }
-
-                                                beginNewLasso(currentPoint)
-                                            }
-
-                                            MotionEvent.ACTION_MOVE -> {
-                                                if (activePointerId != -1) {
-                                                    val pointerIndex = event.findPointerIndex(activePointerId)
-                                                    if (pointerIndex != -1) {
-                                                        val movePoint = Offset(event.getX(pointerIndex), event.getY(pointerIndex))
-                                                        when (selectionController.mode) {
-                                                            SelectionMode.LASSOING -> appendLassoPoint(movePoint)
-                                                            SelectionMode.TRANSFORMING -> {
-                                                                val gestureStart = selectionController.gestureStart
-                                                                if (gestureStart != null) {
-                                                                    selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
-                                                                    refreshSelectionOverlay(previewVisible = true)
-                                                                }
-                                                            }
-
-                                                            else -> Unit
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                                                if (pointerId == activePointerId) {
-                                                    when (selectionController.mode) {
-                                                        SelectionMode.LASSOING -> finalizeLassoSelection()
-                                                        SelectionMode.TRANSFORMING -> commitSelectionTransform()
-                                                        else -> Unit
-                                                    }
-                                                    activePointerId = -1
-                                                }
-                                            }
-
-                                            MotionEvent.ACTION_CANCEL -> {
-                                                when (selectionController.mode) {
-                                                    SelectionMode.LASSOING -> clearSelectionUi()
-                                                    SelectionMode.TRANSFORMING -> cancelSelectionTransform()
-                                                    else -> Unit
-                                                }
-                                                activePointerId = -1
-                                            }
-                                        }
-
-                                        return@setOnTouchListener true
+                                        return@setOnTouchListener false
                                     }
 
                                     if (effectivelyEraser) {
@@ -1163,6 +1233,24 @@ fun CanvasScreen(
                     factory = { ctx ->
                         SelectionOverlayView(ctx).apply {
                             setBackgroundColor(Color.TRANSPARENT)
+                            selectionOverlayLongPressDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
+                                override fun onDown(e: MotionEvent): Boolean {
+                                    return true
+                                }
+
+                                override fun onLongPress(e: MotionEvent) {
+                                    if (selectedToolType != ToolType.LASSO) {
+                                        return
+                                    }
+                                    if (selectionController.mode == SelectionMode.TRANSFORMING) {
+                                        return
+                                    }
+                                    if (selectionController.clipboardStrokeData.isEmpty()) {
+                                        return
+                                    }
+                                    pasteSelectionAt(Offset(e.x, e.y))
+                                }
+                            })
                             selectionOverlayViewRef.value = this
                         }
                     },
@@ -1177,6 +1265,15 @@ fun CanvasScreen(
                         refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
                     }
                 )
+
+                if (selectedToolType == ToolType.LASSO) {
+                    Box(
+                        modifier = drawingSurfaceModifier.pointerInteropFilter { event ->
+                            selectionOverlayLongPressDetector?.onTouchEvent(event)
+                            handleLassoTouchEvent(event)
+                        }
+                    )
+                }
             }
         }
 
