@@ -1,19 +1,4 @@
 package com.lavacrafter.lavanote
-/*
-Copyright 2026 The Lava Note Authors
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
 
 import android.content.Context
 import android.graphics.Canvas
@@ -25,7 +10,6 @@ import android.util.AttributeSet
 import android.view.View
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.lavanote.manager.Stroke
-import com.lavacrafter.lavanote.model.CanvasViewportTransform
 
 class SelectionOverlayView @JvmOverloads constructor(
     context: Context,
@@ -71,18 +55,6 @@ class SelectionOverlayView @JvmOverloads constructor(
     private var previewStrokes: List<Stroke> = emptyList()
     private var previewVisible: Boolean = false
     private var displayScale: Float = 1f
-    private val transformMatrix = Matrix()
-
-    fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
-        transformMatrix.set(viewportTransform.documentToScreenMatrix())
-        invalidate()
-    }
-
-    @Deprecated("Use setViewportTransform")
-    fun setTransform(matrix: Matrix) {
-        transformMatrix.set(matrix)
-        invalidate()
-    }
 
     fun updateSelection(
         bounds: SelectionBounds?,
@@ -119,15 +91,16 @@ class SelectionOverlayView @JvmOverloads constructor(
         handleStrokePaint.strokeWidth = 1f * strokeScale
         connectorPaint.strokeWidth = 1f * strokeScale
 
-        canvas.save()
-        canvas.concat(transformMatrix)
-
         if (previewVisible && previewStrokes.isNotEmpty()) {
             val previewBounds = selectionBounds
             if (previewBounds != null) {
+                val matrix = buildSelectionMatrix(previewBounds, selectionTransform)
+                canvas.save()
+                canvas.concat(matrix)
                 previewStrokes.forEach { stroke ->
                     StrokePreviewRenderer.drawStroke(canvas, stroke, alphaMultiplier = 0.85f)
                 }
+                canvas.restore()
             }
         }
 
@@ -140,8 +113,6 @@ class SelectionOverlayView @JvmOverloads constructor(
             val matrix = buildSelectionMatrix(bounds, selectionTransform)
             drawSelectionChrome(canvas, bounds, matrix, strokeScale)
         }
-
-        canvas.restore()
     }
 
     private fun drawSelectionChrome(

@@ -1,18 +1,3 @@
-/*
-Copyright 2026 The Lava Note Authors
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
 package com.lavacrafter.lavanote.manager
 
 import android.graphics.RectF
@@ -29,7 +14,6 @@ import com.lavacrafter.lavanote.data.PointData
 import com.lavacrafter.lavanote.data.StrokeData
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.ToolType
-import com.lavacrafter.lavanote.model.PenMode
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.round
@@ -93,9 +77,7 @@ class StrokeManager {
             points = points,
             color = stroke.brush.color,
             width = stroke.brush.size,
-            toolType = typeCode,
-            penMode = stroke.brush.penMode.name,
-            epsilon = stroke.brush.epsilon
+            toolType = typeCode
         )
     }
 
@@ -116,19 +98,6 @@ class StrokeManager {
             3 -> ToolType.LASSO
             else -> ToolType.PEN
         }
-        if (!strokeData.width.isFinite() || strokeData.width <= 0f) {
-            return null
-        }
-        if (!strokeData.epsilon.isFinite() || strokeData.epsilon <= 0f) {
-            return null
-        }
-        if (strokeData.points.isEmpty()) {
-            return null
-        }
-        if (strokeData.points.any { !it.x.isFinite() || !it.y.isFinite() || !it.p.isFinite() || it.t < 0L }) {
-            return null
-        }
-        val penMode = resolvePenMode(strokeData.penMode)
         val points = strokeData.points.map { point ->
             StrokePoint(
                 x = point.x + translationX,
@@ -140,9 +109,7 @@ class StrokeManager {
         val brush = Brush(
             type = toolType,
             color = strokeData.color,
-            size = strokeData.width,
-            penMode = penMode,
-            epsilon = strokeData.epsilon
+            size = strokeData.width
         )
         return buildStrokeFromPoints(strokeId, brush, points)
     }
@@ -293,7 +260,9 @@ class StrokeManager {
     }
 
     fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
+        android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: START")
         val geomData = extractMeshFromInkStroke(inkStroke)
+        android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: geomData.size=${geomData.size}")
         val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(nextId.getAndIncrement(), brush, inkStroke, geomData)
         val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
         return Stroke(
@@ -308,15 +277,6 @@ class StrokeManager {
 
     fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>): Stroke? {
         if (points.isEmpty()) {
-            return null
-        }
-        if (!brush.size.isFinite() || brush.size <= 0f) {
-            return null
-        }
-        if (!brush.epsilon.isFinite() || brush.epsilon <= 0f) {
-            return null
-        }
-        if (points.any { !it.x.isFinite() || !it.y.isFinite() || !it.pressure.isFinite() || it.elapsedTimeMillis < 0L }) {
             return null
         }
         val inProgressStroke = InProgressStroke()
@@ -385,10 +345,13 @@ class StrokeManager {
         // 标记完成
         data.inProgressStroke.finishInput()
         
+        // 转换为不可变的 InkStroke
         val inkStroke = data.inProgressStroke.toImmutable()
+        
         // 修改 2: 提取几何数据 (用于历史层绘制)
         // 这一步解决了“折线”问题，因为我们只在结束时提取一次确定的三角形
         val geomData = extractMeshFromInkStroke(inkStroke)
+        android.util.Log.d("StrokeManager", "finishStroke: id=$id geomData.size=${geomData.size}")
         
         // 计算边界
         val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(
@@ -418,14 +381,18 @@ class StrokeManager {
         val tempVec = androidx.ink.geometry.MutableVec()
 
         val groupCount = shape.getRenderGroupCount()
+        android.util.Log.d("StrokeManager", "extractMesh: groupCount=$groupCount")
 
         for (i in 0 until groupCount) {
             val meshes = shape.renderGroupMeshes(i)
+            android.util.Log.d("StrokeManager", "Group $i: ${meshes.size} meshes")
             
             for (meshIdx in meshes.indices) {
                 val mesh = meshes[meshIdx]
                 val vertexCount = mesh.vertexCount
                 val triangleCount = mesh.triangleCount
+
+                android.util.Log.d("StrokeManager", "Processing mesh $meshIdx: verts=$vertexCount triangles=$triangleCount")
 
                 // 1. 提取顶点 (X, Y)
                 val vertices = FloatArray(vertexCount * 2)
@@ -453,6 +420,10 @@ class StrokeManager {
                     )
 
                     if (expectedIndexCount <= 0 || remaining < expectedIndexCount) {
+                        android.util.Log.w(
+                            "StrokeManager",
+                            "Insufficient index data: expectedCount=$expectedIndexCount but gotBytes=$remaining"
+                        )
                         ShortArray(0)
                     } else {
                         rawData.position(0)
@@ -475,12 +446,17 @@ class StrokeManager {
                                     (b4 shl 24) or (b3 shl 16) or (b2 shl 8) or b1
                                 }
                                 else -> {
+                                    android.util.Log.w(
+                                        "StrokeManager",
+                                        "Unsupported index width: bytesPerIndex=$bytesPerIndex remaining=$remaining expectedCount=$expectedIndexCount"
+                                    )
                                     parseFailed = true
                                     0
                                 }
                             }
                             if (parseFailed) break
                             if (indexValue < 0 || indexValue > 0xFFFF) {
+                                android.util.Log.w("StrokeManager", "Index value out of range for short: $indexValue")
                                 parseFailed = true
                                 break
                             }
@@ -489,48 +465,41 @@ class StrokeManager {
                         if (parseFailed) {
                             ShortArray(0)
                         } else {
+                            android.util.Log.d("StrokeManager", "Read ${indices.size} indices successfully")
                             indices
                         }
                     }
                 } catch (e: Exception) {
+                    android.util.Log.e("StrokeManager", "Error reading indices: ${e.message}", e)
                     ShortArray(0)
                 }
                 
                 if (indexArray.isNotEmpty()) {
                     result.add(MeshGeom(vertices, indexArray))
+                    android.util.Log.d("StrokeManager", "Mesh added to result: total=${result.size}")
+                } else {
+                    android.util.Log.w("StrokeManager", "Empty index array for mesh $meshIdx")
                 }
             }
         }
+        android.util.Log.d("StrokeManager", "extractMesh complete: returned ${result.size} meshes")
         return result
     }
 
     fun createInkBrush(brush: Brush): InkBrush {
         val family = when (brush.type) {
-            ToolType.PEN ->
-                when (brush.penMode) {
-                    PenMode.FOUNTAIN_PEN -> StockBrushes.pressurePen()
-                    PenMode.BALLPOINT_PEN -> StockBrushes.marker()
-                    PenMode.PENCIL -> StockBrushes.dashedLine()
-                    PenMode.BRUSH -> StockBrushes.highlighter()
-                    PenMode.FIXED -> StockBrushes.marker()
-                }
-
+            ToolType.PEN -> StockBrushes.marker()
             ToolType.HIGHLIGHTER -> StockBrushes.highlighter()
             ToolType.ERASER -> StockBrushes.marker()
             ToolType.LASSO -> StockBrushes.marker()
         }
-        val epsilon = if (brush.epsilon.isFinite() && brush.epsilon > 0f) brush.epsilon else 0.1f
         
         return InkBrush.createWithColorIntArgb(
             family = family,
             colorIntArgb = brush.color,
             size = brush.size,
-            epsilon = epsilon
+            epsilon = 0.1f
         )
-    }
-
-    private fun resolvePenMode(value: String): PenMode {
-        return runCatching { PenMode.valueOf(value) }.getOrDefault(PenMode.FIXED)
     }
 
     private fun getInkToolType(androidType: Int): InputToolType {

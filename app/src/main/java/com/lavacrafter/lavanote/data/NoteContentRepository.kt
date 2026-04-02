@@ -1,18 +1,3 @@
-/*
-Copyright 2026 The Lava Note Authors
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
 package com.lavacrafter.lavanote.data
 
 import android.content.Context
@@ -24,7 +9,6 @@ import android.graphics.Path
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.model.Brush
-import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -410,17 +394,12 @@ private fun StrokeManager.toStrokeData(stroke: Stroke): StrokeData {
         points = points,
         color = stroke.brush.color,
         width = stroke.brush.size,
-        toolType = typeCode,
-        penMode = stroke.brush.penMode.name,
-        epsilon = stroke.brush.epsilon
+        toolType = typeCode
     )
 }
 
 private fun StrokeData.isRebuildable(): Boolean {
     if (id <= 0 || width <= 0f || !width.isFinite()) {
-        return false
-    }
-    if (epsilon <= 0f || !epsilon.isFinite()) {
         return false
     }
     if (points.isEmpty()) {
@@ -443,7 +422,6 @@ private fun StrokeManager.buildStrokeFromData(strokeData: StrokeData): Stroke? {
         3 -> ToolType.LASSO
         else -> ToolType.PEN
     }
-    val penMode = runCatching { PenMode.valueOf(strokeData.penMode) }.getOrDefault(PenMode.FIXED)
     val points = strokeData.points.map { point ->
         com.lavacrafter.lavanote.manager.StrokePoint(
             x = point.x,
@@ -455,9 +433,7 @@ private fun StrokeManager.buildStrokeFromData(strokeData: StrokeData): Stroke? {
     val brush = Brush(
         type = toolType,
         color = strokeData.color,
-        size = strokeData.width,
-        penMode = penMode,
-        epsilon = strokeData.epsilon
+        size = strokeData.width
     )
     return try {
         buildStrokeFromPoints(strokeData.id, brush, points)
