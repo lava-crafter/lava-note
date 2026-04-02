@@ -1,19 +1,4 @@
 package com.lavacrafter.lavanote
-/*
-Copyright 2026 The Lava Note Authors
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
 
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -23,7 +8,6 @@ import android.view.GestureDetector
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceView
-import android.widget.OverScroller
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,7 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Draw
@@ -50,7 +33,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.toArgb
@@ -58,7 +40,6 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
@@ -67,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.runtime.withFrameNanos
 import androidx.graphics.lowlatency.GLFrontBufferedRenderer
 import androidx.graphics.opengl.egl.EGLManager
 import androidx.ink.geometry.ImmutableBox
@@ -90,8 +70,6 @@ import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.CanvasConfig
-import com.lavacrafter.lavanote.model.CanvasViewportTransform
-import com.lavacrafter.lavanote.model.PageLayout
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
@@ -103,9 +81,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
-import kotlin.math.roundToInt
 
 private const val MAX_UNDO_STEPS = 50
+
+private enum class BrushType { PEN, BALLPOINT, PENCIL, BRUSH }
 
 private fun colorBrightness(color: ComposeColor): Float {
     val hsv = FloatArray(3)
@@ -127,6 +106,10 @@ private fun addUndoAction(drawingData: DrawingData, action: HistoryAction) {
     }
 }
 
+private fun canvasToScreen(point: Offset, scale: Float, offsetX: Float, offsetY: Float): Offset {
+    return Offset(point.x * scale + offsetX, point.y * scale + offsetY)
+}
+
 private fun removeStrokeById(strokes: MutableList<Stroke>, id: Int) {
     val idx = strokes.indexOfFirst { it.id == id }
     if (idx != -1) {
@@ -143,11 +126,13 @@ private fun removeStrokesById(strokes: MutableList<Stroke>, toRemove: List<Strok
 private fun selectionMenuAnchorForBounds(
     bounds: SelectionBounds?,
     transform: SelectionTransform,
-    viewportTransform: CanvasViewportTransform
+    scale: Float,
+    offsetX: Float,
+    offsetY: Float
 ): Offset? {
     val currentBounds = bounds ?: return null
-    val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / viewportTransform.safeScale)
-    return viewportTransform.documentToScreen(handlePositions.topRight)
+    val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / scale.coerceAtLeast(0.001f))
+    return canvasToScreen(handlePositions.topRight, scale.coerceAtLeast(0.001f), offsetX, offsetY)
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
@@ -204,7 +189,6 @@ fun CanvasScreen(
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val useSdkInProgressRenderer = true
-    val noteDao = remember(context.applicationContext) { com.lavacrafter.lavanote.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePointerId by remember { mutableStateOf(-1) }
@@ -215,11 +199,6 @@ fun CanvasScreen(
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
-    var savedCanvasPageHeight by remember(noteId) { mutableStateOf<Float?>(null) }
-    var viewportFlingJob by remember(noteId) { mutableStateOf<Job?>(null) }
-    val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
-    val canvasTopGapPx = with(density) { 12.dp.toPx() }
-    val canvasPageGapPx = with(density) { 18.dp.toPx() }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
@@ -300,10 +279,9 @@ fun CanvasScreen(
     var savedCanvasHeight by remember(noteId) { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(noteId) {
-        val noteEntity = noteDao.getNoteById(noteId)
+        val noteEntity = com.lavacrafter.lavanote.data.AppDatabase.getDatabase(context).noteDao().getNoteById(noteId)
         savedCanvasWidth = noteEntity?.canvasWidth
         savedCanvasHeight = noteEntity?.canvasHeight
-        savedCanvasPageHeight = noteEntity?.canvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
 
         val result = try {
             contentRepository.loadNote(noteId)
@@ -335,6 +313,7 @@ fun CanvasScreen(
     var penColor by remember { mutableStateOf(ComposeColor.Black) }
     var penSize by remember { mutableStateOf(5f) }
     var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) } 
+    var brushType by remember { mutableStateOf(BrushType.PEN) }
     var highlighterColor by remember { mutableStateOf(ComposeColor.Yellow) }
     var highlighterSize by remember { mutableStateOf(30f) }
     var highlighterAlpha by remember { mutableStateOf(0.4f) }
@@ -376,154 +355,26 @@ fun CanvasScreen(
     val toolbarHeightDp = 60.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
-    fun cancelViewportFling() {
-        viewportFlingJob?.cancel()
-        viewportFlingJob = null
-        viewportScroller.abortAnimation()
-    }
 
-    fun currentDocumentHeightPx(): Float? {
-        return savedCanvasHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
-    }
-
-    fun currentPageHeightPx(): Float? {
-        return savedCanvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
-    }
-
-    fun persistCanvasHeight(totalHeight: Float, pageHeight: Float) {
-        val currentWidth = savedCanvasWidth ?: return
-        if (savedCanvasHeight != null && kotlin.math.abs(savedCanvasHeight!! - totalHeight) < 0.5f) {
-            return
+    BackHandler {
+        if (!exitNavigationInProgress.compareAndSet(false, true)) {
+            return@BackHandler
         }
-        savedCanvasHeight = totalHeight
-        savedCanvasPageHeight = pageHeight
-        historyCanvasViewRef.value?.documentHeightPx = totalHeight
-        historyCanvasViewRef.value?.pageSize = android.util.Size(currentWidth.toInt(), pageHeight.toInt())
-        persistChanges("updateCanvasSize noteId=$noteId") {
-            val note = noteDao.getNoteById(noteId) ?: return@persistChanges
-            if (note.canvasHeight != totalHeight || note.canvasPageHeight != pageHeight || note.canvasWidth != currentWidth) {
-                noteDao.updateNote(
-                    note.copy(
-                        canvasWidth = currentWidth,
-                        canvasHeight = totalHeight,
-                        canvasPageHeight = pageHeight
-                    )
-                )
-            }
-        }
-    }
-
-    fun normalizedViewportOffsets(
-        proposedOffsetX: Float,
-        proposedOffsetY: Float,
-        currentScale: Float,
-        viewportWidth: Float,
-        viewportHeight: Float
-    ): Offset {
-        val pageWidthPx = savedCanvasWidth ?: defaultCanvasConfig.dimensions?.width?.toFloat()
-            ?: return Offset(proposedOffsetX, proposedOffsetY)
-        val pageHeightPx = currentPageHeightPx() ?: return Offset(proposedOffsetX, proposedOffsetY)
-        val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(pageHeightPx) ?: pageHeightPx
-        val contentWidthPx = pageWidthPx * currentScale
-        val contentHeightPx = documentHeightPx * currentScale
-        val topAnchorY = toolbarHeightPx + canvasTopGapPx
-        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
-
-        val clampedX = if (contentWidthPx <= viewportWidth) {
-            (viewportWidth - contentWidthPx) / 2f
-        } else {
-            proposedOffsetX.coerceIn(viewportWidth - contentWidthPx, 0f)
-        }
-
-        val bottomLimitY = if (contentHeightPx <= visibleHeightPx) {
-            topAnchorY
-        } else {
-            topAnchorY - (contentHeightPx - visibleHeightPx)
-        }
-
-        val clampedY = proposedOffsetY.coerceIn(bottomLimitY, topAnchorY)
-        return Offset(clampedX, clampedY)
-    }
-
-    fun startViewportFling(velocityX: Float, velocityY: Float, viewportWidth: Float, viewportHeight: Float) {
-        val pageWidthPx = savedCanvasWidth ?: defaultCanvasConfig.dimensions?.width?.toFloat() ?: return
-        val pageHeightPx = currentPageHeightPx() ?: return
-        val currentScale = if (scale < 0f) 1f else scale
-        val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(pageHeightPx) ?: pageHeightPx
-        val topAnchorY = toolbarHeightPx + canvasTopGapPx
-        val contentWidthPx = pageWidthPx * currentScale
-        val contentHeightPx = documentHeightPx * currentScale
-        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
-        val minX = if (contentWidthPx <= viewportWidth) {
-            ((viewportWidth - contentWidthPx) / 2f).roundToInt()
-        } else {
-            (viewportWidth - contentWidthPx).roundToInt()
-        }
-        val maxX = if (contentWidthPx <= viewportWidth) {
-            ((viewportWidth - contentWidthPx) / 2f).roundToInt()
-        } else {
-            0
-        }
-        val minY = if (contentHeightPx <= visibleHeightPx) {
-            topAnchorY.roundToInt()
-        } else {
-            (topAnchorY - (contentHeightPx - visibleHeightPx)).roundToInt()
-        }
-        val maxY = topAnchorY.roundToInt()
-
-        cancelViewportFling()
-        viewportScroller.fling(
-            offsetX.roundToInt(),
-            offsetY.roundToInt(),
-            velocityX.roundToInt(),
-            velocityY.roundToInt(),
-            minX,
-            maxX,
-            minY,
-            maxY,
-            0,
-            0
-        )
-        viewportFlingJob = scope.launch {
-            isTransforming = true
+        persistenceScope.launch {
             try {
-                while (viewportScroller.computeScrollOffset()) {
-                    val updatedOffsets = normalizedViewportOffsets(
-                        proposedOffsetX = viewportScroller.currX.toFloat(),
-                        proposedOffsetY = viewportScroller.currY.toFloat(),
-                        currentScale = if (scale < 0f) 1f else scale,
-                        viewportWidth = viewportWidth,
-                        viewportHeight = viewportHeight
-                    )
-                    offsetX = updatedOffsets.x
-                    offsetY = updatedOffsets.y
-                    withFrameNanos { }
-                }
+                compactNow()?.join()
             } finally {
-                isTransforming = false
-                viewportFlingJob = null
+                onNavigateBack()
             }
         }
     }
+
     val currentBrush = remember(selectedToolType, penColor, penSize, penMode, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
         when (selectedToolType) {
             ToolType.PEN -> Brush(ToolType.PEN, penColor.toArgb(), penSize, 1f, penMode)
             ToolType.HIGHLIGHTER -> Brush(ToolType.HIGHLIGHTER, highlighterColor.copy(alpha = highlighterAlpha).toArgb(), highlighterSize, highlighterAlpha, PenMode.FIXED)
             ToolType.ERASER -> Brush(ToolType.ERASER, Color.WHITE, eraserSize, 1f, PenMode.FIXED)
             ToolType.LASSO -> Brush.createDefault()
-        }
-    }
-    val selectedToolTypeState = rememberUpdatedState(selectedToolType)
-    val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
-    val currentBrushState = rememberUpdatedState(currentBrush)
-
-    fun penModeLabel(mode: PenMode): String {
-        return when (mode) {
-            PenMode.FOUNTAIN_PEN -> "钢笔"
-            PenMode.BALLPOINT_PEN -> "圆珠笔"
-            PenMode.PENCIL -> "铅笔"
-            PenMode.BRUSH -> "刷子"
-            PenMode.FIXED -> "固定"
         }
     }
 
@@ -577,16 +428,6 @@ fun CanvasScreen(
         return if (scale < 0f) 1f else scale
     }
 
-    val viewportScale = currentCanvasScale()
-    val viewportTransform = remember(viewportScale, offsetX, offsetY) {
-        CanvasViewportTransform(
-            scale = viewportScale,
-            offsetX = offsetX,
-            offsetY = offsetY
-        )
-    }
-    val viewportTransformState = rememberUpdatedState(viewportTransform)
-
     fun selectedStrokesSnapshot(): List<Stroke> {
         val selectedIds = selectionController.selectedStrokeIds.toSet()
         if (selectedIds.isEmpty()) {
@@ -611,7 +452,9 @@ fun CanvasScreen(
             selectionMenuAnchor = selectionMenuAnchorForBounds(
                 selectionController.selectionBounds,
                 selectionController.transform,
-                viewportTransform
+                currentCanvasScale(),
+                offsetX,
+                offsetY
             )
         }
     }
@@ -649,7 +492,8 @@ fun CanvasScreen(
         refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
 
         if (showMenu) {
-            selectionMenuAnchor = selectionMenuAnchorForBounds(bounds, selectionController.transform, viewportTransform)
+            val menuAnchorCanvas = selectionHandlePositions(bounds, selectionController.transform, 34f / currentCanvasScale()).topRight
+            selectionMenuAnchor = canvasToScreen(menuAnchorCanvas, currentCanvasScale(), offsetX, offsetY)
             selectionMenuVisible = true
         }
     }
@@ -658,7 +502,9 @@ fun CanvasScreen(
         selectionMenuAnchor = selectionMenuAnchorForBounds(
             selectionController.selectionBounds,
             selectionController.transform,
-            viewportTransform
+            currentCanvasScale(),
+            offsetX,
+            offsetY
         )
         selectionMenuVisible = selectionMenuAnchor != null
     }
@@ -682,15 +528,15 @@ fun CanvasScreen(
         }
     }
 
-    fun pasteSelectionAt(anchorDocument: Offset): Boolean {
+    fun pasteSelectionAt(anchorCanvas: Offset): Boolean {
         val clipboardStrokeData = selectionController.clipboardStrokeData
         if (clipboardStrokeData.isEmpty()) {
             return false
         }
 
         val sourceBounds = selectionBoundsFromStrokeData(clipboardStrokeData) ?: return false
-        val translationX = anchorDocument.x - sourceBounds.centerX
-        val translationY = anchorDocument.y - sourceBounds.centerY
+        val translationX = anchorCanvas.x - sourceBounds.centerX
+        val translationY = anchorCanvas.y - sourceBounds.centerY
         val pastedStrokes = clipboardStrokeData.mapNotNull { strokeData ->
             strokeManager.buildStrokeFromData(
                 strokeData = strokeData,
@@ -833,7 +679,9 @@ fun CanvasScreen(
         selectionMenuAnchor = selectionMenuAnchorForBounds(
             selectionController.selectionBounds,
             selectionController.transform,
-            viewportTransform
+            currentCanvasScale(),
+            offsetX,
+            offsetY
         )
         refreshSelectionOverlay(previewVisible = false)
     }
@@ -855,7 +703,7 @@ fun CanvasScreen(
         }
 
         val currentScale = currentCanvasScale()
-        val currentPoint = viewportTransform.screenToDocument(Offset(event.getX(actionIndex), event.getY(actionIndex)))
+        val currentPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -888,7 +736,7 @@ fun CanvasScreen(
                 if (activePointerId != -1) {
                     val pointerIndex = event.findPointerIndex(activePointerId)
                     if (pointerIndex != -1) {
-                        val movePoint = viewportTransform.screenToDocument(Offset(event.getX(pointerIndex), event.getY(pointerIndex)))
+                        val movePoint = Offset(event.getX(pointerIndex), event.getY(pointerIndex))
                         when (selectionController.mode) {
                             SelectionMode.LASSOING -> appendLassoPoint(movePoint)
                             SelectionMode.TRANSFORMING -> {
@@ -1117,67 +965,21 @@ fun CanvasScreen(
         canvasConfig.dimensions
     }
 
-    val canvasPageSize = if (savedCanvasWidth != null && currentPageHeightPx() != null) {
-        android.util.Size(savedCanvasWidth!!.toInt(), currentPageHeightPx()!!.toInt())
-    } else {
-        canvasConfig.dimensions
-    }
-
-    val pageLayout = canvasPageSize?.let { pageSize ->
-        PageLayout(
-            pageWidthPx = pageSize.width.toFloat(),
-            pageHeightPx = pageSize.height.toFloat(),
-            pageGapPx = canvasPageGapPx
-        )
-    }
-
     val drawingSurfaceModifier = Modifier.fillMaxSize()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFF2B2B2B))) {
         val maxWidth = constraints.maxWidth.toFloat()
         val maxHeight = constraints.maxHeight.toFloat()
-        val topAnchorY = toolbarHeightPx + canvasTopGapPx
-        val minCanvasScale = pageLayout?.minScaleToFit(maxWidth, maxHeight, topAnchorY)?.coerceAtLeast(0.1f) ?: 1f
-        val pageCount = pageLayout?.pageCountForDocumentHeight(currentDocumentHeightPx() ?: 0f) ?: 0
-        val currentPageIndex = pageLayout?.pageIndexForViewport(
-            offsetY = offsetY,
-            scale = currentCanvasScale(),
-            viewportHeightPx = maxHeight,
-            topInsetPx = topAnchorY,
-            pageCount = pageCount
-        ) ?: 0
-
-        fun addNextPage() {
-            val layout = pageLayout ?: return
-            val pageHeightPx = currentPageHeightPx() ?: return
-            val currentScale = currentCanvasScale()
-            val currentDocumentHeight = currentDocumentHeightPx()?.coerceAtLeast(pageHeightPx) ?: pageHeightPx
-            val newDocumentHeight = layout.appendPage(currentDocumentHeight)
-            val newPageIndex = layout.pageCountForDocumentHeight(newDocumentHeight) - 1
-            persistCanvasHeight(newDocumentHeight, pageHeightPx)
-            selectionMenuVisible = false
-            selectionMenuAnchor = null
-            val targetOffsetY = topAnchorY - layout.pageTop(newPageIndex) * currentScale
-            val normalizedOffsets = normalizedViewportOffsets(
-                proposedOffsetX = offsetX,
-                proposedOffsetY = targetOffsetY,
-                currentScale = currentScale,
-                viewportWidth = maxWidth,
-                viewportHeight = maxHeight
-            )
-            offsetX = normalizedOffsets.x
-            offsetY = normalizedOffsets.y
-        }
         
         LaunchedEffect(canvasDimensions, maxWidth) {
             if (scale < 0f && canvasDimensions != null && maxWidth > 0f) {
-                scale = minCanvasScale
+                scale = (maxWidth * 0.75f) / canvasDimensions.width.toFloat()
                 offsetX = (maxWidth - canvasDimensions.width * scale) / 2f
-                offsetY = topAnchorY
+                offsetY = toolbarHeightPx + 20f
             } else if (scale < 0f && canvasDimensions == null) {
                 scale = 1f
                 offsetX = 0f
-                offsetY = topAnchorY
+                offsetY = toolbarHeightPx + 20f
             }
         }
         
@@ -1196,12 +998,8 @@ fun CanvasScreen(
                 .fillMaxSize()
                 .pointerInput(palmRejectionEnabled, selectedToolType) {
                     awaitEachGesture {
-                        cancelViewportFling()
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
-                        val velocityTracker = VelocityTracker()
-                        velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
+                        awaitFirstDown(requireUnconsumed = false)
                         var canvasTransformActive = false
-                        var gestureHadMultiTouch = false
                         do {
                             val event = awaitPointerEvent()
                             val validChanges = event.changes.filter { !it.isConsumed }
@@ -1214,73 +1012,27 @@ fun CanvasScreen(
                                     canvasTransformActive = true
                                     isTransforming = true
                                 }
-                                if (isMultiTouch) {
-                                    gestureHadMultiTouch = true
-                                }
                                 val zoom = if (isMultiTouch) event.calculateZoom() else 1f
                                 val pan = event.calculatePan()
                                 
                                 if (zoom != 1f || pan != Offset.Zero) {
                                     val oldScale = scale
-                                    scale = (scale * zoom).coerceIn(minCanvasScale, 10f)
+                                    scale = (scale * zoom).coerceIn(0.1f, 10f)
                                     val centroid = event.calculateCentroid(useCurrent = false)
                                     val scaleRatio = scale / oldScale
-                                    val proposedOffsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
-                                    val proposedOffsetY = (offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
-                                    val normalizedOffsets = normalizedViewportOffsets(
-                                        proposedOffsetX = proposedOffsetX,
-                                        proposedOffsetY = proposedOffsetY,
-                                        currentScale = scale,
-                                        viewportWidth = maxWidth,
-                                        viewportHeight = maxHeight
-                                    )
-                                    offsetX = normalizedOffsets.x
-                                    offsetY = normalizedOffsets.y
+                                    offsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
+                                    offsetY = (offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
                                     validChanges.forEach { it.consume() }
-                                    if (isFingerPan && validChanges.size == 1) {
-                                        val change = validChanges.first()
-                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
                         if (canvasTransformActive) {
                             isTransforming = false
-                            if (!gestureHadMultiTouch && canvasDimensions != null && currentPageHeightPx() != null) {
-                                val velocity = velocityTracker.calculateVelocity()
-                                startViewportFling(velocity.x, velocity.y, maxWidth, maxHeight)
-                            }
                         }
                     }
                 },
             contentAlignment = Alignment.TopStart
         ) {
-            if (pageLayout != null) {
-                ComposeCanvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = viewportScale,
-                            scaleY = viewportScale,
-                            translationX = offsetX,
-                            translationY = offsetY,
-                            transformOrigin = TransformOrigin(0f, 0f)
-                        )
-                ) {
-                    val pageSpecs = pageLayout.pageSpecs(currentDocumentHeightPx() ?: 0f)
-                    pageSpecs.forEach { pageSpec ->
-                        drawRect(
-                            color = ComposeColor.White,
-                            topLeft = Offset(0f, pageSpec.topPx),
-                            size = ComposeSize(
-                                width = pageLayout.pageWidthPx,
-                                height = (pageSpec.bottomPx - pageSpec.topPx).coerceAtLeast(0f)
-                            )
-                        )
-                    }
-                }
-            }
-
             Box(modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds()
@@ -1292,26 +1044,20 @@ fun CanvasScreen(
                             initData(drawingData)
                             this.canvasConfig = canvasConfig
                             this.viewportRect = viewportRect
-                            this.pageSize = canvasPageSize
-                            this.documentHeightPx = currentDocumentHeightPx()
-                            this.pageGapPx = canvasPageGapPx
                             historyCanvasViewRef.value = this
                         }
                     },
                     update = { view ->
-                        view.scaleX = 1f
-                        view.scaleY = 1f
-                        view.translationX = 0f
-                        view.translationY = 0f
+                        val currentScale = if (scale < 0f) 1f else scale
+                        view.scaleX = currentScale
+                        view.scaleY = currentScale
+                        view.translationX = offsetX
+                        view.translationY = offsetY
                         view.pivotX = 0f
                         view.pivotY = 0f
-                        view.setViewportTransform(viewportTransform)
 
                         view.canvasConfig = canvasConfig
                         view.viewportRect = viewportRect
-                        view.pageSize = canvasPageSize
-                        view.documentHeightPx = currentDocumentHeightPx()
-                        view.pageGapPx = canvasPageGapPx
                         
                         view.setLayerType(if (isTransforming) android.view.View.LAYER_TYPE_HARDWARE else android.view.View.LAYER_TYPE_NONE, null)
 
@@ -1351,12 +1097,6 @@ fun CanvasScreen(
 
                                     val event = rawEvent
 
-                                    val viewport = viewportTransformState.value
-                                    val currentScale = viewport.safeScale
-                                    val inverseMatrix = viewport.screenToDocumentMatrix()
-                                    val documentEvent = MotionEvent.obtain(event)
-                                    documentEvent.transform(inverseMatrix)
-
                                     val actionIndex = event.actionIndex
                                     val pointerId = event.getPointerId(actionIndex)
 
@@ -1367,17 +1107,17 @@ fun CanvasScreen(
 
                                     if (toolCheckIndex != -1) {
                                         val toolType = event.getToolType(toolCheckIndex)
-                                        if (palmRejectionEnabledState.value && selectedToolTypeState.value != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
-                                            documentEvent.recycle(); return@setOnTouchListener false
+                                        if (palmRejectionEnabled && selectedToolType != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                                            return@setOnTouchListener false
                                         }
                                     }
 
                                     val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                                    val effectivelyEraser = selectedToolTypeState.value == ToolType.ERASER || isSideButtonPressed
-                                    val isLassoTool = selectedToolTypeState.value == ToolType.LASSO
+                                    val effectivelyEraser = selectedToolType == ToolType.ERASER || isSideButtonPressed
+                                    val isLassoTool = selectedToolType == ToolType.LASSO
 
                                     if (isLassoTool) {
-                                        documentEvent.recycle(); return@setOnTouchListener false
+                                        return@setOnTouchListener false
                                     }
 
                                     if (effectivelyEraser) {
@@ -1390,7 +1130,7 @@ fun CanvasScreen(
                                             else -> {
                                                 val rawIdx = if (activePointerId != -1) rawEvent.findPointerIndex(activePointerId).takeIf { it != -1 } ?: rawEvent.actionIndex else rawEvent.actionIndex
                                                 if (rawIdx != -1) {
-                                                    cursorPosition = Offset(documentEvent.getX(rawIdx), documentEvent.getY(rawIdx))
+                                                    cursorPosition = Offset(rawEvent.getX(rawIdx), rawEvent.getY(rawIdx))
                                                 }
                                                 isEraserActive = true
                                             }
@@ -1407,7 +1147,7 @@ fun CanvasScreen(
                                                 if (effectivelyEraser) {
                                                     android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
                                                     activePointerId = pointerId
-                                                    val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), (eraserSize / 2) / currentScale, drawingData)
+                                                    val removedStrokes = eraseStrokesAt(event.getX(actionIndex), event.getY(actionIndex), eraserSize / 2, drawingData)
                                                     if (removedStrokes.isNotEmpty()) {
                                                         val removedIds = removedStrokes.map { it.id }
                                                         persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
@@ -1423,15 +1163,13 @@ fun CanvasScreen(
                                                     commitAndDrainFinishedSdkStrokes(this)
                                                     if (event.findPointerIndex(pointerId) == -1) {
                                                         android.util.Log.w("CanvasScreen", "ACTION_DOWN invalid pointerId=$pointerId")
-                                                        documentEvent.recycle(); return@setOnTouchListener false
+                                                        return@setOnTouchListener false
                                                     }
                                                     activePointerId = pointerId
-                                                    val activeBrush = currentBrushState.value
-                                                    inProgressStrokeId = strokeManager.startStroke(documentEvent, activeBrush)
-                                                    val inkBrush = strokeManager.createInkBrush(activeBrush)
-                                                    val inkInputTransform = viewport.inkInputTransform()
-                                                    inProgressInkId = this.startStroke(event, pointerId, inkBrush, inkInputTransform.motionEventToWorldMatrix, inkInputTransform.strokeToWorldMatrix)
-                                                    inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
+                                                    inProgressStrokeId = strokeManager.startStroke(event, currentBrush)
+                                                    val inkBrush = strokeManager.createInkBrush(currentBrush)
+                                                    inProgressInkId = this.startStroke(event, pointerId, inkBrush)
+                                                    inProgressInkId?.let { inProgressInkBrushes[it] = currentBrush }
                                                     inProgressOverlayVisible = true
                                                     android.util.Log.d(
                                                         "CanvasScreen",
@@ -1446,7 +1184,7 @@ fun CanvasScreen(
                                                 val pointerIndex = event.findPointerIndex(activePointerId)
                                                 if (pointerIndex != -1) {
                                                     if (effectivelyEraser) {
-                                                        val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), (eraserSize / 2) / currentScale, drawingData)
+                                                        val removedStrokes = eraseStrokesAt(event.getX(pointerIndex), event.getY(pointerIndex), eraserSize / 2, drawingData)
                                                         if (removedStrokes.isNotEmpty()) {
                                                             val removedIds = removedStrokes.map { it.id }
                                                             persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
@@ -1463,7 +1201,7 @@ fun CanvasScreen(
                                                             this.addToStroke(event, activePointerId, inkId)
                                                         }
                                                         inProgressStrokeId?.let { id ->
-                                                            strokeManager.addToStroke(id, documentEvent, pointerIndex)
+                                                            strokeManager.addToStroke(id, event, pointerIndex)
                                                         }
                                                     }
                                                 }
@@ -1479,7 +1217,7 @@ fun CanvasScreen(
                                                         "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
                                                     )
                                                     try {
-                                                        val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
+                                                        val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, event) }
                                                         if (finishedStroke != null) {
                                                             pendingStrokesByInkId[inkId] = finishedStroke
                                                         }
@@ -1503,7 +1241,7 @@ fun CanvasScreen(
                                         MotionEvent.ACTION_CANCEL -> {
                                             val canceledInkId = inProgressInkId
                                             val canceledStrokeId = inProgressStrokeId
-                                            val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
+                                            val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, event) }
                                             if (canceledStroke != null) {
                                                 android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id}")
                                             }
@@ -1540,15 +1278,16 @@ fun CanvasScreen(
                                         }
                                     }
 
-                                    documentEvent.recycle(); return@setOnTouchListener handled
+                                    return@setOnTouchListener handled
                                 }
                             }
                         },
                         update = { inProgressView ->
-                            inProgressView.scaleX = 1f
-                            inProgressView.scaleY = 1f
-                            inProgressView.translationX = 0f
-                            inProgressView.translationY = 0f
+                            val currentScale = if (scale < 0f) 1f else scale
+                            inProgressView.scaleX = currentScale
+                            inProgressView.scaleY = currentScale
+                            inProgressView.translationX = offsetX
+                            inProgressView.translationY = offsetY
                             inProgressView.pivotX = 0f
                             inProgressView.pivotY = 0f
                             inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
@@ -1567,7 +1306,7 @@ fun CanvasScreen(
                                 }
 
                                 override fun onLongPress(e: MotionEvent) {
-                                    if (selectedToolTypeState.value != ToolType.LASSO) {
+                                    if (selectedToolType != ToolType.LASSO) {
                                         return
                                     }
                                     if (selectionController.mode == SelectionMode.TRANSFORMING) {
@@ -1576,20 +1315,20 @@ fun CanvasScreen(
                                     if (selectionController.clipboardStrokeData.isEmpty()) {
                                         return
                                     }
-                                    pasteSelectionAt(viewportTransformState.value.screenToDocument(Offset(e.x, e.y)))
+                                    pasteSelectionAt(Offset(e.x, e.y))
                                 }
                             })
                             selectionOverlayViewRef.value = this
                         }
                     },
                     update = { overlayView ->
-                        overlayView.scaleX = 1f
-                        overlayView.scaleY = 1f
-                        overlayView.translationX = 0f
-                        overlayView.translationY = 0f
+                        val currentScale = currentCanvasScale()
+                        overlayView.scaleX = currentScale
+                        overlayView.scaleY = currentScale
+                        overlayView.translationX = offsetX
+                        overlayView.translationY = offsetY
                         overlayView.pivotX = 0f
                         overlayView.pivotY = 0f
-                        overlayView.setViewportTransform(viewportTransform)
                         refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
                     }
                 )
@@ -1606,15 +1345,16 @@ fun CanvasScreen(
         }
 
         if (isEraserActive && cursorPosition != null) {
+            val currentScale = if (scale < 0f) 1f else scale
             ComposeCanvas(modifier = Modifier.fillMaxSize().graphicsLayer(
-                scaleX = viewportScale,
-                scaleY = viewportScale,
+                scaleX = currentScale,
+                scaleY = currentScale,
                 translationX = offsetX,
                 translationY = offsetY,
                 transformOrigin = TransformOrigin(0f, 0f)
             )) {
                 drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = eraserSize / 2, center = cursorPosition!!)
-                drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition!!, style = ComposeStroke(width = 1.dp.toPx() / viewportScale))
+                drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition!!, style = ComposeStroke(width = 1.dp.toPx() / currentScale))
             }
         }
 
@@ -1658,13 +1398,47 @@ fun CanvasScreen(
         }
 
         Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(60.dp).background(ComposeColor(0xFF333333)).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
+                            Text("钢笔设置", style = MaterialTheme.typography.titleSmall)
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text("模式: ", fontSize = 12.sp); Spacer(modifier = Modifier.weight(1f)); TextButton(onClick = { penMode = if(penMode == PenMode.FOUNTAIN_PEN) PenMode.BALLPOINT_PEN else PenMode.FOUNTAIN_PEN }) { Text(if (penMode == PenMode.FOUNTAIN_PEN) "钢笔 (压感)" else "圆珠笔 (速度)") } }
+                            Text("颜色", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp))
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Black, ComposeColor.Red, ComposeColor.Blue, ComposeColor(0xFF006400)).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c, CircleShape).clickable { penColor = c }.then(if(penColor == c) Modifier.background(ComposeColor.White.copy(alpha=0.3f), CircleShape) else Modifier)) } }
+                            Text("粗细: ${penSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = penSize, onValueChange = { penSize = it }, valueRange = 1f..30f)
+                        }
+                    }
+                    ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
+                            Text("记号笔设置", style = MaterialTheme.typography.titleSmall)
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c }) } }
+                            Text("不透明度: ${(highlighterAlpha*100).toInt()}%", fontSize = 12.sp); Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
+                            Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp); Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
+                        }
+                    }
+                    ToolButtonWithMenu(icon = Icons.Default.CleaningServices, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) { Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall); HorizontalDivider(); Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconButton(onClick = { performUndo() }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
+                    IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+                }
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                    
                     var brushMenuExpanded by remember { mutableStateOf(false) }
                     Column(modifier = Modifier.width(360.dp).padding(16.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             TextButton(onClick = { activeMenuTool = null }) { Text("完成") }
-                            Text("当前: ${penModeLabel(penMode)}", fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilterChip(selected = penMode == PenMode.FOUNTAIN_PEN, onClick = { penMode = PenMode.FOUNTAIN_PEN }, label = { Text("压感") })
+                                FilterChip(selected = penMode == PenMode.BALLPOINT_PEN, onClick = { penMode = PenMode.BALLPOINT_PEN }, label = { Text("速度") })
+                            }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -1672,23 +1446,20 @@ fun CanvasScreen(
                                 Text("笔刷", fontSize = 12.sp)
                                 Box {
                                     TextButton(onClick = { brushMenuExpanded = true }) {
-                                        Text(penModeLabel(penMode))
+                                        Text(
+                                            when (brushType) {
+                                                BrushType.PEN -> "钢笔"
+                                                BrushType.BALLPOINT -> "圆珠笔"
+                                                BrushType.PENCIL -> "铅笔"
+                                                BrushType.BRUSH -> "刷子"
+                                            }
+                                        )
                                     }
                                     DropdownMenu(expanded = brushMenuExpanded, onDismissRequest = { brushMenuExpanded = false }) {
-                                        listOf(
-                                            PenMode.FOUNTAIN_PEN,
-                                            PenMode.BALLPOINT_PEN,
-                                            PenMode.PENCIL,
-                                            PenMode.BRUSH
-                                        ).forEach { mode ->
-                                            DropdownMenuItem(
-                                                text = { Text(penModeLabel(mode)) },
-                                                onClick = {
-                                                    penMode = mode
-                                                    brushMenuExpanded = false
-                                                }
-                                            )
-                                        }
+                                        DropdownMenuItem(text = { Text("钢笔") }, onClick = { brushType = BrushType.PEN; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("圆珠笔") }, onClick = { brushType = BrushType.BALLPOINT; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("铅笔") }, onClick = { brushType = BrushType.PENCIL; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("刷子") }, onClick = { brushType = BrushType.BRUSH; brushMenuExpanded = false })
                                     }
                                 }
                             }
@@ -1811,17 +1582,6 @@ fun CanvasScreen(
                                 }
                             }
                         }
-                    }
-                }
-                if (pageLayout != null) {
-                    Text(
-                        text = "页 ${currentPageIndex + 1} / $pageCount",
-                        color = ComposeColor.White,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.align(Alignment.CenterVertically)
-                    )
-                    IconButton(onClick = { addNextPage() }) {
-                        Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
