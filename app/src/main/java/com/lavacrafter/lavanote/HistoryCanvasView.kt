@@ -1,4 +1,19 @@
 package com.lavacrafter.lavanote
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
 
 import android.content.Context
 import android.graphics.Canvas
@@ -125,6 +140,9 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     fun addStroke(stroke: Stroke) {
+        if (stroke.id in hiddenStrokeIds) {
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val node = createStrokeRenderNode(stroke)
             strokeNodes.add(node)
@@ -138,7 +156,6 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     fun rebuildHistory() {
-        android.util.Log.d("HistoryCanvasView", "rebuildHistory: start")
         strokeNodes.clear()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             drawingData?.let { data ->
@@ -185,7 +202,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun updateRootNode() {
         val root = rootRenderNode ?: return
-        android.util.Log.d("HistoryCanvasView", "updateRootNode: strokes=${strokeNodes.size}")
+        root.setPosition(0, 0, width.coerceAtLeast(1), height.coerceAtLeast(1))
         val canvas = root.beginRecording()
         strokeNodes.forEach { node ->
             canvas.drawRenderNode(node)
@@ -215,12 +232,10 @@ class HistoryCanvasView @JvmOverloads constructor(
             }
         }
         if (drewFromOutlines) {
-            android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} rendered by outlines")
             return
         }
 
         val meshList = stroke.geomData ?: return
-        android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} fallback to mesh; meshes=${meshList.size}")
 
         if (meshList.isEmpty()) {
             val points = stroke.points
@@ -240,37 +255,26 @@ class HistoryCanvasView @JvmOverloads constructor(
                     strokeJoin = Paint.Join.ROUND
                 }
                 canvas.drawPath(path, strokePaint)
-                android.util.Log.d("HistoryCanvasView", "drawStrokeToCanvas: stroke=${stroke.id} rendered by points")
             }
             return
         }
         
-        meshList.forEachIndexed { meshIdx, mesh ->
+        meshList.forEach { mesh ->
             val vertexCount = mesh.vertices.size / 2
             val indexCount = mesh.indices.size
             
-            android.util.Log.d("HistoryCanvasView", "Mesh $meshIdx: verts=$vertexCount indices=$indexCount triangles=${indexCount/3}")
-            
             if (vertexCount <= 0 || indexCount <= 0) {
-                android.util.Log.w("HistoryCanvasView", "Skipping mesh $meshIdx: vertexCount=$vertexCount indexCount=$indexCount")
-                return@forEachIndexed
+                return@forEach
             }
             
-            // 验证索引有效性
-            var maxIndex = -1
             for (idx in 0 until indexCount) {
                 val i = mesh.indices[idx].toInt() and 0xFFFF
                 if (i >= vertexCount) {
-                    android.util.Log.e("HistoryCanvasView", "Invalid index at $idx: value=$i >= vertexCount=$vertexCount")
-                    return@forEachIndexed
+                    return@forEach
                 }
-                if (i > maxIndex) maxIndex = i
             }
             
-            android.util.Log.d("HistoryCanvasView", "Mesh $meshIdx: maxIndex=$maxIndex (valid for vertexCount=$vertexCount)")
-            
             try {
-                // 首先尝试使用drawVertices
                 canvas.drawVertices(
                     Canvas.VertexMode.TRIANGLES,
                     vertexCount,
@@ -286,8 +290,6 @@ class HistoryCanvasView @JvmOverloads constructor(
                     paint
                 )
             } catch (e: Exception) {
-                android.util.Log.e("HistoryCanvasView", "drawVertices failed, falling back to Path: ${e.message}")
-                // 备用方案：使用Path绘制三角形
                 drawMeshAsPath(canvas, mesh, paint)
             }
         }
@@ -299,7 +301,6 @@ class HistoryCanvasView @JvmOverloads constructor(
         
         // 验证顶点数据完整性
         if (vertices.size % 2 != 0) {
-            android.util.Log.e("HistoryCanvasView", "Invalid vertex array: size=${vertices.size} (not even)")
             return
         }
         
@@ -307,19 +308,16 @@ class HistoryCanvasView @JvmOverloads constructor(
         var hasInvalidVertex = false
         for (i in vertices.indices) {
             if (!vertices[i].isFinite()) {
-                android.util.Log.e("HistoryCanvasView", "Invalid vertex at index $i: ${vertices[i]}")
                 hasInvalidVertex = true
                 break
             }
         }
         
         if (hasInvalidVertex) {
-            android.util.Log.e("HistoryCanvasView", "Skipping mesh with invalid vertices")
             return
         }
         
         val path = android.graphics.Path()
-        var drawnTriangles = 0
         
         // 每次绘制一个三角形
         for (i in indices.indices step 3) {
@@ -344,18 +342,14 @@ class HistoryCanvasView @JvmOverloads constructor(
                     path.close()
                     
                     canvas.drawPath(path, paint)
-                    drawnTriangles++
                 }
             }
         }
-        android.util.Log.d("HistoryCanvasView", "Drew ${drawnTriangles}/${indices.size / 3} triangles using Path method")
     }
 
     var viewportRect: RectF? = null
 
     override fun onDraw(canvas: Canvas) {
-        android.util.Log.d("HistoryCanvasView", "onDraw: forcing direct draw")
-
         canvas.save()
         canvas.concat(transformMatrix)
         val pageSize = pageSize
@@ -381,16 +375,20 @@ class HistoryCanvasView @JvmOverloads constructor(
                 canvas.drawRect(paperRect, paperBackgroundPaint)
             }
         }
-        drawingData?.let { data ->
-            synchronized(data.lock) {
-                val currentStrokes = ArrayList(data.strokes)
-                val vp = viewportRect
-                currentStrokes.forEach { stroke -> 
-                    val bounds = stroke.bounds
-                    if (vp != null && bounds != null) {
-                        if (!intersectsViewport(bounds.left, bounds.top, bounds.right, bounds.bottom)) return@forEach
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            rootRenderNode?.let { canvas.drawRenderNode(it) }
+        } else {
+            drawingData?.let { data ->
+                synchronized(data.lock) {
+                    val currentStrokes = ArrayList(data.strokes)
+                    val vp = viewportRect
+                    currentStrokes.forEach { stroke ->
+                        val bounds = stroke.bounds
+                        if (vp != null && bounds != null) {
+                            if (!intersectsViewport(bounds.left, bounds.top, bounds.right, bounds.bottom)) return@forEach
+                        }
+                        drawStrokeToCanvas(canvas, stroke)
                     }
-                    drawStrokeToCanvas(canvas, stroke) 
                 }
             }
         }
