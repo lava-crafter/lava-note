@@ -86,7 +86,8 @@ class StrokeManager {
             color = stroke.brush.color,
             width = stroke.brush.size,
             toolType = typeCode,
-            penMode = penModeCode
+            penMode = penModeCode,
+            pageIndex = stroke.pageIndex
         )
     }
 
@@ -125,14 +126,14 @@ class StrokeManager {
             size = strokeData.width,
             penMode = penMode
         )
-        return buildStrokeFromPoints(strokeId, brush, points)
+        return buildStrokeFromPoints(strokeId, brush, points, strokeData.pageIndex)
     }
 
     fun allocateStrokeId(): Int {
         return nextId.getAndIncrement()
     }
 
-    fun startStroke(event: MotionEvent, brush: Brush): Int {
+    fun startStroke(event: MotionEvent, brush: Brush, pageIndex: Int, pageBounds: RectF): Int {
         val id = nextId.getAndIncrement()
         val pointerIndex = event.actionIndex
         val pointerId = event.getPointerId(pointerIndex)
@@ -173,6 +174,8 @@ class StrokeManager {
         val data = InProgressStrokeData(
             id = id,
             brush = brush,
+            pageIndex = pageIndex,
+            pageBounds = pageBounds,
             inProgressStroke = inProgressStroke,
             points = mutableListOf(
                 StrokePoint(
@@ -203,6 +206,9 @@ class StrokeManager {
         for (i in 0 until event.historySize) {
             val x = event.getHistoricalX(pointerIndex, i)
             val y = event.getHistoricalY(pointerIndex, i)
+            if (!data.pageBounds.contains(x, y)) {
+                continue
+            }
             val elapsedTimeMillis = event.getHistoricalEventTime(i) - startTime
             if (lastSample != null && lastSample.x == x && lastSample.y == y && lastSample.elapsedTimeMillis == elapsedTimeMillis) {
                 continue
@@ -231,6 +237,15 @@ class StrokeManager {
 
         val currentX = event.getX(pointerIndex)
         val currentY = event.getY(pointerIndex)
+        if (!data.pageBounds.contains(currentX, currentY)) {
+            if (addedCount > 0) {
+                inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
+                if (lastSample != null) {
+                    lastInputByStroke[id] = lastSample
+                }
+            }
+            return
+        }
         val currentElapsedTimeMillis = event.eventTime - startTime
         if (lastSample == null || lastSample.x != currentX || lastSample.y != currentY || lastSample.elapsedTimeMillis != currentElapsedTimeMillis) {
         inputBatch.add(
@@ -273,11 +288,11 @@ class StrokeManager {
         lastInputByStroke.remove(id)
     }
 
-    fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke): Stroke {
+    fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke {
         android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: START")
         val geomData = extractMeshFromInkStroke(inkStroke)
         android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: geomData.size=${geomData.size}")
-        val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(nextId.getAndIncrement(), brush, inkStroke, geomData)
+        val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(nextId.getAndIncrement(), brush, inkStroke, geomData, pageIndex = pageIndex)
         val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
         return Stroke(
             id = nextId.getAndIncrement(),
@@ -285,11 +300,12 @@ class StrokeManager {
             inkStroke = inkStroke,
             geomData = geomData,
             bounds = bounds,
-            points = emptyList()
+            points = emptyList(),
+            pageIndex = pageIndex
         )
     }
 
-    fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>): Stroke? {
+    fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int): Stroke? {
         if (points.isEmpty()) {
             return null
         }
@@ -343,7 +359,8 @@ class StrokeManager {
             inkStroke = inkStroke,
             geomData = geomData,
             bounds = bounds,
-            points = points
+            points = points,
+            pageIndex = pageIndex
         )
     }
 
@@ -374,7 +391,8 @@ class StrokeManager {
             inkStroke = inkStroke,
             geomData = geomData,
             bounds = null,
-            points = data.points.toList()
+            points = data.points.toList(),
+            pageIndex = data.pageIndex
         )
         val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
 
@@ -384,7 +402,8 @@ class StrokeManager {
             inkStroke = inkStroke,
             geomData = geomData,
             bounds = bounds,
-            points = data.points.toList()
+            points = data.points.toList(),
+            pageIndex = data.pageIndex
         )
     }
 
@@ -585,6 +604,8 @@ class StrokeManager {
 data class InProgressStrokeData(
     val id: Int,
     val brush: Brush,
+    val pageIndex: Int,
+    val pageBounds: RectF,
     val inProgressStroke: InProgressStroke,
     val points: MutableList<StrokePoint>
 )
@@ -602,7 +623,8 @@ data class Stroke(
     // 允许为空，因为烘焙到 FBO 后我们会设为 null 以释放内存
     var geomData: List<MeshGeom>? = null, 
     val bounds: RectF? = null,
-    val points: List<StrokePoint> = emptyList()
+    val points: List<StrokePoint> = emptyList(),
+    val pageIndex: Int
 )
 
 data class StrokePoint(

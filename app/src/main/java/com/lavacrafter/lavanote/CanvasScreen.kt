@@ -79,6 +79,7 @@ import com.lavacrafter.lavanote.model.Brush
 import com.lavacrafter.lavanote.model.CanvasConfig
 import com.lavacrafter.lavanote.model.CanvasViewportTransform
 import com.lavacrafter.lavanote.model.PageLayout
+import com.lavacrafter.lavanote.model.PageSpec
 import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
@@ -145,6 +146,65 @@ private fun selectionMenuAnchorForBounds(
     val currentBounds = bounds ?: return null
     val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / viewportTransform.safeScale)
     return viewportTransform.documentToScreen(handlePositions.topRight)
+}
+
+private fun resolvePageSpecForPoint(
+    pageLayout: PageLayout?,
+    documentHeightPx: Float?,
+    documentPoint: Offset,
+    fallbackPageWidthPx: Float? = null,
+    fallbackPageHeightPx: Float? = null
+): PageSpec? {
+    val layout = pageLayout
+    val heightPx = documentHeightPx
+    if (layout != null && heightPx != null) {
+        return layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y, heightPx)
+    }
+
+    val pageWidthPx = fallbackPageWidthPx ?: return null
+    val pageHeightPx = fallbackPageHeightPx ?: return null
+    return if (documentPoint.x in 0f..pageWidthPx && documentPoint.y in 0f..pageHeightPx) {
+        PageSpec(index = 0, topPx = 0f, bottomPx = pageHeightPx)
+    } else {
+        null
+    }
+}
+
+private fun resolveStrokePageIndex(
+    pageLayout: PageLayout?,
+    documentHeightPx: Float?,
+    stroke: Stroke,
+    fallbackPageIndex: Int
+): Int {
+    val layout = pageLayout ?: return fallbackPageIndex
+    val heightPx = documentHeightPx ?: return fallbackPageIndex
+    val strokeBounds = stroke.bounds
+    if (strokeBounds != null) {
+        var bestPageIndex = fallbackPageIndex
+        var bestOverlap = 0f
+        layout.pageSpecs(heightPx).forEach { pageSpec ->
+            val overlapTop = maxOf(strokeBounds.top, pageSpec.topPx)
+            val overlapBottom = minOf(strokeBounds.bottom, pageSpec.bottomPx)
+            val overlap = (overlapBottom - overlapTop).coerceAtLeast(0f)
+            if (overlap > bestOverlap) {
+                bestOverlap = overlap
+                bestPageIndex = pageSpec.index
+            }
+        }
+        if (bestOverlap > 0f) {
+            return bestPageIndex
+        }
+    }
+    val pageCenterY = stroke.bounds?.centerY() ?: run {
+        val points = stroke.points
+        if (points.isEmpty()) {
+            return fallbackPageIndex
+        }
+        val minY = points.minOf { it.y }
+        val maxY = points.maxOf { it.y }
+        (minY + maxY) * 0.5f
+    }
+    return layout.pageSpecForCanvasY(pageCenterY, heightPx)?.index ?: fallbackPageIndex
 }
 
 private enum class BrushPresetId {
@@ -268,15 +328,14 @@ private fun resolveDisplayRefreshRate(context: Context): Float {
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
-private fun eraseStrokesAt(x: Float, y: Float, radius: Float, drawingData: DrawingData): List<Stroke> {
+private fun eraseStrokesAt(x: Float, y: Float, radius: Float, pageIndex: Int, drawingData: DrawingData): List<Stroke> {
     synchronized(drawingData.lock) {
         val selectionBox = ImmutableBox.fromCenterAndDimensions(ImmutableVec(x, y), radius * 2, radius * 2)
-        val iterator = drawingData.strokes.iterator()
+        val pageStrokes = drawingData.strokesInPage(pageIndex).toList()
         val removedStrokes = mutableListOf<Stroke>()
-        while (iterator.hasNext()) {
-            val stroke = iterator.next()
+        pageStrokes.forEach { stroke ->
             if (stroke.inkStroke.shape.intersects(selectionBox, AffineTransform.IDENTITY)) {
-                iterator.remove()
+                removeStrokeById(drawingData.strokes, stroke.id)
                 removedStrokes.add(stroke)
             }
         }
@@ -326,6 +385,9 @@ fun CanvasScreen(
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePredictionSession by remember(noteId) { mutableStateOf<StrokePredictionSession?>(null) }
     var activePointerId by remember { mutableStateOf(-1) }
+    var activeStrokePageIndex by remember { mutableStateOf<Int?>(null) }
+    var activeStrokePageBounds by remember { mutableStateOf<RectF?>(null) }
+    var activeLassoPageIndex by remember { mutableStateOf<Int?>(null) }
     var inProgressOverlayVisible by remember { mutableStateOf(false) }
     val inProgressInkBrushes = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Brush>() }
     val committedInkIds = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Boolean>() }
@@ -434,8 +496,7 @@ fun CanvasScreen(
             com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), pendingOperationCount = 0)
         }
         synchronized(drawingData.lock) {
-            drawingData.strokes.clear()
-            drawingData.strokes.addAll(result.strokes)
+            drawingData.strokes.replaceAll(result.strokes)
             drawingData.undoStack.clear()
             drawingData.redoStack.clear()
         }
@@ -747,6 +808,16 @@ fun CanvasScreen(
         return if (scale < 0f) 1f else scale
     }
 
+    fun currentPageLayout(): PageLayout? {
+        val pageWidthPx = savedCanvasWidth ?: canvasConfig.dimensions?.width?.toFloat() ?: return null
+        val pageHeightPx = currentPageHeightPx() ?: canvasConfig.dimensions?.height?.toFloat() ?: return null
+        return PageLayout(
+            pageWidthPx = pageWidthPx,
+            pageHeightPx = pageHeightPx,
+            pageGapPx = canvasPageGapPx
+        )
+    }
+
     val viewportScale = currentCanvasScale()
     val viewportTransform = remember(viewportScale, offsetX, offsetY) {
         CanvasViewportTransform(
@@ -792,6 +863,7 @@ fun CanvasScreen(
         selectionMenuAnchor = null
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         selectionOverlayViewRef.value?.clearSelection()
+        activeLassoPageIndex = null
     }
 
     fun keepSelectionVisible() {
@@ -858,12 +930,20 @@ fun CanvasScreen(
             return false
         }
 
+        val layout = currentPageLayout()
+        val targetPageSpec = resolvePageSpecForPoint(
+            pageLayout = layout,
+            documentHeightPx = currentDocumentHeightPx(),
+            documentPoint = anchorDocument,
+            fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
+            fallbackPageHeightPx = currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat()
+        ) ?: return false
         val sourceBounds = selectionBoundsFromStrokeData(clipboardStrokeData) ?: return false
         val translationX = anchorDocument.x - sourceBounds.centerX
         val translationY = anchorDocument.y - sourceBounds.centerY
         val pastedStrokes = clipboardStrokeData.mapNotNull { strokeData ->
             strokeManager.buildStrokeFromData(
-                strokeData = strokeData,
+                strokeData = strokeData.copy(pageIndex = targetPageSpec.index),
                 strokeId = strokeManager.allocateStrokeId(),
                 translationX = translationX,
                 translationY = translationY
@@ -894,13 +974,15 @@ fun CanvasScreen(
     fun beginSelectionMoveOrTransform(handle: SelectionHandle, pointerCanvas: Offset) {
         selectionMenuVisible = false
         selectionMenuAnchor = null
+        activeLassoPageIndex = null
         selectionController.beginTransform(handle, pointerCanvas)
         historyCanvasViewRef.value?.hiddenStrokeIds = selectionController.selectedStrokeIds.toSet()
         refreshSelectionOverlay(previewVisible = true)
     }
 
-    fun beginNewLasso(pointerCanvas: Offset) {
+    fun beginNewLasso(pointerCanvas: Offset, pageIndex: Int) {
         clearSelectionUi()
+        activeLassoPageIndex = pageIndex
         selectionController.beginLasso()
         selectionController.lassoPoints.add(pointerCanvas)
         refreshSelectionOverlay(previewVisible = false)
@@ -924,14 +1006,20 @@ fun CanvasScreen(
 
     fun finalizeLassoSelection() {
         val lassoPoints = selectionController.lassoPoints.toList()
+        val lassoPageIndex = activeLassoPageIndex
         selectionController.finishLasso()
+        activeLassoPageIndex = null
         if (lassoPoints.isEmpty()) {
             clearSelectionUi()
             return
         }
 
         val selectedStrokes = synchronized(drawingData.lock) {
-            drawingData.strokes.filter { strokeIntersectsLasso(it, lassoPoints) }
+            if (lassoPageIndex == null) {
+                emptyList()
+            } else {
+                drawingData.strokesInPage(lassoPageIndex).filter { strokeIntersectsLasso(it, lassoPoints) }
+            }
         }
         if (selectedStrokes.isEmpty()) {
             clearSelectionUi()
@@ -970,6 +1058,16 @@ fun CanvasScreen(
 
         val matrix = buildSelectionMatrix(currentBounds, selectionController.transform)
         val transformedStrokes = sourceStrokes.mapNotNull { stroke -> transformStroke(stroke, matrix, strokeManager) }
+            .map { stroke ->
+                stroke.copy(
+                    pageIndex = resolveStrokePageIndex(
+                        pageLayout = currentPageLayout(),
+                        documentHeightPx = currentDocumentHeightPx(),
+                        stroke = stroke,
+                        fallbackPageIndex = stroke.pageIndex
+                    )
+                )
+            }
         if (transformedStrokes.isEmpty()) {
             selectionController.cancelTransform()
             historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
@@ -992,6 +1090,7 @@ fun CanvasScreen(
         historyCanvasViewRef.value?.rebuildHistory()
         selectionMenuVisible = false
         selectionMenuAnchor = null
+        activeLassoPageIndex = null
         refreshSelectionOverlay(previewVisible = false)
         android.util.Log.d("CanvasScreen", "commitSelectionTransform handle=${gestureStart.handle} strokes=${transformedStrokes.size}")
     }
@@ -1026,6 +1125,15 @@ fun CanvasScreen(
 
         val currentScale = currentCanvasScale()
         val currentPoint = viewportTransform.screenToDocument(Offset(event.getX(actionIndex), event.getY(actionIndex)))
+        val currentDocumentHeight = currentDocumentHeightPx()
+        val layout = currentPageLayout()
+        val pageSpec = resolvePageSpecForPoint(
+            pageLayout = layout,
+            documentHeightPx = currentDocumentHeight,
+            documentPoint = currentPoint,
+            fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
+            fallbackPageHeightPx = currentDocumentHeight ?: canvasConfig.dimensions?.height?.toFloat()
+        )
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -1051,7 +1159,13 @@ fun CanvasScreen(
                     }
                 }
 
-                beginNewLasso(currentPoint)
+                if (pageSpec == null) {
+                    activePointerId = -1
+                    selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
+                    return false
+                }
+
+                beginNewLasso(currentPoint, pageSpec.index)
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -1094,6 +1208,7 @@ fun CanvasScreen(
                     else -> Unit
                 }
                 activePointerId = -1
+                activeLassoPageIndex = null
                 selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
             }
         }
@@ -1242,16 +1357,10 @@ fun CanvasScreen(
                         val pendingStroke = pendingStrokesByInkId.remove(inkId)
                         inProgressInkBrushes.remove(inkId)
                         if (pendingStroke != null) {
-                            val renderReadyStroke = strokeManager.buildStrokeFromInkStroke(pendingStroke.brush, inkStroke)
-                            val mergedStroke = renderReadyStroke.copy(
-                                id = pendingStroke.id,
-                                points = pendingStroke.points,
-                                brush = pendingStroke.brush
-                            )
-                            commitFinishedStroke(mergedStroke)
+                            commitFinishedStroke(pendingStroke)
                             android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
                         } else {
-                            val fallbackStroke = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke)
+                            val fallbackStroke = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke, activeStrokePageIndex ?: 0)
                             commitFinishedStroke(fallbackStroke)
                             android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
                         }
@@ -1546,6 +1655,17 @@ fun CanvasScreen(
                                     val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
                                     val effectivelyEraser = selectedToolTypeState.value == ToolType.ERASER || isSideButtonPressed
                                     val isLassoTool = selectedToolTypeState.value == ToolType.LASSO
+                                    val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
+                                    val documentHeightPx = currentDocumentHeightPx()
+                                    val layout = currentPageLayout()
+                                    val pageSpec = resolvePageSpecForPoint(
+                                        pageLayout = layout,
+                                        documentHeightPx = documentHeightPx,
+                                        documentPoint = documentPoint,
+                                        fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
+                                        fallbackPageHeightPx = documentHeightPx ?: canvasConfig.dimensions?.height?.toFloat()
+                                    )
+                                    val pageWidthPx = layout?.pageWidthPx ?: canvasConfig.dimensions?.width?.toFloat()
 
                                     if (isLassoTool) {
                                         activePredictionSession = null
@@ -1578,9 +1698,20 @@ fun CanvasScreen(
                                         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                                             if (inProgressInkId == null) {
                                                 if (effectivelyEraser) {
+                                                    val resolvedPageSpec = pageSpec ?: run {
+                                                        documentEvent.recycle(); return@setOnTouchListener false
+                                                    }
                                                     android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
                                                     activePointerId = pointerId
-                                                    val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), (eraserSize / 2) / currentScale, drawingData)
+                                                    activeStrokePageIndex = resolvedPageSpec.index
+                                                    activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: 0f, resolvedPageSpec.bottomPx)
+                                                    inProgressViewRef.value?.clipBounds = android.graphics.Rect(
+                                                        activeStrokePageBounds!!.left.toInt(),
+                                                        activeStrokePageBounds!!.top.toInt(),
+                                                        activeStrokePageBounds!!.right.toInt(),
+                                                        activeStrokePageBounds!!.bottom.toInt()
+                                                    )
+                                                    val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), (eraserSize / 2) / currentScale, resolvedPageSpec.index, drawingData)
                                                     if (removedStrokes.isNotEmpty()) {
                                                         val removedIds = removedStrokes.map { it.id }
                                                         persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
@@ -1598,6 +1729,9 @@ fun CanvasScreen(
                                                         android.util.Log.w("CanvasScreen", "ACTION_DOWN invalid pointerId=$pointerId")
                                                         documentEvent.recycle(); return@setOnTouchListener false
                                                     }
+                                                    val resolvedPageSpec = pageSpec ?: run {
+                                                        documentEvent.recycle(); return@setOnTouchListener false
+                                                    }
                                                     activePointerId = pointerId
                                                     val activeBrush = currentBrushState.value
                                                     val predictionProfile = resolveStrokePredictionProfile(
@@ -1611,7 +1745,15 @@ fun CanvasScreen(
                                                         null
                                                     }
                                                     activePredictionSession?.record(event)
-                                                    inProgressStrokeId = strokeManager.startStroke(documentEvent, activeBrush)
+                                                    activeStrokePageIndex = resolvedPageSpec.index
+                                                    activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: 0f, resolvedPageSpec.bottomPx)
+                                                    inProgressViewRef.value?.clipBounds = android.graphics.Rect(
+                                                        activeStrokePageBounds!!.left.toInt(),
+                                                        activeStrokePageBounds!!.top.toInt(),
+                                                        activeStrokePageBounds!!.right.toInt(),
+                                                        activeStrokePageBounds!!.bottom.toInt()
+                                                    )
+                                                    inProgressStrokeId = strokeManager.startStroke(documentEvent, activeBrush, resolvedPageSpec.index, activeStrokePageBounds!!)
                                                     val inkBrush = strokeManager.createInkBrush(activeBrush)
                                                     val inkInputTransform = viewport.inkInputTransform()
                                                     inProgressInkId = this.startStroke(event, pointerId, inkBrush, inkInputTransform.motionEventToWorldMatrix, inkInputTransform.strokeToWorldMatrix)
@@ -1630,7 +1772,8 @@ fun CanvasScreen(
                                                 val pointerIndex = event.findPointerIndex(activePointerId)
                                                 if (pointerIndex != -1) {
                                                     if (effectivelyEraser) {
-                                                        val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), (eraserSize / 2) / currentScale, drawingData)
+                                                        val eraserPageIndex = activeStrokePageIndex ?: return@setOnTouchListener false
+                                                        val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), (eraserSize / 2) / currentScale, eraserPageIndex, drawingData)
                                                         if (removedStrokes.isNotEmpty()) {
                                                             val removedIds = removedStrokes.map { it.id }
                                                             persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
@@ -1687,6 +1830,9 @@ fun CanvasScreen(
                                                 activePredictionSession = null
                                                 inProgressInkId = null
                                                 inProgressStrokeId = null
+                                                activeStrokePageIndex = null
+                                                activeStrokePageBounds = null
+                                                inProgressViewRef.value?.clipBounds = null
                                                 activePointerId = -1
                                             }
                                         }
@@ -1725,6 +1871,9 @@ fun CanvasScreen(
                                             inProgressInkId = null
                                             inProgressStrokeId = null
                                             inProgressOverlayVisible = false
+                                            activeStrokePageIndex = null
+                                            activeStrokePageBounds = null
+                                            inProgressViewRef.value?.clipBounds = null
                                             activePointerId = -1
                                         }
 

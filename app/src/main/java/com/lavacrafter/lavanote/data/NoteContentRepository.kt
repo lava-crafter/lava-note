@@ -359,47 +359,6 @@ class NoteContentRepository(
     }
 }
 
-private fun StrokeManager.toStrokeData(stroke: Stroke): StrokeData {
-    val typeCode = when (stroke.brush.type) {
-        ToolType.PEN -> 0
-        ToolType.HIGHLIGHTER -> 1
-        ToolType.ERASER -> 2
-            ToolType.LASSO -> 0
-    }
-
-    val normalizedPoints = if (stroke.points.isNotEmpty()) {
-        stroke.points
-    } else {
-        val fallbackPoint = stroke.bounds?.let { bounds ->
-            com.lavacrafter.lavanote.manager.StrokePoint(
-                x = (bounds.left + bounds.right) * 0.5f,
-                y = (bounds.top + bounds.bottom) * 0.5f,
-                pressure = 1f,
-                elapsedTimeMillis = 0L
-            )
-        }
-        if (fallbackPoint != null) listOf(fallbackPoint) else emptyList()
-    }
-
-    val points = normalizedPoints.map { point ->
-        PointData(
-            x = round(point.x * 100f) / 100f,
-            y = round(point.y * 100f) / 100f,
-            p = round(point.pressure * 100f) / 100f,
-            t = point.elapsedTimeMillis
-        )
-    }
-
-    return StrokeData(
-        id = stroke.id,
-        points = points,
-        color = stroke.brush.color,
-        width = stroke.brush.size,
-        toolType = typeCode,
-        penMode = stroke.brush.penMode.storageValue
-    )
-}
-
 private fun StrokeData.isRebuildable(): Boolean {
     if (id <= 0 || width <= 0f || !width.isFinite()) {
         return false
@@ -412,42 +371,3 @@ private fun StrokeData.isRebuildable(): Boolean {
     }
 }
 
-private fun StrokeManager.buildStrokeFromData(strokeData: StrokeData): Stroke? {
-    if (!strokeData.isRebuildable()) {
-        android.util.Log.w("NoteContentRepository", "Skipping invalid strokeData id=${strokeData.id}")
-        return null
-    }
-    val toolType = when (strokeData.toolType) {
-        0 -> ToolType.PEN
-        1 -> ToolType.HIGHLIGHTER
-        2 -> ToolType.ERASER
-        3 -> ToolType.LASSO
-        else -> ToolType.PEN
-    }
-    val points = strokeData.points.map { point ->
-        com.lavacrafter.lavanote.manager.StrokePoint(
-            x = point.x,
-            y = point.y,
-            pressure = point.p,
-            elapsedTimeMillis = point.t
-        )
-    }
-    val brush = Brush(
-        type = toolType,
-        color = strokeData.color,
-        size = strokeData.width,
-        penMode = when (toolType) {
-            ToolType.PEN -> PenMode.fromStorageValue(strokeData.penMode)
-            ToolType.HIGHLIGHTER, ToolType.ERASER, ToolType.LASSO -> PenMode.FIXED
-        }
-    )
-    return try {
-        buildStrokeFromPoints(strokeData.id, brush, points)
-    } catch (t: Throwable) {
-        if (t is java.util.concurrent.CancellationException) {
-            throw t
-        }
-        android.util.Log.w("NoteContentRepository", "buildStrokeFromData failed strokeId=${strokeData.id}", t)
-        null
-    }
-}

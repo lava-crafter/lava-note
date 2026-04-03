@@ -18,7 +18,8 @@ data class StrokeData(
     val color: Int,
     val width: Float,
     val toolType: Int,
-    val penMode: Int = PenMode.FOUNTAIN_PEN.storageValue
+    val penMode: Int = PenMode.FOUNTAIN_PEN.storageValue,
+    val pageIndex: Int
 )
 
 @Serializable
@@ -37,7 +38,7 @@ enum class OpType {
 
 @Serializable
 data class NoteSnapshot(
-    val version: Int = 1,
+    val version: Int = 2,
     val strokes: List<StrokeData>,
     val viewportX: Float = 0f,
     val viewportY: Float = 0f,

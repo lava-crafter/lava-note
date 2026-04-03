@@ -256,7 +256,7 @@ fun transformStroke(stroke: Stroke, matrix: Matrix, strokeManager: StrokeManager
             elapsedTimeMillis = point.elapsedTimeMillis
         )
     }
-    return strokeManager.buildStrokeFromPoints(stroke.id, stroke.brush, mappedPoints)
+    return strokeManager.buildStrokeFromPoints(stroke.id, stroke.brush, mappedPoints, stroke.pageIndex)
 }
 
 fun computeSelectionTransform(start: SelectionGestureStart, currentPointer: Offset): SelectionTransform {
