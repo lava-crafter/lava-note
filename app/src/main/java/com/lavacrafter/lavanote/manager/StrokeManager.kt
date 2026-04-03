@@ -3,6 +3,7 @@ package com.lavacrafter.lavanote.manager
 import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.ink.brush.Brush as InkBrush
+import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.brush.InputToolType
 import androidx.ink.brush.StockBrushes
 import androidx.ink.geometry.PartitionedMesh
@@ -494,12 +495,13 @@ class StrokeManager {
         return result
     }
 
+    @OptIn(ExperimentalInkCustomBrushApi::class)
     fun createInkBrush(brush: Brush): InkBrush {
         val family = when (brush.type) {
             ToolType.PEN -> when (brush.penMode) {
                 PenMode.FOUNTAIN_PEN -> StockBrushes.pressurePen()
                 PenMode.BALLPOINT_PEN -> StockBrushes.marker()
-                PenMode.PENCIL -> StockBrushes.getPencilUnstable()
+                PenMode.PENCIL -> StockBrushes.pencilUnstable
                 PenMode.FIXED -> StockBrushes.pressurePen()
             }
             ToolType.HIGHLIGHTER -> StockBrushes.highlighter()
