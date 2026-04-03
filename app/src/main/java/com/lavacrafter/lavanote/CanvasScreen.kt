@@ -1,19 +1,4 @@
 package com.lavacrafter.lavanote
-/*
-Copyright 2026 The Lava Note Authors
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
 
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -106,6 +91,8 @@ import kotlinx.coroutines.Job
 import kotlin.math.roundToInt
 
 private const val MAX_UNDO_STEPS = 50
+
+private enum class BrushType { PEN, BALLPOINT, PENCIL, BRUSH }
 
 private fun colorBrightness(color: ComposeColor): Float {
     val hsv = FloatArray(3)
@@ -335,6 +322,7 @@ fun CanvasScreen(
     var penColor by remember { mutableStateOf(ComposeColor.Black) }
     var penSize by remember { mutableStateOf(5f) }
     var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) } 
+    var brushType by remember { mutableStateOf(BrushType.PEN) }
     var highlighterColor by remember { mutableStateOf(ComposeColor.Yellow) }
     var highlighterSize by remember { mutableStateOf(30f) }
     var highlighterAlpha by remember { mutableStateOf(0.4f) }
@@ -376,6 +364,7 @@ fun CanvasScreen(
     val toolbarHeightDp = 60.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
+
     fun cancelViewportFling() {
         viewportFlingJob?.cancel()
         viewportFlingJob = null
@@ -505,6 +494,20 @@ fun CanvasScreen(
             }
         }
     }
+
+    BackHandler {
+        if (!exitNavigationInProgress.compareAndSet(false, true)) {
+            return@BackHandler
+        }
+        persistenceScope.launch {
+            try {
+                compactNow()?.join()
+            } finally {
+                onNavigateBack()
+            }
+        }
+    }
+
     val currentBrush = remember(selectedToolType, penColor, penSize, penMode, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
         when (selectedToolType) {
             ToolType.PEN -> Brush(ToolType.PEN, penColor.toArgb(), penSize, 1f, penMode)
@@ -516,16 +519,6 @@ fun CanvasScreen(
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
     val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
     val currentBrushState = rememberUpdatedState(currentBrush)
-
-    fun penModeLabel(mode: PenMode): String {
-        return when (mode) {
-            PenMode.FOUNTAIN_PEN -> "钢笔"
-            PenMode.BALLPOINT_PEN -> "圆珠笔"
-            PenMode.PENCIL -> "铅笔"
-            PenMode.BRUSH -> "刷子"
-            PenMode.FIXED -> "固定"
-        }
-    }
 
     fun pushRecentColor(color: ComposeColor) {
         val existingIndex = recentColors.indexOfFirst { it == color }
@@ -1658,13 +1651,58 @@ fun CanvasScreen(
         }
 
         Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(60.dp).background(ComposeColor(0xFF333333)).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
+                            Text("钢笔设置", style = MaterialTheme.typography.titleSmall)
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text("模式: ", fontSize = 12.sp); Spacer(modifier = Modifier.weight(1f)); TextButton(onClick = { penMode = if(penMode == PenMode.FOUNTAIN_PEN) PenMode.BALLPOINT_PEN else PenMode.FOUNTAIN_PEN }) { Text(if (penMode == PenMode.FOUNTAIN_PEN) "钢笔 (压感)" else "圆珠笔 (速度)") } }
+                            Text("颜色", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp))
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Black, ComposeColor.Red, ComposeColor.Blue, ComposeColor(0xFF006400)).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c, CircleShape).clickable { penColor = c }.then(if(penColor == c) Modifier.background(ComposeColor.White.copy(alpha=0.3f), CircleShape) else Modifier)) } }
+                            Text("粗细: ${penSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = penSize, onValueChange = { penSize = it }, valueRange = 1f..30f)
+                        }
+                    }
+                    ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
+                            Text("记号笔设置", style = MaterialTheme.typography.titleSmall)
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c }) } }
+                            Text("不透明度: ${(highlighterAlpha*100).toInt()}%", fontSize = 12.sp); Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
+                            Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp); Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
+                        }
+                    }
+                    ToolButtonWithMenu(icon = Icons.Default.CleaningServices, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
+                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) { Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall); HorizontalDivider(); Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (pageLayout != null) {
+                        Text(
+                            text = "页 ${currentPageIndex + 1} / $pageCount",
+                            color = ComposeColor.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        )
+                        IconButton(onClick = { addNextPage() }) {
+                            Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
+                        }
+                    }
+                    IconButton(onClick = { performUndo() }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
+                    IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+                }
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+                    
                     var brushMenuExpanded by remember { mutableStateOf(false) }
                     Column(modifier = Modifier.width(360.dp).padding(16.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             TextButton(onClick = { activeMenuTool = null }) { Text("完成") }
-                            Text("当前: ${penModeLabel(penMode)}", fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilterChip(selected = penMode == PenMode.FOUNTAIN_PEN, onClick = { penMode = PenMode.FOUNTAIN_PEN }, label = { Text("压感") })
+                                FilterChip(selected = penMode == PenMode.BALLPOINT_PEN, onClick = { penMode = PenMode.BALLPOINT_PEN }, label = { Text("速度") })
+                            }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -1672,23 +1710,20 @@ fun CanvasScreen(
                                 Text("笔刷", fontSize = 12.sp)
                                 Box {
                                     TextButton(onClick = { brushMenuExpanded = true }) {
-                                        Text(penModeLabel(penMode))
+                                        Text(
+                                            when (brushType) {
+                                                BrushType.PEN -> "钢笔"
+                                                BrushType.BALLPOINT -> "圆珠笔"
+                                                BrushType.PENCIL -> "铅笔"
+                                                BrushType.BRUSH -> "刷子"
+                                            }
+                                        )
                                     }
                                     DropdownMenu(expanded = brushMenuExpanded, onDismissRequest = { brushMenuExpanded = false }) {
-                                        listOf(
-                                            PenMode.FOUNTAIN_PEN,
-                                            PenMode.BALLPOINT_PEN,
-                                            PenMode.PENCIL,
-                                            PenMode.BRUSH
-                                        ).forEach { mode ->
-                                            DropdownMenuItem(
-                                                text = { Text(penModeLabel(mode)) },
-                                                onClick = {
-                                                    penMode = mode
-                                                    brushMenuExpanded = false
-                                                }
-                                            )
-                                        }
+                                        DropdownMenuItem(text = { Text("钢笔") }, onClick = { brushType = BrushType.PEN; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("圆珠笔") }, onClick = { brushType = BrushType.BALLPOINT; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("铅笔") }, onClick = { brushType = BrushType.PENCIL; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("刷子") }, onClick = { brushType = BrushType.BRUSH; brushMenuExpanded = false })
                                     }
                                 }
                             }
@@ -1811,17 +1846,6 @@ fun CanvasScreen(
                                 }
                             }
                         }
-                    }
-                }
-                if (pageLayout != null) {
-                    Text(
-                        text = "页 ${currentPageIndex + 1} / $pageCount",
-                        color = ComposeColor.White,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.align(Alignment.CenterVertically)
-                    )
-                    IconButton(onClick = { addNextPage() }) {
-                        Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
