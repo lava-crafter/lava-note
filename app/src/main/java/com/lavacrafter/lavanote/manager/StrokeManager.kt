@@ -13,6 +13,7 @@ import androidx.ink.strokes.StrokeInput
 import com.lavacrafter.lavanote.data.PointData
 import com.lavacrafter.lavanote.data.StrokeData
 import com.lavacrafter.lavanote.model.Brush
+import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -48,6 +49,7 @@ class StrokeManager {
             ToolType.ERASER -> 2
             ToolType.LASSO -> 0
         }
+        val penModeCode = stroke.brush.penMode.storageValue
 
         val normalizedPoints = if (stroke.points.isNotEmpty()) {
             stroke.points
@@ -77,7 +79,8 @@ class StrokeManager {
             points = points,
             color = stroke.brush.color,
             width = stroke.brush.size,
-            toolType = typeCode
+            toolType = typeCode,
+            penMode = penModeCode
         )
     }
 
@@ -98,6 +101,10 @@ class StrokeManager {
             3 -> ToolType.LASSO
             else -> ToolType.PEN
         }
+        val penMode = when (toolType) {
+            ToolType.PEN -> PenMode.fromStorageValue(strokeData.penMode)
+            ToolType.HIGHLIGHTER, ToolType.ERASER, ToolType.LASSO -> PenMode.FIXED
+        }
         val points = strokeData.points.map { point ->
             StrokePoint(
                 x = point.x + translationX,
@@ -109,7 +116,8 @@ class StrokeManager {
         val brush = Brush(
             type = toolType,
             color = strokeData.color,
-            size = strokeData.width
+            size = strokeData.width,
+            penMode = penMode
         )
         return buildStrokeFromPoints(strokeId, brush, points)
     }
@@ -488,7 +496,12 @@ class StrokeManager {
 
     fun createInkBrush(brush: Brush): InkBrush {
         val family = when (brush.type) {
-            ToolType.PEN -> StockBrushes.marker()
+            ToolType.PEN -> when (brush.penMode) {
+                PenMode.FOUNTAIN_PEN -> StockBrushes.pressurePen()
+                PenMode.BALLPOINT_PEN -> StockBrushes.marker()
+                PenMode.PENCIL -> StockBrushes.getPencilUnstable()
+                PenMode.FIXED -> StockBrushes.pressurePen()
+            }
             ToolType.HIGHLIGHTER -> StockBrushes.highlighter()
             ToolType.ERASER -> StockBrushes.marker()
             ToolType.LASSO -> StockBrushes.marker()

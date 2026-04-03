@@ -92,7 +92,32 @@ import kotlin.math.roundToInt
 
 private const val MAX_UNDO_STEPS = 50
 
-private enum class BrushType { PEN, BALLPOINT, PENCIL, BRUSH }
+private fun nextPenMode(mode: PenMode): PenMode {
+    return when (mode) {
+        PenMode.FOUNTAIN_PEN -> PenMode.BALLPOINT_PEN
+        PenMode.BALLPOINT_PEN -> PenMode.PENCIL
+        PenMode.PENCIL -> PenMode.FOUNTAIN_PEN
+        PenMode.FIXED -> PenMode.FOUNTAIN_PEN
+    }
+}
+
+private fun penModeLabel(mode: PenMode): String {
+    return when (mode) {
+        PenMode.FOUNTAIN_PEN -> "钢笔"
+        PenMode.BALLPOINT_PEN -> "圆珠笔"
+        PenMode.PENCIL -> "铅笔"
+        PenMode.FIXED -> "固定"
+    }
+}
+
+private fun penModeDescription(mode: PenMode): String {
+    return when (mode) {
+        PenMode.FOUNTAIN_PEN -> "钢笔 (压感)"
+        PenMode.BALLPOINT_PEN -> "圆珠笔 (固定)"
+        PenMode.PENCIL -> "铅笔 (透明度)"
+        PenMode.FIXED -> "固定"
+    }
+}
 
 private fun colorBrightness(color: ComposeColor): Float {
     val hsv = FloatArray(3)
@@ -321,11 +346,13 @@ fun CanvasScreen(
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
     var penColor by remember { mutableStateOf(ComposeColor.Black) }
     var penSize by remember { mutableStateOf(5f) }
-    var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) } 
-    var brushType by remember { mutableStateOf(BrushType.PEN) }
+    var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) }
+    var penOpacity by remember { mutableStateOf(0.75f) }
     var highlighterColor by remember { mutableStateOf(ComposeColor.Yellow) }
     var highlighterSize by remember { mutableStateOf(30f) }
     var highlighterAlpha by remember { mutableStateOf(0.4f) }
+    var highlighterPaletteBaseColor by remember { mutableStateOf(highlighterColor) }
+    var highlighterPaletteBrightness by remember { mutableStateOf(colorBrightness(highlighterColor)) }
     var eraserSize by remember { mutableStateOf(40f) }
     var cursorPosition by remember { mutableStateOf<Offset?>(null) }
     var isEraserActive by remember { mutableStateOf(false) }
@@ -508,9 +535,15 @@ fun CanvasScreen(
         }
     }
 
-    val currentBrush = remember(selectedToolType, penColor, penSize, penMode, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
+    val currentBrush = remember(selectedToolType, penColor, penSize, penMode, penOpacity, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
         when (selectedToolType) {
-            ToolType.PEN -> Brush(ToolType.PEN, penColor.toArgb(), penSize, 1f, penMode)
+            ToolType.PEN -> {
+                val penBrushColor = when (penMode) {
+                    PenMode.PENCIL -> penColor.copy(alpha = penOpacity)
+                    else -> penColor
+                }
+                Brush(ToolType.PEN, penBrushColor.toArgb(), penSize, if (penMode == PenMode.PENCIL) penOpacity else 1f, penMode)
+            }
             ToolType.HIGHLIGHTER -> Brush(ToolType.HIGHLIGHTER, highlighterColor.copy(alpha = highlighterAlpha).toArgb(), highlighterSize, highlighterAlpha, PenMode.FIXED)
             ToolType.ERASER -> Brush(ToolType.ERASER, Color.WHITE, eraserSize, 1f, PenMode.FIXED)
             ToolType.LASSO -> Brush.createDefault()
@@ -537,7 +570,10 @@ fun CanvasScreen(
                 penColor = color
                 pushRecentColor(color)
             }
-            ToolType.HIGHLIGHTER -> highlighterColor = color
+            ToolType.HIGHLIGHTER -> {
+                highlighterColor = color
+                pushRecentColor(color)
+            }
             else -> Unit
         }
     }
@@ -545,6 +581,11 @@ fun CanvasScreen(
     LaunchedEffect(penColor) {
         brushPaletteBaseColor = penColor
         brushPaletteBrightness = colorBrightness(penColor)
+    }
+
+    LaunchedEffect(highlighterColor) {
+        highlighterPaletteBaseColor = highlighterColor
+        highlighterPaletteBrightness = colorBrightness(highlighterColor)
     }
 
     LaunchedEffect(selectedToolType) {
@@ -1657,17 +1698,38 @@ fun CanvasScreen(
                         Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
                             Text("钢笔设置", style = MaterialTheme.typography.titleSmall)
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) { Text("模式: ", fontSize = 12.sp); Spacer(modifier = Modifier.weight(1f)); TextButton(onClick = { penMode = if(penMode == PenMode.FOUNTAIN_PEN) PenMode.BALLPOINT_PEN else PenMode.FOUNTAIN_PEN }) { Text(if (penMode == PenMode.FOUNTAIN_PEN) "钢笔 (压感)" else "圆珠笔 (速度)") } }
-                            Text("颜色", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp))
-                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Black, ComposeColor.Red, ComposeColor.Blue, ComposeColor(0xFF006400)).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c, CircleShape).clickable { penColor = c }.then(if(penColor == c) Modifier.background(ComposeColor.White.copy(alpha=0.3f), CircleShape) else Modifier)) } }
-                            Text("粗细: ${penSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = penSize, onValueChange = { penSize = it }, valueRange = 1f..30f)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("模式: ", fontSize = 12.sp)
+                                Spacer(modifier = Modifier.weight(1f))
+                                TextButton(onClick = { penMode = nextPenMode(penMode) }) {
+                                    Text(penModeDescription(penMode))
+                                }
+                            }
+                            Text("颜色", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
+                                listOf(ComposeColor.Black, ComposeColor.Red, ComposeColor.Blue, ComposeColor(0xFF006400)).forEach { c ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .background(c, CircleShape)
+                                            .clickable { penColor = c; pushRecentColor(c) }
+                                            .then(if (penColor == c) Modifier.background(ComposeColor.White.copy(alpha = 0.3f), CircleShape) else Modifier)
+                                    )
+                                }
+                            }
+                            Text("粗细: ${penSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                            Slider(value = penSize, onValueChange = { penSize = it }, valueRange = 1f..30f)
+                            if (penMode == PenMode.PENCIL) {
+                                Text("基准透明度: ${(penOpacity * 100).toInt()}%", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                                Slider(value = penOpacity, onValueChange = { penOpacity = it }, valueRange = 0.1f..1f)
+                            }
                         }
                     }
                     ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
                         Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
                             Text("记号笔设置", style = MaterialTheme.typography.titleSmall)
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c }) } }
+                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c; pushRecentColor(c) }) } }
                             Text("不透明度: ${(highlighterAlpha*100).toInt()}%", fontSize = 12.sp); Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
                             Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp); Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
                         }
@@ -1701,30 +1763,27 @@ fun CanvasScreen(
                             TextButton(onClick = { activeMenuTool = null }) { Text("完成") }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 FilterChip(selected = penMode == PenMode.FOUNTAIN_PEN, onClick = { penMode = PenMode.FOUNTAIN_PEN }, label = { Text("压感") })
-                                FilterChip(selected = penMode == PenMode.BALLPOINT_PEN, onClick = { penMode = PenMode.BALLPOINT_PEN }, label = { Text("速度") })
+                                FilterChip(selected = penMode == PenMode.BALLPOINT_PEN, onClick = { penMode = PenMode.BALLPOINT_PEN }, label = { Text("圆珠") })
+                                FilterChip(selected = penMode == PenMode.PENCIL, onClick = { penMode = PenMode.PENCIL }, label = { Text("铅笔") })
                             }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                            Column(modifier = Modifier.width(96.dp)) {
+                            Column(modifier = Modifier.width(120.dp)) {
                                 Text("笔刷", fontSize = 12.sp)
                                 Box {
                                     TextButton(onClick = { brushMenuExpanded = true }) {
-                                        Text(
-                                            when (brushType) {
-                                                BrushType.PEN -> "钢笔"
-                                                BrushType.BALLPOINT -> "圆珠笔"
-                                                BrushType.PENCIL -> "铅笔"
-                                                BrushType.BRUSH -> "刷子"
-                                            }
-                                        )
+                                        Text(penModeLabel(penMode))
                                     }
                                     DropdownMenu(expanded = brushMenuExpanded, onDismissRequest = { brushMenuExpanded = false }) {
-                                        DropdownMenuItem(text = { Text("钢笔") }, onClick = { brushType = BrushType.PEN; brushMenuExpanded = false })
-                                        DropdownMenuItem(text = { Text("圆珠笔") }, onClick = { brushType = BrushType.BALLPOINT; brushMenuExpanded = false })
-                                        DropdownMenuItem(text = { Text("铅笔") }, onClick = { brushType = BrushType.PENCIL; brushMenuExpanded = false })
-                                        DropdownMenuItem(text = { Text("刷子") }, onClick = { brushType = BrushType.BRUSH; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("钢笔") }, onClick = { penMode = PenMode.FOUNTAIN_PEN; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("圆珠笔") }, onClick = { penMode = PenMode.BALLPOINT_PEN; brushMenuExpanded = false })
+                                        DropdownMenuItem(text = { Text("铅笔") }, onClick = { penMode = PenMode.PENCIL; brushMenuExpanded = false })
                                     }
+                                }
+                                if (penMode == PenMode.PENCIL) {
+                                    Text("基准透明度", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                                    Slider(value = penOpacity, onValueChange = { penOpacity = it }, valueRange = 0.1f..1f)
                                 }
                             }
                             Spacer(modifier = Modifier.width(12.dp))
@@ -1770,14 +1829,54 @@ fun CanvasScreen(
                     }
                 }
                 ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
-                    Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
-                        Text("记号笔设置", style = MaterialTheme.typography.titleSmall)
+                    Column(modifier = Modifier.width(260.dp).padding(16.dp)) {
+                        Text("荧光笔设置", style = MaterialTheme.typography.titleSmall)
                         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                        Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c }) } }
-                        Text("不透明度: ${(highlighterAlpha*100).toInt()}%", fontSize = 12.sp)
+                        Text("最近颜色", fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                            recentColors.take(5).forEach { c ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .background(c, CircleShape)
+                                        .clickable { highlighterColor = c; pushRecentColor(c) }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                            recentColors.drop(5).take(5).forEach { c ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .background(c, CircleShape)
+                                        .clickable { highlighterColor = c; pushRecentColor(c) }
+                                )
+                            }
+                        }
+                        Text("不透明度: ${(highlighterAlpha * 100).toInt()}%", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                         Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
-                        Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp)
+                        Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                         Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("调色盘", fontSize = 12.sp)
+                        ColorWheel(
+                            selectedColor = highlighterColor,
+                            onColorPick = { base ->
+                                highlighterPaletteBaseColor = base
+                                highlighterColor = applyBrightness(highlighterPaletteBaseColor, highlighterPaletteBrightness)
+                                pushRecentColor(highlighterColor)
+                            }
+                        )
+                        Text("明暗", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                        Slider(
+                            value = highlighterPaletteBrightness,
+                            onValueChange = {
+                                highlighterPaletteBrightness = it
+                                highlighterColor = applyBrightness(highlighterPaletteBaseColor, highlighterPaletteBrightness)
+                                pushRecentColor(highlighterColor)
+                            },
+                            valueRange = 0.1f..1f
+                        )
                     }
                 }
                 ToolButtonWithMenu(icon = Icons.Default.CleaningServices, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {

@@ -9,6 +9,7 @@ import android.graphics.Path
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.model.Brush
+import com.lavacrafter.lavanote.model.PenMode
 import com.lavacrafter.lavanote.model.ToolType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -394,7 +395,8 @@ private fun StrokeManager.toStrokeData(stroke: Stroke): StrokeData {
         points = points,
         color = stroke.brush.color,
         width = stroke.brush.size,
-        toolType = typeCode
+        toolType = typeCode,
+        penMode = stroke.brush.penMode.storageValue
     )
 }
 
@@ -433,7 +435,11 @@ private fun StrokeManager.buildStrokeFromData(strokeData: StrokeData): Stroke? {
     val brush = Brush(
         type = toolType,
         color = strokeData.color,
-        size = strokeData.width
+        size = strokeData.width,
+        penMode = when (toolType) {
+            ToolType.PEN -> PenMode.fromStorageValue(strokeData.penMode)
+            ToolType.HIGHLIGHTER, ToolType.ERASER, ToolType.LASSO -> PenMode.FIXED
+        }
     )
     return try {
         buildStrokeFromPoints(strokeData.id, brush, points)

@@ -1,5 +1,6 @@
 package com.lavacrafter.lavanote.data
 
+import com.lavacrafter.lavanote.model.PenMode
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -16,7 +17,8 @@ data class StrokeData(
     val points: List<PointData>,
     val color: Int,
     val width: Float,
-    val toolType: Int
+    val toolType: Int,
+    val penMode: Int = PenMode.FOUNTAIN_PEN.storageValue
 )
 
 @Serializable
