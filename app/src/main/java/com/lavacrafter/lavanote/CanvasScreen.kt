@@ -175,7 +175,8 @@ private fun BrushPresetId.subtitle(): String {
 
 private fun BrushPresetId.penMode(): PenMode {
     return when (this) {
-        BrushPresetId.PEN_1, BrushPresetId.PEN_2 -> PenMode.FOUNTAIN_PEN
+        BrushPresetId.PEN_1 -> PenMode.FOUNTAIN_PEN
+        BrushPresetId.PEN_2 -> PenMode.BALLPOINT_PEN
         BrushPresetId.PENCIL -> PenMode.PENCIL
         BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> PenMode.FIXED
     }

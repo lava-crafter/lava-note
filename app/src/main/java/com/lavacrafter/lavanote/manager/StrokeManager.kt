@@ -2,7 +2,11 @@ package com.lavacrafter.lavanote.manager
 
 import android.graphics.RectF
 import android.view.MotionEvent
+import androidx.ink.brush.BrushBehavior
 import androidx.ink.brush.Brush as InkBrush
+import androidx.ink.brush.BrushFamily
+import androidx.ink.brush.BrushPaint
+import androidx.ink.brush.BrushTip
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.brush.InputToolType
 import androidx.ink.brush.StockBrushes
@@ -20,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.round
 
+@OptIn(ExperimentalInkCustomBrushApi::class)
 class StrokeManager {
     private val nextId = AtomicInteger(1)
     private val fixedStrokeUnitLengthCm = StrokeInput.NO_STROKE_UNIT_LENGTH
@@ -495,35 +500,62 @@ class StrokeManager {
         return result
     }
 
-    @OptIn(ExperimentalInkCustomBrushApi::class)
-    private val fountainPenFamily: androidx.ink.brush.BrushFamily by lazy {
-        val marker = StockBrushes.marker()
-        val tip = marker.coats[0].tip.toBuilder()
-        val behaviors = marker.coats[0].tip.behaviors.toMutableList()
-        // GoodNotes/Samsung Notes style pressure pen (solid ink, but pressure dictates width)
-        behaviors.add(
-            androidx.ink.brush.BrushBehavior.builder()
-                .setSource(androidx.ink.brush.BrushBehavior.Source.NORMALIZED_PRESSURE)
-                .setTarget(androidx.ink.brush.BrushBehavior.Target.WIDTH_MULTIPLIER)
-                .setSourceValueRangeStart(0f)
-                .setSourceValueRangeEnd(1f)
-                .setTargetModifierRangeStart(0.3f)
-                .setTargetModifierRangeEnd(2.0f)
-                .build()
+    private fun createRoundPressurePenFamily(
+        clientBrushFamilyId: String,
+        minPressureMultiplier: Float,
+        maxPressureMultiplier: Float,
+    ): BrushFamily {
+        val pressureBehavior =
+            BrushBehavior(
+                listOf(
+                    BrushBehavior.TargetNode(
+                        target = BrushBehavior.Target.SIZE_MULTIPLIER,
+                        targetModifierRangeStart = minPressureMultiplier,
+                        targetModifierRangeEnd = maxPressureMultiplier,
+                        input =
+                            BrushBehavior.ToolTypeFilterNode(
+                                enabledToolTypes = setOf(InputToolType.STYLUS),
+                                input =
+                                    BrushBehavior.SourceNode(
+                                        source = BrushBehavior.Source.NORMALIZED_PRESSURE,
+                                        sourceValueRangeStart = 0f,
+                                        sourceValueRangeEnd = 1f,
+                                    ),
+                            ),
+                    )
+                )
+            )
+
+        return BrushFamily(
+            tip = BrushTip(behaviors = listOf(pressureBehavior)),
+            paint = BrushPaint(),
+            clientBrushFamilyId = clientBrushFamilyId,
         )
-        val newTip = tip.setBehaviors(behaviors).build()
-        val coat = marker.coats[0].toBuilder().setTip(newTip).build()
-        marker.toBuilder().setCoats(listOf(coat)).build()
     }
 
-    @OptIn(ExperimentalInkCustomBrushApi::class)
+    private val fountainPenFamily: BrushFamily by lazy {
+        createRoundPressurePenFamily(
+            clientBrushFamilyId = "lavanote-round-fountain-pen",
+            minPressureMultiplier = 0.25f,
+            maxPressureMultiplier = 1.0f,
+        )
+    }
+
+    private val ballpointPenFamily: BrushFamily by lazy {
+        createRoundPressurePenFamily(
+            clientBrushFamilyId = "lavanote-round-ballpoint-pen",
+            minPressureMultiplier = 0.55f,
+            maxPressureMultiplier = 0.9f,
+        )
+    }
+
     fun createInkBrush(brush: Brush): InkBrush {
         val family = when (brush.type) {
             ToolType.PEN -> when (brush.penMode) {
                 PenMode.FOUNTAIN_PEN -> fountainPenFamily
-                PenMode.BALLPOINT_PEN -> StockBrushes.marker()
+                PenMode.BALLPOINT_PEN -> ballpointPenFamily
                 PenMode.PENCIL -> StockBrushes.pencilUnstable
-                PenMode.FIXED -> StockBrushes.marker()
+                PenMode.FIXED -> ballpointPenFamily
             }
             ToolType.HIGHLIGHTER -> StockBrushes.highlighter()
             ToolType.ERASER -> StockBrushes.marker()
