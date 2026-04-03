@@ -1,5 +1,6 @@
 package com.lavacrafter.lavanote
 
+import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.RectF
@@ -38,6 +39,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -82,42 +84,25 @@ import com.lavacrafter.lavanote.model.ToolType
 import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.activity.compose.BackHandler
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.Stable
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
+import com.lavacrafter.lavanote.data.BrushPresetSnapshot
+import com.lavacrafter.lavanote.data.BrushSettingsSnapshot
+import com.lavacrafter.lavanote.manager.StrokePredictionSession
+import com.lavacrafter.lavanote.manager.isSamsungSpenLike
+import com.lavacrafter.lavanote.manager.resolveStrokePredictionProfile
+
 private const val MAX_UNDO_STEPS = 50
-
-private fun nextPenMode(mode: PenMode): PenMode {
-    return when (mode) {
-        PenMode.FOUNTAIN_PEN -> PenMode.BALLPOINT_PEN
-        PenMode.BALLPOINT_PEN -> PenMode.PENCIL
-        PenMode.PENCIL -> PenMode.FOUNTAIN_PEN
-        PenMode.FIXED -> PenMode.FOUNTAIN_PEN
-    }
-}
-
-private fun penModeLabel(mode: PenMode): String {
-    return when (mode) {
-        PenMode.FOUNTAIN_PEN -> "钢笔"
-        PenMode.BALLPOINT_PEN -> "圆珠笔"
-        PenMode.PENCIL -> "铅笔"
-        PenMode.FIXED -> "固定"
-    }
-}
-
-private fun penModeDescription(mode: PenMode): String {
-    return when (mode) {
-        PenMode.FOUNTAIN_PEN -> "钢笔 (压感)"
-        PenMode.BALLPOINT_PEN -> "圆珠笔 (固定)"
-        PenMode.PENCIL -> "铅笔 (透明度)"
-        PenMode.FIXED -> "固定"
-    }
-}
 
 private fun colorBrightness(color: ComposeColor): Float {
     val hsv = FloatArray(3)
@@ -160,6 +145,125 @@ private fun selectionMenuAnchorForBounds(
     val currentBounds = bounds ?: return null
     val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / viewportTransform.safeScale)
     return viewportTransform.documentToScreen(handlePositions.topRight)
+}
+
+private enum class BrushPresetId {
+    PEN_1,
+    PEN_2,
+    PENCIL,
+    HIGHLIGHTER_1,
+    HIGHLIGHTER_2
+}
+
+private fun BrushPresetId.label(): String {
+    return when (this) {
+        BrushPresetId.PEN_1 -> "钢笔1"
+        BrushPresetId.PEN_2 -> "钢笔2"
+        BrushPresetId.PENCIL -> "铅笔"
+        BrushPresetId.HIGHLIGHTER_1 -> "荧光笔1"
+        BrushPresetId.HIGHLIGHTER_2 -> "荧光笔2"
+    }
+}
+
+private fun BrushPresetId.subtitle(): String {
+    return when (this) {
+        BrushPresetId.PEN_1, BrushPresetId.PEN_2 -> "压感笔"
+        BrushPresetId.PENCIL -> "透明度"
+        BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> "荧光"
+    }
+}
+
+private fun BrushPresetId.penMode(): PenMode {
+    return when (this) {
+        BrushPresetId.PEN_1, BrushPresetId.PEN_2 -> PenMode.FOUNTAIN_PEN
+        BrushPresetId.PENCIL -> PenMode.PENCIL
+        BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> PenMode.FIXED
+    }
+}
+
+private fun BrushPresetId.supportsOpacity(): Boolean {
+    return this == BrushPresetId.PENCIL || this == BrushPresetId.HIGHLIGHTER_1 || this == BrushPresetId.HIGHLIGHTER_2
+}
+
+private fun BrushPresetId.toolType(): ToolType {
+    return when (this) {
+        BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> ToolType.PEN
+        BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> ToolType.HIGHLIGHTER
+    }
+}
+
+private fun defaultPaletteColors(): List<ComposeColor> {
+    return listOf(
+        ComposeColor.Black,
+        ComposeColor.Red,
+        ComposeColor(0xFF1976D2),
+        ComposeColor(0xFF2E7D32),
+        ComposeColor(0xFFF9A825),
+        ComposeColor(0xFF6A1B9A),
+        ComposeColor(0xFF00897B),
+        ComposeColor(0xFF5D4037),
+        ComposeColor(0xFF424242),
+        ComposeColor(0xFF546E7A)
+    )
+}
+
+@Stable
+private class BrushPresetState(
+    val id: BrushPresetId,
+    initialColor: ComposeColor,
+    initialSize: Float,
+    initialAlpha: Float,
+) {
+    var color by mutableStateOf(initialColor)
+    var size by mutableStateOf(initialSize)
+    var alpha by mutableStateOf(initialAlpha)
+    var paletteBaseColor by mutableStateOf(initialColor)
+    var paletteBrightness by mutableStateOf(colorBrightness(initialColor))
+    val paletteColors: List<ComposeColor> = defaultPaletteColors()
+
+    val effectiveColor: ComposeColor
+        get() = color.copy(alpha = if (id.supportsOpacity()) alpha else 1f)
+
+    fun selectPaletteColor(selectedColor: ComposeColor) {
+        color = selectedColor.copy(alpha = 1f)
+        paletteBaseColor = color
+        paletteBrightness = colorBrightness(color)
+    }
+
+    fun updatePaletteBaseColor(baseColor: ComposeColor) {
+        paletteBaseColor = baseColor.copy(alpha = 1f)
+        color = applyBrightness(paletteBaseColor, paletteBrightness)
+    }
+
+    fun updatePaletteBrightness(brightness: Float) {
+        paletteBrightness = brightness.coerceIn(0f, 1f)
+        color = applyBrightness(paletteBaseColor, paletteBrightness)
+    }
+
+    fun snapshot(): BrushPresetSnapshot {
+        return BrushPresetSnapshot(
+            colorArgb = color.copy(alpha = 1f).toArgb(),
+            size = size,
+            alpha = alpha
+        )
+    }
+
+    fun restore(snapshot: BrushPresetSnapshot) {
+        color = ComposeColor(snapshot.colorArgb)
+        size = snapshot.size
+        alpha = snapshot.alpha
+        paletteBaseColor = color.copy(alpha = 1f)
+        paletteBrightness = colorBrightness(color)
+    }
+}
+
+private fun resolveDisplayRefreshRate(context: Context): Float {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        context.display.refreshRate
+    } else {
+        @Suppress("DEPRECATION")
+        (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.refreshRate
+    } ?: 60f
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
@@ -219,6 +323,7 @@ fun CanvasScreen(
     val noteDao = remember(context.applicationContext) { com.lavacrafter.lavanote.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
+    var activePredictionSession by remember(noteId) { mutableStateOf<StrokePredictionSession?>(null) }
     var activePointerId by remember { mutableStateOf(-1) }
     var inProgressOverlayVisible by remember { mutableStateOf(false) }
     val inProgressInkBrushes = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Brush>() }
@@ -269,6 +374,7 @@ fun CanvasScreen(
                 inProgressInkBrushes.remove(activeInkId)
                 pendingStrokesByInkId.remove(activeInkId)
             }
+            activePredictionSession = null
             inProgressStrokeId = null
             inProgressInkId = null
             activePointerId = -1
@@ -344,50 +450,85 @@ fun CanvasScreen(
     
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
-    var penColor by remember { mutableStateOf(ComposeColor.Black) }
-    var penSize by remember { mutableStateOf(5f) }
-    var penMode by remember { mutableStateOf(PenMode.FOUNTAIN_PEN) }
-    var penOpacity by remember { mutableStateOf(0.75f) }
-    var highlighterColor by remember { mutableStateOf(ComposeColor.Yellow) }
-    var highlighterSize by remember { mutableStateOf(30f) }
-    var highlighterAlpha by remember { mutableStateOf(0.4f) }
-    var highlighterPaletteBaseColor by remember { mutableStateOf(highlighterColor) }
-    var highlighterPaletteBrightness by remember { mutableStateOf(colorBrightness(highlighterColor)) }
+
+    val penPreset1 = remember(noteId) {
+        BrushPresetState(BrushPresetId.PEN_1, ComposeColor.Black, 5f, 1f)
+    }
+    val penPreset2 = remember(noteId) {
+        BrushPresetState(BrushPresetId.PEN_2, ComposeColor(0xFF1565C0), 5.5f, 1f)
+    }
+    val pencilPreset = remember(noteId) {
+        BrushPresetState(BrushPresetId.PENCIL, ComposeColor(0xFF616161), 4.5f, 0.72f)
+    }
+    val highlighterPreset1 = remember(noteId) {
+        BrushPresetState(BrushPresetId.HIGHLIGHTER_1, ComposeColor(0xFFF9A825), 30f, 0.4f)
+    }
+    val highlighterPreset2 = remember(noteId) {
+        BrushPresetState(BrushPresetId.HIGHLIGHTER_2, ComposeColor(0xFF80CBC4), 30f, 0.4f)
+    }
+
+    var selectedPenPresetId by remember(noteId) { mutableStateOf(BrushPresetId.PEN_1) }
+    var selectedHighlighterPresetId by remember(noteId) { mutableStateOf(BrushPresetId.HIGHLIGHTER_1) }
+
+    val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
+    val displayPredictionProfile = remember(displayRefreshRate) {
+        resolveStrokePredictionProfile(
+            refreshRateHz = displayRefreshRate,
+            isStylusInput = true,
+            isSamsungSpenLike = false
+        )
+    }
+
+    var brushSettingsLoaded by remember(noteId) { mutableStateOf(false) }
+
+    fun brushSettingsSnapshot(): BrushSettingsSnapshot {
+        return BrushSettingsSnapshot(
+            selectedPenPresetId = selectedPenPresetId.name,
+            selectedHighlighterPresetId = selectedHighlighterPresetId.name,
+            pen1 = penPreset1.snapshot(),
+            pen2 = penPreset2.snapshot(),
+            pencil = pencilPreset.snapshot(),
+            highlighter1 = highlighterPreset1.snapshot(),
+            highlighter2 = highlighterPreset2.snapshot()
+        )
+    }
+
+    fun applyBrushSettingsSnapshot(snapshot: BrushSettingsSnapshot) {
+        penPreset1.restore(snapshot.pen1)
+        penPreset2.restore(snapshot.pen2)
+        pencilPreset.restore(snapshot.pencil)
+        highlighterPreset1.restore(snapshot.highlighter1)
+        highlighterPreset2.restore(snapshot.highlighter2)
+
+        selectedPenPresetId = runCatching { BrushPresetId.valueOf(snapshot.selectedPenPresetId) }
+            .getOrDefault(BrushPresetId.PEN_1)
+            .takeIf { it.toolType() == ToolType.PEN }
+            ?: BrushPresetId.PEN_1
+        selectedHighlighterPresetId = runCatching { BrushPresetId.valueOf(snapshot.selectedHighlighterPresetId) }
+            .getOrDefault(BrushPresetId.HIGHLIGHTER_1)
+            .takeIf { it.toolType() == ToolType.HIGHLIGHTER }
+            ?: BrushPresetId.HIGHLIGHTER_1
+    }
+
+    LaunchedEffect(noteId) {
+        applyBrushSettingsSnapshot(appPreferences.brushSettings.first())
+        brushSettingsLoaded = true
+    }
+
+    LaunchedEffect(brushSettingsLoaded, selectedPenPresetId, selectedHighlighterPresetId, penPreset1.color, penPreset1.size, penPreset1.alpha, penPreset2.color, penPreset2.size, penPreset2.alpha, pencilPreset.color, pencilPreset.size, pencilPreset.alpha, highlighterPreset1.color, highlighterPreset1.size, highlighterPreset1.alpha, highlighterPreset2.color, highlighterPreset2.size, highlighterPreset2.alpha) {
+        if (!brushSettingsLoaded) {
+            return@LaunchedEffect
+        }
+        delay(250)
+        appPreferences.setBrushSettings(brushSettingsSnapshot())
+    }
+
     var eraserSize by remember { mutableStateOf(40f) }
     var cursorPosition by remember { mutableStateOf<Offset?>(null) }
     var isEraserActive by remember { mutableStateOf(false) }
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
     var shapesModeEnabled by remember { mutableStateOf(false) }
     val canvasConfig = defaultCanvasConfig
-    var quickDotMenuIndex by remember { mutableStateOf<Int?>(null) }
-    var quickDotArmedIndex by remember { mutableStateOf<Int?>(null) }
-    val quickColors = remember {
-        mutableStateListOf(
-            ComposeColor.Black,
-            ComposeColor.Red,
-            ComposeColor(0xFF1976D2),
-            ComposeColor(0xFF2E7D32),
-            ComposeColor(0xFFF9A825)
-        )
-    }
-    val recentColors = remember {
-        mutableStateListOf(
-            ComposeColor.Black,
-            ComposeColor.Red,
-            ComposeColor(0xFF1976D2),
-            ComposeColor(0xFF2E7D32),
-            ComposeColor(0xFFF9A825),
-            ComposeColor(0xFF6A1B9A),
-            ComposeColor(0xFF00897B),
-            ComposeColor(0xFF5D4037),
-            ComposeColor(0xFF424242),
-            ComposeColor(0xFF546E7A)
-        )
-    }
-    var brushPaletteBaseColor by remember { mutableStateOf(penColor) }
-    var brushPaletteBrightness by remember { mutableStateOf(colorBrightness(penColor)) }
-    var quickPaletteBaseColor by remember { mutableStateOf(ComposeColor.Black) }
-    var quickPaletteBrightness by remember { mutableStateOf(1f) }
     val toolbarHeightDp = 60.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
@@ -535,16 +676,58 @@ fun CanvasScreen(
         }
     }
 
-    val currentBrush = remember(selectedToolType, penColor, penSize, penMode, penOpacity, highlighterColor, highlighterSize, highlighterAlpha, eraserSize) {
+    fun brushPresetState(id: BrushPresetId): BrushPresetState {
+        return when (id) {
+            BrushPresetId.PEN_1 -> penPreset1
+            BrushPresetId.PEN_2 -> penPreset2
+            BrushPresetId.PENCIL -> pencilPreset
+            BrushPresetId.HIGHLIGHTER_1 -> highlighterPreset1
+            BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset2
+        }
+    }
+
+    val currentBrush = remember(
+        selectedToolType,
+        selectedPenPresetId,
+        selectedHighlighterPresetId,
+        penPreset1.color,
+        penPreset1.size,
+        penPreset1.alpha,
+        penPreset2.color,
+        penPreset2.size,
+        penPreset2.alpha,
+        pencilPreset.color,
+        pencilPreset.size,
+        pencilPreset.alpha,
+        highlighterPreset1.color,
+        highlighterPreset1.size,
+        highlighterPreset1.alpha,
+        highlighterPreset2.color,
+        highlighterPreset2.size,
+        highlighterPreset2.alpha,
+        eraserSize
+    ) {
         when (selectedToolType) {
             ToolType.PEN -> {
-                val penBrushColor = when (penMode) {
-                    PenMode.PENCIL -> penColor.copy(alpha = penOpacity)
-                    else -> penColor
-                }
-                Brush(ToolType.PEN, penBrushColor.toArgb(), penSize, if (penMode == PenMode.PENCIL) penOpacity else 1f, penMode)
+                val preset = brushPresetState(selectedPenPresetId)
+                Brush(
+                    ToolType.PEN,
+                    preset.effectiveColor.toArgb(),
+                    preset.size,
+                    if (preset.id.supportsOpacity()) preset.alpha else 1f,
+                    preset.id.penMode()
+                )
             }
-            ToolType.HIGHLIGHTER -> Brush(ToolType.HIGHLIGHTER, highlighterColor.copy(alpha = highlighterAlpha).toArgb(), highlighterSize, highlighterAlpha, PenMode.FIXED)
+            ToolType.HIGHLIGHTER -> {
+                val preset = brushPresetState(selectedHighlighterPresetId)
+                Brush(
+                    ToolType.HIGHLIGHTER,
+                    preset.effectiveColor.toArgb(),
+                    preset.size,
+                    if (preset.id.supportsOpacity()) preset.alpha else 1f,
+                    preset.id.penMode()
+                )
+            }
             ToolType.ERASER -> Brush(ToolType.ERASER, Color.WHITE, eraserSize, 1f, PenMode.FIXED)
             ToolType.LASSO -> Brush.createDefault()
         }
@@ -553,57 +736,9 @@ fun CanvasScreen(
     val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
     val currentBrushState = rememberUpdatedState(currentBrush)
 
-    fun pushRecentColor(color: ComposeColor) {
-        val existingIndex = recentColors.indexOfFirst { it == color }
-        if (existingIndex >= 0) {
-            recentColors.removeAt(existingIndex)
-        }
-        recentColors.add(0, color)
-        while (recentColors.size > 10) {
-            recentColors.removeAt(recentColors.size - 1)
-        }
-    }
-
-    fun applyActiveColor(color: ComposeColor) {
-        when (selectedToolType) {
-            ToolType.PEN -> {
-                penColor = color
-                pushRecentColor(color)
-            }
-            ToolType.HIGHLIGHTER -> {
-                highlighterColor = color
-                pushRecentColor(color)
-            }
-            else -> Unit
-        }
-    }
-
-    LaunchedEffect(penColor) {
-        brushPaletteBaseColor = penColor
-        brushPaletteBrightness = colorBrightness(penColor)
-    }
-
-    LaunchedEffect(highlighterColor) {
-        highlighterPaletteBaseColor = highlighterColor
-        highlighterPaletteBrightness = colorBrightness(highlighterColor)
-    }
-
     LaunchedEffect(selectedToolType) {
         if (selectedToolType != ToolType.LASSO) {
             selectionMenuVisible = false
-        }
-    }
-
-    BackHandler {
-        if (!exitNavigationInProgress.compareAndSet(false, true)) {
-            return@BackHandler
-        }
-        persistenceScope.launch {
-            try {
-                compactNow()?.join()
-            } finally {
-                onNavigateBack()
-            }
         }
     }
 
@@ -1365,6 +1500,7 @@ fun CanvasScreen(
                             InProgressStrokesView(ctx).apply {
                                 setBackgroundColor(Color.TRANSPARENT)
                                 useHighLatencyRenderHelper = false
+                                handoffDebounceTimeMs = displayPredictionProfile.handoffDebounceMs
 
                                 addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
                                     override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
@@ -1411,10 +1547,12 @@ fun CanvasScreen(
                                     val isLassoTool = selectedToolTypeState.value == ToolType.LASSO
 
                                     if (isLassoTool) {
+                                        activePredictionSession = null
                                         documentEvent.recycle(); return@setOnTouchListener false
                                     }
 
                                     if (effectivelyEraser) {
+                                        activePredictionSession = null
                                         when (event.actionMasked) {
                                             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
                                                 cursorPosition = null
@@ -1461,6 +1599,17 @@ fun CanvasScreen(
                                                     }
                                                     activePointerId = pointerId
                                                     val activeBrush = currentBrushState.value
+                                                    val predictionProfile = resolveStrokePredictionProfile(
+                                                        refreshRateHz = displayRefreshRate,
+                                                        isStylusInput = event.getToolType(actionIndex) == MotionEvent.TOOL_TYPE_STYLUS,
+                                                        isSamsungSpenLike = isSamsungSpenLike(event)
+                                                    )
+                                                    activePredictionSession = if (predictionProfile.enabled) {
+                                                        StrokePredictionSession(predictionProfile)
+                                                    } else {
+                                                        null
+                                                    }
+                                                    activePredictionSession?.record(event)
                                                     inProgressStrokeId = strokeManager.startStroke(documentEvent, activeBrush)
                                                     val inkBrush = strokeManager.createInkBrush(activeBrush)
                                                     val inkInputTransform = viewport.inkInputTransform()
@@ -1493,8 +1642,13 @@ fun CanvasScreen(
                                                         }
                                                         historyCanvasViewRef.value?.rebuildHistory()
                                                     } else {
+                                                        val predictionEvent = activePredictionSession?.record(event)
                                                         inProgressInkId?.let { inkId ->
-                                                            this.addToStroke(event, activePointerId, inkId)
+                                                            if (predictionEvent != null) {
+                                                                this.addToStroke(event, activePointerId, inkId, predictionEvent)
+                                                            } else {
+                                                                this.addToStroke(event, activePointerId, inkId)
+                                                            }
                                                         }
                                                         inProgressStrokeId?.let { id ->
                                                             strokeManager.addToStroke(id, documentEvent, pointerIndex)
@@ -1517,6 +1671,7 @@ fun CanvasScreen(
                                                         if (finishedStroke != null) {
                                                             pendingStrokesByInkId[inkId] = finishedStroke
                                                         }
+                                                        activePredictionSession?.record(event)
                                                         this.finishStroke(event, activePointerId, inkId)
                                                         commitAndDrainFinishedSdkStrokes(this)
                                                         android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
@@ -1528,6 +1683,7 @@ fun CanvasScreen(
                                                     android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId")
                                                     inProgressOverlayVisible = false
                                                 }
+                                                activePredictionSession = null
                                                 inProgressInkId = null
                                                 inProgressStrokeId = null
                                                 activePointerId = -1
@@ -1541,6 +1697,7 @@ fun CanvasScreen(
                                             if (canceledStroke != null) {
                                                 android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id}")
                                             }
+                                            activePredictionSession?.record(event)
 
                                             if (canceledInkId != null && canceledStroke != null) {
                                                 pendingStrokesByInkId[canceledInkId] = canceledStroke
@@ -1563,6 +1720,7 @@ fun CanvasScreen(
                                                 committedInkIds.remove(it)
                                                 pendingStrokesByInkId.remove(it)
                                             }
+                                            activePredictionSession = null
                                             inProgressInkId = null
                                             inProgressStrokeId = null
                                             inProgressOverlayVisible = false
@@ -1695,50 +1853,45 @@ fun CanvasScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
-                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
-                            Text("钢笔设置", style = MaterialTheme.typography.titleSmall)
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("模式: ", fontSize = 12.sp)
-                                Spacer(modifier = Modifier.weight(1f))
-                                TextButton(onClick = { penMode = nextPenMode(penMode) }) {
-                                    Text(penModeDescription(penMode))
-                                }
-                            }
-                            Text("颜色", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
-                                listOf(ComposeColor.Black, ComposeColor.Red, ComposeColor.Blue, ComposeColor(0xFF006400)).forEach { c ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .background(c, CircleShape)
-                                            .clickable { penColor = c; pushRecentColor(c) }
-                                            .then(if (penColor == c) Modifier.background(ComposeColor.White.copy(alpha = 0.3f), CircleShape) else Modifier)
-                                    )
-                                }
-                            }
-                            Text("粗细: ${penSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                            Slider(value = penSize, onValueChange = { penSize = it }, valueRange = 1f..30f)
-                            if (penMode == PenMode.PENCIL) {
-                                Text("基准透明度: ${(penOpacity * 100).toInt()}%", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                                Slider(value = penOpacity, onValueChange = { penOpacity = it }, valueRange = 0.1f..1f)
-                            }
-                        }
+                        BrushSettingsPanel(
+                            toolType = ToolType.PEN,
+                            selectedPenPresetId = selectedPenPresetId,
+                            onSelectedPenPresetIdChange = { selectedPenPresetId = it },
+                            selectedHighlighterPresetId = selectedHighlighterPresetId,
+                            onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
+                            penPreset1 = penPreset1,
+                            penPreset2 = penPreset2,
+                            pencilPreset = pencilPreset,
+                            highlighterPreset1 = highlighterPreset1,
+                            highlighterPreset2 = highlighterPreset2,
+                            onClose = { activeMenuTool = null }
+                        )
                     }
                     ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
-                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
-                            Text("记号笔设置", style = MaterialTheme.typography.titleSmall)
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                            Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) { listOf(ComposeColor.Yellow, ComposeColor.Green, ComposeColor.Cyan, ComposeColor.Magenta).forEach { c -> Box(modifier = Modifier.size(24.dp).background(c.copy(alpha=0.5f), CircleShape).clickable { highlighterColor = c; pushRecentColor(c) }) } }
-                            Text("不透明度: ${(highlighterAlpha*100).toInt()}%", fontSize = 12.sp); Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
-                            Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp); Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
-                        }
+                        BrushSettingsPanel(
+                            toolType = ToolType.HIGHLIGHTER,
+                            selectedPenPresetId = selectedPenPresetId,
+                            onSelectedPenPresetIdChange = { selectedPenPresetId = it },
+                            selectedHighlighterPresetId = selectedHighlighterPresetId,
+                            onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
+                            penPreset1 = penPreset1,
+                            penPreset2 = penPreset2,
+                            pencilPreset = pencilPreset,
+                            highlighterPreset1 = highlighterPreset1,
+                            highlighterPreset2 = highlighterPreset2,
+                            onClose = { activeMenuTool = null }
+                        )
                     }
                     ToolButtonWithMenu(icon = Icons.Default.CleaningServices, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
-                        Column(modifier = Modifier.width(200.dp).padding(16.dp)) { Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall); HorizontalDivider(); Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp)); Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f) }
+                        Column(modifier = Modifier.width(240.dp).padding(16.dp)) {
+                            Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                            Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f)
+                        }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (pageLayout != null) {
                         Text(
                             text = "页 ${currentPageIndex + 1} / $pageCount",
@@ -1750,206 +1903,209 @@ fun CanvasScreen(
                             Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
                         }
                     }
+                    IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
+                        Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
+                    }
+                    IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
+                        Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
+                    }
                     IconButton(onClick = { performUndo() }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
                     IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
-                    
-                    var brushMenuExpanded by remember { mutableStateOf(false) }
-                    Column(modifier = Modifier.width(360.dp).padding(16.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = { activeMenuTool = null }) { Text("完成") }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                FilterChip(selected = penMode == PenMode.FOUNTAIN_PEN, onClick = { penMode = PenMode.FOUNTAIN_PEN }, label = { Text("压感") })
-                                FilterChip(selected = penMode == PenMode.BALLPOINT_PEN, onClick = { penMode = PenMode.BALLPOINT_PEN }, label = { Text("圆珠") })
-                                FilterChip(selected = penMode == PenMode.PENCIL, onClick = { penMode = PenMode.PENCIL }, label = { Text("铅笔") })
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                            Column(modifier = Modifier.width(120.dp)) {
-                                Text("笔刷", fontSize = 12.sp)
-                                Box {
-                                    TextButton(onClick = { brushMenuExpanded = true }) {
-                                        Text(penModeLabel(penMode))
-                                    }
-                                    DropdownMenu(expanded = brushMenuExpanded, onDismissRequest = { brushMenuExpanded = false }) {
-                                        DropdownMenuItem(text = { Text("钢笔") }, onClick = { penMode = PenMode.FOUNTAIN_PEN; brushMenuExpanded = false })
-                                        DropdownMenuItem(text = { Text("圆珠笔") }, onClick = { penMode = PenMode.BALLPOINT_PEN; brushMenuExpanded = false })
-                                        DropdownMenuItem(text = { Text("铅笔") }, onClick = { penMode = PenMode.PENCIL; brushMenuExpanded = false })
-                                    }
-                                }
-                                if (penMode == PenMode.PENCIL) {
-                                    Text("基准透明度", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                                    Slider(value = penOpacity, onValueChange = { penOpacity = it }, valueRange = 0.1f..1f)
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.width(150.dp)) {
-                                Text("最近颜色", fontSize = 12.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                                    recentColors.take(5).forEach { c ->
-                                        Box(modifier = Modifier.size(16.dp).background(c, CircleShape).clickable { penColor = c; pushRecentColor(c) })
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                                    recentColors.drop(5).take(5).forEach { c ->
-                                        Box(modifier = Modifier.size(16.dp).background(c, CircleShape).clickable { penColor = c; pushRecentColor(c) })
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.width(90.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("明暗", fontSize = 12.sp)
-                                Slider(
-                                    value = brushPaletteBrightness,
-                                    onValueChange = {
-                                        brushPaletteBrightness = it
-                                        penColor = applyBrightness(brushPaletteBaseColor, brushPaletteBrightness)
-                                        pushRecentColor(penColor)
-                                    },
-                                    valueRange = 0.1f..1f
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.width(140.dp)) {
-                                Text("调色盘", fontSize = 12.sp)
-                                ColorWheel(
-                                    selectedColor = penColor,
-                                    onColorPick = { base ->
-                                        brushPaletteBaseColor = base
-                                        penColor = applyBrightness(brushPaletteBaseColor, brushPaletteBrightness)
-                                        pushRecentColor(penColor)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-                ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
-                    Column(modifier = Modifier.width(260.dp).padding(16.dp)) {
-                        Text("荧光笔设置", style = MaterialTheme.typography.titleSmall)
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                        Text("最近颜色", fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                            recentColors.take(5).forEach { c ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .background(c, CircleShape)
-                                        .clickable { highlighterColor = c; pushRecentColor(c) }
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                            recentColors.drop(5).take(5).forEach { c ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .background(c, CircleShape)
-                                        .clickable { highlighterColor = c; pushRecentColor(c) }
-                                )
-                            }
-                        }
-                        Text("不透明度: ${(highlighterAlpha * 100).toInt()}%", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                        Slider(value = highlighterAlpha, onValueChange = { highlighterAlpha = it }, valueRange = 0.1f..1f)
-                        Text("粗细: ${highlighterSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                        Slider(value = highlighterSize, onValueChange = { highlighterSize = it }, valueRange = 10f..80f)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("调色盘", fontSize = 12.sp)
-                        ColorWheel(
-                            selectedColor = highlighterColor,
-                            onColorPick = { base ->
-                                highlighterPaletteBaseColor = base
-                                highlighterColor = applyBrightness(highlighterPaletteBaseColor, highlighterPaletteBrightness)
-                                pushRecentColor(highlighterColor)
-                            }
+        }
+    }
+}
+
+@Composable
+private fun BrushPresetChip(
+    preset: BrushPresetState,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        label = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(preset.id.label())
+                Text(preset.id.subtitle(), style = MaterialTheme.typography.labelSmall)
+            }
+        },
+        leadingIcon = {
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .background(preset.effectiveColor, CircleShape)
+            )
+        }
+    )
+}
+
+@Composable
+private fun BrushColorSwatches(
+    colors: List<ComposeColor>,
+    selectedColor: ComposeColor,
+    onColorPick: (ComposeColor) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        colors.chunked(5).forEach { rowColors ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowColors.forEach { color ->
+                    val isSelected = color == selectedColor
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clickable { onColorPick(color) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (isSelected) 20.dp else 16.dp)
+                                .background(color, CircleShape)
                         )
-                        Text("明暗", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                        Slider(
-                            value = highlighterPaletteBrightness,
-                            onValueChange = {
-                                highlighterPaletteBrightness = it
-                                highlighterColor = applyBrightness(highlighterPaletteBaseColor, highlighterPaletteBrightness)
-                                pushRecentColor(highlighterColor)
-                            },
-                            valueRange = 0.1f..1f
-                        )
-                    }
-                }
-                ToolButtonWithMenu(icon = Icons.Default.CleaningServices, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
-                    Column(modifier = Modifier.width(200.dp).padding(16.dp)) {
-                        Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
-                        HorizontalDivider()
-                        Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top=8.dp))
-                        Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f)
-                    }
-                }
-                IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
-                    Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
-                }
-                IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
-                    Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    quickColors.forEachIndexed { index, c ->
-                        Box {
+                        if (isSelected) {
                             Box(
                                 modifier = Modifier
-                                    .size(18.dp)
-                                    .background(c, CircleShape)
-                                    .then(if (quickDotArmedIndex == index) Modifier.background(ComposeColor.White.copy(alpha = 0.2f), CircleShape) else Modifier)
-                                    .clickable {
-                                        if (quickDotArmedIndex == index) {
-                                            quickDotMenuIndex = index
-                                            quickPaletteBaseColor = c
-                                            quickPaletteBrightness = colorBrightness(c)
-                                        } else {
-                                            quickDotArmedIndex = index
-                                            applyActiveColor(c)
-                                        }
-                                    }
+                                    .size(24.dp)
+                                    .background(ComposeColor.White.copy(alpha = 0.18f), CircleShape)
                             )
-                            DropdownMenu(
-                                expanded = quickDotMenuIndex == index,
-                                onDismissRequest = {
-                                    quickDotMenuIndex = null
-                                    quickDotArmedIndex = null
-                                }
-                            ) {
-                                Column(modifier = Modifier.width(220.dp).padding(12.dp)) {
-                                    Text("调色盘", style = MaterialTheme.typography.titleSmall)
-                                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                                    ColorWheel(
-                                        selectedColor = c,
-                                        onColorPick = { base ->
-                                            quickPaletteBaseColor = base
-                                            val newColor = applyBrightness(quickPaletteBaseColor, quickPaletteBrightness)
-                                            quickColors[index] = newColor
-                                            applyActiveColor(newColor)
-                                        }
-                                    )
-                                    Text("明暗", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                                    Slider(
-                                        value = quickPaletteBrightness,
-                                        onValueChange = {
-                                            quickPaletteBrightness = it
-                                            val newColor = applyBrightness(quickPaletteBaseColor, quickPaletteBrightness)
-                                            quickColors[index] = newColor
-                                            applyActiveColor(newColor)
-                                        },
-                                        valueRange = 0.1f..1f
-                                    )
-                                }
-                            }
                         }
                     }
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = { performUndo() }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
-                IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrushSettingsPanel(
+    toolType: ToolType,
+    selectedPenPresetId: BrushPresetId,
+    onSelectedPenPresetIdChange: (BrushPresetId) -> Unit,
+    selectedHighlighterPresetId: BrushPresetId,
+    onSelectedHighlighterPresetIdChange: (BrushPresetId) -> Unit,
+    penPreset1: BrushPresetState,
+    penPreset2: BrushPresetState,
+    pencilPreset: BrushPresetState,
+    highlighterPreset1: BrushPresetState,
+    highlighterPreset2: BrushPresetState,
+    onClose: () -> Unit
+) {
+    val presets = when (toolType) {
+        ToolType.PEN -> listOf(penPreset1, penPreset2, pencilPreset)
+        ToolType.HIGHLIGHTER -> listOf(highlighterPreset1, highlighterPreset2)
+        ToolType.ERASER, ToolType.LASSO -> emptyList()
+    }
+    val selectedPreset = when (toolType) {
+        ToolType.PEN -> when (selectedPenPresetId) {
+            BrushPresetId.PEN_1 -> penPreset1
+            BrushPresetId.PEN_2 -> penPreset2
+            BrushPresetId.PENCIL -> pencilPreset
+            BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> penPreset1
+        }
+        ToolType.HIGHLIGHTER -> when (selectedHighlighterPresetId) {
+            BrushPresetId.HIGHLIGHTER_1 -> highlighterPreset1
+            BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset2
+            BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> highlighterPreset1
+        }
+        ToolType.ERASER, ToolType.LASSO -> penPreset1
+    }
+    val title = when (toolType) {
+        ToolType.PEN -> "钢笔设置"
+        ToolType.HIGHLIGHTER -> "荧光笔设置"
+        ToolType.ERASER -> "橡皮擦设置"
+        ToolType.LASSO -> "选择设置"
+    }
+
+    Column(modifier = Modifier.width(560.dp).padding(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = onClose) {
+                Text("完成")
+            }
+        }
+        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(modifier = Modifier.width(132.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("笔刷", fontSize = 12.sp)
+                presets.forEach { preset ->
+                    BrushPresetChip(
+                        preset = preset,
+                        selected = preset.id == selectedPreset.id,
+                        onClick = {
+                            when (toolType) {
+                                ToolType.PEN -> onSelectedPenPresetIdChange(preset.id)
+                                ToolType.HIGHLIGHTER -> onSelectedHighlighterPresetIdChange(preset.id)
+                                ToolType.ERASER, ToolType.LASSO -> Unit
+                            }
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(selectedPreset.id.label(), style = MaterialTheme.typography.titleSmall)
+                Text(selectedPreset.id.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text("常用颜色", fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(6.dp))
+                BrushColorSwatches(
+                    colors = selectedPreset.paletteColors,
+                    selectedColor = selectedPreset.color,
+                    onColorPick = selectedPreset::selectPaletteColor
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("调色盘", fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(6.dp))
+                ColorWheel(
+                    selectedColor = selectedPreset.effectiveColor,
+                    onColorPick = selectedPreset::updatePaletteBaseColor
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("明暗: ${(selectedPreset.paletteBrightness * 100).toInt()}%", fontSize = 12.sp)
+                Slider(
+                    value = selectedPreset.paletteBrightness,
+                    onValueChange = { selectedPreset.updatePaletteBrightness(it) },
+                    valueRange = 0.1f..1f
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("粗细: ${selectedPreset.size.toInt()}", fontSize = 12.sp)
+                Slider(
+                    value = selectedPreset.size,
+                    onValueChange = { selectedPreset.size = it },
+                    valueRange = when (toolType) {
+                        ToolType.PEN -> 1f..30f
+                        ToolType.HIGHLIGHTER -> 10f..80f
+                        ToolType.ERASER, ToolType.LASSO -> 1f..30f
+                    }
+                )
+
+                if (selectedPreset.id.supportsOpacity()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        when (toolType) {
+                            ToolType.PEN -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
+                            ToolType.HIGHLIGHTER -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
+                            ToolType.ERASER, ToolType.LASSO -> "透明度"
+                        },
+                        fontSize = 12.sp
+                    )
+                    Slider(
+                        value = selectedPreset.alpha,
+                        onValueChange = { selectedPreset.alpha = it },
+                        valueRange = 0.1f..1f
+                    )
+                }
             }
         }
     }
@@ -1961,11 +2117,42 @@ fun ToolButtonWithMenu(icon: androidx.compose.ui.graphics.vector.ImageVector, is
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
+private fun createColorWheelBitmap(diameterPx: Int): android.graphics.Bitmap {
+    val bitmap = android.graphics.Bitmap.createBitmap(diameterPx, diameterPx, android.graphics.Bitmap.Config.ARGB_8888)
+    val pixels = IntArray(diameterPx * diameterPx)
+    val radius = diameterPx / 2f
+    val center = radius
+
+    for (y in 0 until diameterPx) {
+        val dy = y - center
+        for (x in 0 until diameterPx) {
+            val dx = x - center
+            val distance = kotlin.math.sqrt(dx * dx + dy * dy)
+            val index = y * diameterPx + x
+            pixels[index] = if (distance <= radius) {
+                val angle = kotlin.math.atan2(dy.toDouble(), dx.toDouble())
+                val hue = ((angle * 180.0 / kotlin.math.PI).toFloat() + 360f) % 360f
+                val saturation = (distance / radius).coerceIn(0f, 1f)
+                Color.HSVToColor(floatArrayOf(hue, saturation, 1f))
+            } else {
+                Color.TRANSPARENT
+            }
+        }
+    }
+
+    bitmap.setPixels(pixels, 0, diameterPx, 0, 0, diameterPx, diameterPx)
+    return bitmap
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun ColorWheel(selectedColor: ComposeColor, onColorPick: (ComposeColor) -> Unit) {
     val density = LocalDensity.current
     val wheelRadius = 80.dp
     val wheelRadiusPx = with(density) { wheelRadius.toPx() }
+    val wheelBitmap = remember(wheelRadiusPx) {
+        createColorWheelBitmap((wheelRadiusPx * 2f).toInt())
+    }
     
     Box(
         modifier = Modifier
@@ -1999,34 +2186,7 @@ private fun ColorWheel(selectedColor: ComposeColor, onColorPick: (ComposeColor) 
             }
     ) {
         ComposeCanvas(modifier = Modifier.fillMaxSize()) {
-            val steps = 360
-            val radiusStep = wheelRadiusPx / 20
-            for (i in 0 until steps) {
-                val angle1Rad = (i * 2f * kotlin.math.PI / steps)
-                val angle2Rad = ((i + 1) * 2f * kotlin.math.PI / steps)
-                
-                for (r in 0 until 20) {
-                    val saturation = (r + 1) / 20f
-                    val hsv = floatArrayOf(i.toFloat(), saturation, 1f)
-                    val color = ComposeColor(Color.HSVToColor(hsv))
-                    
-                    val r1 = radiusStep * r
-                    val r2 = radiusStep * (r + 1)
-                    
-                    val x1 = center.x + r1 * kotlin.math.cos(angle1Rad.toDouble()).toFloat()
-                    val y1 = center.y + r1 * kotlin.math.sin(angle1Rad.toDouble()).toFloat()
-                    val x2 = center.x + r2 * kotlin.math.cos(angle1Rad.toDouble()).toFloat()
-                    val y2 = center.y + r2 * kotlin.math.sin(angle1Rad.toDouble()).toFloat()
-                    val x3 = center.x + r2 * kotlin.math.cos(angle2Rad.toDouble()).toFloat()
-                    val y3 = center.y + r2 * kotlin.math.sin(angle2Rad.toDouble()).toFloat()
-                    val x4 = center.x + r1 * kotlin.math.cos(angle2Rad.toDouble()).toFloat()
-                    val y4 = center.y + r1 * kotlin.math.sin(angle2Rad.toDouble()).toFloat()
-                    
-                    drawLine(color, Offset(x1, y1), Offset(x2, y2), strokeWidth = 1.dp.toPx())
-                    drawLine(color, Offset(x2, y2), Offset(x3, y3), strokeWidth = 1.dp.toPx())
-                    drawLine(color, Offset(x3, y3), Offset(x4, y4), strokeWidth = 1.dp.toPx())
-                }
-            }
+            drawImage(wheelBitmap.asImageBitmap())
             drawCircle(ComposeColor.White, radius = wheelRadiusPx * 0.15f, center = center)
         }
     }

@@ -1,0 +1,23 @@
+package com.lavacrafter.lavanote.data
+
+import android.graphics.Color
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class BrushPresetSnapshot(
+    val colorArgb: Int,
+    val size: Float,
+    val alpha: Float
+)
+
+@Serializable
+data class BrushSettingsSnapshot(
+    val version: Int = 1,
+    val selectedPenPresetId: String = "PEN_1",
+    val selectedHighlighterPresetId: String = "HIGHLIGHTER_1",
+    val pen1: BrushPresetSnapshot = BrushPresetSnapshot(Color.BLACK, 5f, 1f),
+    val pen2: BrushPresetSnapshot = BrushPresetSnapshot(0xFF1565C0.toInt(), 5.5f, 1f),
+    val pencil: BrushPresetSnapshot = BrushPresetSnapshot(0xFF616161.toInt(), 4.5f, 0.72f),
+    val highlighter1: BrushPresetSnapshot = BrushPresetSnapshot(0xFFF9A825.toInt(), 30f, 0.4f),
+    val highlighter2: BrushPresetSnapshot = BrushPresetSnapshot(0xFF80CBC4.toInt(), 30f, 0.4f)
+)

@@ -1,6 +1,6 @@
 # lava_note
 
-Lava Note is a minimal Jetpack Compose whiteboard that records smooth pen strokes on a full-screen canvas.
+Lava Note is a Jetpack Compose whiteboard focused on fast handwriting, per-brush presets, and low-latency stroke rendering.
 
 ## Requirements
 
@@ -16,6 +16,9 @@ Lava Note is a minimal Jetpack Compose whiteboard that records smooth pen stroke
 
 ## Development notes
 
-- The entry point is `MainActivity` which simply renders `CanvasScreen` (see `app/src/main/java/com/lavanote/CanvasScreen.kt`).
-- `CanvasScreen` smooths raw drag input with quadratic Bézier segments, forcing redraws via an `updateTrigger` state so the drawn path stays fluid.
+- The entry point is `MainActivity` which simply renders `CanvasScreen` (see `app/src/main/java/com/lavacrafter/lavanote/CanvasScreen.kt`).
+- Brush presets are slot-based: pen 1, pen 2, pencil, highlighter 1, and highlighter 2 each keep their own color, size, and opacity.
+- Brush preset settings are stored locally via DataStore and restored when a note is reopened.
+- `CanvasScreen` feeds `androidx.input.motionprediction` predicted events into the in-progress layer, while only the real stroke is committed to history and storage.
+- The prediction profile is tuned from the current display refresh rate so 60 Hz, 90 Hz, 120 Hz, and 144 Hz devices can use different prediction windows.
 - UI colors and theme styles live in `app/src/main/res/values`, and the manifest declares `Theme.LavaNote` as the launcher theme.
