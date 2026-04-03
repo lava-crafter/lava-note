@@ -496,13 +496,34 @@ class StrokeManager {
     }
 
     @OptIn(ExperimentalInkCustomBrushApi::class)
+    private val fountainPenFamily: androidx.ink.brush.BrushFamily by lazy {
+        val marker = StockBrushes.marker()
+        val tip = marker.coats[0].tip.toBuilder()
+        val behaviors = marker.coats[0].tip.behaviors.toMutableList()
+        // GoodNotes/Samsung Notes style pressure pen (solid ink, but pressure dictates width)
+        behaviors.add(
+            androidx.ink.brush.BrushBehavior.builder()
+                .setSource(androidx.ink.brush.BrushBehavior.Source.NORMALIZED_PRESSURE)
+                .setTarget(androidx.ink.brush.BrushBehavior.Target.WIDTH_MULTIPLIER)
+                .setSourceValueRangeStart(0f)
+                .setSourceValueRangeEnd(1f)
+                .setTargetModifierRangeStart(0.3f)
+                .setTargetModifierRangeEnd(2.0f)
+                .build()
+        )
+        val newTip = tip.setBehaviors(behaviors).build()
+        val coat = marker.coats[0].toBuilder().setTip(newTip).build()
+        marker.toBuilder().setCoats(listOf(coat)).build()
+    }
+
+    @OptIn(ExperimentalInkCustomBrushApi::class)
     fun createInkBrush(brush: Brush): InkBrush {
         val family = when (brush.type) {
             ToolType.PEN -> when (brush.penMode) {
-                PenMode.FOUNTAIN_PEN -> StockBrushes.pressurePen()
+                PenMode.FOUNTAIN_PEN -> fountainPenFamily
                 PenMode.BALLPOINT_PEN -> StockBrushes.marker()
                 PenMode.PENCIL -> StockBrushes.pencilUnstable
-                PenMode.FIXED -> StockBrushes.pressurePen()
+                PenMode.FIXED -> StockBrushes.marker()
             }
             ToolType.HIGHLIGHTER -> StockBrushes.highlighter()
             ToolType.ERASER -> StockBrushes.marker()
