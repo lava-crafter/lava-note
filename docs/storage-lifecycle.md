@@ -4,7 +4,7 @@ Project Context
 
     Goal: Implement high-performance, low-storage-footprint handwriting persistence.
 
-    Current Stack: AndroidX Ink (Rendering) -> Canvas (History Layer) -> Storage (To Be Built).
+    Current Stack: AndroidX Ink (Rendering) -> Canvas (History Layer) -> Storage.
 
 Core Architectural Decisions
 
@@ -17,6 +17,8 @@ Core Architectural Decisions
         Base state is stored in a compressed snapshot.
 
         New strokes are appended incrementally to a log file to ensure zero-latency writing.
+
+    Brush preset settings are stored separately from note content in DataStore. The current implementation uses a protobuf snapshot encoded as Base64, so brush state can be restored without touching note files.
 
     Separation of Concerns:
 

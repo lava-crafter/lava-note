@@ -57,6 +57,33 @@ data class PageLayout(
         }
     }
 
+    fun pageSpecForCanvasY(canvasY: Float, documentHeightPx: Float): PageSpec? {
+        if (documentHeightPx <= 0f || canvasY < 0f || canvasY > documentHeightPx) {
+            return null
+        }
+        val pageCount = pageCountForDocumentHeight(documentHeightPx)
+        if (pageCount <= 0) {
+            return null
+        }
+        val pageIndex = (canvasY / pageStepPx).toInt().coerceIn(0, pageCount - 1)
+        val topPx = pageTop(pageIndex)
+        val bottomPx = minOf(pageBottom(pageIndex), documentHeightPx)
+        return if (canvasY in topPx..bottomPx) {
+            PageSpec(index = pageIndex, topPx = topPx, bottomPx = bottomPx)
+        } else {
+            null
+        }
+    }
+
+    fun pageSpecForCanvasPoint(canvasX: Float, canvasY: Float, documentHeightPx: Float): PageSpec? {
+        val pageSpec = pageSpecForCanvasY(canvasY, documentHeightPx) ?: return null
+        return if (canvasX in 0f..pageWidthPx) pageSpec else null
+    }
+
+    fun pageIndexForCanvasPoint(canvasX: Float, canvasY: Float, documentHeightPx: Float): Int? {
+        return pageSpecForCanvasPoint(canvasX, canvasY, documentHeightPx)?.index
+    }
+
     fun pageIndexForCanvasY(canvasY: Float, pageCount: Int = pageCountForDocumentHeight(pageHeightPx)): Int {
         val rawIndex = (canvasY / pageStepPx).toInt().coerceAtLeast(0)
         return if (pageCount > 0) rawIndex.coerceIn(0, pageCount - 1) else 0

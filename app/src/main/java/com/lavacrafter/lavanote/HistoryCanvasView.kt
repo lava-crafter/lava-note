@@ -17,6 +17,7 @@ import com.lavacrafter.lavanote.manager.MeshGeom
 import com.lavacrafter.lavanote.data.DrawingData
 import com.lavacrafter.lavanote.model.CanvasConfig
 import com.lavacrafter.lavanote.model.CanvasViewportTransform
+import com.lavacrafter.lavanote.model.PageLayout
 import kotlin.math.min
 
 class HistoryCanvasView @JvmOverloads constructor(
@@ -360,19 +361,37 @@ class HistoryCanvasView @JvmOverloads constructor(
         canvas.concat(transformMatrix)
         val pageSize = pageSize
         val totalHeight = documentHeightPx
+        val visibleRect = viewportRect
         if (pageSize != null) {
-            val pageWidth = pageSize.width.toFloat()
-            val pageHeight = pageSize.height.toFloat()
-            val effectiveDocumentHeight = (totalHeight ?: pageHeight).coerceAtLeast(pageHeight)
-            val visibleRect = viewportRect
-            var pageTop = 0f
-            while (pageTop < effectiveDocumentHeight) {
-                val pageBottom = min(pageTop + pageHeight, effectiveDocumentHeight)
-                if (visibleRect == null || intersectsViewport(0f, pageTop, pageWidth, pageBottom)) {
-                    val paperRect = RectF(0f, pageTop, pageWidth, pageBottom)
-                    canvas.drawRect(paperRect, paperBackgroundPaint)
+            val pageLayout = PageLayout(pageSize.width.toFloat(), pageSize.height.toFloat(), pageGapPx)
+            val effectiveDocumentHeight = (totalHeight ?: pageSize.height.toFloat()).coerceAtLeast(pageSize.height.toFloat())
+            val pageSpecs = pageLayout.pageSpecs(effectiveDocumentHeight)
+            drawingData?.let { data ->
+                synchronized(data.lock) {
+                    pageSpecs.forEach pageLoop@{ pageSpec ->
+                        val paperRect = RectF(0f, pageSpec.topPx, pageLayout.pageWidthPx, pageSpec.bottomPx)
+                        if (visibleRect != null && !intersectsViewport(paperRect.left, paperRect.top, paperRect.right, paperRect.bottom)) {
+                            return@pageLoop
+                        }
+
+                        canvas.drawRect(paperRect, paperBackgroundPaint)
+                        val pageStrokes = data.strokesInPage(pageSpec.index)
+                        if (pageStrokes.isNotEmpty()) {
+                            canvas.save()
+                            canvas.clipRect(paperRect)
+                            pageStrokes.forEach strokeLoop@{ stroke ->
+                                val bounds = stroke.bounds
+                                if (visibleRect != null && bounds != null) {
+                                    if (!intersectsViewport(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
+                                        return@strokeLoop
+                                    }
+                                }
+                                drawStrokeToCanvas(canvas, stroke)
+                            }
+                            canvas.restore()
+                        }
+                    }
                 }
-                pageTop += pageHeight + pageGapPx
             }
         } else {
             val dimensions = canvasConfig.dimensions
@@ -381,16 +400,27 @@ class HistoryCanvasView @JvmOverloads constructor(
                 canvas.drawRect(paperRect, paperBackgroundPaint)
             }
         }
-        drawingData?.let { data ->
-            synchronized(data.lock) {
-                val currentStrokes = ArrayList(data.strokes)
-                val vp = viewportRect
-                currentStrokes.forEach { stroke -> 
-                    val bounds = stroke.bounds
-                    if (vp != null && bounds != null) {
-                        if (!intersectsViewport(bounds.left, bounds.top, bounds.right, bounds.bottom)) return@forEach
+        if (pageSize == null) {
+            drawingData?.let { data ->
+                synchronized(data.lock) {
+                    val pageStrokes = data.strokesInPage(0)
+                    if (pageStrokes.isNotEmpty()) {
+                        val dimensions = canvasConfig.dimensions
+                        if (dimensions != null) {
+                            canvas.save()
+                            canvas.clipRect(RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat()))
+                            pageStrokes.forEach { stroke ->
+                                val bounds = stroke.bounds
+                                if (visibleRect != null && bounds != null) {
+                                    if (!intersectsViewport(bounds.left, bounds.top, bounds.right, bounds.bottom)) {
+                                        return@forEach
+                                    }
+                                }
+                                drawStrokeToCanvas(canvas, stroke)
+                            }
+                            canvas.restore()
+                        }
                     }
-                    drawStrokeToCanvas(canvas, stroke) 
                 }
             }
         }

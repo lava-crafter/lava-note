@@ -1,7 +1,19 @@
 package com.lavacrafter.lavanote.model
 
 enum class ToolType { PEN, HIGHLIGHTER, ERASER, LASSO }
-enum class PenMode { FOUNTAIN_PEN, BALLPOINT_PEN, FIXED }
+
+enum class PenMode(val storageValue: Int) {
+    FOUNTAIN_PEN(0),
+    BALLPOINT_PEN(1),
+    PENCIL(2),
+    FIXED(3);
+
+    companion object {
+        fun fromStorageValue(value: Int): PenMode {
+            return entries.firstOrNull { it.storageValue == value } ?: FOUNTAIN_PEN
+        }
+    }
+}
 
 data class Brush(
     val type: ToolType = ToolType.PEN,
