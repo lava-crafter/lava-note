@@ -206,7 +206,7 @@ class StrokeManager {
         for (i in 0 until event.historySize) {
             val x = event.getHistoricalX(pointerIndex, i)
             val y = event.getHistoricalY(pointerIndex, i)
-            if (!data.pageBounds.contains(x, y)) {
+            if (y < data.pageBounds.top || y >= data.pageBounds.bottom) {
                 continue
             }
             val elapsedTimeMillis = event.getHistoricalEventTime(i) - startTime
@@ -237,7 +237,7 @@ class StrokeManager {
 
         val currentX = event.getX(pointerIndex)
         val currentY = event.getY(pointerIndex)
-        if (!data.pageBounds.contains(currentX, currentY)) {
+        if (currentY < data.pageBounds.top || currentY >= data.pageBounds.bottom) {
             if (addedCount > 0) {
                 inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
                 if (lastSample != null) {
@@ -555,16 +555,16 @@ class StrokeManager {
     private val fountainPenFamily: BrushFamily by lazy {
         createRoundPressurePenFamily(
             clientBrushFamilyId = "lavanote-round-fountain-pen",
-            minPressureMultiplier = 0.25f,
-            maxPressureMultiplier = 1.0f,
+            minPressureMultiplier = 1.0f,
+            maxPressureMultiplier = 1.75f,
         )
     }
 
     private val ballpointPenFamily: BrushFamily by lazy {
         createRoundPressurePenFamily(
             clientBrushFamilyId = "lavanote-round-ballpoint-pen",
-            minPressureMultiplier = 0.55f,
-            maxPressureMultiplier = 0.9f,
+            minPressureMultiplier = 1.0f,
+            maxPressureMultiplier = 1.75f,
         )
     }
 

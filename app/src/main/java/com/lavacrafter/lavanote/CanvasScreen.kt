@@ -158,7 +158,16 @@ private fun resolvePageSpecForPoint(
     val layout = pageLayout
     val heightPx = documentHeightPx
     if (layout != null && heightPx != null) {
-        return layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y, heightPx)
+        val pageCount = layout.pageCountForDocumentHeight(heightPx)
+        if (pageCount <= 0) {
+            return null
+        }
+        val pageIndex = layout.pageIndexForCanvasY(documentPoint.y, pageCount)
+        return PageSpec(
+            index = pageIndex,
+            topPx = layout.pageTop(pageIndex),
+            bottomPx = minOf(layout.pageBottom(pageIndex), heightPx)
+        )
     }
 
     val pageWidthPx = fallbackPageWidthPx ?: return null
@@ -1357,7 +1366,17 @@ fun CanvasScreen(
                         val pendingStroke = pendingStrokesByInkId.remove(inkId)
                         inProgressInkBrushes.remove(inkId)
                         if (pendingStroke != null) {
-                            commitFinishedStroke(pendingStroke)
+                            val renderReadyStroke = strokeManager.buildStrokeFromInkStroke(
+                                pendingStroke.brush,
+                                inkStroke,
+                                pendingStroke.pageIndex
+                            )
+                            val mergedStroke = renderReadyStroke.copy(
+                                id = pendingStroke.id,
+                                points = pendingStroke.points,
+                                brush = pendingStroke.brush
+                            )
+                            commitFinishedStroke(mergedStroke)
                             android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
                         } else {
                             val fallbackStroke = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke, activeStrokePageIndex ?: 0)
@@ -1704,13 +1723,7 @@ fun CanvasScreen(
                                                     android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
                                                     activePointerId = pointerId
                                                     activeStrokePageIndex = resolvedPageSpec.index
-                                                    activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: 0f, resolvedPageSpec.bottomPx)
-                                                    inProgressViewRef.value?.clipBounds = android.graphics.Rect(
-                                                        activeStrokePageBounds!!.left.toInt(),
-                                                        activeStrokePageBounds!!.top.toInt(),
-                                                        activeStrokePageBounds!!.right.toInt(),
-                                                        activeStrokePageBounds!!.bottom.toInt()
-                                                    )
+                                                    activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: Float.MAX_VALUE, resolvedPageSpec.bottomPx)
                                                     val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), (eraserSize / 2) / currentScale, resolvedPageSpec.index, drawingData)
                                                     if (removedStrokes.isNotEmpty()) {
                                                         val removedIds = removedStrokes.map { it.id }
@@ -1746,13 +1759,7 @@ fun CanvasScreen(
                                                     }
                                                     activePredictionSession?.record(event)
                                                     activeStrokePageIndex = resolvedPageSpec.index
-                                                    activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: 0f, resolvedPageSpec.bottomPx)
-                                                    inProgressViewRef.value?.clipBounds = android.graphics.Rect(
-                                                        activeStrokePageBounds!!.left.toInt(),
-                                                        activeStrokePageBounds!!.top.toInt(),
-                                                        activeStrokePageBounds!!.right.toInt(),
-                                                        activeStrokePageBounds!!.bottom.toInt()
-                                                    )
+                                                    activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: Float.MAX_VALUE, resolvedPageSpec.bottomPx)
                                                     inProgressStrokeId = strokeManager.startStroke(documentEvent, activeBrush, resolvedPageSpec.index, activeStrokePageBounds!!)
                                                     val inkBrush = strokeManager.createInkBrush(activeBrush)
                                                     val inkInputTransform = viewport.inkInputTransform()
@@ -1832,7 +1839,6 @@ fun CanvasScreen(
                                                 inProgressStrokeId = null
                                                 activeStrokePageIndex = null
                                                 activeStrokePageBounds = null
-                                                inProgressViewRef.value?.clipBounds = null
                                                 activePointerId = -1
                                             }
                                         }
@@ -1873,7 +1879,6 @@ fun CanvasScreen(
                                             inProgressOverlayVisible = false
                                             activeStrokePageIndex = null
                                             activeStrokePageBounds = null
-                                            inProgressViewRef.value?.clipBounds = null
                                             activePointerId = -1
                                         }
 
