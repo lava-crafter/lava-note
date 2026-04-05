@@ -110,6 +110,7 @@ import com.lavacrafter.lavanote.math.MathTouchRouter
 import com.lavacrafter.lavanote.math.MathWidget
 import com.lavacrafter.lavanote.math.MathEditorDialog
 import com.lavacrafter.lavanote.math.MathEditorOperation
+import com.lavacrafter.lavanote.math.MathEditorRequest
 import com.lavacrafter.lavanote.math.applyCanvasSelection
 import com.lavacrafter.lavanote.math.defaultMathEditorRequest
 import com.lavacrafter.lavanote.math.createMathCircleWidget
@@ -117,6 +118,7 @@ import com.lavacrafter.lavanote.math.createMathFunctionWidget
 import com.lavacrafter.lavanote.math.createMathLineWidget
 import com.lavacrafter.lavanote.math.createMathPageWidget
 import com.lavacrafter.lavanote.math.createMathPointWidget
+import com.lavacrafter.lavanote.math.widgetIndexOrNull
 import com.lavacrafter.lavanote.math.requiresCanvasSelection
 import com.lavacrafter.lavanote.math.selectionChangedComparedTo
 
@@ -566,6 +568,7 @@ fun CanvasScreen(
     var mathEditorRequest by remember(noteId) {
         mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, selectedMathWidgetIndex, mathWidgets.toList()))
     }
+    var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
 
     val penPreset1 = remember(noteId) {
         BrushPresetState(BrushPresetId.PEN_1, ComposeColor.Black, 5f, 1f)
@@ -629,6 +632,8 @@ fun CanvasScreen(
     fun openMathEditor(operation: MathEditorOperation) {
         mathEditorOperation = operation
         mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedMathWidgetIndex, mathWidgets.toList())
+        mathSelectionPreviewWidgetIndex = null
+        mathOverlayViewRef.value?.previewWidgetIndex = null
         mathModeEnabled = true
         showMathEditor = true
     }
@@ -1569,7 +1574,24 @@ fun CanvasScreen(
         fun refreshMathOverlay() {
             mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
             mathOverlayViewRef.value?.selectedWidgetIndex = selectedMathWidgetIndex
+            mathOverlayViewRef.value?.previewWidgetIndex = mathSelectionPreviewWidgetIndex
             mathOverlayViewRef.value?.refresh()
+        }
+
+        fun setMathSelectionPreview(previewWidgetIndex: Int?) {
+            if (mathSelectionPreviewWidgetIndex == previewWidgetIndex) {
+                return
+            }
+            mathSelectionPreviewWidgetIndex = previewWidgetIndex
+            mathOverlayViewRef.value?.previewWidgetIndex = previewWidgetIndex
+        }
+
+        fun commitMathSelection(updatedRequest: MathEditorRequest) {
+            mathEditorRequest = updatedRequest
+            mathEditorOperation = updatedRequest.operation
+            selectedMathWidgetIndex = updatedRequest.selectedWidgetIndex
+            setMathSelectionPreview(null)
+            refreshMathOverlay()
         }
 
         fun persistMathWidgets() {
@@ -1814,17 +1836,30 @@ fun CanvasScreen(
                                     }
 
                                     if (mathModeEnabledState.value && showMathEditorState.value && mathEditorRequestState.value.requiresCanvasSelection() && (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_MOUSE)) {
-                                        val updatedRequest = mathEditorRequestState.value.applyCanvasSelection(
-                                            target = mathTouchRouter.pickTargetAt(documentPoint),
-                                            documentPoint = documentPoint,
-                                            widgets = mathWidgets.toList()
-                                        )
-                                        if (updatedRequest != mathEditorRequestState.value) {
-                                            mathEditorRequest = updatedRequest
-                                            mathEditorOperation = updatedRequest.operation
-                                            selectedMathWidgetIndex = updatedRequest.selectedWidgetIndex
-                                            mathOverlayViewRef.value?.selectedWidgetIndex = updatedRequest.selectedWidgetIndex
-                                            mathOverlayViewRef.value?.refresh()
+                                        val target = mathTouchRouter.pickTargetAt(documentPoint)
+                                        when (event.actionMasked) {
+                                            MotionEvent.ACTION_HOVER_ENTER,
+                                            MotionEvent.ACTION_HOVER_MOVE -> {
+                                                setMathSelectionPreview(target.widgetIndexOrNull(mathWidgets))
+                                            }
+                                            MotionEvent.ACTION_HOVER_EXIT,
+                                            MotionEvent.ACTION_CANCEL -> {
+                                                setMathSelectionPreview(null)
+                                            }
+                                            MotionEvent.ACTION_DOWN,
+                                            MotionEvent.ACTION_POINTER_DOWN -> {
+                                                val updatedRequest = mathEditorRequestState.value.applyCanvasSelection(
+                                                    target = target,
+                                                    documentPoint = documentPoint,
+                                                    widgets = mathWidgets.toList()
+                                                )
+                                                if (updatedRequest != mathEditorRequestState.value) {
+                                                    commitMathSelection(updatedRequest)
+                                                } else {
+                                                    setMathSelectionPreview(null)
+                                                }
+                                            }
+                                            else -> Unit
                                         }
                                         documentEvent.recycle()
                                         return@setOnTouchListener true
@@ -2086,6 +2121,7 @@ fun CanvasScreen(
                         view.viewportRect = viewportRect
                         view.mathWidgets = mathWidgets.toList()
                         view.selectedWidgetIndex = selectedMathWidgetIndex
+                        view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
                         view.showAnchors = mathModeEnabledState.value
                         if (!isTransforming) {
                             view.invalidate()
@@ -2274,6 +2310,7 @@ fun CanvasScreen(
                 onDismiss = {
                     showMathEditor = false
                     mathModeEnabled = false
+                    setMathSelectionPreview(null)
                 },
                 onRequestChange = { newRequest ->
                     val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
@@ -2281,6 +2318,7 @@ fun CanvasScreen(
                     mathEditorOperation = newRequest.operation
                     selectedMathWidgetIndex = newRequest.selectedWidgetIndex
                     if (selectionChanged) {
+                        setMathSelectionPreview(null)
                         refreshMathOverlay()
                     }
                 },
@@ -2288,6 +2326,7 @@ fun CanvasScreen(
                     addMathWidgets(newWidgets)
                     if (newWidgets.isNotEmpty()) {
                         selectedMathWidgetIndex = mathWidgets.lastIndex
+                        setMathSelectionPreview(null)
                         refreshMathOverlay()
                     }
                 },

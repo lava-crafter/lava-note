@@ -35,6 +35,15 @@ class MathOverlayView @JvmOverloads constructor(
             postInvalidate()
         }
 
+    var previewWidgetIndex: Int? = null
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
     var showAnchors: Boolean = false
         set(value) {
             if (field == value) {
@@ -86,13 +95,15 @@ class MathOverlayView @JvmOverloads constructor(
         canvas.concat(transformMatrix)
         try {
             widgets.forEachIndexed { index, widget ->
+                val isSelected = index == selectedWidgetIndex
+                val isPreview = index == previewWidgetIndex
                 renderer.draw(
                     canvas = canvas,
                     widget = widget,
                     viewport = visibleRect,
                     zoom = viewportTransform.safeScale,
-                    selected = index == selectedWidgetIndex,
-                    showAnchors = showAnchors || index == selectedWidgetIndex
+                    selected = isSelected || isPreview,
+                    showAnchors = showAnchors || isSelected || isPreview
                 )
             }
         } finally {

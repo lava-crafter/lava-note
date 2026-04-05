@@ -348,3 +348,13 @@ private fun MathEditorRequest.selectedGraphWidgets(widgets: List<MathWidget>): L
 fun MathEditorRequest.selectionChangedComparedTo(previous: MathEditorRequest): Boolean {
     return selectedWidgetIndex != previous.selectedWidgetIndex || selectedWidgetIds != previous.selectedWidgetIds
 }
+
+fun MathWidgetPickTarget?.widgetIndexOrNull(widgets: List<MathWidget>): Int? {
+    val widgetId = when (this) {
+        is MathWidgetPickTarget.Widget -> widgetId
+        is MathWidgetPickTarget.Anchor -> anchorHit.widgetId
+        is MathWidgetPickTarget.PointOnLine -> widgetId
+        null -> return null
+    }
+    return widgets.indexOfFirst { it.id == widgetId }.takeIf { it >= 0 }
+}
