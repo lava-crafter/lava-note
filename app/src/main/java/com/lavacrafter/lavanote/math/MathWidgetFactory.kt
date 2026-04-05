@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Offset
 import java.util.concurrent.atomic.AtomicLong
 
 private val mathWidgetIdGenerator = AtomicLong(1L)
+private const val FUNCTION_PLANE_SIZE_PX = 2048f
 
 fun nextMathWidgetId(): Long {
     return mathWidgetIdGenerator.getAndIncrement()
@@ -16,7 +17,9 @@ fun createMathPageWidget(
     frameHeightPx: Float = 420f,
     label: String? = null,
     gridVisible: Boolean = true,
-    axisVisible: Boolean = true
+    axisVisible: Boolean = true,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+    dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
     val bounds = RectF(
         center.x - frameWidthPx * 0.5f,
@@ -37,26 +40,68 @@ fun createMathPageWidget(
         contentViewport = viewport,
         gridVisible = gridVisible,
         axisVisible = axisVisible,
-        label = label
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
     )
 }
 
 fun createMathPointWidget(
     center: Offset,
     label: String? = null,
-    radius: Float = 12f
+    radius: Float = 12f,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+    dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
-    val widget = createMathPageWidget(center = center, frameWidthPx = 240f, frameHeightPx = 180f, label = label)
+    val widget = createMathPageWidget(
+        center = center,
+        frameWidthPx = 240f,
+        frameHeightPx = 180f,
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
+    )
     val point = GeoObject.Point(x = 0f, y = 0f, radius = radius, label = label)
     return widget.appendObject(point).fitViewportToContent()
+}
+
+fun createMathPointWidgetAt(
+    point: Offset,
+    label: String? = null,
+    radius: Float = 12f,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+    dependency: MathWidgetDependencySpec? = null
+): MathWidget {
+    return createMathWidgetFromGeoObjects(
+        geoObjects = listOf(
+            GeoObject.Point(
+                x = point.x,
+                y = point.y,
+                radius = radius,
+                label = label
+            )
+        ),
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
+    )
 }
 
 fun createMathLineWidget(
     center: Offset,
     label: String? = null,
-    halfLength: Float = 120f
+    halfLength: Float = 120f,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+    dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
-    val widget = createMathPageWidget(center = center, frameWidthPx = 420f, frameHeightPx = 180f, label = label)
+    val widget = createMathPageWidget(
+        center = center,
+        frameWidthPx = 420f,
+        frameHeightPx = 180f,
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
+    )
     val line = GeoObject.LineSegment(
         startX = -halfLength,
         startY = 0f,
@@ -69,12 +114,47 @@ fun createMathLineWidget(
     return widget.appendObject(line).fitViewportToContent()
 }
 
+fun createMathLineWidgetBetween(
+    start: Offset,
+    end: Offset,
+    label: String? = null,
+    strokeWidth: Float = 4f,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+    dependency: MathWidgetDependencySpec? = null
+): MathWidget {
+    return createMathWidgetFromGeoObjects(
+        geoObjects = listOf(
+            GeoObject.LineSegment(
+                startX = start.x,
+                startY = start.y,
+                endX = end.x,
+                endY = end.y,
+                strokeWidth = strokeWidth,
+                representation = LineRepresentation.SEGMENT,
+                label = label
+            )
+        ),
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
+    )
+}
+
 fun createMathCircleWidget(
     center: Offset,
     label: String? = null,
-    radius: Float = 90f
+    radius: Float = 90f,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+    dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
-    val widget = createMathPageWidget(center = center, frameWidthPx = 320f, frameHeightPx = 320f, label = label)
+    val widget = createMathPageWidget(
+        center = center,
+        frameWidthPx = 320f,
+        frameHeightPx = 320f,
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
+    )
     val circle = GeoObject.Circle(
         centerX = 0f,
         centerY = 0f,
@@ -85,16 +165,48 @@ fun createMathCircleWidget(
     return widget.appendObject(circle).fitViewportToContent()
 }
 
-fun createMathFunctionWidget(
+fun createMathCircleWidgetAt(
     center: Offset,
+    radius: Float,
+    label: String? = null,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+    dependency: MathWidgetDependencySpec? = null
+): MathWidget {
+    return createMathWidgetFromGeoObjects(
+        geoObjects = listOf(
+            GeoObject.Circle(
+                centerX = center.x,
+                centerY = center.y,
+                radius = radius,
+                strokeWidth = 4f,
+                label = label
+            )
+        ),
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
+    )
+}
+
+fun createMathFunctionWidget(
+    center: Offset = Offset.Zero,
     input: String,
     variableName: String = "x",
     label: String? = null,
-    frameWidthPx: Float = 640f,
-    frameHeightPx: Float = 420f
+    frameWidthPx: Float = FUNCTION_PLANE_SIZE_PX,
+    frameHeightPx: Float = FUNCTION_PLANE_SIZE_PX,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.FUNCTION,
+    dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
     val parsed = parseGraphInput(input, variableName)
-    val widget = createMathPageWidget(center = center, frameWidthPx = frameWidthPx, frameHeightPx = frameHeightPx, label = label)
+    val widget = createMathPageWidget(
+        center = center,
+        frameWidthPx = frameWidthPx,
+        frameHeightPx = frameHeightPx,
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
+    )
     val graph = GeoObject.FunctionGraph(
         expression = parsed.expression,
         variableName = parsed.variableName,
@@ -113,7 +225,7 @@ fun createMathFunctionWidget(
 }
 
 fun createFunctionPageWidget(
-    center: Offset,
+    center: Offset = Offset.Zero,
     expression: String,
     variableName: String = "x",
     label: String? = null
@@ -128,11 +240,20 @@ fun addObjectToWidget(widget: MathWidget, geoObject: GeoObject, autoExpandViewpo
 fun createWidgetFromPoints(
     center: Offset,
     points: List<Offset>,
-    label: String? = null
+    label: String? = null,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.LOCKED,
+    dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
     val frameWidth = 480f
     val frameHeight = 320f
-    val widget = createMathPageWidget(center = center, frameWidthPx = frameWidth, frameHeightPx = frameHeight, label = label)
+    val widget = createMathPageWidget(
+        center = center,
+        frameWidthPx = frameWidth,
+        frameHeightPx = frameHeight,
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
+    )
     val geoObjects = points.map { point ->
         GeoObject.Point(point.x, point.y)
     }
@@ -144,7 +265,9 @@ fun createMathWidgetFromGeoObjects(
     label: String? = null,
     gridVisible: Boolean = true,
     axisVisible: Boolean = true,
-    backgroundColor: Int = android.graphics.Color.WHITE
+    backgroundColor: Int = android.graphics.Color.WHITE,
+    interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.LOCKED,
+    dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
     val bounds = calculateMathWidgetBounds(geoObjects)?.expanded(48f) ?: RectF(-120f, -120f, 120f, 120f)
     return MathWidget(
@@ -155,6 +278,8 @@ fun createMathWidgetFromGeoObjects(
         gridVisible = gridVisible,
         axisVisible = axisVisible,
         backgroundColor = backgroundColor,
-        label = label
+        label = label,
+        interactionMode = interactionMode,
+        dependency = dependency
     )
 }

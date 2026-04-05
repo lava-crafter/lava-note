@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -31,6 +32,47 @@ enum class GraphOrientation {
     Y_OF_X,
     X_OF_Y
 }
+
+@Serializable
+enum class MathWidgetInteractionMode {
+    DIRECT,
+    LOCKED,
+    FUNCTION
+}
+
+@Serializable
+data class MathWidgetDependencySpec(
+    val groupId: Long,
+    val operation: MathEditorOperation,
+    val centerX: Float,
+    val centerY: Float,
+    val pointX: Float? = null,
+    val pointY: Float? = null,
+    val lineStartX: Float? = null,
+    val lineStartY: Float? = null,
+    val lineEndX: Float? = null,
+    val lineEndY: Float? = null,
+    val circleCenterX: Float? = null,
+    val circleCenterY: Float? = null,
+    val circleRadius: Float? = null,
+    val expression: String = "sin(x)",
+    val variableName: String = "x",
+    val label: String? = null,
+    val frameWidthPx: Float = 640f,
+    val frameHeightPx: Float = 420f,
+    val guessX: Float? = null,
+    val guessY: Float? = null,
+    val searchRadius: Float = 250f,
+    val n: Int = 2,
+    val angle: Float = 0f,
+    val useRadians: Boolean = false,
+    val axisStartX: Float? = null,
+    val axisStartY: Float? = null,
+    val axisEndX: Float? = null,
+    val axisEndY: Float? = null,
+    val selectedWidgetId: Long? = null,
+    val sourceWidgetIds: List<Long> = emptyList()
+)
 
 enum class MathWidgetFrameHandle {
     NONE,
@@ -298,7 +340,9 @@ data class MathWidget(
     val gridColor: Int = 0xFFD7DCE1.toInt(),
     val axisColor: Int = Color.BLACK,
     val label: String? = null,
-    val showMeasurements: Boolean = true
+    val showMeasurements: Boolean = true,
+    val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+    val dependency: MathWidgetDependencySpec? = null
 ) {
     fun contentViewportOrDefault(): RectF {
         val viewport = contentViewport
@@ -371,6 +415,9 @@ data class MathWidget(
     }
 
     fun hitTestBody(point: Offset): Boolean {
+        if (interactionMode == MathWidgetInteractionMode.FUNCTION) {
+            return false
+        }
         return bounds.contains(point.x, point.y)
     }
 
@@ -396,6 +443,9 @@ data class MathWidget(
     }
 
     fun hitTestFrameHandle(point: Offset, handleRadiusPx: Float, rotationHandleOffset: Float): MathWidgetFrameHandle {
+        if (interactionMode != MathWidgetInteractionMode.DIRECT) {
+            return MathWidgetFrameHandle.NONE
+        }
         val positions = frameHandlePositions(rotationHandleOffset)
         return when {
             distance(point, positions.rotation) <= handleRadiusPx -> MathWidgetFrameHandle.ROTATE
@@ -412,6 +462,9 @@ data class MathWidget(
     }
 
     fun hitTestKeyPoint(point: Offset, hitRadiusPx: Float): MathWidgetAnchorHit? {
+        if (interactionMode != MathWidgetInteractionMode.DIRECT) {
+            return null
+        }
         geoObjects.forEachIndexed { objectIndex, geoObject ->
             geoObject.anchors().forEachIndexed { anchorIndex, anchor ->
                 val documentAnchor = contentToDocument(Offset(anchor.x, anchor.y))

@@ -838,7 +838,7 @@ fun CanvasScreen(
             widgets = mathWidgets,
             screenToDocument = { x, y -> Offset(x, y) },
             hitRadiusPx = mathHitRadiusPx,
-            onWidgetsChanged = {
+            onWidgetsChanged = { _ ->
                 mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
                 mathOverlayViewRef.value?.refresh()
             },
@@ -1549,15 +1549,6 @@ fun CanvasScreen(
             )
         }
 
-        fun mathViewportCenter(): Offset {
-            val rect = viewportRect
-            return if (rect != null) {
-                Offset(rect.centerX(), rect.centerY())
-            } else {
-                Offset(maxWidth * 0.5f, (topAnchorY + maxHeight) * 0.5f)
-            }
-        }
-
         fun refreshMathOverlay() {
             mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
             mathOverlayViewRef.value?.selectedWidgetIndex = selectedMathWidgetIndex
@@ -2243,7 +2234,7 @@ fun CanvasScreen(
                 visible = showMathEditor,
                 widgets = mathWidgets.toList(),
                 selectedWidgetIndex = selectedMathWidgetIndex,
-                viewportCenter = mathViewportCenter(),
+                workspaceOrigin = Offset.Zero,
                 initialOperation = mathEditorOperation,
                 onDismiss = {
                     showMathEditor = false

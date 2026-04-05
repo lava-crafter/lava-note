@@ -6,6 +6,8 @@ import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.lavanote.math.GeoObject
 import com.lavacrafter.lavanote.math.GraphOrientation
 import com.lavacrafter.lavanote.math.LineRepresentation
+import com.lavacrafter.lavanote.math.MathWidgetDependencySpec
+import com.lavacrafter.lavanote.math.MathWidgetInteractionMode
 import com.lavacrafter.lavanote.math.MathWidget
 import kotlinx.serialization.Serializable
 
@@ -31,7 +33,9 @@ data class MathWidgetData(
     val gridColor: Int = 0xFFD7DCE1.toInt(),
     val axisColor: Int = android.graphics.Color.BLACK,
     val label: String? = null,
-    val showMeasurements: Boolean = true
+    val showMeasurements: Boolean = true,
+    val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+    val dependency: MathWidgetDependencySpec? = null
 )
 
 @Serializable
@@ -128,7 +132,9 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         gridColor = gridColor,
         axisColor = axisColor,
         label = label,
-        showMeasurements = showMeasurements
+        showMeasurements = showMeasurements,
+        interactionMode = interactionMode,
+        dependency = dependency
     )
 }
 
@@ -148,7 +154,9 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         gridColor = gridColor,
         axisColor = axisColor,
         label = label,
-        showMeasurements = showMeasurements
+        showMeasurements = showMeasurements,
+        interactionMode = interactionMode,
+        dependency = dependency
     )
 }
 

@@ -11,12 +11,12 @@ class MathTouchRouter(
     private val widgets: MutableList<MathWidget>,
     private val screenToDocument: (Float, Float) -> Offset,
     private val hitRadiusPx: Float = 40f,
-    private val onWidgetsChanged: () -> Unit = {},
+    private val onWidgetsChanged: (Set<Long>) -> Unit = {},
     private val onDragFinished: (MathWidget) -> Unit = {},
     private val onFocusedWidgetChanged: (Int?) -> Unit = {}
 ) {
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
-    private var activeWidgetIndex: Int = -1
+    private var activeWidgetId: Long = -1L
     private var activeFrameHandle: MathWidgetFrameHandle = MathWidgetFrameHandle.NONE
     private var activeAnchorHit: MathWidgetAnchorHit? = null
     private var startDocumentPoint: Offset = Offset.Zero
@@ -57,18 +57,20 @@ class MathTouchRouter(
         }
 
         activePointerId = event.getPointerId(pointerIndex)
-        activeWidgetIndex = hit.first
+        activeWidgetId = widgets.getOrNull(hit.first)?.id ?: -1L
         activeFrameHandle = hit.second.first
         activeAnchorHit = hit.second.second
         startDocumentPoint = documentPoint
-        startContentPoint = widgets.getOrNull(activeWidgetIndex)?.documentToContent(documentPoint) ?: Offset.Zero
-        startBounds = widgets.getOrNull(activeWidgetIndex)?.bounds?.let { android.graphics.RectF(it) }
+        val activeWidget = widgets.getOrNull(hit.first)
+        startContentPoint = activeWidget?.documentToContent(documentPoint) ?: Offset.Zero
+        startBounds = activeWidget?.bounds?.let { android.graphics.RectF(it) }
         hasMoved = false
-        onFocusedWidgetChanged(activeWidgetIndex)
+        onFocusedWidgetChanged(hit.first)
         return true
     }
 
     private fun handleMove(event: MotionEvent): Boolean {
+        val activeWidgetIndex = widgets.indexOfFirst { it.id == activeWidgetId }
         if (activeWidgetIndex !in widgets.indices) {
             return false
         }
@@ -82,24 +84,36 @@ class MathTouchRouter(
 
         val updatedWidget = when {
             activeAnchorHit != null -> {
+                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                    return true
+                }
                 val currentContentPoint = widget.documentToContent(currentDocumentPoint) ?: return false
                 val delta = currentContentPoint - startContentPoint
                 startContentPoint = currentContentPoint
                 moveMathWidgetAnchor(widget, activeAnchorHit!!, delta)
             }
             activeFrameHandle == MathWidgetFrameHandle.MOVE -> {
+                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                    return true
+                }
                 hasMoved = true
                 val delta = currentDocumentPoint - startDocumentPoint
                 startDocumentPoint = currentDocumentPoint
                 moveMathWidgetBy(widget, delta)
             }
             activeFrameHandle == MathWidgetFrameHandle.ROTATE -> {
+                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                    return true
+                }
                 hasMoved = true
                 val rotated = rotateMathWidgetContent(widget, startDocumentPoint, currentDocumentPoint)
                 startDocumentPoint = currentDocumentPoint
                 rotated
             }
             activeFrameHandle != MathWidgetFrameHandle.NONE -> {
+                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                    return true
+                }
                 hasMoved = true
                 val start = startBounds ?: widget.bounds
                 val resized = resizeMathWidgetFrame(widget, activeFrameHandle, start, currentDocumentPoint)
@@ -111,15 +125,17 @@ class MathTouchRouter(
 
         if (updatedWidget != widget) {
             widgets[activeWidgetIndex] = updatedWidget
-            onWidgetsChanged()
+            onWidgetsChanged(setOf(updatedWidget.id))
+            onFocusedWidgetChanged(widgets.indexOfFirst { it.id == activeWidgetId }.takeIf { it >= 0 })
         }
         return true
     }
 
     private fun handleUp(event: MotionEvent): Boolean {
-        val consumed = activeWidgetIndex in widgets.indices
+        val currentIndex = widgets.indexOfFirst { it.id == activeWidgetId }
+        val consumed = currentIndex in widgets.indices
         if (consumed) {
-            val widget = widgets[activeWidgetIndex]
+            val widget = widgets[currentIndex]
             onDragFinished(widget)
         }
         clearGestureState()
@@ -148,7 +164,7 @@ class MathTouchRouter(
 
     private fun clearGestureState() {
         activePointerId = MotionEvent.INVALID_POINTER_ID
-        activeWidgetIndex = -1
+        activeWidgetId = -1L
         activeFrameHandle = MathWidgetFrameHandle.NONE
         activeAnchorHit = null
         startDocumentPoint = Offset.Zero

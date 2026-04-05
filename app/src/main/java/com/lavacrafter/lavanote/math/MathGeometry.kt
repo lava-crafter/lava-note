@@ -273,14 +273,22 @@ fun measureGeoObject(geoObject: GeoObject): List<MathMeasurement> {
     return geoObject.measurements()
 }
 
-fun nearestIntersection(objects: List<GeoObject>, guess: Offset, viewport: RectF? = null): Offset? {
+fun nearestIntersection(
+    objects: List<GeoObject>,
+    guess: Offset,
+    searchRadiusPx: Float? = null,
+    viewport: RectF? = null
+): Offset? {
     val candidates = mutableListOf<Offset>()
     for (firstIndex in 0 until objects.lastIndex) {
         for (secondIndex in firstIndex + 1 until objects.size) {
             candidates += intersectionsBetween(objects[firstIndex], objects[secondIndex], viewport)
         }
     }
-    return candidates.minByOrNull { distance(it, guess) }
+    val limitedCandidates = searchRadiusPx?.let { radius ->
+        candidates.filter { candidate -> distance(candidate, guess) <= radius }
+    } ?: candidates
+    return limitedCandidates.minByOrNull { distance(it, guess) }
 }
 
 fun nearestZeroPoint(graph: GeoObject.FunctionGraph, guess: Offset, searchRadiusPx: Float = 250f, viewport: RectF? = null): Offset? {

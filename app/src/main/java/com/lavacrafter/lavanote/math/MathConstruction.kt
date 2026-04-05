@@ -2,8 +2,17 @@ package com.lavacrafter.lavanote.math
 
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
+import kotlinx.serialization.Serializable
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
+private val mathDependencyGroupIdGenerator = AtomicLong(1L)
+
+fun nextMathDependencyGroupId(): Long {
+    return mathDependencyGroupIdGenerator.getAndIncrement()
+}
+
+@Serializable
 enum class MathEditorOperation {
     NEW_PAGE,
     POINT,
@@ -30,12 +39,19 @@ enum class MathEditorOperation {
 data class MathEditorRequest(
     val operation: MathEditorOperation,
     val center: Offset,
+    val dependencyGroupId: Long? = null,
+    val point: Offset? = null,
+    val lineStart: Offset? = null,
+    val lineEnd: Offset? = null,
+    val circleCenter: Offset? = null,
+    val circleRadius: Float? = null,
     val expression: String = "sin(x)",
     val variableName: String = "x",
     val label: String? = null,
     val frameWidthPx: Float = 640f,
     val frameHeightPx: Float = 420f,
     val guess: Offset? = null,
+    val searchRadius: Float = 250f,
     val n: Int = 2,
     val angle: Float = 0f,
     val useRadians: Boolean = false,
@@ -46,6 +62,72 @@ data class MathEditorRequest(
     val axisVisible: Boolean = true
 )
 
+fun MathEditorRequest.toDependencySpec(
+    groupId: Long,
+    sourceWidgetIds: List<Long>
+): MathWidgetDependencySpec {
+    return MathWidgetDependencySpec(
+        groupId = groupId,
+        operation = operation,
+        centerX = center.x,
+        centerY = center.y,
+        pointX = point?.x,
+        pointY = point?.y,
+        lineStartX = lineStart?.x,
+        lineStartY = lineStart?.y,
+        lineEndX = lineEnd?.x,
+        lineEndY = lineEnd?.y,
+        circleCenterX = circleCenter?.x,
+        circleCenterY = circleCenter?.y,
+        circleRadius = circleRadius,
+        expression = expression,
+        variableName = variableName,
+        label = label,
+        frameWidthPx = frameWidthPx,
+        frameHeightPx = frameHeightPx,
+        guessX = guess?.x,
+        guessY = guess?.y,
+        searchRadius = searchRadius,
+        n = n,
+        angle = angle,
+        useRadians = useRadians,
+        axisStartX = axisStart?.x,
+        axisStartY = axisStart?.y,
+        axisEndX = axisEnd?.x,
+        axisEndY = axisEnd?.y,
+        selectedWidgetId = selectedWidgetIndex?.let { selectedId -> sourceWidgetIds.getOrNull(selectedId) },
+        sourceWidgetIds = sourceWidgetIds
+    )
+}
+
+fun MathWidgetDependencySpec.toRequest(selectedWidgetIndex: Int?): MathEditorRequest {
+    return MathEditorRequest(
+        operation = operation,
+        center = Offset(centerX, centerY),
+        dependencyGroupId = groupId,
+        point = pointX?.let { x -> pointY?.let { y -> Offset(x, y) } },
+        lineStart = lineStartX?.let { x -> lineStartY?.let { y -> Offset(x, y) } },
+        lineEnd = lineEndX?.let { x -> lineEndY?.let { y -> Offset(x, y) } },
+        circleCenter = circleCenterX?.let { x -> circleCenterY?.let { y -> Offset(x, y) } },
+        circleRadius = circleRadius,
+        expression = expression,
+        variableName = variableName,
+        label = label,
+        frameWidthPx = frameWidthPx,
+        frameHeightPx = frameHeightPx,
+        guess = guessX?.let { x -> guessY?.let { y -> Offset(x, y) } },
+        searchRadius = searchRadius,
+        n = n,
+        angle = angle,
+        useRadians = useRadians,
+        axisStart = axisStartX?.let { x -> axisStartY?.let { y -> Offset(x, y) } },
+        axisEnd = axisEndX?.let { x -> axisEndY?.let { y -> Offset(x, y) } },
+        selectedWidgetIndex = selectedWidgetIndex,
+        gridVisible = true,
+        axisVisible = true
+    )
+}
+
 fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWidget>): List<MathWidget> {
     val guess = request.guess ?: request.center
     val selectedWidget = request.selectedWidgetIndex?.let { widgets.getOrNull(it) }
@@ -55,6 +137,32 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
         widget.firstFunctionGraphOrNull()?.let { graph -> widget to graph }
     }
     val allObjects = widgets.flatMap { it.geoObjects }
+    val sourceWidgetIds = when (request.operation) {
+        MathEditorOperation.NEW_PAGE,
+        MathEditorOperation.POINT,
+        MathEditorOperation.LINE,
+        MathEditorOperation.CIRCLE,
+        MathEditorOperation.FUNCTION -> emptyList()
+        MathEditorOperation.INTERSECTION,
+        MathEditorOperation.ANGLE_BISECTOR -> widgets.map { it.id }
+        MathEditorOperation.ZERO,
+        MathEditorOperation.EXTREMUM_MIN,
+        MathEditorOperation.EXTREMUM_MAX -> selectedGraphWidgets.map { it.first.id }.ifEmpty { widgets.map { it.id } }
+        MathEditorOperation.MIDPOINT,
+        MathEditorOperation.N_DIVISION -> selectedWidget?.let { listOf(it.id) } ?: widgets.map { it.id }
+        MathEditorOperation.PARALLEL,
+        MathEditorOperation.PERPENDICULAR,
+        MathEditorOperation.PERPENDICULAR_BISECTOR,
+        MathEditorOperation.EXTEND_LINE,
+        MathEditorOperation.TANGENT,
+        MathEditorOperation.ROTATE,
+        MathEditorOperation.MIRROR_CENTER,
+        MathEditorOperation.MIRROR_AXIS -> selectedWidget?.let { listOf(it.id) } ?: widgets.map { it.id }
+    }
+    val dependencySpec = when (request.operation) {
+        MathEditorOperation.NEW_PAGE -> null
+        else -> request.toDependencySpec(groupId = request.dependencyGroupId ?: nextMathDependencyGroupId(), sourceWidgetIds = sourceWidgetIds)
+    }
 
     return when (request.operation) {
         MathEditorOperation.NEW_PAGE -> {
@@ -71,67 +179,97 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
         }
 
         MathEditorOperation.POINT -> {
-            listOf(createMathPointWidget(request.center, label = request.label))
+            val point = request.point ?: request.center
+            listOf(
+                createMathPointWidgetAt(
+                    point = point,
+                    label = request.label,
+                    interactionMode = MathWidgetInteractionMode.DIRECT,
+                    dependency = dependencySpec
+                )
+            )
         }
 
         MathEditorOperation.LINE -> {
-            listOf(createMathLineWidget(request.center, label = request.label))
+            val start = request.lineStart ?: Offset(request.center.x - 120f, request.center.y)
+            val end = request.lineEnd ?: Offset(request.center.x + 120f, request.center.y)
+            listOf(
+                createMathLineWidgetBetween(
+                    start = start,
+                    end = end,
+                    label = request.label,
+                    interactionMode = MathWidgetInteractionMode.DIRECT,
+                    dependency = dependencySpec
+                )
+            )
         }
 
         MathEditorOperation.CIRCLE -> {
-            listOf(createMathCircleWidget(request.center, label = request.label))
+            val circleCenter = request.circleCenter ?: request.center
+            val radius = request.circleRadius ?: 90f
+            listOf(
+                createMathCircleWidgetAt(
+                    center = circleCenter,
+                    radius = radius,
+                    label = request.label,
+                    interactionMode = MathWidgetInteractionMode.DIRECT,
+                    dependency = dependencySpec
+                )
+            )
         }
 
         MathEditorOperation.FUNCTION -> {
             listOf(
                 createMathFunctionWidget(
-                    center = request.center,
+                    center = Offset.Zero,
                     input = request.expression,
                     variableName = request.variableName,
                     label = request.label,
-                    frameWidthPx = request.frameWidthPx,
-                    frameHeightPx = request.frameHeightPx
+                    interactionMode = MathWidgetInteractionMode.FUNCTION,
+                    dependency = dependencySpec
                 ).copy(
                     gridVisible = request.gridVisible,
-                    axisVisible = request.axisVisible
+                    axisVisible = request.axisVisible,
+                    showMeasurements = false,
+                    backgroundColor = android.graphics.Color.TRANSPARENT
                 )
             )
         }
 
         MathEditorOperation.INTERSECTION -> {
-            val intersection = nearestIntersection(allObjects, guess, combinedViewport(widgets)) ?: return emptyList()
-            listOf(createMathPointWidget(intersection, label = request.label ?: "交点"))
+            val intersection = nearestIntersection(allObjects, guess, searchRadiusPx = request.searchRadius, viewport = combinedViewport(widgets)) ?: return emptyList()
+            listOf(createMathPointWidgetAt(intersection, label = request.label ?: "交点", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.ZERO -> {
             val zeroCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
-                nearestZeroPoint(graph, guess, viewport = widget.contentViewportOrDefault())
+                nearestZeroPoint(graph, guess, searchRadiusPx = request.searchRadius, viewport = widget.contentViewportOrDefault())
             }
             val zeroPoint = zeroCandidates.minByOrNull { distance(it, guess) } ?: return emptyList()
-            listOf(createMathPointWidget(zeroPoint, label = request.label ?: "零点"))
+            listOf(createMathPointWidgetAt(zeroPoint, label = request.label ?: "零点", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.EXTREMUM_MIN -> {
             val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
-                nearestExtremumPoint(graph, guess, viewport = widget.contentViewportOrDefault(), findMax = false)
+                nearestExtremumPoint(graph, guess, searchRadiusPx = request.searchRadius, viewport = widget.contentViewportOrDefault(), findMax = false)
             }
             val extremumPoint = extremumCandidates.minByOrNull { distance(it, guess) } ?: return emptyList()
-            listOf(createMathPointWidget(extremumPoint, label = request.label ?: "极小值"))
+            listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: "极小值", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.EXTREMUM_MAX -> {
             val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
-                nearestExtremumPoint(graph, guess, viewport = widget.contentViewportOrDefault(), findMax = true)
+                nearestExtremumPoint(graph, guess, searchRadiusPx = request.searchRadius, viewport = widget.contentViewportOrDefault(), findMax = true)
             }
             val extremumPoint = extremumCandidates.minByOrNull { distance(it, guess) } ?: return emptyList()
-            listOf(createMathPointWidget(extremumPoint, label = request.label ?: "极大值"))
+            listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: "极大值", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.MIDPOINT -> {
             val pair = selectedLine?.let { Offset(it.startX, it.startY) to Offset(it.endX, it.endY) }
                 ?: nearestPointPair(allObjects, guess)
                 ?: return emptyList()
-            listOf(createMathPointWidget(midpoint(pair.first, pair.second), label = request.label ?: "中点"))
+            listOf(createMathPointWidgetAt(midpoint(pair.first, pair.second), label = request.label ?: "中点", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.N_DIVISION -> {
@@ -143,7 +281,7 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
                 emptyList()
             } else {
                 splitPoints.mapIndexed { index, point ->
-                    createMathPointWidget(point, label = request.label?.let { "$it${index + 1}" })
+                    createMathPointWidgetAt(point, label = request.label?.let { "$it${index + 1}" }, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec)
                 }
             }
         }
@@ -152,33 +290,33 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
             val line = selectedLine ?: return emptyList()
             val through = request.guess?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess
             val parallel = parallelLineThrough(line, through)
-            listOf(widgetFromDocumentObject(parallel, request.label ?: "平行线", selectedWidget))
+            listOf(widgetFromDocumentObject(parallel, request.label ?: "平行线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.PERPENDICULAR -> {
             val line = selectedLine ?: return emptyList()
             val through = request.guess?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess
             val perpendicular = perpendicularLineThrough(line, through)
-            listOf(widgetFromDocumentObject(perpendicular, request.label ?: "垂线", selectedWidget))
+            listOf(widgetFromDocumentObject(perpendicular, request.label ?: "垂线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.PERPENDICULAR_BISECTOR -> {
             val line = selectedLine ?: return emptyList()
             val bisector = perpendicularBisector(line)
-            listOf(widgetFromDocumentObject(bisector, request.label ?: "中垂线", selectedWidget))
+            listOf(widgetFromDocumentObject(bisector, request.label ?: "中垂线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.EXTEND_LINE -> {
             val line = selectedLine ?: return emptyList()
             val extended = extendedLine(line)
-            listOf(widgetFromDocumentObject(extended, request.label ?: "延长线", selectedWidget))
+            listOf(widgetFromDocumentObject(extended, request.label ?: "延长线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.TANGENT -> {
             val circle = selectedCircle ?: return emptyList()
             val through = request.guess?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess
             val tangent = tangentLine(circle, through)
-            listOf(widgetFromDocumentObject(tangent, request.label ?: "切线", selectedWidget))
+            listOf(widgetFromDocumentObject(tangent, request.label ?: "切线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.ANGLE_BISECTOR -> {
@@ -188,7 +326,7 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
             }
             val triple = nearestAnchorTriple(anchors, guess)
             val bisector = angleBisector(triple.first, triple.second, triple.third)
-            listOf(widgetFromDocumentObject(bisector, request.label ?: "角平分线", selectedWidget))
+            listOf(widgetFromDocumentObject(bisector, request.label ?: "角平分线", selectedWidget, dependencySpec))
         }
 
         MathEditorOperation.ROTATE -> {
@@ -196,14 +334,14 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
             val localPivot = request.guess?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().safeCenter()
             val degrees = if (request.useRadians) Math.toDegrees(request.angle.toDouble()).toFloat() else request.angle
             val rotatedObjects = sourceWidget.geoObjects.map { rotateObject(it, localPivot, degrees) }
-            listOf(widgetFromLocalObjects(rotatedObjects, request.label ?: sourceWidget.label ?: "旋转", sourceWidget))
+            listOf(widgetFromLocalObjects(rotatedObjects, request.label ?: sourceWidget.label ?: "旋转", sourceWidget, dependencySpec))
         }
 
         MathEditorOperation.MIRROR_CENTER -> {
             val sourceWidget = selectedWidget ?: return emptyList()
             val localCenter = request.guess?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().safeCenter()
             val mirroredObjects = sourceWidget.geoObjects.map { mirrorObjectAcrossPoint(it, localCenter) }
-            listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: "中心对称", sourceWidget))
+            listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: "中心对称", sourceWidget, dependencySpec))
         }
 
         MathEditorOperation.MIRROR_AXIS -> {
@@ -211,7 +349,7 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
             val axisStart = request.axisStart?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().topLeft()
             val axisEnd = request.axisEnd?.let { sourceWidget.documentToContent(it) } ?: Offset(sourceWidget.contentViewportOrDefault().right, sourceWidget.contentViewportOrDefault().top)
             val mirroredObjects = sourceWidget.geoObjects.map { mirrorObjectAcrossLine(it, axisStart, axisEnd) }
-            listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: "轴对称", sourceWidget))
+            listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: "轴对称", sourceWidget, dependencySpec))
         }
     }
 }
@@ -219,29 +357,55 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
 private fun widgetFromDocumentObject(
     geoObject: GeoObject,
     label: String,
-    sourceWidget: MathWidget? = null
+    sourceWidget: MathWidget? = null,
+    dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
     return createMathWidgetFromGeoObjects(
         geoObjects = listOf(geoObject),
         label = label,
         gridVisible = sourceWidget?.gridVisible ?: true,
         axisVisible = sourceWidget?.axisVisible ?: true,
-        backgroundColor = sourceWidget?.backgroundColor ?: android.graphics.Color.WHITE
+        backgroundColor = sourceWidget?.backgroundColor ?: android.graphics.Color.WHITE,
+        interactionMode = MathWidgetInteractionMode.LOCKED,
+        dependency = dependency
     )
 }
 
 private fun widgetFromLocalObjects(
     geoObjects: List<GeoObject>,
     label: String,
-    sourceWidget: MathWidget? = null
+    sourceWidget: MathWidget? = null,
+    dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
     return createMathWidgetFromGeoObjects(
         geoObjects = geoObjects,
         label = label,
         gridVisible = sourceWidget?.gridVisible ?: true,
         axisVisible = sourceWidget?.axisVisible ?: true,
-        backgroundColor = sourceWidget?.backgroundColor ?: android.graphics.Color.WHITE
+        backgroundColor = sourceWidget?.backgroundColor ?: android.graphics.Color.WHITE,
+        interactionMode = MathWidgetInteractionMode.LOCKED,
+        dependency = dependency
     )
+}
+
+fun buildMathWidgetsFromDependency(
+    dependency: MathWidgetDependencySpec,
+    widgets: List<MathWidget>
+): List<MathWidget> {
+    val selectedWidgetIndex = dependency.selectedWidgetId?.let { selectedId ->
+        widgets.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
+    }
+    val request = dependency.toRequest(selectedWidgetIndex)
+    return buildMathWidgetsFromRequest(request, widgets).map { widget ->
+        if (widget.interactionMode == MathWidgetInteractionMode.FUNCTION) {
+            widget
+        } else {
+            widget.copy(
+                interactionMode = MathWidgetInteractionMode.LOCKED,
+                dependency = dependency
+            )
+        }
+    }
 }
 
 private fun combinedViewport(widgets: List<MathWidget>): RectF? {

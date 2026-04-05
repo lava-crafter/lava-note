@@ -61,6 +61,7 @@ import com.lavacrafter.lavanote.math.MathEditorOperation
 import com.lavacrafter.lavanote.math.MathOverlayView
 import com.lavacrafter.lavanote.math.MathTouchRouter
 import com.lavacrafter.lavanote.math.MathWidget
+import com.lavacrafter.lavanote.math.buildMathWidgetsFromDependency
 import com.lavacrafter.lavanote.math.createMathCircleWidget
 import com.lavacrafter.lavanote.math.createMathLineWidget
 import com.lavacrafter.lavanote.math.createMathPageWidget
@@ -73,6 +74,85 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+
+private fun normalizeMathWorkspaceWidget(widget: MathWidget): MathWidget {
+    return widget.copy(
+        backgroundColor = Color.TRANSPARENT,
+        gridVisible = false,
+        axisVisible = false,
+        showMeasurements = false
+    )
+}
+
+private fun rebuildDependentMathWidgets(
+    widgets: MutableList<MathWidget>,
+    changedWidgetIds: Set<Long>
+): Boolean {
+    if (changedWidgetIds.isEmpty()) {
+        return false
+    }
+
+    var dirtySourceIds = changedWidgetIds.toMutableSet()
+    var didRebuild = false
+    repeat(16) {
+        if (dirtySourceIds.isEmpty()) {
+            return didRebuild
+        }
+
+        val snapshot = widgets.toList()
+        val dependencyGroups = snapshot.withIndex()
+            .mapNotNull { indexedWidget ->
+                indexedWidget.value.dependency?.let { dependency -> indexedWidget.index to dependency }
+            }
+            .groupBy({ it.second.groupId }, { it.first to it.second })
+            .values
+            .map { group -> group.sortedBy { it.first } }
+            .filter { group ->
+                group.any { (_, dependency) -> dependency.sourceWidgetIds.any { sourceWidgetId -> sourceWidgetId in dirtySourceIds } }
+            }
+            .sortedByDescending { group -> group.first().first }
+
+        if (dependencyGroups.isEmpty()) {
+            return didRebuild
+        }
+
+        val nextDirtyIds = mutableSetOf<Long>()
+        dependencyGroups.forEach { group ->
+            val oldIndices = group.map { it.first }
+            val oldWidgets = oldIndices.map { snapshot[it] }
+            val dependency = oldWidgets.firstOrNull()?.dependency ?: return@forEach
+            val rebuiltWidgets = buildMathWidgetsFromDependency(dependency, snapshot)
+
+            oldIndices.sortedDescending().forEach { index ->
+                widgets.removeAt(index)
+            }
+
+            if (rebuiltWidgets.isEmpty()) {
+                nextDirtyIds.addAll(oldWidgets.map { it.id })
+                didRebuild = true
+                return@forEach
+            }
+
+            val preservedWidgets = rebuiltWidgets.mapIndexed { index, widget ->
+                if (index < oldWidgets.size) {
+                    normalizeMathWorkspaceWidget(widget.copy(id = oldWidgets[index].id))
+                } else {
+                    normalizeMathWorkspaceWidget(widget)
+                }
+            }
+            widgets.addAll(oldIndices.first(), preservedWidgets)
+            nextDirtyIds.addAll(preservedWidgets.map { it.id })
+            if (oldWidgets.size > preservedWidgets.size) {
+                nextDirtyIds.addAll(oldWidgets.drop(preservedWidgets.size).map { it.id })
+            }
+            didRebuild = true
+        }
+
+        dirtySourceIds = nextDirtyIds
+    }
+
+    return didRebuild
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -107,13 +187,11 @@ fun MathPageScreen(
         CanvasViewportTransform(
             scale = scale.coerceAtLeast(0.001f),
             offsetX = offsetX,
-            offsetY = offsetY
+            offsetY = offsetY,
+            invertYAxis = true
         )
     }
     val viewportTransformState = rememberUpdatedState(viewportTransform)
-    fun currentViewportCenter(viewportWidth: Float, viewportHeight: Float): Offset {
-        return viewportTransform.screenToDocument(Offset(viewportWidth * 0.5f, viewportHeight * 0.5f))
-    }
 
     fun persistMathWidgets() {
         val widgetsSnapshot = mathWidgets.toList()
@@ -154,11 +232,7 @@ fun MathPageScreen(
     }
 
     fun normalizeWorkspaceWidget(widget: MathWidget): MathWidget {
-        return widget.copy(
-            backgroundColor = Color.TRANSPARENT,
-            gridVisible = false,
-            axisVisible = false
-        )
+        return normalizeMathWorkspaceWidget(widget)
     }
 
     val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
@@ -166,7 +240,11 @@ fun MathPageScreen(
             widgets = mathWidgets,
             screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
             hitRadiusPx = mathHitRadiusPx,
-            onWidgetsChanged = {
+            onWidgetsChanged = { changedWidgetIds ->
+                rebuildDependentMathWidgets(mathWidgets, changedWidgetIds)
+                changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
+                    selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId }.takeIf { it >= 0 }
+                }
                 refreshOverlay()
                 persistMathWidgets()
             },
@@ -176,10 +254,6 @@ fun MathPageScreen(
             },
             onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex }
         )
-    }
-
-    fun createDefaultWidgetCenter(viewportWidth: Float, viewportHeight: Float): Offset {
-        return currentViewportCenter(viewportWidth, viewportHeight)
     }
 
     LaunchedEffect(noteId) {
@@ -194,7 +268,7 @@ fun MathPageScreen(
         }
 
         mathWidgets.clear()
-        mathWidgets.addAll(result.mathWidgets)
+        mathWidgets.addAll(result.mathWidgets.map { normalizeMathWorkspaceWidget(it) })
         selectedWidgetIndex = result.mathWidgets.lastIndex.takeIf { result.mathWidgets.isNotEmpty() }
         refreshOverlay()
         persistMathWidgets()
@@ -218,13 +292,17 @@ fun MathPageScreen(
         }
 
         val viewportRect = remember(scale, offsetX, offsetY, viewportWidth, viewportHeight) {
-            val safeScale = scale.coerceAtLeast(0.001f)
-            RectF(
-                -offsetX / safeScale,
-                -offsetY / safeScale,
-                (-offsetX + viewportWidth) / safeScale,
-                (-offsetY + viewportHeight) / safeScale
+            val corners = listOf(
+                viewportTransform.screenToDocument(Offset(0f, 0f)),
+                viewportTransform.screenToDocument(Offset(viewportWidth, 0f)),
+                viewportTransform.screenToDocument(Offset(0f, viewportHeight)),
+                viewportTransform.screenToDocument(Offset(viewportWidth, viewportHeight))
             )
+            val minX = corners.minOf { it.x }
+            val maxX = corners.maxOf { it.x }
+            val minY = corners.minOf { it.y }
+            val maxY = corners.maxOf { it.y }
+            RectF(minX, minY, maxX, maxY)
         }
 
         fun handleMathTouch(event: MotionEvent): Boolean {
@@ -234,99 +312,92 @@ fun MathPageScreen(
             }
             val actionIndex = event.actionIndex.coerceIn(0, pointerCount - 1)
             val toolType = if (actionIndex in 0 until pointerCount) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
-            val documentEvent = MotionEvent.obtain(event)
-            documentEvent.transform(viewportTransformState.value.screenToDocumentMatrix())
-
-            try {
-                if (gestureMode == MathGestureMode.ROUTER) {
-                    mathTouchRouter.onTouchEvent(documentEvent)
-                    if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                        gestureMode = MathGestureMode.NONE
-                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
-                    }
-                    return true
-                }
-
-                val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
-                if (isFingerTool && event.pointerCount == 1 && event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    if (mathTouchRouter.onTouchEvent(documentEvent)) {
-                        gestureMode = MathGestureMode.ROUTER
-                        return true
-                    }
-                    gestureMode = MathGestureMode.PAN
-                    activePanPointerId = event.getPointerId(actionIndex)
-                    lastPanPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
-                    return true
-                }
-
-                if (event.pointerCount >= 2) {
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                            gestureMode = MathGestureMode.TRANSFORM
-                            lastTransformCentroid = event.centroid()
-                            lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
-                            activePanPointerId = MotionEvent.INVALID_POINTER_ID
-                            return true
-                        }
-
-                        MotionEvent.ACTION_MOVE -> {
-                            if (gestureMode != MathGestureMode.TRANSFORM) {
-                                gestureMode = MathGestureMode.TRANSFORM
-                                lastTransformCentroid = event.centroid()
-                                lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
-                            }
-
-                            val currentCentroid = event.centroid()
-                            val currentSpan = event.averageSpan().coerceAtLeast(1f)
-                            val previousScale = scale.coerceAtLeast(0.001f)
-                            scale = (scale * (currentSpan / lastTransformSpan.coerceAtLeast(1f))).coerceIn(0.25f, 12f)
-                            val scaleRatio = scale / previousScale
-                            val pan = currentCentroid - lastTransformCentroid
-                            val adjustedOffsetX = (offsetX + pan.x - currentCentroid.x) * scaleRatio + currentCentroid.x
-                            val adjustedOffsetY = (offsetY + pan.y - currentCentroid.y) * scaleRatio + currentCentroid.y
-                            offsetX = adjustedOffsetX
-                            offsetY = adjustedOffsetY
-                            lastTransformCentroid = currentCentroid
-                            lastTransformSpan = currentSpan
-                            return true
-                        }
-
-                        MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            gestureMode = MathGestureMode.NONE
-                            activePanPointerId = MotionEvent.INVALID_POINTER_ID
-                            return true
-                        }
-                    }
-                }
-
-                if (gestureMode == MathGestureMode.PAN) {
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_MOVE -> {
-                            val pointerIndex = event.findPointerIndex(activePanPointerId).takeIf { it != -1 } ?: actionIndex
-                            if (pointerIndex != -1) {
-                                val currentPoint = Offset(event.getX(pointerIndex), event.getY(pointerIndex))
-                                val delta = currentPoint - lastPanPoint
-                                offsetX += delta.x
-                                offsetY += delta.y
-                                lastPanPoint = currentPoint
-                                return true
-                            }
-                        }
-
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            gestureMode = MathGestureMode.NONE
-                            activePanPointerId = MotionEvent.INVALID_POINTER_ID
-                            return true
-                        }
-                    }
-                }
-
+            if (gestureMode == MathGestureMode.ROUTER) {
+                mathTouchRouter.onTouchEvent(event)
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                     gestureMode = MathGestureMode.NONE
                     activePanPointerId = MotionEvent.INVALID_POINTER_ID
                 }
-            } finally {
-                documentEvent.recycle()
+                return true
+            }
+
+            val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
+            if (isFingerTool && event.pointerCount == 1 && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                if (mathTouchRouter.onTouchEvent(event)) {
+                    gestureMode = MathGestureMode.ROUTER
+                    return true
+                }
+                gestureMode = MathGestureMode.PAN
+                activePanPointerId = event.getPointerId(actionIndex)
+                lastPanPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+                return true
+            }
+
+            if (event.pointerCount >= 2) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                        gestureMode = MathGestureMode.TRANSFORM
+                        lastTransformCentroid = event.centroid()
+                        lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
+                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+                        if (gestureMode != MathGestureMode.TRANSFORM) {
+                            gestureMode = MathGestureMode.TRANSFORM
+                            lastTransformCentroid = event.centroid()
+                            lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
+                        }
+
+                        val currentCentroid = event.centroid()
+                        val currentSpan = event.averageSpan().coerceAtLeast(1f)
+                        val previousScale = scale.coerceAtLeast(0.001f)
+                        scale = (scale * (currentSpan / lastTransformSpan.coerceAtLeast(1f))).coerceIn(0.25f, 12f)
+                        val scaleRatio = scale / previousScale
+                        val pan = currentCentroid - lastTransformCentroid
+                        val adjustedOffsetX = (offsetX + pan.x - currentCentroid.x) * scaleRatio + currentCentroid.x
+                        val adjustedOffsetY = (offsetY + pan.y - currentCentroid.y) * scaleRatio + currentCentroid.y
+                        offsetX = adjustedOffsetX
+                        offsetY = adjustedOffsetY
+                        lastTransformCentroid = currentCentroid
+                        lastTransformSpan = currentSpan
+                        return true
+                    }
+
+                    MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        gestureMode = MathGestureMode.NONE
+                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                }
+            }
+
+            if (gestureMode == MathGestureMode.PAN) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> {
+                        val pointerIndex = event.findPointerIndex(activePanPointerId).takeIf { it != -1 } ?: actionIndex
+                        if (pointerIndex != -1) {
+                            val currentPoint = Offset(event.getX(pointerIndex), event.getY(pointerIndex))
+                            val delta = currentPoint - lastPanPoint
+                            offsetX += delta.x
+                            offsetY += delta.y
+                            lastPanPoint = currentPoint
+                            return true
+                        }
+                    }
+
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        gestureMode = MathGestureMode.NONE
+                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                }
+            }
+
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                gestureMode = MathGestureMode.NONE
+                activePanPointerId = MotionEvent.INVALID_POINTER_ID
             }
 
             return false
@@ -364,28 +435,20 @@ fun MathPageScreen(
                     }
 
                     mathToolbarAction("新页", Icons.Default.Add) {
-                        addMathWidget(createMathPageWidget(createDefaultWidgetCenter(viewportWidth, viewportHeight), label = "数学页"))
+                        mathEditorOperation = MathEditorOperation.NEW_PAGE
+                        showMathEditor = true
                     }
                     mathToolbarAction("点", Icons.Default.FiberManualRecord) {
-                        addMathWidget(
-                            normalizeWorkspaceWidget(
-                                createMathPointWidget(createDefaultWidgetCenter(viewportWidth, viewportHeight), label = "点")
-                            )
-                        )
+                        mathEditorOperation = MathEditorOperation.POINT
+                        showMathEditor = true
                     }
                     mathToolbarAction("线段", Icons.Default.HorizontalRule) {
-                        addMathWidget(
-                            normalizeWorkspaceWidget(
-                                createMathLineWidget(createDefaultWidgetCenter(viewportWidth, viewportHeight), label = "线段")
-                            )
-                        )
+                        mathEditorOperation = MathEditorOperation.LINE
+                        showMathEditor = true
                     }
                     mathToolbarAction("圆", Icons.Default.Circle) {
-                        addMathWidget(
-                            normalizeWorkspaceWidget(
-                                createMathCircleWidget(createDefaultWidgetCenter(viewportWidth, viewportHeight), label = "圆")
-                            )
-                        )
+                        mathEditorOperation = MathEditorOperation.CIRCLE
+                        showMathEditor = true
                     }
                     mathToolbarAction("函数", Icons.Default.Functions) {
                         mathEditorOperation = MathEditorOperation.FUNCTION
@@ -455,7 +518,7 @@ fun MathPageScreen(
                 visible = showMathEditor,
                 widgets = mathWidgets.toList(),
                 selectedWidgetIndex = selectedWidgetIndex,
-                viewportCenter = currentViewportCenter(viewportWidth, viewportHeight),
+                workspaceOrigin = Offset.Zero,
                 initialOperation = mathEditorOperation,
                 onDismiss = {
                     showMathEditor = false
