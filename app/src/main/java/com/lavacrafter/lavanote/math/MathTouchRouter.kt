@@ -15,6 +15,7 @@ class MathTouchRouter(
     private val onDragFinished: (MathWidget) -> Unit = {},
     private val onFocusedWidgetChanged: (Int?) -> Unit = {}
 ) {
+    var bubblePreviewEnabled: Boolean = false
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var activeWidgetId: Long = -1L
     private var activeFrameHandle: MathWidgetFrameHandle = MathWidgetFrameHandle.NONE
@@ -27,7 +28,7 @@ class MathTouchRouter(
     fun onTouchEvent(event: MotionEvent): Boolean {
         val actionIndex = event.actionIndex
         val toolType = if (actionIndex in 0 until event.pointerCount) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
-        if (toolType != MotionEvent.TOOL_TYPE_FINGER) {
+        if (!bubblePreviewEnabled && toolType != MotionEvent.TOOL_TYPE_FINGER) {
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                 clearGestureState()
             }
@@ -37,7 +38,7 @@ class MathTouchRouter(
         return when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> handleDown(event)
             MotionEvent.ACTION_MOVE -> handleMove(event)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> handleUp(event)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> handleUp()
             else -> false
         }
     }
@@ -67,6 +68,22 @@ class MathTouchRouter(
         hasMoved = false
         onFocusedWidgetChanged(hit.first)
         return true
+    }
+
+    fun pickTargetAt(point: Offset): MathWidgetPickTarget? {
+        for (widgetIndex in widgets.indices.reversed()) {
+            val widget = widgets[widgetIndex]
+            val anchorHit = widget.hitTestKeyPoint(point, hitRadiusPx)
+            if (anchorHit != null) {
+                return MathWidgetPickTarget.Anchor(anchorHit)
+            }
+
+            val geometryTarget = widget.hitTestGeometry(point, hitRadiusPx)
+            if (geometryTarget != null) {
+                return geometryTarget
+            }
+        }
+        return null
     }
 
     private fun handleMove(event: MotionEvent): Boolean {
@@ -131,7 +148,7 @@ class MathTouchRouter(
         return true
     }
 
-    private fun handleUp(event: MotionEvent): Boolean {
+    private fun handleUp(): Boolean {
         val currentIndex = widgets.indexOfFirst { it.id == activeWidgetId }
         val consumed = currentIndex in widgets.indices
         if (consumed) {

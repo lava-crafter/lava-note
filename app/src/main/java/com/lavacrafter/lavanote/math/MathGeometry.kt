@@ -122,6 +122,33 @@ fun circleCircleIntersections(first: MathCircle, second: MathCircle): List<Offse
     return listOf(firstPoint, secondPoint)
 }
 
+fun circleThroughThreePoints(first: Offset, second: Offset, third: Offset): MathCircle? {
+    val ax = first.x
+    val ay = first.y
+    val bx = second.x
+    val by = second.y
+    val cx = third.x
+    val cy = third.y
+
+    val determinant = 2f * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if (abs(determinant) <= NUMERICAL_EPSILON) {
+        return null
+    }
+
+    val aSquared = ax * ax + ay * ay
+    val bSquared = bx * bx + by * by
+    val cSquared = cx * cx + cy * cy
+
+    val centerX = (aSquared * (by - cy) + bSquared * (cy - ay) + cSquared * (ay - by)) / determinant
+    val centerY = (aSquared * (cx - bx) + bSquared * (ax - cx) + cSquared * (bx - ax)) / determinant
+    val center = Offset(centerX, centerY)
+    val radius = distance(center, first)
+    if (!radius.isFinite() || radius <= NUMERICAL_EPSILON) {
+        return null
+    }
+    return MathCircle(center = center, radius = radius)
+}
+
 fun parallelLineThrough(reference: GeoObject.LineSegment, through: Offset, length: Float = LARGE_LINE_LENGTH): GeoObject.LineSegment {
     val direction = normalizedDirection(reference.startX, reference.startY, reference.endX, reference.endY)
     val halfLength = length * 0.5f
@@ -277,6 +304,8 @@ fun nearestIntersection(
     objects: List<GeoObject>,
     guess: Offset,
     searchRadiusPx: Float? = null,
+    searchStartValue: Float? = null,
+    searchEndValue: Float? = null,
     viewport: RectF? = null
 ): Offset? {
     val candidates = mutableListOf<Offset>()
@@ -288,13 +317,27 @@ fun nearestIntersection(
     val limitedCandidates = searchRadiusPx?.let { radius ->
         candidates.filter { candidate -> distance(candidate, guess) <= radius }
     } ?: candidates
-    return limitedCandidates.minByOrNull { distance(it, guess) }
+    val rangedCandidates = if (searchStartValue != null && searchEndValue != null) {
+        val minValue = min(searchStartValue, searchEndValue)
+        val maxValue = max(searchStartValue, searchEndValue)
+        limitedCandidates.filter { candidate -> candidate.x in minValue..maxValue }
+    } else {
+        limitedCandidates
+    }
+    return rangedCandidates.minByOrNull { distance(it, guess) }
 }
 
-fun nearestZeroPoint(graph: GeoObject.FunctionGraph, guess: Offset, searchRadiusPx: Float = 250f, viewport: RectF? = null): Offset? {
+fun nearestZeroPoint(
+    graph: GeoObject.FunctionGraph,
+    guess: Offset,
+    searchRadiusPx: Float = 250f,
+    searchStartValue: Float? = null,
+    searchEndValue: Float? = null,
+    viewport: RectF? = null
+): Offset? {
     val normalized = normalizeMathExpression(graph.expression, graph.variableName)
     val expression = ExpressionWrapper(normalized, graph.variableName)
-    val center = guess.x.takeIf { graph.orientation == GraphOrientation.Y_OF_X } ?: guess.y
+    val axisValue = if (graph.orientation == GraphOrientation.Y_OF_X) guess.x else guess.y
     val viewportStart = when (graph.orientation) {
         GraphOrientation.Y_OF_X -> viewport?.left
         GraphOrientation.X_OF_Y -> viewport?.top
@@ -303,9 +346,15 @@ fun nearestZeroPoint(graph: GeoObject.FunctionGraph, guess: Offset, searchRadius
         GraphOrientation.Y_OF_X -> viewport?.right
         GraphOrientation.X_OF_Y -> viewport?.bottom
     }
-    val searchStart = (center - searchRadiusPx).coerceAtLeast(viewportStart ?: center - searchRadiusPx)
-    val searchEnd = (center + searchRadiusPx).coerceAtMost(viewportEnd ?: center + searchRadiusPx)
-    val samples = sampleZeroCandidates(expression, graph.variableName, searchStart, searchEnd, graph.orientation)
+    val searchStart = searchStartValue ?: (axisValue - searchRadiusPx)
+    val searchEnd = searchEndValue ?: (axisValue + searchRadiusPx)
+    val boundedStart = searchStart.coerceAtLeast(viewportStart ?: searchStart)
+    val boundedEnd = searchEnd.coerceAtMost(viewportEnd ?: searchEnd)
+    val minAxis = min(boundedStart, boundedEnd)
+    val maxAxis = max(boundedStart, boundedEnd)
+    val searchStartAxis = minAxis
+    val searchEndAxis = maxAxis
+    val samples = sampleZeroCandidates(expression, graph.variableName, searchStartAxis, searchEndAxis, graph.orientation)
     return samples.minByOrNull { distance(it, guess) }
 }
 
@@ -313,6 +362,8 @@ fun nearestExtremumPoint(
     graph: GeoObject.FunctionGraph,
     guess: Offset,
     searchRadiusPx: Float = 250f,
+    searchStartValue: Float? = null,
+    searchEndValue: Float? = null,
     viewport: RectF? = null,
     findMax: Boolean = false
 ): Offset? {
@@ -327,9 +378,11 @@ fun nearestExtremumPoint(
         GraphOrientation.Y_OF_X -> viewport?.right
         GraphOrientation.X_OF_Y -> viewport?.bottom
     }
-    val searchStart = (guessAxis - searchRadiusPx).coerceAtLeast(viewportStart ?: guessAxis - searchRadiusPx)
-    val searchEnd = (guessAxis + searchRadiusPx).coerceAtMost(viewportEnd ?: guessAxis + searchRadiusPx)
-    val sampled = sampleGraphExtremum(expression, graph.variableName, searchStart, searchEnd, graph.orientation, findMax)
+    val searchStart = searchStartValue ?: (guessAxis - searchRadiusPx)
+    val searchEnd = searchEndValue ?: (guessAxis + searchRadiusPx)
+    val boundedStart = searchStart.coerceAtLeast(viewportStart ?: searchStart)
+    val boundedEnd = searchEnd.coerceAtMost(viewportEnd ?: searchEnd)
+    val sampled = sampleGraphExtremum(expression, graph.variableName, min(boundedStart, boundedEnd), max(boundedStart, boundedEnd), graph.orientation, findMax)
     return sampled.minByOrNull { distance(it, guess) }
 }
 
@@ -633,6 +686,21 @@ private fun normalizedDirection(startX: Float, startY: Float, endX: Float, endY:
 
 private fun normalized(vector: Offset): Offset {
     return normalizeVector(vector)
+}
+
+fun projectPointToLine(point: Offset, line: MathLine): Offset {
+    val lineVector = Offset(line.end.x - line.start.x, line.end.y - line.start.y)
+    val lengthSquared = lineVector.x * lineVector.x + lineVector.y * lineVector.y
+    if (lengthSquared <= NUMERICAL_EPSILON) {
+        return line.start
+    }
+
+    val pointVector = Offset(point.x - line.start.x, point.y - line.start.y)
+    val t = ((pointVector.x * lineVector.x) + (pointVector.y * lineVector.y)) / lengthSquared
+    return Offset(
+        x = line.start.x + lineVector.x * t,
+        y = line.start.y + lineVector.y * t
+    )
 }
 
 private fun distanceToLine(point: Offset, line: MathLine): Float {

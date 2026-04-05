@@ -119,6 +119,7 @@ fun createMathLineWidgetBetween(
     end: Offset,
     label: String? = null,
     strokeWidth: Float = 4f,
+    representation: LineRepresentation = LineRepresentation.SEGMENT,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -130,7 +131,7 @@ fun createMathLineWidgetBetween(
                 endX = end.x,
                 endY = end.y,
                 strokeWidth = strokeWidth,
-                representation = LineRepresentation.SEGMENT,
+                representation = representation,
                 label = label
             )
         ),

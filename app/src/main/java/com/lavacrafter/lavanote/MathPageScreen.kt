@@ -61,12 +61,16 @@ import com.lavacrafter.lavanote.math.MathEditorOperation
 import com.lavacrafter.lavanote.math.MathOverlayView
 import com.lavacrafter.lavanote.math.MathTouchRouter
 import com.lavacrafter.lavanote.math.MathWidget
+import com.lavacrafter.lavanote.math.applyCanvasSelection
+import com.lavacrafter.lavanote.math.defaultMathEditorRequest
 import com.lavacrafter.lavanote.math.buildMathWidgetsFromDependency
 import com.lavacrafter.lavanote.math.createMathCircleWidget
 import com.lavacrafter.lavanote.math.createMathLineWidget
 import com.lavacrafter.lavanote.math.createMathPageWidget
 import com.lavacrafter.lavanote.math.createMathPointWidget
 import com.lavacrafter.lavanote.math.createMathFunctionWidget
+import com.lavacrafter.lavanote.math.requiresCanvasSelection
+import com.lavacrafter.lavanote.math.selectionChangedComparedTo
 import com.lavacrafter.lavanote.model.CanvasViewportTransform
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -74,15 +78,6 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-
-private fun normalizeMathWorkspaceWidget(widget: MathWidget): MathWidget {
-    return widget.copy(
-        backgroundColor = Color.TRANSPARENT,
-        gridVisible = false,
-        axisVisible = false,
-        showMeasurements = false
-    )
-}
 
 private fun rebuildDependentMathWidgets(
     widgets: MutableList<MathWidget>,
@@ -154,6 +149,14 @@ private fun rebuildDependentMathWidgets(
     return didRebuild
 }
 
+private fun normalizeMathWorkspaceWidget(widget: MathWidget): MathWidget {
+    return widget.copy(
+        backgroundColor = Color.TRANSPARENT,
+        gridVisible = false,
+        axisVisible = false,
+        showMeasurements = false
+    )
+}
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun MathPageScreen(
@@ -177,6 +180,9 @@ fun MathPageScreen(
     var offsetY by remember(noteId) { mutableStateOf(0f) }
     var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
     var showMathEditor by remember(noteId) { mutableStateOf(false) }
+    var mathEditorRequest by remember(noteId) {
+        mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList()))
+    }
     var gestureMode by remember(noteId) { mutableStateOf(MathGestureMode.NONE) }
     var activePanPointerId by remember(noteId) { mutableStateOf(MotionEvent.INVALID_POINTER_ID) }
     var lastPanPoint by remember(noteId) { mutableStateOf(Offset.Zero) }
@@ -231,8 +237,10 @@ fun MathPageScreen(
         persistMathWidgets()
     }
 
-    fun normalizeWorkspaceWidget(widget: MathWidget): MathWidget {
-        return normalizeMathWorkspaceWidget(widget)
+    fun openMathEditor(operation: MathEditorOperation) {
+        mathEditorOperation = operation
+        mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedWidgetIndex, mathWidgets.toList())
+        showMathEditor = true
     }
 
     val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
@@ -246,7 +254,6 @@ fun MathPageScreen(
                     selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId }.takeIf { it >= 0 }
                 }
                 refreshOverlay()
-                persistMathWidgets()
             },
             onDragFinished = {
                 refreshOverlay()
@@ -254,6 +261,10 @@ fun MathPageScreen(
             },
             onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex }
         )
+    }
+
+    LaunchedEffect(showMathEditor) {
+        mathTouchRouter.bubblePreviewEnabled = showMathEditor
     }
 
     LaunchedEffect(noteId) {
@@ -312,6 +323,21 @@ fun MathPageScreen(
             }
             val actionIndex = event.actionIndex.coerceIn(0, pointerCount - 1)
             val toolType = if (actionIndex in 0 until pointerCount) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+            val isStylusTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+            if (showMathEditor && mathEditorRequest.requiresCanvasSelection() && isStylusTool) {
+                val documentPoint = viewportTransformState.value.screenToDocument(Offset(event.getX(actionIndex), event.getY(actionIndex)))
+                val updatedRequest = mathEditorRequest.applyCanvasSelection(
+                    target = mathTouchRouter.pickTargetAt(documentPoint),
+                    documentPoint = documentPoint,
+                    widgets = mathWidgets.toList()
+                )
+                if (updatedRequest != mathEditorRequest) {
+                    mathEditorRequest = updatedRequest
+                    selectedWidgetIndex = updatedRequest.selectedWidgetIndex
+                    refreshOverlay()
+                }
+                return true
+            }
             if (gestureMode == MathGestureMode.ROUTER) {
                 mathTouchRouter.onTouchEvent(event)
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -434,34 +460,13 @@ fun MathPageScreen(
                         )
                     }
 
-                    mathToolbarAction("新页", Icons.Default.Add) {
-                        mathEditorOperation = MathEditorOperation.NEW_PAGE
-                        showMathEditor = true
-                    }
-                    mathToolbarAction("点", Icons.Default.FiberManualRecord) {
-                        mathEditorOperation = MathEditorOperation.POINT
-                        showMathEditor = true
-                    }
-                    mathToolbarAction("线段", Icons.Default.HorizontalRule) {
-                        mathEditorOperation = MathEditorOperation.LINE
-                        showMathEditor = true
-                    }
-                    mathToolbarAction("圆", Icons.Default.Circle) {
-                        mathEditorOperation = MathEditorOperation.CIRCLE
-                        showMathEditor = true
-                    }
-                    mathToolbarAction("函数", Icons.Default.Functions) {
-                        mathEditorOperation = MathEditorOperation.FUNCTION
-                        showMathEditor = true
-                    }
-                    mathToolbarAction("几何", Icons.Default.Calculate) {
-                        mathEditorOperation = MathEditorOperation.INTERSECTION
-                        showMathEditor = true
-                    }
-                    mathToolbarAction("变换", Icons.Default.Transform) {
-                        mathEditorOperation = MathEditorOperation.ROTATE
-                        showMathEditor = true
-                    }
+                    mathToolbarAction("新页", Icons.Default.Add) { openMathEditor(MathEditorOperation.NEW_PAGE) }
+                    mathToolbarAction("点", Icons.Default.FiberManualRecord) { openMathEditor(MathEditorOperation.POINT) }
+                    mathToolbarAction("线段", Icons.Default.HorizontalRule) { openMathEditor(MathEditorOperation.LINE) }
+                    mathToolbarAction("圆", Icons.Default.Circle) { openMathEditor(MathEditorOperation.CIRCLE) }
+                    mathToolbarAction("函数", Icons.Default.Functions) { openMathEditor(MathEditorOperation.FUNCTION) }
+                    mathToolbarAction("几何", Icons.Default.Calculate) { openMathEditor(MathEditorOperation.INTERSECTION) }
+                    mathToolbarAction("变换", Icons.Default.Transform) { openMathEditor(MathEditorOperation.ROTATE) }
                     mathToolbarAction("清空", Icons.Default.DeleteSweep) {
                         mathWidgets.clear()
                         selectedWidgetIndex = null
@@ -516,19 +521,33 @@ fun MathPageScreen(
         if (showMathEditor) {
             MathEditorDialog(
                 visible = showMathEditor,
+                request = mathEditorRequest,
                 widgets = mathWidgets.toList(),
-                selectedWidgetIndex = selectedWidgetIndex,
-                workspaceOrigin = Offset.Zero,
-                initialOperation = mathEditorOperation,
                 onDismiss = {
                     showMathEditor = false
+                },
+                onRequestChange = { newRequest ->
+                    val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
+                    mathEditorRequest = newRequest
+                    mathEditorOperation = newRequest.operation
+                    selectedWidgetIndex = newRequest.selectedWidgetIndex
+                    if (selectionChanged) {
+                        refreshOverlay()
+                    }
                 },
                 onCreateWidgets = { newWidgets ->
                     if (newWidgets.isNotEmpty()) {
                         val normalizedWidgets = if (mathEditorOperation == MathEditorOperation.NEW_PAGE) {
                             newWidgets
                         } else {
-                            newWidgets.map { normalizeWorkspaceWidget(it) }
+                            newWidgets.map { widget ->
+                                widget.copy(
+                                    backgroundColor = Color.TRANSPARENT,
+                                    gridVisible = false,
+                                    axisVisible = false,
+                                    showMeasurements = false
+                                )
+                            }
                         }
                         mathWidgets.addAll(normalizedWidgets)
                         selectedWidgetIndex = mathWidgets.lastIndex

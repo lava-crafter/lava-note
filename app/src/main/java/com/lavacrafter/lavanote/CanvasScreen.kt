@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Functions
@@ -109,11 +110,15 @@ import com.lavacrafter.lavanote.math.MathTouchRouter
 import com.lavacrafter.lavanote.math.MathWidget
 import com.lavacrafter.lavanote.math.MathEditorDialog
 import com.lavacrafter.lavanote.math.MathEditorOperation
+import com.lavacrafter.lavanote.math.applyCanvasSelection
+import com.lavacrafter.lavanote.math.defaultMathEditorRequest
 import com.lavacrafter.lavanote.math.createMathCircleWidget
 import com.lavacrafter.lavanote.math.createMathFunctionWidget
 import com.lavacrafter.lavanote.math.createMathLineWidget
 import com.lavacrafter.lavanote.math.createMathPageWidget
 import com.lavacrafter.lavanote.math.createMathPointWidget
+import com.lavacrafter.lavanote.math.requiresCanvasSelection
+import com.lavacrafter.lavanote.math.selectionChangedComparedTo
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -396,6 +401,8 @@ fun CanvasScreen(
     var offsetX by remember { mutableStateOf(0f) }
     var offsetY by remember { mutableStateOf(0f) }
     var isTransforming by remember { mutableStateOf(false) }
+    var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
+    var shapesModeEnabled by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
@@ -423,8 +430,12 @@ fun CanvasScreen(
     var savedCanvasPageHeight by remember(noteId) { mutableStateOf<Float?>(null) }
     var viewportFlingJob by remember(noteId) { mutableStateOf<Job?>(null) }
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
+    val canvasConfig = defaultCanvasConfig
+    val toolbarHeightDp = 60.dp
+    val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
+    val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
     val mathHitRadiusPx = with(density) { 40.dp.toPx() }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
@@ -438,6 +449,12 @@ fun CanvasScreen(
             }
             android.util.Log.e("CanvasScreen", "$label failed", t)
         }
+    }
+
+    fun cancelViewportFling() {
+        viewportFlingJob?.cancel()
+        viewportFlingJob = null
+        viewportScroller.abortAnimation()
     }
 
     fun recordPendingOperation() {
@@ -546,6 +563,9 @@ fun CanvasScreen(
     var mathMenuVisible by remember(noteId) { mutableStateOf(false) }
     var showMathEditor by remember(noteId) { mutableStateOf(false) }
     var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
+    var mathEditorRequest by remember(noteId) {
+        mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, selectedMathWidgetIndex, mathWidgets.toList()))
+    }
 
     val penPreset1 = remember(noteId) {
         BrushPresetState(BrushPresetId.PEN_1, ComposeColor.Black, 5f, 1f)
@@ -606,6 +626,13 @@ fun CanvasScreen(
             ?: BrushPresetId.HIGHLIGHTER_1
     }
 
+    fun openMathEditor(operation: MathEditorOperation) {
+        mathEditorOperation = operation
+        mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedMathWidgetIndex, mathWidgets.toList())
+        mathModeEnabled = true
+        showMathEditor = true
+    }
+
     LaunchedEffect(noteId) {
         applyBrushSettingsSnapshot(appPreferences.brushSettings.first())
         brushSettingsLoaded = true
@@ -622,26 +649,6 @@ fun CanvasScreen(
     var eraserSize by remember { mutableStateOf(40f) }
     var cursorPosition by remember { mutableStateOf<Offset?>(null) }
     var isEraserActive by remember { mutableStateOf(false) }
-    var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
-    var shapesModeEnabled by remember { mutableStateOf(false) }
-    val canvasConfig = defaultCanvasConfig
-    val toolbarHeightDp = 60.dp
-    val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
-    val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
-
-    fun cancelViewportFling() {
-        viewportFlingJob?.cancel()
-        viewportFlingJob = null
-        viewportScroller.abortAnimation()
-    }
-
-    fun currentDocumentHeightPx(): Float? {
-        return savedCanvasHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
-    }
-
-    fun currentPageHeightPx(): Float? {
-        return savedCanvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
-    }
 
     fun persistCanvasHeight(totalHeight: Float, pageHeight: Float) {
         val currentWidth = savedCanvasWidth ?: return
@@ -664,6 +671,14 @@ fun CanvasScreen(
                 )
             }
         }
+    }
+
+    fun currentDocumentHeightPx(): Float? {
+        return savedCanvasHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
+    }
+
+    fun currentPageHeightPx(): Float? {
+        return savedCanvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
     }
 
     fun normalizedViewportOffsets(
@@ -831,6 +846,8 @@ fun CanvasScreen(
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
     val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
     val mathModeEnabledState = rememberUpdatedState(mathModeEnabled)
+    val showMathEditorState = rememberUpdatedState(showMathEditor)
+    val mathEditorRequestState = rememberUpdatedState(mathEditorRequest)
     val currentBrushState = rememberUpdatedState(currentBrush)
 
     val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
@@ -1786,6 +1803,7 @@ fun CanvasScreen(
                                         else -> actionIndex
                                     }
                                     val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+                                    val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
 
                                     if (mathModeEnabledState.value && toolType == MotionEvent.TOOL_TYPE_FINGER) {
                                         val mathHandled = mathTouchRouter.onTouchEvent(documentEvent)
@@ -1793,6 +1811,23 @@ fun CanvasScreen(
                                             documentEvent.recycle()
                                             return@setOnTouchListener true
                                         }
+                                    }
+
+                                    if (mathModeEnabledState.value && showMathEditorState.value && mathEditorRequestState.value.requiresCanvasSelection() && (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_MOUSE)) {
+                                        val updatedRequest = mathEditorRequestState.value.applyCanvasSelection(
+                                            target = mathTouchRouter.pickTargetAt(documentPoint),
+                                            documentPoint = documentPoint,
+                                            widgets = mathWidgets.toList()
+                                        )
+                                        if (updatedRequest != mathEditorRequestState.value) {
+                                            mathEditorRequest = updatedRequest
+                                            mathEditorOperation = updatedRequest.operation
+                                            selectedMathWidgetIndex = updatedRequest.selectedWidgetIndex
+                                            mathOverlayViewRef.value?.selectedWidgetIndex = updatedRequest.selectedWidgetIndex
+                                            mathOverlayViewRef.value?.refresh()
+                                        }
+                                        documentEvent.recycle()
+                                        return@setOnTouchListener true
                                     }
 
                                     if (toolCheckIndex != -1) {
@@ -1804,7 +1839,6 @@ fun CanvasScreen(
                                     val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
                                     val effectivelyEraser = selectedToolTypeState.value == ToolType.ERASER || isSideButtonPressed
                                     val isLassoTool = selectedToolTypeState.value == ToolType.LASSO
-                                    val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
                                     val documentHeightPx = currentDocumentHeightPx()
                                     val layout = currentPageLayout()
                                     val pageSpec = resolvePageSpecForPoint(
@@ -2220,6 +2254,9 @@ fun CanvasScreen(
                     IconButton(onClick = onNavigateToMathPage) {
                         Icon(imageVector = Icons.Default.Functions, contentDescription = "数学页", tint = ComposeColor.White)
                     }
+                    IconButton(onClick = { openMathEditor(MathEditorOperation.FUNCTION) }) {
+                        Icon(imageVector = Icons.Default.Calculate, contentDescription = "数学编辑", tint = ComposeColor.White)
+                    }
                     IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
                         Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
                     }
@@ -2232,12 +2269,20 @@ fun CanvasScreen(
         if (showMathEditor) {
             MathEditorDialog(
                 visible = showMathEditor,
+                request = mathEditorRequest,
                 widgets = mathWidgets.toList(),
-                selectedWidgetIndex = selectedMathWidgetIndex,
-                workspaceOrigin = Offset.Zero,
-                initialOperation = mathEditorOperation,
                 onDismiss = {
                     showMathEditor = false
+                    mathModeEnabled = false
+                },
+                onRequestChange = { newRequest ->
+                    val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
+                    mathEditorRequest = newRequest
+                    mathEditorOperation = newRequest.operation
+                    selectedMathWidgetIndex = newRequest.selectedWidgetIndex
+                    if (selectionChanged) {
+                        refreshMathOverlay()
+                    }
                 },
                 onCreateWidgets = { newWidgets ->
                     addMathWidgets(newWidgets)
@@ -2245,7 +2290,12 @@ fun CanvasScreen(
                         selectedMathWidgetIndex = mathWidgets.lastIndex
                         refreshMathOverlay()
                     }
-                }
+                },
+                onRenameSelectedWidget = { newLabel ->
+                    val index = selectedMathWidgetIndex ?: return@MathEditorDialog
+                    updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
+                },
+                modifier = Modifier.align(Alignment.TopStart)
             )
         }
     }

@@ -41,11 +41,36 @@ enum class MathWidgetInteractionMode {
 }
 
 @Serializable
+enum class MathPointDefinitionMode {
+    COORDINATE,
+    INTEGER,
+    INTERSECTION,
+    EXTREMUM_MIN,
+    EXTREMUM_MAX
+}
+
+@Serializable
+enum class MathLineDefinitionMode {
+    SEGMENT,
+    RAY,
+    LINE
+}
+
+@Serializable
+enum class MathCircleDefinitionMode {
+    RADIUS,
+    THREE_POINT
+}
+
+@Serializable
 data class MathWidgetDependencySpec(
     val groupId: Long,
     val operation: MathEditorOperation,
     val centerX: Float,
     val centerY: Float,
+    val pointMode: MathPointDefinitionMode = MathPointDefinitionMode.COORDINATE,
+    val lineMode: MathLineDefinitionMode = MathLineDefinitionMode.SEGMENT,
+    val circleMode: MathCircleDefinitionMode = MathCircleDefinitionMode.RADIUS,
     val pointX: Float? = null,
     val pointY: Float? = null,
     val lineStartX: Float? = null,
@@ -55,6 +80,14 @@ data class MathWidgetDependencySpec(
     val circleCenterX: Float? = null,
     val circleCenterY: Float? = null,
     val circleRadius: Float? = null,
+    val circleRadiusPointX: Float? = null,
+    val circleRadiusPointY: Float? = null,
+    val circlePoint1X: Float? = null,
+    val circlePoint1Y: Float? = null,
+    val circlePoint2X: Float? = null,
+    val circlePoint2Y: Float? = null,
+    val circlePoint3X: Float? = null,
+    val circlePoint3Y: Float? = null,
     val expression: String = "sin(x)",
     val variableName: String = "x",
     val label: String? = null,
@@ -62,6 +95,8 @@ data class MathWidgetDependencySpec(
     val frameHeightPx: Float = 420f,
     val guessX: Float? = null,
     val guessY: Float? = null,
+    val searchStartValue: Float? = null,
+    val searchEndValue: Float? = null,
     val searchRadius: Float = 250f,
     val n: Int = 2,
     val angle: Float = 0f,
@@ -71,6 +106,7 @@ data class MathWidgetDependencySpec(
     val axisEndX: Float? = null,
     val axisEndY: Float? = null,
     val selectedWidgetId: Long? = null,
+    val selectedWidgetIds: List<Long> = emptyList(),
     val sourceWidgetIds: List<Long> = emptyList()
 )
 
@@ -95,10 +131,21 @@ data class GeoObjectAnchor(
 )
 
 data class MathWidgetAnchorHit(
+    val widgetId: Long,
     val objectIndex: Int,
     val anchorIndex: Int,
     val anchor: GeoObjectAnchor
 )
+
+sealed class MathWidgetPickTarget {
+    data class Widget(val widgetId: Long) : MathWidgetPickTarget()
+    data class Anchor(val anchorHit: MathWidgetAnchorHit) : MathWidgetPickTarget()
+    data class PointOnLine(
+        val widgetId: Long,
+        val lineIndex: Int,
+        val projectedPoint: Offset
+    ) : MathWidgetPickTarget()
+}
 
 data class MathWidgetFrameHit(
     val widgetIndex: Int,
@@ -469,11 +516,29 @@ data class MathWidget(
             geoObject.anchors().forEachIndexed { anchorIndex, anchor ->
                 val documentAnchor = contentToDocument(Offset(anchor.x, anchor.y))
                 if (distance(point, documentAnchor) <= hitRadiusPx) {
-                    return MathWidgetAnchorHit(objectIndex = objectIndex, anchorIndex = anchorIndex, anchor = anchor)
+                    return MathWidgetAnchorHit(widgetId = id, objectIndex = objectIndex, anchorIndex = anchorIndex, anchor = anchor)
                 }
             }
         }
         return null
+    }
+
+    fun hitTestGeometry(point: Offset, hitRadiusPx: Float): MathWidgetPickTarget? {
+        if (!hitTestBody(point)) {
+            return null
+        }
+
+        val line = geoObjects.firstOrNull { it is GeoObject.LineSegment } as? GeoObject.LineSegment
+        if (line != null) {
+            val lineStart = Offset(line.startX, line.startY)
+            val lineEnd = Offset(line.endX, line.endY)
+            val projected = projectPointToLine(point, MathLine(lineStart, lineEnd))
+            if (distance(projected, point) <= hitRadiusPx) {
+                return MathWidgetPickTarget.PointOnLine(widgetId = id, lineIndex = geoObjects.indexOf(line), projectedPoint = projected)
+            }
+        }
+
+        return MathWidgetPickTarget.Widget(widgetId = id)
     }
 
     fun moveBy(dx: Float, dy: Float): MathWidget {
