@@ -63,14 +63,14 @@ fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
             }
         }
         MathEditorOperation.LINE -> when {
-            lineStart == null -> "先点选起点。"
-            lineEnd == null -> "再点选终点。"
+            lineStart == null -> "第一下点选起点。"
+            lineEnd == null -> "第二下点选终点。"
             else -> "线已定义完成，可以继续微调。"
         }
         MathEditorOperation.CIRCLE -> when (circleMode) {
             MathCircleDefinitionMode.RADIUS -> when {
-                circleCenter == null -> "先点选圆心。"
-                circleRadiusPoint == null -> "再点选半径点，或直接输入半径。"
+                circleCenter == null -> "第一下点选圆心。"
+                circleRadiusPoint == null -> "第二下点选半径点，或直接输入半径。"
                 else -> "圆已定义完成，可以继续微调。"
             }
             MathCircleDefinitionMode.THREE_POINT -> when {

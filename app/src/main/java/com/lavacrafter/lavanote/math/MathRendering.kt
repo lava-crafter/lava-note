@@ -97,14 +97,6 @@ class MathWidgetRenderer {
             val positions = widget.frameHandlePositions(rotationHandleOffset = 32f)
             val handleRadius = 7f
             canvas.drawLine(positions.topCenter.x, positions.topCenter.y, positions.rotation.x, positions.rotation.y, framePaint)
-            drawHandle(canvas, positions.topLeft, handleRadius)
-            drawHandle(canvas, positions.topCenter, handleRadius)
-            drawHandle(canvas, positions.topRight, handleRadius)
-            drawHandle(canvas, positions.rightCenter, handleRadius)
-            drawHandle(canvas, positions.bottomRight, handleRadius)
-            drawHandle(canvas, positions.bottomCenter, handleRadius)
-            drawHandle(canvas, positions.bottomLeft, handleRadius)
-            drawHandle(canvas, positions.leftCenter, handleRadius)
             drawHandle(canvas, positions.rotation, handleRadius * 0.95f)
         }
     }

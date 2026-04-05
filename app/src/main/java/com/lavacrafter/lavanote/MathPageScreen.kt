@@ -28,8 +28,11 @@ import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Transform
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,6 +75,7 @@ import com.lavacrafter.lavanote.math.createMathPointWidget
 import com.lavacrafter.lavanote.math.createMathFunctionWidget
 import com.lavacrafter.lavanote.math.requiresCanvasSelection
 import com.lavacrafter.lavanote.math.selectionChangedComparedTo
+import com.lavacrafter.lavanote.math.snapIntegerPointForStylus
 import com.lavacrafter.lavanote.math.widgetIndexOrNull
 import com.lavacrafter.lavanote.model.CanvasViewportTransform
 import androidx.lifecycle.lifecycleScope
@@ -159,6 +163,16 @@ private fun normalizeMathWorkspaceWidget(widget: MathWidget): MathWidget {
         showMeasurements = false
     )
 }
+
+private val mathAxisScaleOptions = listOf(
+    "1x" to 1f,
+    "2x" to 2f,
+    "4x" to 4f,
+    "8x" to 8f,
+    "16x" to 16f,
+    "32x" to 32f,
+    "64x" to 64f
+)
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun MathPageScreen(
@@ -183,6 +197,7 @@ fun MathPageScreen(
     var offsetY by remember(noteId) { mutableStateOf(0f) }
     var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
     var showMathEditor by remember(noteId) { mutableStateOf(false) }
+    var axisMenuExpanded by remember(noteId) { mutableStateOf(false) }
     var mathEditorRequest by remember(noteId) {
         mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList()))
     }
@@ -315,6 +330,16 @@ fun MathPageScreen(
         val viewportHeight = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val contentTopInset = toolbarHeightPx + with(density) { 12.dp.toPx() }
 
+        fun setWorkspaceScale(targetScale: Float) {
+            val currentTransform = viewportTransformState.value
+            val anchorPoint = Offset(viewportWidth * 0.5f, (viewportHeight + contentTopInset) * 0.5f)
+            val anchorDocumentPoint = currentTransform.screenToDocument(anchorPoint)
+            val clampedScale = targetScale.coerceIn(0.25f, 64f)
+            scale = clampedScale
+            offsetX = anchorPoint.x - anchorDocumentPoint.x * clampedScale
+            offsetY = anchorPoint.y + anchorDocumentPoint.y * clampedScale
+        }
+
         LaunchedEffect(viewportWidth, viewportHeight) {
             if (scale < 0f) {
                 scale = 1f
@@ -348,7 +373,18 @@ fun MathPageScreen(
             val isMouseTool = toolType == MotionEvent.TOOL_TYPE_MOUSE
             val isHoverEvent = event.actionMasked == MotionEvent.ACTION_HOVER_ENTER || event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_EXIT
             if (showMathEditor && mathEditorRequest.requiresCanvasSelection() && (isStylusTool || isMouseTool)) {
-                val documentPoint = viewportTransformState.value.screenToDocument(Offset(event.getX(actionIndex), event.getY(actionIndex)))
+                val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+                val documentPoint = viewportTransformState.value.screenToDocument(screenPoint)
+                val selectionPoint = if (toolType == MotionEvent.TOOL_TYPE_STYLUS && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+                    snapIntegerPointForStylus(
+                        documentPoint = documentPoint,
+                        screenPoint = screenPoint,
+                        viewportTransform = viewportTransformState.value,
+                        maxScreenDistancePx = with(density) { 18.dp.toPx() }
+                    )
+                } else {
+                    documentPoint
+                }
                 val target = mathTouchRouter.pickTargetAt(documentPoint)
                 if (isHoverEvent) {
                     setMathSelectionPreview(
@@ -362,7 +398,7 @@ fun MathPageScreen(
                 if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
                     val updatedRequest = mathEditorRequest.applyCanvasSelection(
                         target = target,
-                        documentPoint = documentPoint,
+                        documentPoint = selectionPoint,
                         widgets = mathWidgets.toList()
                     )
                     if (updatedRequest != mathEditorRequest) {
@@ -415,7 +451,7 @@ fun MathPageScreen(
                         val currentCentroid = event.centroid()
                         val currentSpan = event.averageSpan().coerceAtLeast(1f)
                         val previousScale = scale.coerceAtLeast(0.001f)
-                        scale = (scale * (currentSpan / lastTransformSpan.coerceAtLeast(1f))).coerceIn(0.25f, 12f)
+                        scale = (scale * (currentSpan / lastTransformSpan.coerceAtLeast(1f))).coerceIn(0.25f, 64f)
                         val scaleRatio = scale / previousScale
                         val pan = currentCentroid - lastTransformCentroid
                         val adjustedOffsetX = (offsetX + pan.x - currentCentroid.x) * scaleRatio + currentCentroid.x
@@ -502,6 +538,30 @@ fun MathPageScreen(
                     mathToolbarAction("圆", Icons.Default.Circle) { openMathEditor(MathEditorOperation.CIRCLE) }
                     mathToolbarAction("函数", Icons.Default.Functions) { openMathEditor(MathEditorOperation.FUNCTION) }
                     mathToolbarAction("几何", Icons.Default.Calculate) { openMathEditor(MathEditorOperation.INTERSECTION) }
+                    Box {
+                        FilledTonalButton(
+                            onClick = { axisMenuExpanded = true },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 44.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.ZoomIn, contentDescription = "坐标轴", modifier = Modifier.padding(end = 8.dp))
+                            Text("坐标轴")
+                        }
+                        DropdownMenu(
+                            expanded = axisMenuExpanded,
+                            onDismissRequest = { axisMenuExpanded = false }
+                        ) {
+                            mathAxisScaleOptions.forEach { (label, presetScale) ->
+                                DropdownMenuItem(
+                                    text = { Text(if (abs(presetScale - scale) <= 0.01f) "✓ $label" else label) },
+                                    onClick = {
+                                        setWorkspaceScale(presetScale)
+                                        axisMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
                     mathToolbarAction("变换", Icons.Default.Transform) { openMathEditor(MathEditorOperation.ROTATE) }
                     mathToolbarAction("清空", Icons.Default.DeleteSweep) {
                         mathWidgets.clear()

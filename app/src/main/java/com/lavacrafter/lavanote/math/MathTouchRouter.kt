@@ -4,7 +4,6 @@ import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.lavanote.interaction.moveMathWidgetAnchor
 import com.lavacrafter.lavanote.interaction.moveMathWidgetBy
-import com.lavacrafter.lavanote.interaction.resizeMathWidgetFrame
 import com.lavacrafter.lavanote.interaction.rotateMathWidgetContent
 
 class MathTouchRouter(
@@ -127,16 +126,7 @@ class MathTouchRouter(
                 startDocumentPoint = currentDocumentPoint
                 rotated
             }
-            activeFrameHandle != MathWidgetFrameHandle.NONE -> {
-                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
-                    return true
-                }
-                hasMoved = true
-                val start = startBounds ?: widget.bounds
-                val resized = resizeMathWidgetFrame(widget, activeFrameHandle, start, currentDocumentPoint)
-                startBounds = resized.bounds.let { android.graphics.RectF(it) }
-                resized
-            }
+            activeFrameHandle != MathWidgetFrameHandle.NONE -> widget
             else -> widget
         }
 
@@ -163,7 +153,7 @@ class MathTouchRouter(
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
             val frameHandle = widget.hitTestFrameHandle(documentPoint, hitRadiusPx, rotationHandleOffset = 32f)
-            if (frameHandle != MathWidgetFrameHandle.NONE) {
+            if (frameHandle == MathWidgetFrameHandle.ROTATE) {
                 return widgetIndex to (frameHandle to null)
             }
 

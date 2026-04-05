@@ -121,6 +121,7 @@ import com.lavacrafter.lavanote.math.createMathPointWidget
 import com.lavacrafter.lavanote.math.widgetIndexOrNull
 import com.lavacrafter.lavanote.math.requiresCanvasSelection
 import com.lavacrafter.lavanote.math.selectionChangedComparedTo
+import com.lavacrafter.lavanote.math.snapIntegerPointForStylus
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -1836,7 +1837,18 @@ fun CanvasScreen(
                                     }
 
                                     if (mathModeEnabledState.value && showMathEditorState.value && mathEditorRequestState.value.requiresCanvasSelection() && (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_MOUSE)) {
+                                        val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
                                         val target = mathTouchRouter.pickTargetAt(documentPoint)
+                                        val selectionPoint = if (toolType == MotionEvent.TOOL_TYPE_STYLUS && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+                                            snapIntegerPointForStylus(
+                                                documentPoint = documentPoint,
+                                                screenPoint = screenPoint,
+                                                viewportTransform = viewport,
+                                                maxScreenDistancePx = with(density) { 18.dp.toPx() }
+                                            )
+                                        } else {
+                                            documentPoint
+                                        }
                                         when (event.actionMasked) {
                                             MotionEvent.ACTION_HOVER_ENTER,
                                             MotionEvent.ACTION_HOVER_MOVE -> {
@@ -1850,7 +1862,7 @@ fun CanvasScreen(
                                             MotionEvent.ACTION_POINTER_DOWN -> {
                                                 val updatedRequest = mathEditorRequestState.value.applyCanvasSelection(
                                                     target = target,
-                                                    documentPoint = documentPoint,
+                                                    documentPoint = selectionPoint,
                                                     widgets = mathWidgets.toList()
                                                 )
                                                 if (updatedRequest != mathEditorRequestState.value) {
