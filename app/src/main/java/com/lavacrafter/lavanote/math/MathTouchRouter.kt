@@ -10,7 +10,7 @@ import com.lavacrafter.lavanote.interaction.rotateMathWidgetContent
 class MathTouchRouter(
     private val widgets: MutableList<MathWidget>,
     private val screenToDocument: (Float, Float) -> Offset,
-    private val hitRadiusPx: Float = 24f,
+    private val hitRadiusPx: Float = 40f,
     private val onWidgetsChanged: () -> Unit = {},
     private val onDragFinished: (MathWidget) -> Unit = {},
     private val onFocusedWidgetChanged: (Int?) -> Unit = {}
@@ -129,7 +129,7 @@ class MathTouchRouter(
     private fun findHit(documentPoint: Offset): Pair<Int, Pair<MathWidgetFrameHandle, MathWidgetAnchorHit?>>? {
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
-            val frameHandle = widget.hitTestFrameHandle(documentPoint, hitRadiusPx, rotationHandleOffset = 28f)
+            val frameHandle = widget.hitTestFrameHandle(documentPoint, hitRadiusPx, rotationHandleOffset = 32f)
             if (frameHandle != MathWidgetFrameHandle.NONE) {
                 return widgetIndex to (frameHandle to null)
             }

@@ -91,8 +91,8 @@ class MathWidgetRenderer {
         canvas.drawRect(bounds, framePaint)
 
         if (selected) {
-            val positions = widget.frameHandlePositions(rotationHandleOffset = 28f)
-            val handleRadius = 5f
+            val positions = widget.frameHandlePositions(rotationHandleOffset = 32f)
+            val handleRadius = 7f
             canvas.drawLine(positions.topCenter.x, positions.topCenter.y, positions.rotation.x, positions.rotation.y, framePaint)
             drawHandle(canvas, positions.topLeft, handleRadius)
             drawHandle(canvas, positions.topCenter, handleRadius)
@@ -248,7 +248,7 @@ class MathWidgetRenderer {
     }
 
     private fun drawAnchors(canvas: Canvas, widget: MathWidget, zoom: Float) {
-        val radius = (6f / zoom.coerceAtLeast(0.001f)).coerceAtLeast(2f)
+        val radius = (8f / zoom.coerceAtLeast(0.001f)).coerceAtLeast(3f)
         widget.geoObjects.forEach { geoObject ->
             geoObject.anchors().forEach { anchor ->
                 drawHandle(canvas, Offset(anchor.x, anchor.y), radius)

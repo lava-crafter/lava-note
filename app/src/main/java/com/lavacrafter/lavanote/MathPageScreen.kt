@@ -1,0 +1,601 @@
+package com.lavacrafter.lavanote
+
+import android.graphics.Color
+import android.graphics.RectF
+import android.view.MotionEvent
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Circle
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Transform
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.lavacrafter.lavanote.data.NoteContentRepository
+import com.lavacrafter.lavanote.math.MathEditorDialog
+import com.lavacrafter.lavanote.math.MathEditorOperation
+import com.lavacrafter.lavanote.math.MathOverlayView
+import com.lavacrafter.lavanote.math.MathTouchRouter
+import com.lavacrafter.lavanote.math.MathWidget
+import com.lavacrafter.lavanote.math.createMathCircleWidget
+import com.lavacrafter.lavanote.math.createMathLineWidget
+import com.lavacrafter.lavanote.math.createMathPageWidget
+import com.lavacrafter.lavanote.math.createMathPointWidget
+import com.lavacrafter.lavanote.math.createMathFunctionWidget
+import com.lavacrafter.lavanote.model.CanvasViewportTransform
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun MathPageScreen(
+    noteId: Long,
+    contentRepository: NoteContentRepository,
+    onNavigateBack: () -> Unit,
+    onPreviewPathUpdated: (String?) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
+    val density = LocalDensity.current
+    val toolbarHeight = 72.dp
+    val toolbarHeightPx = with(density) { toolbarHeight.toPx() }
+    val mathHitRadiusPx = with(density) { 40.dp.toPx() }
+    val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
+    val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
+    var selectedWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var scale by remember(noteId) { mutableStateOf(-1f) }
+    var offsetX by remember(noteId) { mutableStateOf(0f) }
+    var offsetY by remember(noteId) { mutableStateOf(0f) }
+    var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
+    var showMathEditor by remember(noteId) { mutableStateOf(false) }
+    var gestureMode by remember(noteId) { mutableStateOf(MathGestureMode.NONE) }
+    var activePanPointerId by remember(noteId) { mutableStateOf(MotionEvent.INVALID_POINTER_ID) }
+    var lastPanPoint by remember(noteId) { mutableStateOf(Offset.Zero) }
+    var lastTransformCentroid by remember(noteId) { mutableStateOf(Offset.Zero) }
+    var lastTransformSpan by remember(noteId) { mutableStateOf(0f) }
+
+    val viewportTransform = remember(scale, offsetX, offsetY) {
+        CanvasViewportTransform(
+            scale = scale.coerceAtLeast(0.001f),
+            offsetX = offsetX,
+            offsetY = offsetY
+        )
+    }
+    val viewportTransformState = rememberUpdatedState(viewportTransform)
+    fun currentViewportCenter(viewportWidth: Float, viewportHeight: Float): Offset {
+        return viewportTransform.screenToDocument(Offset(viewportWidth * 0.5f, viewportHeight * 0.5f))
+    }
+
+    fun persistMathWidgets() {
+        val widgetsSnapshot = mathWidgets.toList()
+        persistenceScope.launch {
+            try {
+                val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
+                onPreviewPathUpdated(previewPath)
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.e("MathPageScreen", "saveMathWidgets failed noteId=$noteId", t)
+            }
+        }
+    }
+
+    fun refreshOverlay() {
+        mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
+        mathOverlayViewRef.value?.selectedWidgetIndex = selectedWidgetIndex
+        mathOverlayViewRef.value?.refresh()
+    }
+
+    fun addMathWidget(widget: MathWidget) {
+        mathWidgets.add(widget)
+        selectedWidgetIndex = mathWidgets.lastIndex
+        refreshOverlay()
+        persistMathWidgets()
+    }
+
+    fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
+        if (index !in mathWidgets.indices) {
+            return
+        }
+        mathWidgets[index] = updater(mathWidgets[index])
+        selectedWidgetIndex = index
+        refreshOverlay()
+        persistMathWidgets()
+    }
+
+    fun normalizeWorkspaceWidget(widget: MathWidget): MathWidget {
+        return widget.copy(
+            backgroundColor = Color.TRANSPARENT,
+            gridVisible = false,
+            axisVisible = false
+        )
+    }
+
+    val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
+        MathTouchRouter(
+            widgets = mathWidgets,
+            screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
+            hitRadiusPx = mathHitRadiusPx,
+            onWidgetsChanged = {
+                refreshOverlay()
+                persistMathWidgets()
+            },
+            onDragFinished = {
+                refreshOverlay()
+                persistMathWidgets()
+            },
+            onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex }
+        )
+    }
+
+    fun createDefaultWidgetCenter(viewportWidth: Float, viewportHeight: Float): Offset {
+        return currentViewportCenter(viewportWidth, viewportHeight)
+    }
+
+    LaunchedEffect(noteId) {
+        val result = try {
+            contentRepository.loadNote(noteId)
+        } catch (t: Throwable) {
+            if (t is java.util.concurrent.CancellationException) {
+                throw t
+            }
+            android.util.Log.e("MathPageScreen", "loadNote failed noteId=$noteId", t)
+            com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
+        }
+
+        mathWidgets.clear()
+        mathWidgets.addAll(result.mathWidgets)
+        selectedWidgetIndex = result.mathWidgets.lastIndex.takeIf { result.mathWidgets.isNotEmpty() }
+        refreshOverlay()
+        persistMathWidgets()
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ComposeColor(0xFFF5F2EA))
+    ) {
+        val viewportWidth = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val viewportHeight = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val contentTopInset = toolbarHeightPx + with(density) { 12.dp.toPx() }
+
+        LaunchedEffect(viewportWidth, viewportHeight) {
+            if (scale < 0f) {
+                scale = 1f
+                offsetX = 0f
+                offsetY = contentTopInset
+            }
+        }
+
+        val viewportRect = remember(scale, offsetX, offsetY, viewportWidth, viewportHeight) {
+            val safeScale = scale.coerceAtLeast(0.001f)
+            RectF(
+                -offsetX / safeScale,
+                -offsetY / safeScale,
+                (-offsetX + viewportWidth) / safeScale,
+                (-offsetY + viewportHeight) / safeScale
+            )
+        }
+
+        fun handleMathTouch(event: MotionEvent): Boolean {
+            val pointerCount = event.pointerCount
+            if (pointerCount == 0) {
+                return false
+            }
+            val actionIndex = event.actionIndex.coerceIn(0, pointerCount - 1)
+            val toolType = if (actionIndex in 0 until pointerCount) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+            val documentEvent = MotionEvent.obtain(event)
+            documentEvent.transform(viewportTransformState.value.screenToDocumentMatrix())
+
+            try {
+                if (gestureMode == MathGestureMode.ROUTER) {
+                    mathTouchRouter.onTouchEvent(documentEvent)
+                    if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        gestureMode = MathGestureMode.NONE
+                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                    return true
+                }
+
+                val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
+                if (isFingerTool && event.pointerCount == 1 && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    if (mathTouchRouter.onTouchEvent(documentEvent)) {
+                        gestureMode = MathGestureMode.ROUTER
+                        return true
+                    }
+                    gestureMode = MathGestureMode.PAN
+                    activePanPointerId = event.getPointerId(actionIndex)
+                    lastPanPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+                    return true
+                }
+
+                if (event.pointerCount >= 2) {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                            gestureMode = MathGestureMode.TRANSFORM
+                            lastTransformCentroid = event.centroid()
+                            lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
+                            activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                            return true
+                        }
+
+                        MotionEvent.ACTION_MOVE -> {
+                            if (gestureMode != MathGestureMode.TRANSFORM) {
+                                gestureMode = MathGestureMode.TRANSFORM
+                                lastTransformCentroid = event.centroid()
+                                lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
+                            }
+
+                            val currentCentroid = event.centroid()
+                            val currentSpan = event.averageSpan().coerceAtLeast(1f)
+                            val previousScale = scale.coerceAtLeast(0.001f)
+                            scale = (scale * (currentSpan / lastTransformSpan.coerceAtLeast(1f))).coerceIn(0.25f, 12f)
+                            val scaleRatio = scale / previousScale
+                            val pan = currentCentroid - lastTransformCentroid
+                            val adjustedOffsetX = (offsetX + pan.x - currentCentroid.x) * scaleRatio + currentCentroid.x
+                            val adjustedOffsetY = (offsetY + pan.y - currentCentroid.y) * scaleRatio + currentCentroid.y
+                            offsetX = adjustedOffsetX
+                            offsetY = adjustedOffsetY
+                            lastTransformCentroid = currentCentroid
+                            lastTransformSpan = currentSpan
+                            return true
+                        }
+
+                        MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            gestureMode = MathGestureMode.NONE
+                            activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                            return true
+                        }
+                    }
+                }
+
+                if (gestureMode == MathGestureMode.PAN) {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_MOVE -> {
+                            val pointerIndex = event.findPointerIndex(activePanPointerId).takeIf { it != -1 } ?: actionIndex
+                            if (pointerIndex != -1) {
+                                val currentPoint = Offset(event.getX(pointerIndex), event.getY(pointerIndex))
+                                val delta = currentPoint - lastPanPoint
+                                offsetX += delta.x
+                                offsetY += delta.y
+                                lastPanPoint = currentPoint
+                                return true
+                            }
+                        }
+
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            gestureMode = MathGestureMode.NONE
+                            activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                            return true
+                        }
+                    }
+                }
+
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    gestureMode = MathGestureMode.NONE
+                    activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                }
+            } finally {
+                documentEvent.recycle()
+            }
+
+            return false
+        }
+
+        @Composable
+        fun mathToolbarAction(
+            label: String,
+            icon: androidx.compose.ui.graphics.vector.ImageVector,
+            onClick: () -> Unit
+        ) {
+            MathToolbarButton(label = label, icon = icon, onClick = onClick)
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Surface(
+                color = ComposeColor(0xFF262A31),
+                tonalElevation = 4.dp,
+                shadowElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回",
+                            tint = ComposeColor.White
+                        )
+                    }
+
+                    mathToolbarAction("新页", Icons.Default.Add) {
+                        addMathWidget(createMathPageWidget(createDefaultWidgetCenter(viewportWidth, viewportHeight), label = "数学页"))
+                    }
+                    mathToolbarAction("点", Icons.Default.FiberManualRecord) {
+                        addMathWidget(
+                            normalizeWorkspaceWidget(
+                                createMathPointWidget(createDefaultWidgetCenter(viewportWidth, viewportHeight), label = "点")
+                            )
+                        )
+                    }
+                    mathToolbarAction("线段", Icons.Default.HorizontalRule) {
+                        addMathWidget(
+                            normalizeWorkspaceWidget(
+                                createMathLineWidget(createDefaultWidgetCenter(viewportWidth, viewportHeight), label = "线段")
+                            )
+                        )
+                    }
+                    mathToolbarAction("圆", Icons.Default.Circle) {
+                        addMathWidget(
+                            normalizeWorkspaceWidget(
+                                createMathCircleWidget(createDefaultWidgetCenter(viewportWidth, viewportHeight), label = "圆")
+                            )
+                        )
+                    }
+                    mathToolbarAction("函数", Icons.Default.Functions) {
+                        mathEditorOperation = MathEditorOperation.FUNCTION
+                        showMathEditor = true
+                    }
+                    mathToolbarAction("几何", Icons.Default.Calculate) {
+                        mathEditorOperation = MathEditorOperation.INTERSECTION
+                        showMathEditor = true
+                    }
+                    mathToolbarAction("变换", Icons.Default.Transform) {
+                        mathEditorOperation = MathEditorOperation.ROTATE
+                        showMathEditor = true
+                    }
+                    mathToolbarAction("清空", Icons.Default.DeleteSweep) {
+                        mathWidgets.clear()
+                        selectedWidgetIndex = null
+                        refreshOverlay()
+                        persistMathWidgets()
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawMathWorkspaceGrid(
+                        viewportTransform = viewportTransformState.value,
+                        widthPx = size.width,
+                        heightPx = size.height,
+                        topInsetPx = contentTopInset
+                    )
+                }
+
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        MathOverlayView(ctx).apply {
+                            setBackgroundColor(Color.TRANSPARENT)
+                            mathOverlayViewRef.value = this
+                        }
+                    },
+                    update = { view ->
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                        view.translationX = 0f
+                        view.translationY = 0f
+                        view.pivotX = 0f
+                        view.pivotY = 0f
+                        view.viewportTransform = viewportTransformState.value
+                        view.viewportRect = viewportRect
+                        view.mathWidgets = mathWidgets.toList()
+                        view.selectedWidgetIndex = selectedWidgetIndex
+                        view.showAnchors = false
+                        view.invalidate()
+                    }
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInteropFilter { event -> handleMathTouch(event) }
+                )
+            }
+        }
+
+        if (showMathEditor) {
+            MathEditorDialog(
+                visible = showMathEditor,
+                widgets = mathWidgets.toList(),
+                selectedWidgetIndex = selectedWidgetIndex,
+                viewportCenter = currentViewportCenter(viewportWidth, viewportHeight),
+                initialOperation = mathEditorOperation,
+                onDismiss = {
+                    showMathEditor = false
+                },
+                onCreateWidgets = { newWidgets ->
+                    if (newWidgets.isNotEmpty()) {
+                        val normalizedWidgets = if (mathEditorOperation == MathEditorOperation.NEW_PAGE) {
+                            newWidgets
+                        } else {
+                            newWidgets.map { normalizeWorkspaceWidget(it) }
+                        }
+                        mathWidgets.addAll(normalizedWidgets)
+                        selectedWidgetIndex = mathWidgets.lastIndex
+                        refreshOverlay()
+                        persistMathWidgets()
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MathToolbarButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        modifier = Modifier.heightIn(min = 44.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = label, modifier = Modifier.padding(end = 8.dp))
+        Text(label)
+    }
+}
+
+private fun DrawScope.drawMathWorkspaceGrid(
+    viewportTransform: CanvasViewportTransform,
+    widthPx: Float,
+    heightPx: Float,
+    topInsetPx: Float,
+) {
+    val topLeft = viewportTransform.screenToDocument(Offset(0f, 0f))
+    val bottomRight = viewportTransform.screenToDocument(Offset(widthPx, heightPx))
+    val left = min(topLeft.x, bottomRight.x)
+    val right = max(topLeft.x, bottomRight.x)
+    val top = min(topLeft.y, bottomRight.y)
+    val bottom = max(topLeft.y, bottomRight.y)
+
+    val spacing = 64f
+    val startX = floor(left / spacing) * spacing
+    val startY = floor(top / spacing) * spacing
+    val minorColor = ComposeColor(0xFFDFE4EA)
+    val majorColor = ComposeColor(0xFFBAC5D1)
+    val axisColor = ComposeColor(0xFF5A6472)
+
+    var x = startX
+    while (x <= right + spacing) {
+        val screenX = viewportTransform.documentToScreen(Offset(x, 0f)).x
+        val isMajor = abs(x / spacing - kotlin.math.round(x / spacing)) <= 0.01f
+        drawLine(
+            color = if (isMajor) majorColor else minorColor,
+            start = Offset(screenX, 0f),
+            end = Offset(screenX, size.height),
+            strokeWidth = if (isMajor) 1.2f else 0.8f
+        )
+        x += spacing
+    }
+
+    var y = startY
+    while (y <= bottom + spacing) {
+        val screenY = viewportTransform.documentToScreen(Offset(0f, y)).y
+        val isMajor = abs(y / spacing - kotlin.math.round(y / spacing)) <= 0.01f
+        drawLine(
+            color = if (isMajor) majorColor else minorColor,
+            start = Offset(0f, screenY),
+            end = Offset(size.width, screenY),
+            strokeWidth = if (isMajor) 1.2f else 0.8f
+        )
+        y += spacing
+    }
+
+    val axisScreenX = viewportTransform.documentToScreen(Offset(0f, 0f)).x
+    val axisScreenY = viewportTransform.documentToScreen(Offset(0f, 0f)).y
+    drawLine(
+        color = axisColor,
+        start = Offset(axisScreenX, 0f),
+        end = Offset(axisScreenX, size.height),
+        strokeWidth = 2f
+    )
+    drawLine(
+        color = axisColor,
+        start = Offset(0f, axisScreenY),
+        end = Offset(size.width, axisScreenY),
+        strokeWidth = 2f
+    )
+
+    if (topInsetPx > 0f) {
+        drawRect(
+            color = ComposeColor(0x0A000000),
+            topLeft = Offset(0f, 0f),
+            size = androidx.compose.ui.geometry.Size(size.width, topInsetPx)
+        )
+    }
+}
+
+private enum class MathGestureMode {
+    NONE,
+    ROUTER,
+    PAN,
+    TRANSFORM
+}
+
+private fun MotionEvent.centroid(): Offset {
+    if (pointerCount == 0) {
+        return Offset.Zero
+    }
+    var sumX = 0f
+    var sumY = 0f
+    for (index in 0 until pointerCount) {
+        sumX += getX(index)
+        sumY += getY(index)
+    }
+    return Offset(sumX / pointerCount.toFloat(), sumY / pointerCount.toFloat())
+}
+
+private fun MotionEvent.averageSpan(): Float {
+    if (pointerCount < 2) {
+        return 0f
+    }
+    val centroid = centroid()
+    var total = 0f
+    for (index in 0 until pointerCount) {
+        total += distanceTo(Offset(getX(index), getY(index)), centroid)
+    }
+    return total / pointerCount.toFloat()
+}
+
+private fun distanceTo(first: Offset, second: Offset): Float {
+    return kotlin.math.hypot(first.x - second.x, first.y - second.y)
+}

@@ -26,8 +26,23 @@ class MainActivity : ComponentActivity() {
         try {
             setContent {
                 val strokeManager = remember { StrokeManager() }
-            val contentRepository = remember { NoteContentRepository(applicationContext, strokeManager) }
+                val contentRepository = remember { NoteContentRepository(applicationContext, strokeManager) }
                 val navController = rememberNavController()
+                val updatePreviewPath: (Long, String?) -> Unit = { targetNoteId, previewPath ->
+                    lifecycleScope.launch {
+                        try {
+                            val note = noteDao.getNoteById(targetNoteId)
+                            if (note != null && note.previewPath != previewPath) {
+                                noteDao.updateNote(note.copy(previewPath = previewPath))
+                            }
+                        } catch (t: Throwable) {
+                            if (t is java.util.concurrent.CancellationException) {
+                                throw t
+                            }
+                            Log.e("LavaNote", "Failed to update preview path for noteId=$targetNoteId", t)
+                        }
+                    }
+                }
                 NavHost(navController = navController, startDestination = "home") {
                     composable("home") {
                         HomeScreen(
@@ -52,22 +67,23 @@ class MainActivity : ComponentActivity() {
                             noteId = noteId,
                             strokeManager = strokeManager,
                             contentRepository = contentRepository,
-                            onNavigateBack = { navController.popBackStack() },
-                            onPreviewPathUpdated = { previewPath ->
-                                lifecycleScope.launch {
-                                    try {
-                                        val note = noteDao.getNoteById(noteId)
-                                        if (note != null && note.previewPath != previewPath) {
-                                            noteDao.updateNote(note.copy(previewPath = previewPath))
-                                        }
-                                    } catch (t: Throwable) {
-                                        if (t is java.util.concurrent.CancellationException) {
-                                            throw t
-                                        }
-                                        Log.e("LavaNote", "Failed to update preview path for noteId=$noteId", t)
-                                    }
-                                }
+                            onNavigateToMathPage = {
+                                navController.navigate("math/$noteId")
                             },
+                            onNavigateBack = { navController.popBackStack() },
+                            onPreviewPathUpdated = { previewPath -> updatePreviewPath(noteId, previewPath) },
+                        )
+                    }
+                    composable(
+                        route = "math/{noteId}",
+                        arguments = listOf(navArgument("noteId") { type = NavType.LongType })
+                    ) { backStackEntry ->
+                        val noteId = backStackEntry.arguments?.getLong("noteId") ?: return@composable
+                        MathPageScreen(
+                            noteId = noteId,
+                            contentRepository = contentRepository,
+                            onNavigateBack = { navController.popBackStack() },
+                            onPreviewPathUpdated = { previewPath -> updatePreviewPath(noteId, previewPath) }
                         )
                     }
                 }

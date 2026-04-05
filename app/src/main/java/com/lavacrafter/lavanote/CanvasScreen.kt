@@ -375,6 +375,7 @@ fun CanvasScreen(
     strokeManager: StrokeManager,
     contentRepository: NoteContentRepository,
     onPreviewPathUpdated: (String?) -> Unit,
+    onNavigateToMathPage: () -> Unit = {},
     onNavigateBack: () -> Unit = {}
 ) {
     val drawingData = remember(noteId) { DrawingData() }
@@ -424,7 +425,7 @@ fun CanvasScreen(
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
-    val mathHitRadiusPx = with(density) { 28.dp.toPx() }
+    val mathHitRadiusPx = with(density) { 40.dp.toPx() }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
@@ -2225,98 +2226,8 @@ fun CanvasScreen(
                     IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
                         Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                     }
-                    ToolButtonWithMenu(
-                        icon = Icons.Default.Functions,
-                        isSelected = mathModeEnabled,
-                        onClick = {
-                            mathModeEnabled = !mathModeEnabled
-                            if (!mathModeEnabled) {
-                                mathMenuVisible = false
-                                showMathEditor = false
-                            } else {
-                                mathMenuVisible = true
-                            }
-                        },
-                        showMenu = mathMenuVisible,
-                        onDismissMenu = { mathMenuVisible = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("新页面") },
-                            onClick = {
-                                addMathWidget(createMathPageWidget(mathViewportCenter(), label = "数学页"))
-                                mathMenuVisible = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("添加点") },
-                            onClick = {
-                                mathEditorOperation = MathEditorOperation.POINT
-                                showMathEditor = true
-                                mathMenuVisible = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("添加线段") },
-                            onClick = {
-                                mathEditorOperation = MathEditorOperation.LINE
-                                showMathEditor = true
-                                mathMenuVisible = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("添加圆") },
-                            onClick = {
-                                mathEditorOperation = MathEditorOperation.CIRCLE
-                                showMathEditor = true
-                                mathMenuVisible = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("输入函数/方程") },
-                            onClick = {
-                                mathEditorOperation = MathEditorOperation.FUNCTION
-                                showMathEditor = true
-                                mathMenuVisible = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("几何计算") },
-                            onClick = {
-                                mathEditorOperation = MathEditorOperation.INTERSECTION
-                                showMathEditor = true
-                                mathMenuVisible = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("变换 / 对称") },
-                            onClick = {
-                                mathEditorOperation = MathEditorOperation.ROTATE
-                                showMathEditor = true
-                                mathMenuVisible = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("清空数学层") },
-                            onClick = {
-                                mathWidgets.clear()
-                                selectedMathWidgetIndex = null
-                                refreshMathOverlay()
-                                persistMathWidgets()
-                                mathMenuVisible = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (mathModeEnabled) "关闭数学模式" else "开启数学模式") },
-                            onClick = {
-                                mathModeEnabled = !mathModeEnabled
-                                if (!mathModeEnabled) {
-                                    mathMenuVisible = false
-                                    showMathEditor = false
-                                } else {
-                                    mathMenuVisible = true
-                                }
-                            }
-                        )
+                    IconButton(onClick = onNavigateToMathPage) {
+                        Icon(imageVector = Icons.Default.Functions, contentDescription = "数学页", tint = ComposeColor.White)
                     }
                     IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
                         Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
