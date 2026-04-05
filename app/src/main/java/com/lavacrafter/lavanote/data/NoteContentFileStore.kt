@@ -13,6 +13,8 @@ class NoteContentFileStore(private val context: Context) {
 
     fun operationFile(noteId: Long): File = File(noteDir(noteId), "ops.bin")
 
+    fun mathSnapshotFile(noteId: Long): File = File(noteDir(noteId), "math.bin")
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
     fun ensureNoteDir(noteId: Long): File {

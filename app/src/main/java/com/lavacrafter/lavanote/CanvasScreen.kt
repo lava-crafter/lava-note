@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -102,6 +103,17 @@ import com.lavacrafter.lavanote.data.BrushSettingsSnapshot
 import com.lavacrafter.lavanote.manager.StrokePredictionSession
 import com.lavacrafter.lavanote.manager.isSamsungSpenLike
 import com.lavacrafter.lavanote.manager.resolveStrokePredictionProfile
+import com.lavacrafter.lavanote.math.GeoObject
+import com.lavacrafter.lavanote.math.MathOverlayView
+import com.lavacrafter.lavanote.math.MathTouchRouter
+import com.lavacrafter.lavanote.math.MathWidget
+import com.lavacrafter.lavanote.math.MathEditorDialog
+import com.lavacrafter.lavanote.math.MathEditorOperation
+import com.lavacrafter.lavanote.math.createMathCircleWidget
+import com.lavacrafter.lavanote.math.createMathFunctionWidget
+import com.lavacrafter.lavanote.math.createMathLineWidget
+import com.lavacrafter.lavanote.math.createMathPageWidget
+import com.lavacrafter.lavanote.math.createMathPointWidget
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -403,12 +415,16 @@ fun CanvasScreen(
     val pendingStrokesByInkId = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Stroke>() }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
+    val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
+    val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
+    var selectedMathWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
     var savedCanvasPageHeight by remember(noteId) { mutableStateOf<Float?>(null) }
     var viewportFlingJob by remember(noteId) { mutableStateOf<Job?>(null) }
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
+    val mathHitRadiusPx = with(density) { 28.dp.toPx() }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
@@ -502,25 +518,33 @@ fun CanvasScreen(
                 throw t
             }
             android.util.Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
-            com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), pendingOperationCount = 0)
+            com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
         }
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(result.strokes)
             drawingData.undoStack.clear()
             drawingData.redoStack.clear()
         }
+        mathWidgets.clear()
+        mathWidgets.addAll(result.mathWidgets)
         selectionController.clearSelection()
         selectionMenuVisible = false
         selectionMenuAnchor = null
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         selectionOverlayViewRef.value?.clearSelection()
+        selectedMathWidgetIndex = null
         pendingOperationCount.set(result.pendingOperationCount)
         loadVersion += 1
         historyCanvasViewRef.value?.rebuildHistory()
+        mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
     }
     
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
+    var mathModeEnabled by remember(noteId) { mutableStateOf(false) }
+    var mathMenuVisible by remember(noteId) { mutableStateOf(false) }
+    var showMathEditor by remember(noteId) { mutableStateOf(false) }
+    var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
 
     val penPreset1 = remember(noteId) {
         BrushPresetState(BrushPresetId.PEN_1, ComposeColor.Black, 5f, 1f)
@@ -805,11 +829,46 @@ fun CanvasScreen(
     }
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
     val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
+    val mathModeEnabledState = rememberUpdatedState(mathModeEnabled)
     val currentBrushState = rememberUpdatedState(currentBrush)
+
+    val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
+        MathTouchRouter(
+            widgets = mathWidgets,
+            screenToDocument = { x, y -> Offset(x, y) },
+            hitRadiusPx = mathHitRadiusPx,
+            onWidgetsChanged = {
+                mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
+                mathOverlayViewRef.value?.refresh()
+            },
+            onDragFinished = {
+                val widgetsSnapshot = mathWidgets.toList()
+                persistChanges("saveMathWidgets noteId=$noteId") {
+                    val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
+                    onPreviewPathUpdated(previewPath)
+                }
+            },
+            onFocusedWidgetChanged = { focusedIndex ->
+                selectedMathWidgetIndex = focusedIndex
+                mathOverlayViewRef.value?.selectedWidgetIndex = focusedIndex
+            }
+        )
+    }
 
     LaunchedEffect(selectedToolType) {
         if (selectedToolType != ToolType.LASSO) {
             selectionMenuVisible = false
+        }
+    }
+
+    LaunchedEffect(mathModeEnabled, selectedToolType) {
+        if (!mathModeEnabled) {
+            mathMenuVisible = false
+            showMathEditor = false
+            return@LaunchedEffect
+        }
+        if (selectedToolType == ToolType.LASSO) {
+            selectedToolType = ToolType.PEN
         }
     }
 
@@ -1489,6 +1548,77 @@ fun CanvasScreen(
             )
         }
 
+        fun mathViewportCenter(): Offset {
+            val rect = viewportRect
+            return if (rect != null) {
+                Offset(rect.centerX(), rect.centerY())
+            } else {
+                Offset(maxWidth * 0.5f, (topAnchorY + maxHeight) * 0.5f)
+            }
+        }
+
+        fun refreshMathOverlay() {
+            mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
+            mathOverlayViewRef.value?.selectedWidgetIndex = selectedMathWidgetIndex
+            mathOverlayViewRef.value?.refresh()
+        }
+
+        fun persistMathWidgets() {
+            val widgetsSnapshot = mathWidgets.toList()
+            persistChanges("saveMathWidgets noteId=$noteId") {
+                val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
+                onPreviewPathUpdated(previewPath)
+            }
+        }
+
+        fun addMathWidget(widget: MathWidget) {
+            mathWidgets.add(widget)
+            selectedMathWidgetIndex = mathWidgets.lastIndex
+            refreshMathOverlay()
+            persistMathWidgets()
+        }
+
+        fun addMathWidgets(newWidgets: List<MathWidget>) {
+            if (newWidgets.isEmpty()) {
+                return
+            }
+            mathWidgets.addAll(newWidgets)
+            selectedMathWidgetIndex = mathWidgets.lastIndex
+            refreshMathOverlay()
+            persistMathWidgets()
+        }
+
+        fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
+            if (index !in mathWidgets.indices) {
+                return
+            }
+            mathWidgets[index] = updater(mathWidgets[index])
+            selectedMathWidgetIndex = index
+            refreshMathOverlay()
+            persistMathWidgets()
+        }
+
+        fun appendObjectToMathWidget(widgetIndex: Int?, fallbackWidget: MathWidget): Int {
+            val targetIndex = widgetIndex?.takeIf { it in mathWidgets.indices }
+            if (targetIndex != null) {
+                updateMathWidget(targetIndex) { widget ->
+                    widget.appendObject(fallbackWidget.geoObjects.firstOrNull() ?: return@updateMathWidget widget)
+                }
+                return targetIndex
+            }
+            addMathWidget(fallbackWidget)
+            return mathWidgets.lastIndex
+        }
+
+        fun createOrUpdateMathWidget(createWidget: () -> MathWidget, addObject: (MathWidget) -> MathWidget = { it }) {
+            val selectedIndex = selectedMathWidgetIndex?.takeIf { it in mathWidgets.indices }
+            if (selectedIndex != null) {
+                updateMathWidget(selectedIndex) { widget -> addObject(widget) }
+                return
+            }
+            addMathWidget(addObject(createWidget()))
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1663,9 +1793,17 @@ fun CanvasScreen(
                                         MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
                                         else -> actionIndex
                                     }
+                                    val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+
+                                    if (mathModeEnabledState.value && toolType == MotionEvent.TOOL_TYPE_FINGER) {
+                                        val mathHandled = mathTouchRouter.onTouchEvent(documentEvent)
+                                        if (mathHandled) {
+                                            documentEvent.recycle()
+                                            return@setOnTouchListener true
+                                        }
+                                    }
 
                                     if (toolCheckIndex != -1) {
-                                        val toolType = event.getToolType(toolCheckIndex)
                                         if (palmRejectionEnabledState.value && selectedToolTypeState.value != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
                                             documentEvent.recycle(); return@setOnTouchListener false
                                         }
@@ -1906,6 +2044,32 @@ fun CanvasScreen(
                 AndroidView(
                     modifier = drawingSurfaceModifier,
                     factory = { ctx ->
+                        MathOverlayView(ctx).apply {
+                            setBackgroundColor(Color.TRANSPARENT)
+                            mathOverlayViewRef.value = this
+                        }
+                    },
+                    update = { view ->
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                        view.translationX = 0f
+                        view.translationY = 0f
+                        view.pivotX = 0f
+                        view.pivotY = 0f
+                        view.viewportTransform = viewportTransform
+                        view.viewportRect = viewportRect
+                        view.mathWidgets = mathWidgets.toList()
+                        view.selectedWidgetIndex = selectedMathWidgetIndex
+                        view.showAnchors = mathModeEnabledState.value
+                        if (!isTransforming) {
+                            view.invalidate()
+                        }
+                    }
+                )
+
+                AndroidView(
+                    modifier = drawingSurfaceModifier,
+                    factory = { ctx ->
                         SelectionOverlayView(ctx).apply {
                             setBackgroundColor(Color.TRANSPARENT)
                             selectionOverlayLongPressDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
@@ -2061,6 +2225,99 @@ fun CanvasScreen(
                     IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
                         Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                     }
+                    ToolButtonWithMenu(
+                        icon = Icons.Default.Functions,
+                        isSelected = mathModeEnabled,
+                        onClick = {
+                            mathModeEnabled = !mathModeEnabled
+                            if (!mathModeEnabled) {
+                                mathMenuVisible = false
+                                showMathEditor = false
+                            } else {
+                                mathMenuVisible = true
+                            }
+                        },
+                        showMenu = mathMenuVisible,
+                        onDismissMenu = { mathMenuVisible = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("新页面") },
+                            onClick = {
+                                addMathWidget(createMathPageWidget(mathViewportCenter(), label = "数学页"))
+                                mathMenuVisible = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("添加点") },
+                            onClick = {
+                                mathEditorOperation = MathEditorOperation.POINT
+                                showMathEditor = true
+                                mathMenuVisible = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("添加线段") },
+                            onClick = {
+                                mathEditorOperation = MathEditorOperation.LINE
+                                showMathEditor = true
+                                mathMenuVisible = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("添加圆") },
+                            onClick = {
+                                mathEditorOperation = MathEditorOperation.CIRCLE
+                                showMathEditor = true
+                                mathMenuVisible = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("输入函数/方程") },
+                            onClick = {
+                                mathEditorOperation = MathEditorOperation.FUNCTION
+                                showMathEditor = true
+                                mathMenuVisible = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("几何计算") },
+                            onClick = {
+                                mathEditorOperation = MathEditorOperation.INTERSECTION
+                                showMathEditor = true
+                                mathMenuVisible = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("变换 / 对称") },
+                            onClick = {
+                                mathEditorOperation = MathEditorOperation.ROTATE
+                                showMathEditor = true
+                                mathMenuVisible = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("清空数学层") },
+                            onClick = {
+                                mathWidgets.clear()
+                                selectedMathWidgetIndex = null
+                                refreshMathOverlay()
+                                persistMathWidgets()
+                                mathMenuVisible = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (mathModeEnabled) "关闭数学模式" else "开启数学模式") },
+                            onClick = {
+                                mathModeEnabled = !mathModeEnabled
+                                if (!mathModeEnabled) {
+                                    mathMenuVisible = false
+                                    showMathEditor = false
+                                } else {
+                                    mathMenuVisible = true
+                                }
+                            }
+                        )
+                    }
                     IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
                         Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
                     }
@@ -2068,6 +2325,26 @@ fun CanvasScreen(
                     IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
                 }
             }
+        }
+
+        if (showMathEditor) {
+            MathEditorDialog(
+                visible = showMathEditor,
+                widgets = mathWidgets.toList(),
+                selectedWidgetIndex = selectedMathWidgetIndex,
+                viewportCenter = mathViewportCenter(),
+                initialOperation = mathEditorOperation,
+                onDismiss = {
+                    showMathEditor = false
+                },
+                onCreateWidgets = { newWidgets ->
+                    addMathWidgets(newWidgets)
+                    if (newWidgets.isNotEmpty()) {
+                        selectedMathWidgetIndex = mathWidgets.lastIndex
+                        refreshMathOverlay()
+                    }
+                }
+            )
         }
     }
 }
