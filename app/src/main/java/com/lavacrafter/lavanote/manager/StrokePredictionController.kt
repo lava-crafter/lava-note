@@ -1,6 +1,7 @@
 package com.lavacrafter.lavanote.manager
 
 import android.view.MotionEvent
+import androidx.input.motionprediction.common.Configuration
 import androidx.input.motionprediction.kalman.MultiPointerPredictor
 import java.util.Locale
 
@@ -79,7 +80,7 @@ fun isSamsungSpenLike(event: MotionEvent): Boolean {
 
 class StrokePredictionSession(profile: StrokePredictionProfile) {
     private val predictor = if (profile.enabled) {
-        MultiPointerPredictor().apply {
+        MultiPointerPredictor(Configuration.STRATEGY_BALANCED).apply {
             setReportRate(profile.reportIntervalMs)
         }
     } else {
