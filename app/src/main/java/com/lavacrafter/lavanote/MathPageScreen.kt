@@ -59,6 +59,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lavacrafter.lavanote.data.NoteContentRepository
+import com.lavacrafter.lavanote.math.GeoObject
+import com.lavacrafter.lavanote.math.GraphOrientation
 import com.lavacrafter.lavanote.math.MathEditorDialog
 import com.lavacrafter.lavanote.math.MathEditorOperation
 import com.lavacrafter.lavanote.math.MathEditorRequest
@@ -66,8 +68,10 @@ import com.lavacrafter.lavanote.math.MathOverlayView
 import com.lavacrafter.lavanote.math.MathTouchRouter
 import com.lavacrafter.lavanote.math.MathWidget
 import com.lavacrafter.lavanote.math.applyCanvasSelection
+import com.lavacrafter.lavanote.math.asPreview
 import com.lavacrafter.lavanote.math.defaultMathEditorRequest
 import com.lavacrafter.lavanote.math.buildMathWidgetsFromDependency
+import com.lavacrafter.lavanote.math.buildMathWidgetsFromRequest
 import com.lavacrafter.lavanote.math.createMathCircleWidget
 import com.lavacrafter.lavanote.math.createMathLineWidget
 import com.lavacrafter.lavanote.math.createMathPageWidget
@@ -234,6 +238,11 @@ fun MathPageScreen(
 
     fun refreshOverlay() {
         mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
+        mathOverlayViewRef.value?.previewWidgets = if (showMathEditor) {
+            buildMathWidgetsFromRequest(mathEditorRequest, mathWidgets.toList()).map { it.asPreview() }
+        } else {
+            emptyList()
+        }
         mathOverlayViewRef.value?.selectedWidgetIndex = selectedWidgetIndex
         mathOverlayViewRef.value?.previewWidgetIndex = mathSelectionPreviewWidgetIndex
         mathOverlayViewRef.value?.refresh()
@@ -301,6 +310,7 @@ fun MathPageScreen(
 
     LaunchedEffect(showMathEditor) {
         mathTouchRouter.bubblePreviewEnabled = showMathEditor
+        refreshOverlay()
     }
 
     LaunchedEffect(noteId) {
@@ -386,7 +396,29 @@ fun MathPageScreen(
                     documentPoint
                 }
                 val target = mathTouchRouter.pickTargetAt(documentPoint)
+                val isSearchOperation = mathEditorRequest.operation in setOf(
+                    MathEditorOperation.INTERSECTION,
+                    MathEditorOperation.ZERO,
+                    MathEditorOperation.EXTREMUM_MIN,
+                    MathEditorOperation.EXTREMUM_MAX
+                )
                 if (isHoverEvent) {
+                    if (isSearchOperation) {
+                        val searchOrientation = primarySearchOrientation(mathEditorRequest, mathWidgets.toList())
+                        val hoverAxisValue = when (searchOrientation) {
+                            GraphOrientation.Y_OF_X -> selectionPoint.x
+                            GraphOrientation.X_OF_Y -> selectionPoint.y
+                        }
+                        val previewRequest = when (mathEditorRequest.searchSelectionMode) {
+                            com.lavacrafter.lavanote.math.MathSearchSelectionMode.START_BOUNDARY -> mathEditorRequest.copy(searchStartValue = hoverAxisValue)
+                            com.lavacrafter.lavanote.math.MathSearchSelectionMode.END_BOUNDARY -> mathEditorRequest.copy(searchEndValue = hoverAxisValue)
+                            com.lavacrafter.lavanote.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(guess = selectionPoint)
+                        }
+                        if (previewRequest != mathEditorRequest) {
+                            mathEditorRequest = previewRequest
+                            refreshOverlay()
+                        }
+                    }
                     setMathSelectionPreview(
                         when (event.actionMasked) {
                             MotionEvent.ACTION_HOVER_EXIT -> null
@@ -600,12 +632,34 @@ fun MathPageScreen(
                         view.viewportTransform = viewportTransformState.value
                         view.viewportRect = viewportRect
                         view.mathWidgets = mathWidgets.toList()
+                        view.previewWidgets = if (showMathEditor) {
+                            buildMathWidgetsFromRequest(mathEditorRequest, mathWidgets.toList()).map { it.asPreview() }
+                        } else {
+                            emptyList()
+                        }
                         view.selectedWidgetIndex = selectedWidgetIndex
                         view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
                         view.showAnchors = false
                         view.invalidate()
                     }
                 )
+
+                if (
+                    showMathEditor && mathEditorOperation in setOf(
+                        MathEditorOperation.INTERSECTION,
+                        MathEditorOperation.ZERO,
+                        MathEditorOperation.EXTREMUM_MIN,
+                        MathEditorOperation.EXTREMUM_MAX
+                    )
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawSearchBoundaryPreview(
+                            viewportTransform = viewportTransformState.value,
+                            request = mathEditorRequest,
+                            widgets = mathWidgets.toList()
+                        )
+                    }
+                }
 
                 Box(
                     modifier = Modifier
@@ -631,8 +685,8 @@ fun MathPageScreen(
                     selectedWidgetIndex = newRequest.selectedWidgetIndex
                     if (selectionChanged) {
                         setMathSelectionPreview(null)
-                        refreshOverlay()
                     }
+                    refreshOverlay()
                 },
                 onCreateWidgets = { newWidgets ->
                     if (newWidgets.isNotEmpty()) {
@@ -780,4 +834,123 @@ private fun MotionEvent.averageSpan(): Float {
 
 private fun distanceTo(first: Offset, second: Offset): Float {
     return kotlin.math.hypot(first.x - second.x, first.y - second.y)
+}
+
+private fun DrawScope.drawSearchBoundaryPreview(
+    viewportTransform: CanvasViewportTransform,
+    request: MathEditorRequest,
+    widgets: List<MathWidget>
+) {
+    val orientation = primarySearchOrientation(request, widgets)
+    val previewAlpha = 0.14f
+    val lineAlpha = 0.85f
+
+    val startValue = request.searchStartValue
+    val endValue = request.searchEndValue
+    val guessPoint = request.guess
+
+    when (orientation) {
+        GraphOrientation.Y_OF_X -> {
+            val startX = startValue?.let { viewportTransform.documentToScreen(Offset(it, 0f)).x }
+            val endX = endValue?.let { viewportTransform.documentToScreen(Offset(it, 0f)).x }
+            if (startX != null) {
+                drawRect(
+                    color = ComposeColor(0xFF1E88E5).copy(alpha = previewAlpha),
+                    topLeft = Offset(0f, 0f),
+                    size = androidx.compose.ui.geometry.Size(startX.coerceAtLeast(0f), size.height)
+                )
+                drawLine(
+                    color = ComposeColor(0xFF1E88E5).copy(alpha = lineAlpha),
+                    start = Offset(startX, 0f),
+                    end = Offset(startX, size.height),
+                    strokeWidth = 4f
+                )
+            }
+            if (endX != null) {
+                drawRect(
+                    color = ComposeColor(0xFFE53935).copy(alpha = previewAlpha),
+                    topLeft = Offset(endX.coerceAtMost(size.width), 0f),
+                    size = androidx.compose.ui.geometry.Size((size.width - endX).coerceAtLeast(0f), size.height)
+                )
+                drawLine(
+                    color = ComposeColor(0xFFE53935).copy(alpha = lineAlpha),
+                    start = Offset(endX, 0f),
+                    end = Offset(endX, size.height),
+                    strokeWidth = 4f
+                )
+            }
+        }
+
+        GraphOrientation.X_OF_Y -> {
+            val startY = startValue?.let { viewportTransform.documentToScreen(Offset(0f, it)).y }
+            val endY = endValue?.let { viewportTransform.documentToScreen(Offset(0f, it)).y }
+            if (startY != null) {
+                drawRect(
+                    color = ComposeColor(0xFF1E88E5).copy(alpha = previewAlpha),
+                    topLeft = Offset(0f, 0f),
+                    size = androidx.compose.ui.geometry.Size(size.width, startY.coerceAtLeast(0f))
+                )
+                drawLine(
+                    color = ComposeColor(0xFF1E88E5).copy(alpha = lineAlpha),
+                    start = Offset(0f, startY),
+                    end = Offset(size.width, startY),
+                    strokeWidth = 4f
+                )
+            }
+            if (endY != null) {
+                drawRect(
+                    color = ComposeColor(0xFFE53935).copy(alpha = previewAlpha),
+                    topLeft = Offset(0f, endY.coerceAtMost(size.height)),
+                    size = androidx.compose.ui.geometry.Size(size.width, (size.height - endY).coerceAtLeast(0f))
+                )
+                drawLine(
+                    color = ComposeColor(0xFFE53935).copy(alpha = lineAlpha),
+                    start = Offset(0f, endY),
+                    end = Offset(size.width, endY),
+                    strokeWidth = 4f
+                )
+            }
+        }
+    }
+
+    if (guessPoint != null) {
+        val screenGuess = viewportTransform.documentToScreen(guessPoint)
+        drawCircle(
+            color = ComposeColor(0xFFFFA000),
+            radius = 10f,
+            center = screenGuess
+        )
+        drawCircle(
+            color = ComposeColor.White,
+            radius = 4f,
+            center = screenGuess
+        )
+    }
+}
+
+private fun primarySearchOrientation(request: MathEditorRequest, widgets: List<MathWidget>): GraphOrientation {
+    fun widgetOrientation(widget: MathWidget): GraphOrientation? {
+        return widget.geoObjects.firstOrNull { it is GeoObject.FunctionGraph }?.let { graph ->
+            (graph as GeoObject.FunctionGraph).orientation
+        }
+    }
+
+    request.selectedWidgetIndex?.let { index ->
+        widgets.getOrNull(index)?.let { widget ->
+            widgetOrientation(widget)?.let { return it }
+        }
+    }
+
+    request.selectedWidgetIds.asSequence()
+        .mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
+        .mapNotNull { widget -> widgetOrientation(widget) }
+        .firstOrNull()
+        ?.let { return it }
+
+    widgets.asSequence()
+        .mapNotNull { widget -> widgetOrientation(widget) }
+        .firstOrNull()
+        ?.let { return it }
+
+    return GraphOrientation.Y_OF_X
 }

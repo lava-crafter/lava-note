@@ -73,6 +73,8 @@ data class MathWidgetDependencySpec(
     val circleMode: MathCircleDefinitionMode = MathCircleDefinitionMode.RADIUS,
     val pointX: Float? = null,
     val pointY: Float? = null,
+    val pointConstraintWidgetId: Long? = null,
+    val pointConstraintLineIndex: Int? = null,
     val lineStartX: Float? = null,
     val lineStartY: Float? = null,
     val lineEndX: Float? = null,
@@ -185,7 +187,13 @@ sealed class GeoObject {
         val radius: Float = 10f,
         val color: Int = Color.BLACK,
         val alpha: Float = 1f,
-        val label: String? = null
+        val label: String? = null,
+        val constraintLineWidgetId: Long? = null,
+        val constraintLineIndex: Int? = null,
+        val constraintLineStartX: Float? = null,
+        val constraintLineStartY: Float? = null,
+        val constraintLineEndX: Float? = null,
+        val constraintLineEndY: Float? = null
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(GeoObjectAnchor(x = x, y = y, kind = GeoObjectAnchorKind.CENTER))
@@ -204,14 +212,39 @@ sealed class GeoObject {
         }
 
         override fun translatedBy(dx: Float, dy: Float): GeoObject {
-            return copy(x = x + dx, y = y + dy)
+            return copy(
+                x = x + dx,
+                y = y + dy,
+                constraintLineStartX = constraintLineStartX?.plus(dx),
+                constraintLineStartY = constraintLineStartY?.plus(dy),
+                constraintLineEndX = constraintLineEndX?.plus(dx),
+                constraintLineEndY = constraintLineEndY?.plus(dy)
+            )
         }
 
         override fun transformedBy(matrix: Matrix): GeoObject {
             val mappedCenter = mapPoint(matrix, x, y)
             val mappedRadius = mapPoint(matrix, x + radius, y)
             val newRadius = hypot(mappedRadius.x - mappedCenter.x, mappedRadius.y - mappedCenter.y).coerceAtLeast(0.001f)
-            return copy(x = mappedCenter.x, y = mappedCenter.y, radius = newRadius)
+            val mappedConstraintStart = if (constraintLineStartX != null && constraintLineStartY != null) {
+                mapPoint(matrix, constraintLineStartX, constraintLineStartY)
+            } else {
+                null
+            }
+            val mappedConstraintEnd = if (constraintLineEndX != null && constraintLineEndY != null) {
+                mapPoint(matrix, constraintLineEndX, constraintLineEndY)
+            } else {
+                null
+            }
+            return copy(
+                x = mappedCenter.x,
+                y = mappedCenter.y,
+                radius = newRadius,
+                constraintLineStartX = mappedConstraintStart?.x,
+                constraintLineStartY = mappedConstraintStart?.y,
+                constraintLineEndX = mappedConstraintEnd?.x,
+                constraintLineEndY = mappedConstraintEnd?.y
+            )
         }
     }
 
@@ -676,6 +709,34 @@ fun RectF.expanded(paddingPx: Float): RectF {
 
 fun RectF.safeCenter(): Offset {
     return Offset(centerX(), centerY())
+}
+
+fun GeoObject.Point.constraintLineOrNull(): MathLine? {
+    val startX = constraintLineStartX ?: return null
+    val startY = constraintLineStartY ?: return null
+    val endX = constraintLineEndX ?: return null
+    val endY = constraintLineEndY ?: return null
+    return MathLine(Offset(startX, startY), Offset(endX, endY))
+}
+
+fun GeoObject.asPreview(alphaScale: Float = 0.55f): GeoObject {
+    val clampedScale = alphaScale.coerceIn(0.1f, 1f)
+    return when (this) {
+        is GeoObject.Point -> copy(alpha = (alpha * clampedScale).coerceIn(0.1f, 1f))
+        is GeoObject.LineSegment -> copy(alpha = (alpha * clampedScale).coerceIn(0.1f, 1f))
+        is GeoObject.Circle -> copy(
+            alpha = (alpha * clampedScale).coerceIn(0.1f, 1f),
+            fillAlpha = (fillAlpha * clampedScale).coerceIn(0f, 1f)
+        )
+        is GeoObject.FunctionGraph -> copy(alpha = (alpha * clampedScale).coerceIn(0.1f, 1f))
+    }
+}
+
+fun MathWidget.asPreview(alphaScale: Float = 0.55f): MathWidget {
+    return copy(
+        geoObjects = geoObjects.map { it.asPreview(alphaScale) },
+        showMeasurements = false
+    )
 }
 
 fun MathWidget.contentToDocument(pointX: Float, pointY: Float): Offset {

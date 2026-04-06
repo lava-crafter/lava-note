@@ -2,6 +2,7 @@ package com.lavacrafter.lavanote.math
 
 import net.objecthunter.exp4j.Expression
 import net.objecthunter.exp4j.ExpressionBuilder
+import net.objecthunter.exp4j.function.Function
 
 data class ParsedGraphInput(
     val expression: String,
@@ -29,6 +30,34 @@ private val knownFunctions = setOf(
     "round",
     "min",
     "max"
+)
+
+private val customFunctions = listOf(
+    object : Function("sec", 1) {
+        override fun apply(vararg args: Double): Double {
+            return 1.0 / kotlin.math.cos(args[0])
+        }
+    },
+    object : Function("csc", 1) {
+        override fun apply(vararg args: Double): Double {
+            return 1.0 / kotlin.math.sin(args[0])
+        }
+    },
+    object : Function("min", 2) {
+        override fun apply(vararg args: Double): Double {
+            return kotlin.math.min(args[0], args[1])
+        }
+    },
+    object : Function("max", 2) {
+        override fun apply(vararg args: Double): Double {
+            return kotlin.math.max(args[0], args[1])
+        }
+    },
+    object : Function("round", 1) {
+        override fun apply(vararg args: Double): Double {
+            return kotlin.math.round(args[0])
+        }
+    }
 )
 
 fun parseGraphInput(rawInput: String, defaultVariableName: String = "x"): ParsedGraphInput {
@@ -104,6 +133,7 @@ fun buildExpression(expression: String, variableName: String): Expression? {
     return try {
         ExpressionBuilder(expression)
             .variable(variableName)
+            .functions(customFunctions)
             .build()
     } catch (_: Throwable) {
         null

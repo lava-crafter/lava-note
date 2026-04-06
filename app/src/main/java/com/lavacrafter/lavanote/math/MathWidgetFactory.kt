@@ -50,6 +50,10 @@ fun createMathPointWidget(
     center: Offset,
     label: String? = null,
     radius: Float = 12f,
+    constraintLineWidgetId: Long? = null,
+    constraintLineIndex: Int? = null,
+    constraintLineStart: Offset? = null,
+    constraintLineEnd: Offset? = null,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -61,7 +65,18 @@ fun createMathPointWidget(
         interactionMode = interactionMode,
         dependency = dependency
     )
-    val point = GeoObject.Point(x = 0f, y = 0f, radius = radius, label = label)
+    val point = GeoObject.Point(
+        x = 0f,
+        y = 0f,
+        radius = radius,
+        label = label,
+        constraintLineWidgetId = constraintLineWidgetId,
+        constraintLineIndex = constraintLineIndex,
+        constraintLineStartX = constraintLineStart?.x,
+        constraintLineStartY = constraintLineStart?.y,
+        constraintLineEndX = constraintLineEnd?.x,
+        constraintLineEndY = constraintLineEnd?.y
+    )
     return widget.appendObject(point).fitViewportToContent()
 }
 
@@ -69,6 +84,10 @@ fun createMathPointWidgetAt(
     point: Offset,
     label: String? = null,
     radius: Float = 12f,
+    constraintLineWidgetId: Long? = null,
+    constraintLineIndex: Int? = null,
+    constraintLineStart: Offset? = null,
+    constraintLineEnd: Offset? = null,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -78,7 +97,13 @@ fun createMathPointWidgetAt(
                 x = point.x,
                 y = point.y,
                 radius = radius,
-                label = label
+                label = label,
+                constraintLineWidgetId = constraintLineWidgetId,
+                constraintLineIndex = constraintLineIndex,
+                constraintLineStartX = constraintLineStart?.x,
+                constraintLineStartY = constraintLineStart?.y,
+                constraintLineEndX = constraintLineEnd?.x,
+                constraintLineEndY = constraintLineEnd?.y
             )
         ),
         label = label,

@@ -63,6 +63,16 @@ class MathOverlayView @JvmOverloads constructor(
             postInvalidate()
         }
 
+    var previewWidgets: List<MathWidget> = emptyList()
+        set(value) {
+            val normalized = value.toList()
+            if (field == normalized) {
+                return
+            }
+            field = normalized
+            postInvalidate()
+        }
+
     var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
         set(value) {
             if (field == value) {
@@ -87,7 +97,8 @@ class MathOverlayView @JvmOverloads constructor(
 
         val visibleRect = viewportRect ?: return
         val widgets = mathWidgets
-        if (widgets.isEmpty()) {
+        val preview = previewWidgets
+        if (widgets.isEmpty() && preview.isEmpty()) {
             return
         }
 
@@ -104,6 +115,16 @@ class MathOverlayView @JvmOverloads constructor(
                     zoom = viewportTransform.safeScale,
                     selected = isSelected || isPreview,
                     showAnchors = showAnchors || isSelected || isPreview
+                )
+            }
+            preview.forEach { widget ->
+                renderer.draw(
+                    canvas = canvas,
+                    widget = widget,
+                    viewport = visibleRect,
+                    zoom = viewportTransform.safeScale,
+                    selected = false,
+                    showAnchors = false
                 )
             }
         } finally {

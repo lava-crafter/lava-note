@@ -13,7 +13,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class MathSnapshot(
-    val version: Int = 2,
+    val version: Int = 3,
     val widgets: List<MathWidgetData> = emptyList()
 )
 
@@ -72,7 +72,13 @@ sealed class MathGeoObjectData {
         val radius: Float,
         val color: Int,
         val alpha: Float,
-        val label: String? = null
+        val label: String? = null,
+        val constraintLineWidgetId: Long? = null,
+        val constraintLineIndex: Int? = null,
+        val constraintLineStartX: Float? = null,
+        val constraintLineStartY: Float? = null,
+        val constraintLineEndX: Float? = null,
+        val constraintLineEndY: Float? = null
     ) : MathGeoObjectData()
 
     @Serializable
@@ -168,7 +174,13 @@ private fun GeoObject.toSnapshot(): MathGeoObjectData {
             radius = radius,
             color = color,
             alpha = alpha,
-            label = label
+            label = label,
+            constraintLineWidgetId = constraintLineWidgetId,
+            constraintLineIndex = constraintLineIndex,
+            constraintLineStartX = constraintLineStartX,
+            constraintLineStartY = constraintLineStartY,
+            constraintLineEndX = constraintLineEndX,
+            constraintLineEndY = constraintLineEndY
         )
         is GeoObject.LineSegment -> MathGeoObjectData.LineSegment(
             startX = startX,
@@ -215,7 +227,13 @@ private fun MathGeoObjectData.toGeoObject(): GeoObject {
             radius = radius,
             color = color,
             alpha = alpha,
-            label = label
+            label = label,
+            constraintLineWidgetId = constraintLineWidgetId,
+            constraintLineIndex = constraintLineIndex,
+            constraintLineStartX = constraintLineStartX,
+            constraintLineStartY = constraintLineStartY,
+            constraintLineEndX = constraintLineEndX,
+            constraintLineEndY = constraintLineEndY
         )
         is MathGeoObjectData.LineSegment -> GeoObject.LineSegment(
             startX = startX,

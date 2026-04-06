@@ -41,6 +41,13 @@ fun defaultMathEditorRequest(
 }
 
 fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
+    val selectedWidgets = selectedWidgetIds.mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
+    val selectedLine = selectedWidgets.mapNotNull { it.firstLineSegmentOrNull() }.firstOrNull()
+    val searchStageHint = when (searchSelectionMode) {
+        MathSearchSelectionMode.START_BOUNDARY -> "先选左边界。"
+        MathSearchSelectionMode.END_BOUNDARY -> "再选右边界。"
+        MathSearchSelectionMode.GUESS -> "最后选猜测点。"
+    }
     return when (operation) {
         MathEditorOperation.NEW_PAGE -> "定义新数学页面。"
         MathEditorOperation.POINT -> when (pointMode) {
@@ -82,46 +89,46 @@ fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
         }
         MathEditorOperation.FUNCTION -> "输入表达式后会实时预览，非法表达式会被忽略。"
         MathEditorOperation.INTERSECTION -> if (selectedWidgetIds.size < 2) {
-            "点选两个图元来限定交点。"
+            searchStageHint
         } else {
-            "已选中交点来源，继续微调猜测点。"
+            searchStageHint
         }
         MathEditorOperation.ZERO -> if (selectedGraphWidgets(widgets).isEmpty()) {
-            "先点选函数图像，再给出搜索范围。"
+            "先点选函数图像，$searchStageHint"
         } else {
-            "已选中函数图像，可以继续调搜索范围。"
+            searchStageHint
         }
         MathEditorOperation.EXTREMUM_MIN -> if (selectedGraphWidgets(widgets).isEmpty()) {
-            "先点选函数图像，再给出搜索范围。"
+            "先点选函数图像，$searchStageHint"
         } else {
-            "已选中函数图像，可以继续调搜索范围。"
+            searchStageHint
         }
         MathEditorOperation.EXTREMUM_MAX -> if (selectedGraphWidgets(widgets).isEmpty()) {
-            "先点选函数图像，再给出搜索范围。"
+            "先点选函数图像，$searchStageHint"
         } else {
-            "已选中函数图像，可以继续调搜索范围。"
+            searchStageHint
         }
         MathEditorOperation.MIDPOINT -> "点选两端点或图元，系统会取中点。"
-        MathEditorOperation.N_DIVISION -> "点选一条线段，再输入等分数。"
-        MathEditorOperation.PARALLEL -> if (selectedWidgetIds.isEmpty()) {
-            "先点选参考直线，再点选通过点。"
+        MathEditorOperation.N_DIVISION -> "n 等分点已停用。"
+        MathEditorOperation.PARALLEL -> if (selectedLine == null) {
+            "先点选一条线，或者依次点两个点来定线。"
         } else {
-            "已选中参考直线，继续点选通过点。"
+            "已选中参考线，继续点选通过点。"
         }
-        MathEditorOperation.PERPENDICULAR -> if (selectedWidgetIds.isEmpty()) {
-            "先点选参考直线，再点选通过点。"
+        MathEditorOperation.PERPENDICULAR -> if (selectedLine == null) {
+            "先点选一条线，或者依次点两个点来定线。"
         } else {
-            "已选中参考直线，继续点选通过点。"
+            "已选中参考线，继续点选通过点。"
         }
-        MathEditorOperation.PERPENDICULAR_BISECTOR -> if (selectedWidgetIds.isEmpty()) {
-            "先点选线段，或让系统自动找最近的两端点。"
+        MathEditorOperation.PERPENDICULAR_BISECTOR -> if (selectedLine == null) {
+            "先点选一条线，或者依次点两个点来定线。"
         } else {
-            "已选中线段，继续确认即可。"
+            "已选中参考线，继续确认即可。"
         }
-        MathEditorOperation.EXTEND_LINE -> if (selectedWidgetIds.isEmpty()) {
-            "先点选线段，再生成延长线。"
+        MathEditorOperation.EXTEND_LINE -> if (selectedLine == null) {
+            "先点选一条线，或者依次点两个点来定线。"
         } else {
-            "已选中线段，可以直接放入页面。"
+            "已选中参考线，可以直接放入页面。"
         }
         MathEditorOperation.TANGENT -> if (selectedWidgetIds.isEmpty()) {
             "第 1 步：先点选圆。触屏时可以直接点图元。"
@@ -165,6 +172,8 @@ fun MathEditorRequest.applyCanvasSelection(
     val targetPoint = target?.selectionPoint(widgets, documentPoint) ?: documentPoint
     val targetWidgetIndex = targetWidgetId?.let { widgetId -> widgets.indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
     val updatedSelectedWidgetIndex = targetWidgetIndex ?: selectedWidgetIndex
+    val selectedWidgets = selectedWidgetIds.mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
+    val selectedLine = selectedWidgets.mapNotNull { it.firstLineSegmentOrNull() }.firstOrNull()
 
     fun withSelectedWidget(widgetId: Long, limit: Int): List<Long> {
         if (limit <= 0) {
@@ -187,20 +196,28 @@ fun MathEditorRequest.applyCanvasSelection(
         MathEditorOperation.POINT -> when (pointMode) {
             MathPointDefinitionMode.COORDINATE -> copy(
                 point = targetPoint,
+                pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) targetWidgetId else null,
+                pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
             MathPointDefinitionMode.INTEGER -> copy(
                 point = Offset(targetPoint.x.roundToInt().toFloat(), targetPoint.y.roundToInt().toFloat()),
+                pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) targetWidgetId else null,
+                pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
             MathPointDefinitionMode.INTERSECTION -> copy(
                 guess = targetPoint,
+                pointConstraintWidgetId = null,
+                pointConstraintLineIndex = null,
                 selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
             MathPointDefinitionMode.EXTREMUM_MIN,
             MathPointDefinitionMode.EXTREMUM_MAX -> copy(
                 guess = targetPoint,
+                pointConstraintWidgetId = null,
+                pointConstraintLineIndex = null,
                 selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 1) else selectedWidgetIds,
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
@@ -234,19 +251,31 @@ fun MathEditorRequest.applyCanvasSelection(
             }
         }
 
-        MathEditorOperation.INTERSECTION -> copy(
-            guess = targetPoint,
-            selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
-            selectedWidgetIndex = updatedSelectedWidgetIndex
-        )
-
+        MathEditorOperation.INTERSECTION,
         MathEditorOperation.ZERO,
         MathEditorOperation.EXTREMUM_MIN,
-        MathEditorOperation.EXTREMUM_MAX -> copy(
-            guess = targetPoint,
-            selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 1) else selectedWidgetIds,
-            selectedWidgetIndex = updatedSelectedWidgetIndex
-        )
+        MathEditorOperation.EXTREMUM_MAX -> {
+            val searchValue = searchAxisValue(targetPoint, widgets)
+            when (searchSelectionMode) {
+                MathSearchSelectionMode.START_BOUNDARY -> copy(
+                    searchStartValue = searchValue,
+                    searchSelectionMode = MathSearchSelectionMode.END_BOUNDARY,
+                    selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                )
+                MathSearchSelectionMode.END_BOUNDARY -> copy(
+                    searchEndValue = searchValue,
+                    searchSelectionMode = MathSearchSelectionMode.GUESS,
+                    selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                )
+                MathSearchSelectionMode.GUESS -> copy(
+                    guess = targetPoint,
+                    selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                )
+            }
+        }
 
         MathEditorOperation.MIDPOINT -> copy(
             guess = targetPoint,
@@ -254,16 +283,23 @@ fun MathEditorRequest.applyCanvasSelection(
             selectedWidgetIndex = updatedSelectedWidgetIndex
         )
 
-        MathEditorOperation.N_DIVISION -> copy(
-            guess = targetPoint,
-            selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
-            selectedWidgetIndex = updatedSelectedWidgetIndex
-        )
+        MathEditorOperation.N_DIVISION -> this
 
         MathEditorOperation.PARALLEL,
         MathEditorOperation.PERPENDICULAR,
         MathEditorOperation.PERPENDICULAR_BISECTOR,
-        MathEditorOperation.EXTEND_LINE,
+        MathEditorOperation.EXTEND_LINE -> if (targetWidgetId != null && selectedLine == null) {
+            copy(
+                selectedWidgetIds = withSelectedWidget(targetWidgetId, 2),
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        } else {
+            copy(
+                guess = targetPoint,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        }
+
         MathEditorOperation.TANGENT -> if (selectedWidgetIds.isEmpty() && targetWidgetId != null) {
             copy(
                 selectedWidgetIds = withSelectedWidget(targetWidgetId, 1),
@@ -346,7 +382,14 @@ private fun MathEditorRequest.selectedGraphWidgets(widgets: List<MathWidget>): L
 }
 
 fun MathEditorRequest.selectionChangedComparedTo(previous: MathEditorRequest): Boolean {
-    return selectedWidgetIndex != previous.selectedWidgetIndex || selectedWidgetIds != previous.selectedWidgetIds
+    return selectedWidgetIndex != previous.selectedWidgetIndex ||
+        selectedWidgetIds != previous.selectedWidgetIds ||
+        pointConstraintWidgetId != previous.pointConstraintWidgetId ||
+    pointConstraintLineIndex != previous.pointConstraintLineIndex ||
+    searchSelectionMode != previous.searchSelectionMode ||
+    searchStartValue != previous.searchStartValue ||
+    searchEndValue != previous.searchEndValue ||
+    guess != previous.guess
 }
 
 fun MathWidgetPickTarget?.widgetIndexOrNull(widgets: List<MathWidget>): Int? {
@@ -357,4 +400,26 @@ fun MathWidgetPickTarget?.widgetIndexOrNull(widgets: List<MathWidget>): Int? {
         null -> return null
     }
     return widgets.indexOfFirst { it.id == widgetId }.takeIf { it >= 0 }
+}
+
+private fun MathEditorRequest.searchAxisValue(point: Offset, widgets: List<MathWidget>): Float {
+    return when (primarySearchOrientation(widgets)) {
+        GraphOrientation.Y_OF_X -> point.x
+        GraphOrientation.X_OF_Y -> point.y
+    }
+}
+
+private fun MathEditorRequest.primarySearchOrientation(widgets: List<MathWidget>): GraphOrientation {
+    fun MathWidget.functionGraphOrNull(): GeoObject.FunctionGraph? {
+        return geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
+    }
+
+    val selectedGraphOrientation = selectedGraphWidgets(widgets)
+        .mapNotNull { widget -> widget.functionGraphOrNull()?.orientation }
+        .firstOrNull()
+    if (selectedGraphOrientation != null) {
+        return selectedGraphOrientation
+    }
+
+    return widgets.mapNotNull { widget -> widget.functionGraphOrNull()?.orientation }.firstOrNull() ?: GraphOrientation.Y_OF_X
 }

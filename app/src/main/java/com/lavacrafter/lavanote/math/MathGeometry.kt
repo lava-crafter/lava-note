@@ -306,7 +306,8 @@ fun nearestIntersection(
     searchRadiusPx: Float? = null,
     searchStartValue: Float? = null,
     searchEndValue: Float? = null,
-    viewport: RectF? = null
+    viewport: RectF? = null,
+    searchOrientation: GraphOrientation = GraphOrientation.Y_OF_X
 ): Offset? {
     val candidates = mutableListOf<Offset>()
     for (firstIndex in 0 until objects.lastIndex) {
@@ -320,7 +321,12 @@ fun nearestIntersection(
     val rangedCandidates = if (searchStartValue != null && searchEndValue != null) {
         val minValue = min(searchStartValue, searchEndValue)
         val maxValue = max(searchStartValue, searchEndValue)
-        limitedCandidates.filter { candidate -> candidate.x in minValue..maxValue }
+        limitedCandidates.filter { candidate ->
+            when (searchOrientation) {
+                GraphOrientation.Y_OF_X -> candidate.x in minValue..maxValue
+                GraphOrientation.X_OF_Y -> candidate.y in minValue..maxValue
+            }
+        }
     } else {
         limitedCandidates
     }
@@ -563,13 +569,20 @@ private fun sampleGraphExtremum(
 ): List<Offset> {
     val sampleCount = 120
     val step = ((end - start) / sampleCount).coerceAtLeast(1e-3f)
-    val points = mutableListOf<Offset>()
-    var bestAxis = start
-    var bestValue = evaluateWrappedExpression(expression, variableName, start, orientation)
+    var bestAxis: Float? = null
+    var bestValue: Float? = null
     var axis = start + step
+    val startValue = evaluateWrappedExpression(expression, variableName, start, orientation)
+    if (startValue != null) {
+        bestAxis = start
+        bestValue = startValue
+    }
     while (axis <= end + NUMERICAL_EPSILON) {
         val value = evaluateWrappedExpression(expression, variableName, axis, orientation)
-        if (value != null && bestValue != null) {
+        if (value != null && (bestValue == null || bestAxis == null)) {
+            bestAxis = axis
+            bestValue = value
+        } else if (value != null && bestValue != null && bestAxis != null) {
             val isBetter = if (findMax) value > bestValue else value < bestValue
             if (isBetter) {
                 bestValue = value
@@ -578,12 +591,13 @@ private fun sampleGraphExtremum(
         }
         axis += step
     }
-    val refinedAxis = refineExtremum(expression, variableName, bestAxis, step, orientation, findMax)
+    val bestAxisValue = bestAxis ?: return emptyList()
+    val refinedAxis = refineExtremum(expression, variableName, bestAxisValue, step, orientation, findMax)
     val refinedValue = evaluateWrappedExpression(expression, variableName, refinedAxis, orientation)
     if (refinedValue != null) {
-        points += axisValueToPoint(refinedAxis, refinedValue, orientation)
+        return listOf(axisValueToPoint(refinedAxis, refinedValue, orientation))
     }
-    return points
+    return emptyList()
 }
 
 private fun refineExtremum(

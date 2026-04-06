@@ -56,6 +56,8 @@ fun MathEditorDialog(
     var pointMode by remember { mutableStateOf(request.pointMode) }
     var lineMode by remember { mutableStateOf(request.lineMode) }
     var circleMode by remember { mutableStateOf(request.circleMode) }
+    var pointConstraintWidgetId by remember { mutableStateOf(request.pointConstraintWidgetId) }
+    var pointConstraintLineIndex by remember { mutableStateOf(request.pointConstraintLineIndex) }
     val dependencyGroupId = remember(request.dependencyGroupId) {
         request.dependencyGroupId ?: nextMathDependencyGroupId()
     }
@@ -80,6 +82,7 @@ fun MathEditorDialog(
     var guessY by remember { mutableStateOf(request.guess?.y?.toString().orEmpty()) }
     var searchStartValue by remember { mutableStateOf(request.searchStartValue?.toString().orEmpty()) }
     var searchEndValue by remember { mutableStateOf(request.searchEndValue?.toString().orEmpty()) }
+    var searchSelectionMode by remember { mutableStateOf(request.searchSelectionMode) }
     var searchRadius by remember { mutableStateOf(request.searchRadius.toString()) }
     var frameWidth by remember { mutableStateOf(request.frameWidthPx.toString()) }
     var frameHeight by remember { mutableStateOf(request.frameHeightPx.toString()) }
@@ -102,6 +105,8 @@ fun MathEditorDialog(
             lineMode = lineMode,
             circleMode = circleMode,
             point = pointX.toFloatOrNull()?.let { x -> pointY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            pointConstraintWidgetId = pointConstraintWidgetId,
+            pointConstraintLineIndex = pointConstraintLineIndex,
             lineStart = lineStartX.toFloatOrNull()?.let { x -> lineStartY.toFloatOrNull()?.let { y -> Offset(x, y) } },
             lineEnd = lineEndX.toFloatOrNull()?.let { x -> lineEndY.toFloatOrNull()?.let { y -> Offset(x, y) } },
             circleCenter = circleCenterX.toFloatOrNull()?.let { x -> circleCenterY.toFloatOrNull()?.let { y -> Offset(x, y) } },
@@ -118,6 +123,7 @@ fun MathEditorDialog(
             guess = guessX.toFloatOrNull()?.let { x -> guessY.toFloatOrNull()?.let { y -> Offset(x, y) } },
             searchStartValue = searchStartValue.toFloatOrNull(),
             searchEndValue = searchEndValue.toFloatOrNull(),
+            searchSelectionMode = searchSelectionMode,
             searchRadius = searchRadius.toFloatOrNull() ?: 250f,
             n = nDivision.toIntOrNull()?.coerceAtLeast(2) ?: 2,
             angle = angleValue.toFloatOrNull() ?: 0f,
@@ -151,6 +157,8 @@ fun MathEditorDialog(
         pointMode = request.pointMode
         lineMode = request.lineMode
         circleMode = request.circleMode
+        pointConstraintWidgetId = request.pointConstraintWidgetId
+        pointConstraintLineIndex = request.pointConstraintLineIndex
         pointX = request.point?.x?.toString().orEmpty()
         pointY = request.point?.y?.toString().orEmpty()
         lineStartX = request.lineStart?.x?.toString().orEmpty()
@@ -172,6 +180,7 @@ fun MathEditorDialog(
         guessY = request.guess?.y?.toString().orEmpty()
         searchStartValue = request.searchStartValue?.toString().orEmpty()
         searchEndValue = request.searchEndValue?.toString().orEmpty()
+        searchSelectionMode = request.searchSelectionMode
         searchRadius = request.searchRadius.toString()
         frameWidth = request.frameWidthPx.toString()
         frameHeight = request.frameHeightPx.toString()
@@ -192,6 +201,12 @@ fun MathEditorDialog(
         MathEditorOperation.CIRCLE,
         MathEditorOperation.FUNCTION,
         MathEditorOperation.N_DIVISION
+    )
+    val searchOperations = setOf(
+        MathEditorOperation.INTERSECTION,
+        MathEditorOperation.ZERO,
+        MathEditorOperation.EXTREMUM_MIN,
+        MathEditorOperation.EXTREMUM_MAX
     )
     val menuOperations = MathEditorOperation.entries.filterNot { it in hiddenToolbarOperations }
     val selectedWidget = currentRequest.selectedWidgetIndex?.let { widgets.getOrNull(it) }
@@ -236,6 +251,9 @@ fun MathEditorDialog(
                 operation = operation,
                 onOperationChange = {
                     operation = it
+                    if (it in searchOperations) {
+                        searchSelectionMode = MathSearchSelectionMode.START_BOUNDARY
+                    }
                     emitRequest()
                 },
                 expanded = isOperationMenuExpanded,
@@ -267,6 +285,13 @@ fun MathEditorDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (pointConstraintWidgetId != null) {
+                    Text(
+                        text = "当前点会继续约束在选中的直线上。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 ModeRow(
                     current = pointMode,
                     labels = listOf(
@@ -579,6 +604,18 @@ fun MathEditorDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                ModeRow(
+                    current = searchSelectionMode,
+                    labels = listOf(
+                        MathSearchSelectionMode.START_BOUNDARY to "左边界",
+                        MathSearchSelectionMode.END_BOUNDARY to "右边界",
+                        MathSearchSelectionMode.GUESS to "猜测点"
+                    ),
+                    onSelect = {
+                        searchSelectionMode = it
+                        emitRequest()
+                    }
+                )
                 OutlinedTextField(
                     value = searchStartValue,
                     onValueChange = {
@@ -761,8 +798,16 @@ private fun definitionSummary(widget: MathWidget): String {
     return when (dependency.operation) {
         MathEditorOperation.POINT -> {
             when (dependency.pointMode) {
-                MathPointDefinitionMode.COORDINATE -> "点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f})"
-                MathPointDefinitionMode.INTEGER -> "整点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f})"
+                MathPointDefinitionMode.COORDINATE -> if (dependency.pointConstraintWidgetId != null) {
+                    "点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f}), 约束于直线"
+                } else {
+                    "点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f})"
+                }
+                MathPointDefinitionMode.INTEGER -> if (dependency.pointConstraintWidgetId != null) {
+                    "整点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f}), 约束于直线"
+                } else {
+                    "整点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f})"
+                }
                 MathPointDefinitionMode.INTERSECTION -> "交点定义"
                 MathPointDefinitionMode.EXTREMUM_MIN -> "极小值定义"
                 MathPointDefinitionMode.EXTREMUM_MAX -> "极大值定义"

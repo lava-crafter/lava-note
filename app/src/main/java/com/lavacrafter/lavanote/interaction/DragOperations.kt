@@ -8,10 +8,12 @@ import com.lavacrafter.lavanote.math.GeoObjectAnchor
 import com.lavacrafter.lavanote.math.MathWidget
 import com.lavacrafter.lavanote.math.MathWidgetAnchorHit
 import com.lavacrafter.lavanote.math.MathWidgetFrameHandle
+import com.lavacrafter.lavanote.math.constraintLineOrNull
 import com.lavacrafter.lavanote.math.calculateMathWidgetBounds
 import com.lavacrafter.lavanote.math.distance
 import com.lavacrafter.lavanote.math.midpoint
 import com.lavacrafter.lavanote.math.expanded
+import com.lavacrafter.lavanote.math.projectPointToLine
 import com.lavacrafter.lavanote.math.safeCenter
 import kotlin.math.atan2
 
@@ -104,7 +106,10 @@ fun moveMathWidgetAnchor(
     val updatedObjects = widget.geoObjects.toMutableList()
     val updatedObject = when (val geoObject = updatedObjects[anchorHit.objectIndex]) {
         is GeoObject.Point -> {
-            geoObject.copy(x = geoObject.x + contentDelta.x, y = geoObject.y + contentDelta.y)
+            val movedPoint = Offset(geoObject.x + contentDelta.x, geoObject.y + contentDelta.y)
+            val constrainedLine = geoObject.constraintLineOrNull()
+            val snappedPoint = constrainedLine?.let { projectPointToLine(movedPoint, it) } ?: movedPoint
+            geoObject.copy(x = snappedPoint.x, y = snappedPoint.y)
         }
         is GeoObject.LineSegment -> {
             when (anchorHit.anchorIndex) {
