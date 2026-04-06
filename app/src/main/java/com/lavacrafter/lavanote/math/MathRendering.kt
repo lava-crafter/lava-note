@@ -42,15 +42,15 @@ class MathWidgetRenderer {
 
         val saveCount = canvas.save()
         try {
-            drawFrame(canvas, widget, selected)
+            drawFrame(canvas, widget, zoom, selected)
             canvas.clipRect(widget.bounds)
             canvas.concat(widget.contentToDocumentMatrix())
             drawBackground(canvas, widget)
             if (widget.gridVisible) {
-                drawGrid(canvas, widget)
+                drawGrid(canvas, widget, zoom)
             }
             if (widget.axisVisible) {
-                drawAxes(canvas, widget)
+                drawAxes(canvas, widget, zoom)
             }
             widget.geoObjects.forEach { geoObject ->
                 when (geoObject) {
@@ -79,7 +79,7 @@ class MathWidgetRenderer {
         }
     }
 
-    private fun drawFrame(canvas: Canvas, widget: MathWidget, selected: Boolean) {
+    private fun drawFrame(canvas: Canvas, widget: MathWidget, zoom: Float, selected: Boolean) {
         if (widget.interactionMode == MathWidgetInteractionMode.FUNCTION) {
             return
         }
@@ -87,28 +87,30 @@ class MathWidgetRenderer {
         if (bounds.width() <= 0f || bounds.height() <= 0f) {
             return
         }
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
 
         framePaint.style = Paint.Style.STROKE
-        framePaint.strokeWidth = if (selected) 2.5f else 1.5f
+        framePaint.strokeWidth = if (selected) 2.5f * strokeScale else 1.5f * strokeScale
         framePaint.color = if (selected) widget.axisColor else widget.frameColor
         canvas.drawRect(bounds, framePaint)
 
         if (selected && widget.interactionMode == MathWidgetInteractionMode.DIRECT) {
-            val positions = widget.frameHandlePositions(rotationHandleOffset = 32f)
-            val handleRadius = 7f
+            val positions = widget.frameHandlePositions(rotationHandleOffset = 32f * strokeScale)
+            val handleRadius = 7f * strokeScale
             canvas.drawLine(positions.topCenter.x, positions.topCenter.y, positions.rotation.x, positions.rotation.y, framePaint)
-            drawHandle(canvas, positions.rotation, handleRadius * 0.95f)
+            drawHandle(canvas, positions.rotation, handleRadius * 0.95f, strokeScale)
         }
     }
 
-    private fun drawGrid(canvas: Canvas, widget: MathWidget) {
+    private fun drawGrid(canvas: Canvas, widget: MathWidget, zoom: Float) {
         val viewport = widget.contentViewportOrDefault()
-        val majorSpacing = widget.gridSpacingPx.coerceAtLeast(4f)
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        val majorSpacing = chooseAdaptiveGridSpacing(widget.gridSpacingPx, zoom)
         val subdivisionCount = widget.gridSubdivisions.coerceAtLeast(1)
         val minorSpacing = majorSpacing / subdivisionCount.toFloat()
 
         gridPaint.style = Paint.Style.STROKE
-        gridPaint.strokeWidth = 0.8f
+        gridPaint.strokeWidth = 0.8f * strokeScale
         gridPaint.color = widget.gridColor
         gridPaint.alpha = 90
 
@@ -129,10 +131,11 @@ class MathWidgetRenderer {
         }
     }
 
-    private fun drawAxes(canvas: Canvas, widget: MathWidget) {
+    private fun drawAxes(canvas: Canvas, widget: MathWidget, zoom: Float) {
         val viewport = widget.contentViewportOrDefault()
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         axisPaint.style = Paint.Style.STROKE
-        axisPaint.strokeWidth = 1.5f
+        axisPaint.strokeWidth = 1.5f * strokeScale
         axisPaint.color = widget.axisColor
         axisPaint.alpha = 200
 
@@ -145,23 +148,26 @@ class MathWidgetRenderer {
     }
 
     private fun drawPoint(canvas: Canvas, point: GeoObject.Point, zoom: Float) {
-        configurePaint(pointPaint, point.color, point.alpha, Paint.Style.FILL, point.radius)
-        canvas.drawCircle(point.x, point.y, point.radius.coerceAtLeast(1f), pointPaint)
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        configurePaint(pointPaint, point.color, point.alpha, Paint.Style.FILL, point.radius * strokeScale)
+        canvas.drawCircle(point.x, point.y, point.radius.coerceAtLeast(1f) * strokeScale, pointPaint)
     }
 
     private fun drawLine(canvas: Canvas, line: GeoObject.LineSegment, zoom: Float) {
-        configurePaint(linePaint, line.color, line.alpha, Paint.Style.STROKE, line.strokeWidth)
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        configurePaint(linePaint, line.color, line.alpha, Paint.Style.STROKE, line.strokeWidth * strokeScale)
         linePaint.strokeCap = Paint.Cap.ROUND
         linePaint.strokeJoin = Paint.Join.ROUND
         canvas.drawLine(line.startX, line.startY, line.endX, line.endY, linePaint)
     }
 
     private fun drawCircle(canvas: Canvas, circle: GeoObject.Circle, zoom: Float) {
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         if (circle.fillColor != null && circle.fillAlpha > 0f) {
-            configurePaint(fillPaint, circle.fillColor, circle.fillAlpha, Paint.Style.FILL, circle.strokeWidth)
+            configurePaint(fillPaint, circle.fillColor, circle.fillAlpha, Paint.Style.FILL, circle.strokeWidth * strokeScale)
             canvas.drawCircle(circle.centerX, circle.centerY, circle.radius, fillPaint)
         }
-        configurePaint(linePaint, circle.color, circle.alpha, Paint.Style.STROKE, circle.strokeWidth)
+        configurePaint(linePaint, circle.color, circle.alpha, Paint.Style.STROKE, circle.strokeWidth * strokeScale)
         canvas.drawCircle(circle.centerX, circle.centerY, circle.radius, linePaint)
     }
 
@@ -223,7 +229,8 @@ class MathWidgetRenderer {
             return
         }
 
-        configurePaint(graphPaint, graph.color, graph.alpha, Paint.Style.STROKE, graph.strokeWidth)
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        configurePaint(graphPaint, graph.color, graph.alpha, Paint.Style.STROKE, graph.strokeWidth * strokeScale)
         graphPaint.strokeCap = Paint.Cap.ROUND
         graphPaint.strokeJoin = Paint.Join.ROUND
         canvas.drawPath(reusablePath, graphPaint)
@@ -243,13 +250,14 @@ class MathWidgetRenderer {
     }
 
     private fun drawAnchors(canvas: Canvas, widget: MathWidget, zoom: Float) {
-        val radius = (8f / zoom.coerceAtLeast(0.001f)).coerceAtLeast(3f)
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        val radius = (8f * strokeScale).coerceAtLeast(3f * strokeScale)
         if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
             return
         }
         widget.geoObjects.forEach { geoObject ->
             geoObject.anchors().forEach { anchor ->
-                drawHandle(canvas, Offset(anchor.x, anchor.y), radius)
+                drawHandle(canvas, Offset(anchor.x, anchor.y), radius, strokeScale)
             }
         }
     }
@@ -292,13 +300,13 @@ class MathWidgetRenderer {
         }
     }
 
-    private fun drawHandle(canvas: Canvas, point: Offset, radius: Float) {
+    private fun drawHandle(canvas: Canvas, point: Offset, radius: Float, strokeScale: Float) {
         fillPaint.color = android.graphics.Color.WHITE
         fillPaint.style = Paint.Style.FILL
         canvas.drawCircle(point.x, point.y, radius, fillPaint)
         framePaint.color = android.graphics.Color.BLACK
         framePaint.style = Paint.Style.STROKE
-        framePaint.strokeWidth = 1f
+        framePaint.strokeWidth = 1f * strokeScale
         canvas.drawCircle(point.x, point.y, radius, framePaint)
     }
 
@@ -317,7 +325,7 @@ class MathWidgetRenderer {
         paint.color = color
         paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
         paint.style = style
-        paint.strokeWidth = strokeWidth.coerceAtLeast(0.5f)
+        paint.strokeWidth = strokeWidth.coerceAtLeast(0.01f)
         paint.isAntiAlias = true
     }
 }

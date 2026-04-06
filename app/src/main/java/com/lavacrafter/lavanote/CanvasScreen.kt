@@ -108,10 +108,14 @@ import com.lavacrafter.lavanote.math.GeoObject
 import com.lavacrafter.lavanote.math.MathOverlayView
 import com.lavacrafter.lavanote.math.MathTouchRouter
 import com.lavacrafter.lavanote.math.MathWidget
+import com.lavacrafter.lavanote.math.MathCircleDefinitionMode
 import com.lavacrafter.lavanote.math.MathEditorDialog
 import com.lavacrafter.lavanote.math.MathEditorOperation
 import com.lavacrafter.lavanote.math.MathEditorRequest
+import com.lavacrafter.lavanote.math.buildMathWidgetsFromRequest
 import com.lavacrafter.lavanote.math.applyCanvasSelection
+import com.lavacrafter.lavanote.math.asPreview
+import com.lavacrafter.lavanote.math.distance
 import com.lavacrafter.lavanote.math.defaultMathEditorRequest
 import com.lavacrafter.lavanote.math.createMathCircleWidget
 import com.lavacrafter.lavanote.math.createMathFunctionWidget
@@ -861,6 +865,7 @@ fun CanvasScreen(
             widgets = mathWidgets,
             screenToDocument = { x, y -> Offset(x, y) },
             hitRadiusPx = mathHitRadiusPx,
+            displayScaleProvider = { if (scale < 0f) 1f else scale },
             onWidgetsChanged = { _ ->
                 mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
                 mathOverlayViewRef.value?.refresh()
@@ -1837,6 +1842,7 @@ fun CanvasScreen(
                                     }
 
                                     if (mathModeEnabledState.value && showMathEditorState.value && mathEditorRequestState.value.requiresCanvasSelection() && (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_MOUSE)) {
+                                        val currentRequest = mathEditorRequestState.value
                                         val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
                                         val target = mathTouchRouter.pickTargetAt(documentPoint)
                                         val selectionPoint = if (toolType == MotionEvent.TOOL_TYPE_STYLUS && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
@@ -1852,6 +1858,24 @@ fun CanvasScreen(
                                         when (event.actionMasked) {
                                             MotionEvent.ACTION_HOVER_ENTER,
                                             MotionEvent.ACTION_HOVER_MOVE -> {
+                                                if (currentRequest.operation == MathEditorOperation.CIRCLE &&
+                                                    currentRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
+                                                    currentRequest.circleCenter != null) {
+                                                    val circleCenter = currentRequest.circleCenter
+                                                    val previewRequest = currentRequest.copy(
+                                                        circleRadiusPoint = selectionPoint,
+                                                        circleRadius = distance(circleCenter, selectionPoint)
+                                                    )
+                                                    if (previewRequest != currentRequest) {
+                                                        mathEditorRequest = previewRequest
+                                                        mathOverlayViewRef.value?.previewWidgets = if (showMathEditorState.value) {
+                                                            buildMathWidgetsFromRequest(previewRequest, mathWidgets.toList()).map { it.asPreview() }
+                                                        } else {
+                                                            emptyList()
+                                                        }
+                                                        mathOverlayViewRef.value?.refresh()
+                                                    }
+                                                }
                                                 setMathSelectionPreview(target.widgetIndexOrNull(mathWidgets))
                                             }
                                             MotionEvent.ACTION_HOVER_EXIT,
@@ -1860,12 +1884,12 @@ fun CanvasScreen(
                                             }
                                             MotionEvent.ACTION_DOWN,
                                             MotionEvent.ACTION_POINTER_DOWN -> {
-                                                val updatedRequest = mathEditorRequestState.value.applyCanvasSelection(
+                                                val updatedRequest = currentRequest.applyCanvasSelection(
                                                     target = target,
                                                     documentPoint = selectionPoint,
                                                     widgets = mathWidgets.toList()
                                                 )
-                                                if (updatedRequest != mathEditorRequestState.value) {
+                                                if (updatedRequest != currentRequest) {
                                                     commitMathSelection(updatedRequest)
                                                 } else {
                                                     setMathSelectionPreview(null)

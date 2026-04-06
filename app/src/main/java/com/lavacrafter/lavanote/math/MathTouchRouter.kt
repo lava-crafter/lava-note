@@ -10,6 +10,7 @@ class MathTouchRouter(
     private val widgets: MutableList<MathWidget>,
     private val screenToDocument: (Float, Float) -> Offset,
     private val hitRadiusPx: Float = 40f,
+    private val displayScaleProvider: () -> Float = { 1f },
     private val onWidgetsChanged: (Set<Long>) -> Unit = {},
     private val onDragFinished: (MathWidget) -> Unit = {},
     private val onFocusedWidgetChanged: (Int?) -> Unit = {}
@@ -23,6 +24,14 @@ class MathTouchRouter(
     private var startContentPoint: Offset = Offset.Zero
     private var startBounds: android.graphics.RectF? = null
     private var hasMoved: Boolean = false
+
+    private fun currentHitRadiusPx(): Float {
+        return hitRadiusPx / displayScaleProvider().coerceAtLeast(0.001f)
+    }
+
+    private fun currentRotationHandleOffsetPx(): Float {
+        return 32f / displayScaleProvider().coerceAtLeast(0.001f)
+    }
 
     fun onTouchEvent(event: MotionEvent): Boolean {
         val actionIndex = event.actionIndex
@@ -70,14 +79,15 @@ class MathTouchRouter(
     }
 
     fun pickTargetAt(point: Offset): MathWidgetPickTarget? {
+        val effectiveHitRadius = currentHitRadiusPx()
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
-            val anchorHit = widget.hitTestKeyPoint(point, hitRadiusPx)
+            val anchorHit = widget.hitTestKeyPoint(point, effectiveHitRadius)
             if (anchorHit != null) {
                 return MathWidgetPickTarget.Anchor(anchorHit)
             }
 
-            val geometryTarget = widget.hitTestGeometry(point, hitRadiusPx)
+            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
             if (geometryTarget != null) {
                 return geometryTarget
             }
@@ -150,20 +160,27 @@ class MathTouchRouter(
     }
 
     private fun findHit(documentPoint: Offset): Pair<Int, Pair<MathWidgetFrameHandle, MathWidgetAnchorHit?>>? {
+        val effectiveHitRadius = currentHitRadiusPx()
+        val rotationHandleOffset = currentRotationHandleOffsetPx()
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
-            val frameHandle = widget.hitTestFrameHandle(documentPoint, hitRadiusPx, rotationHandleOffset = 32f)
+            val frameHandle = widget.hitTestFrameHandle(documentPoint, effectiveHitRadius, rotationHandleOffset = rotationHandleOffset)
             if (frameHandle == MathWidgetFrameHandle.ROTATE) {
                 return widgetIndex to (frameHandle to null)
             }
 
-            val anchorHit = widget.hitTestKeyPoint(documentPoint, hitRadiusPx)
+            val anchorHit = widget.hitTestKeyPoint(documentPoint, effectiveHitRadius)
             if (anchorHit != null) {
                 return widgetIndex to (MathWidgetFrameHandle.NONE to anchorHit)
             }
 
-            if (widget.hitTestBody(documentPoint)) {
-                return widgetIndex to (MathWidgetFrameHandle.MOVE to null)
+            val geometryTarget = widget.hitTestGeometry(documentPoint, effectiveHitRadius)
+            if (geometryTarget != null) {
+                return widgetIndex to when (geometryTarget) {
+                    is MathWidgetPickTarget.PointOnLine -> MathWidgetFrameHandle.MOVE to null
+                    is MathWidgetPickTarget.Widget -> MathWidgetFrameHandle.MOVE to null
+                    is MathWidgetPickTarget.Anchor -> MathWidgetFrameHandle.NONE to geometryTarget.anchorHit
+                }
             }
         }
         return null

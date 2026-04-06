@@ -154,6 +154,26 @@ data class MathWidgetFrameHit(
     val handle: MathWidgetFrameHandle
 )
 
+fun chooseAdaptiveGridSpacing(
+    baseSpacing: Float,
+    zoom: Float,
+    minScreenSpacing: Float = 48f,
+    maxScreenSpacing: Float = 96f
+): Float {
+    val safeZoom = zoom.coerceAtLeast(0.001f)
+    var spacing = baseSpacing.coerceAtLeast(1f)
+    var screenSpacing = spacing * safeZoom
+    while (screenSpacing < minScreenSpacing) {
+        spacing *= 2f
+        screenSpacing *= 2f
+    }
+    while (screenSpacing > maxScreenSpacing && spacing > 1f) {
+        spacing /= 2f
+        screenSpacing /= 2f
+    }
+    return spacing.coerceAtLeast(1f)
+}
+
 data class MathMeasurement(
     val label: String,
     val value: Float,
@@ -495,7 +515,7 @@ data class MathWidget(
     }
 
     fun hitTestBody(point: Offset): Boolean {
-        if (interactionMode == MathWidgetInteractionMode.FUNCTION) {
+        if (geoObjects.isNotEmpty()) {
             return false
         }
         return bounds.contains(point.x, point.y)
@@ -557,21 +577,62 @@ data class MathWidget(
     }
 
     fun hitTestGeometry(point: Offset, hitRadiusPx: Float): MathWidgetPickTarget? {
-        if (!hitTestBody(point)) {
-            return null
-        }
-
-        val line = geoObjects.firstOrNull { it is GeoObject.LineSegment } as? GeoObject.LineSegment
-        if (line != null) {
-            val lineStart = Offset(line.startX, line.startY)
-            val lineEnd = Offset(line.endX, line.endY)
-            val projected = projectPointToLine(point, MathLine(lineStart, lineEnd))
-            if (distance(projected, point) <= hitRadiusPx) {
-                return MathWidgetPickTarget.PointOnLine(widgetId = id, lineIndex = geoObjects.indexOf(line), projectedPoint = projected)
+        if (geoObjects.isEmpty()) {
+            return if (hitTestBody(point)) {
+                MathWidgetPickTarget.Widget(widgetId = id)
+            } else {
+                null
             }
         }
 
-        return MathWidgetPickTarget.Widget(widgetId = id)
+        geoObjects.indices.reversed().forEach { objectIndex ->
+            when (val geoObject = geoObjects[objectIndex]) {
+                is GeoObject.Point -> {
+                    val documentPoint = contentToDocument(Offset(geoObject.x, geoObject.y))
+                    if (distance(point, documentPoint) <= hitRadiusPx) {
+                        return MathWidgetPickTarget.Widget(widgetId = id)
+                    }
+                }
+
+                is GeoObject.LineSegment -> {
+                    val lineStart = contentToDocument(Offset(geoObject.startX, geoObject.startY))
+                    val lineEnd = contentToDocument(Offset(geoObject.endX, geoObject.endY))
+                    val projected = projectPointToSegment(point, lineStart, lineEnd)
+                    if (distance(point, projected) <= hitRadiusPx) {
+                        return MathWidgetPickTarget.PointOnLine(widgetId = id, lineIndex = objectIndex, projectedPoint = projected)
+                    }
+                }
+
+                is GeoObject.Circle -> {
+                    val center = contentToDocument(Offset(geoObject.centerX, geoObject.centerY))
+                    val radiusPoint = contentToDocument(Offset(geoObject.centerX + geoObject.radius, geoObject.centerY))
+                    val radius = distance(center, radiusPoint)
+                    val distanceToCenter = distance(point, center)
+                    val filled = geoObject.fillColor != null && geoObject.fillAlpha > 0f
+                    if ((filled && distanceToCenter <= radius + hitRadiusPx) || abs(distanceToCenter - radius) <= hitRadiusPx) {
+                        return MathWidgetPickTarget.Widget(widgetId = id)
+                    }
+                }
+
+                is GeoObject.FunctionGraph -> {
+                    val viewport = contentViewportOrDefault()
+                    val sampledPoints = sampleGeoObject(geoObject, viewport = viewport, sampleCount = 128)
+                    var previousPoint: Offset? = null
+                    for (samplePoint in sampledPoints) {
+                        val documentPoint = contentToDocument(samplePoint)
+                        val previousDocumentPoint = previousPoint?.let { contentToDocument(it) }
+                        if (previousDocumentPoint != null && previousDocumentPoint.x.isFinite() && previousDocumentPoint.y.isFinite() && documentPoint.x.isFinite() && documentPoint.y.isFinite()) {
+                            if (distanceToSegment(point, previousDocumentPoint, documentPoint) <= hitRadiusPx) {
+                                return MathWidgetPickTarget.Widget(widgetId = id)
+                            }
+                        }
+                        previousPoint = samplePoint
+                    }
+                }
+            }
+        }
+
+        return null
     }
 
     fun moveBy(dx: Float, dy: Float): MathWidget {
@@ -733,8 +794,13 @@ fun GeoObject.asPreview(alphaScale: Float = 0.55f): GeoObject {
 }
 
 fun MathWidget.asPreview(alphaScale: Float = 0.55f): MathWidget {
+    val hasGeometry = geoObjects.isNotEmpty()
     return copy(
         geoObjects = geoObjects.map { it.asPreview(alphaScale) },
+        backgroundColor = if (hasGeometry) android.graphics.Color.TRANSPARENT else backgroundColor,
+        gridVisible = if (hasGeometry) false else gridVisible,
+        axisVisible = if (hasGeometry) false else axisVisible,
+        interactionMode = if (hasGeometry) MathWidgetInteractionMode.FUNCTION else interactionMode,
         showMeasurements = false
     )
 }
@@ -763,4 +829,25 @@ fun MathWidget.frameHandleNames(): List<MathWidgetFrameHandle> {
 
 private fun Float.absoluteValue(): Float {
     return abs(this)
+}
+
+private fun projectPointToSegment(point: Offset, start: Offset, end: Offset): Offset {
+    val lineVector = Offset(end.x - start.x, end.y - start.y)
+    val lengthSquared = lineVector.x * lineVector.x + lineVector.y * lineVector.y
+    if (lengthSquared <= 1e-4f) {
+        return start
+    }
+
+    val pointVector = Offset(point.x - start.x, point.y - start.y)
+    val t = ((pointVector.x * lineVector.x) + (pointVector.y * lineVector.y)) / lengthSquared
+    val clampedT = t.coerceIn(0f, 1f)
+    return Offset(
+        x = start.x + lineVector.x * clampedT,
+        y = start.y + lineVector.y * clampedT
+    )
+}
+
+private fun distanceToSegment(point: Offset, start: Offset, end: Offset): Float {
+    val projected = projectPointToSegment(point, start, end)
+    return distance(point, projected)
 }

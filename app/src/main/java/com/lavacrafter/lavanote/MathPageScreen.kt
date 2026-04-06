@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lavacrafter.lavanote.data.NoteContentRepository
 import com.lavacrafter.lavanote.math.GeoObject
+import com.lavacrafter.lavanote.math.MathCircleDefinitionMode
 import com.lavacrafter.lavanote.math.GraphOrientation
 import com.lavacrafter.lavanote.math.MathEditorDialog
 import com.lavacrafter.lavanote.math.MathEditorOperation
@@ -79,6 +80,8 @@ import com.lavacrafter.lavanote.math.createMathPointWidget
 import com.lavacrafter.lavanote.math.createMathFunctionWidget
 import com.lavacrafter.lavanote.math.requiresCanvasSelection
 import com.lavacrafter.lavanote.math.selectionChangedComparedTo
+import com.lavacrafter.lavanote.math.chooseAdaptiveGridSpacing
+import com.lavacrafter.lavanote.math.distance
 import com.lavacrafter.lavanote.math.snapIntegerPointForStylus
 import com.lavacrafter.lavanote.math.widgetIndexOrNull
 import com.lavacrafter.lavanote.model.CanvasViewportTransform
@@ -293,6 +296,7 @@ fun MathPageScreen(
             widgets = mathWidgets,
             screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
             hitRadiusPx = mathHitRadiusPx,
+            displayScaleProvider = { viewportTransformState.value.safeScale },
             onWidgetsChanged = { changedWidgetIds ->
                 rebuildDependentMathWidgets(mathWidgets, changedWidgetIds)
                 changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
@@ -403,21 +407,35 @@ fun MathPageScreen(
                     MathEditorOperation.EXTREMUM_MAX
                 )
                 if (isHoverEvent) {
-                    if (isSearchOperation) {
-                        val searchOrientation = primarySearchOrientation(mathEditorRequest, mathWidgets.toList())
-                        val hoverAxisValue = when (searchOrientation) {
-                            GraphOrientation.Y_OF_X -> selectionPoint.x
-                            GraphOrientation.X_OF_Y -> selectionPoint.y
+                    val previewRequest = when {
+                        isSearchOperation -> {
+                            val searchOrientation = primarySearchOrientation(mathEditorRequest, mathWidgets.toList())
+                            val hoverAxisValue = when (searchOrientation) {
+                                GraphOrientation.Y_OF_X -> selectionPoint.x
+                                GraphOrientation.X_OF_Y -> selectionPoint.y
+                            }
+                            when (mathEditorRequest.searchSelectionMode) {
+                                com.lavacrafter.lavanote.math.MathSearchSelectionMode.START_BOUNDARY -> mathEditorRequest.copy(searchStartValue = hoverAxisValue)
+                                com.lavacrafter.lavanote.math.MathSearchSelectionMode.END_BOUNDARY -> mathEditorRequest.copy(searchEndValue = hoverAxisValue)
+                                com.lavacrafter.lavanote.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(guess = selectionPoint)
+                            }
                         }
-                        val previewRequest = when (mathEditorRequest.searchSelectionMode) {
-                            com.lavacrafter.lavanote.math.MathSearchSelectionMode.START_BOUNDARY -> mathEditorRequest.copy(searchStartValue = hoverAxisValue)
-                            com.lavacrafter.lavanote.math.MathSearchSelectionMode.END_BOUNDARY -> mathEditorRequest.copy(searchEndValue = hoverAxisValue)
-                            com.lavacrafter.lavanote.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(guess = selectionPoint)
+
+                        mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
+                            mathEditorRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
+                            mathEditorRequest.circleCenter != null -> {
+                            val circleCenter = mathEditorRequest.circleCenter!!
+                            mathEditorRequest.copy(
+                                circleRadiusPoint = selectionPoint,
+                                circleRadius = distance(circleCenter, selectionPoint)
+                            )
                         }
-                        if (previewRequest != mathEditorRequest) {
-                            mathEditorRequest = previewRequest
-                            refreshOverlay()
-                        }
+
+                        else -> null
+                    }
+                    if (previewRequest != null && previewRequest != mathEditorRequest) {
+                        mathEditorRequest = previewRequest
+                        refreshOverlay()
                     }
                     setMathSelectionPreview(
                         when (event.actionMasked) {
@@ -743,7 +761,8 @@ private fun DrawScope.drawMathWorkspaceGrid(
     val top = min(topLeft.y, bottomRight.y)
     val bottom = max(topLeft.y, bottomRight.y)
 
-    val spacing = 64f
+    val spacing = chooseAdaptiveGridSpacing(64f, viewportTransform.safeScale)
+    val strokeScale = 1f / viewportTransform.safeScale.coerceAtLeast(0.001f)
     val startX = floor(left / spacing) * spacing
     val startY = floor(top / spacing) * spacing
     val minorColor = ComposeColor(0xFFDFE4EA)
@@ -758,7 +777,7 @@ private fun DrawScope.drawMathWorkspaceGrid(
             color = if (isMajor) majorColor else minorColor,
             start = Offset(screenX, 0f),
             end = Offset(screenX, size.height),
-            strokeWidth = if (isMajor) 1.2f else 0.8f
+            strokeWidth = if (isMajor) 1.2f * strokeScale else 0.8f * strokeScale
         )
         x += spacing
     }
@@ -771,7 +790,7 @@ private fun DrawScope.drawMathWorkspaceGrid(
             color = if (isMajor) majorColor else minorColor,
             start = Offset(0f, screenY),
             end = Offset(size.width, screenY),
-            strokeWidth = if (isMajor) 1.2f else 0.8f
+            strokeWidth = if (isMajor) 1.2f * strokeScale else 0.8f * strokeScale
         )
         y += spacing
     }
@@ -782,13 +801,13 @@ private fun DrawScope.drawMathWorkspaceGrid(
         color = axisColor,
         start = Offset(axisScreenX, 0f),
         end = Offset(axisScreenX, size.height),
-        strokeWidth = 2f
+        strokeWidth = 2f * strokeScale
     )
     drawLine(
         color = axisColor,
         start = Offset(0f, axisScreenY),
         end = Offset(size.width, axisScreenY),
-        strokeWidth = 2f
+        strokeWidth = 2f * strokeScale
     )
 
     if (topInsetPx > 0f) {

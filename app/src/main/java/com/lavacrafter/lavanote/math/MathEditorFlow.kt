@@ -365,7 +365,7 @@ private fun MathWidgetPickTarget.widgetIdOrNull(): Long? {
 private fun MathWidgetPickTarget.selectionPoint(widgets: List<MathWidget>, fallback: Offset): Offset {
     return when (this) {
         is MathWidgetPickTarget.Widget -> {
-            widgets.firstOrNull { it.id == widgetId }?.contentViewportOrDefault()?.safeCenter() ?: fallback
+            fallback
         }
         is MathWidgetPickTarget.Anchor -> {
             widgets.firstOrNull { it.id == anchorHit.widgetId }?.contentToDocument(Offset(anchorHit.anchor.x, anchorHit.anchor.y)) ?: Offset(anchorHit.anchor.x, anchorHit.anchor.y)

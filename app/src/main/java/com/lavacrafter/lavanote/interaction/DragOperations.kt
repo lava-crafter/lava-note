@@ -17,6 +17,15 @@ import com.lavacrafter.lavanote.math.projectPointToLine
 import com.lavacrafter.lavanote.math.safeCenter
 import kotlin.math.atan2
 
+private fun MathWidget.reframeToGeometry(updatedObjects: List<GeoObject>): MathWidget {
+    val updatedBounds = calculateMathWidgetBounds(updatedObjects)?.expanded(48f) ?: return copy(geoObjects = updatedObjects)
+    return copy(
+        geoObjects = updatedObjects,
+        bounds = RectF(updatedBounds),
+        contentViewport = RectF(updatedBounds)
+    )
+}
+
 fun moveMathWidgetBy(widget: MathWidget, delta: Offset): MathWidget {
     return widget.moveBy(delta.x, delta.y)
 }
@@ -134,11 +143,7 @@ fun moveMathWidgetAnchor(
     }
     updatedObjects[anchorHit.objectIndex] = updatedObject
 
-    val expandedViewport = widget.expandViewportFor(updatedObject.boundsOrNull())
-    return widget.copy(
-        geoObjects = updatedObjects,
-        contentViewport = expandedViewport
-    )
+    return widget.reframeToGeometry(updatedObjects)
 }
 
 fun translateMathWidgetObject(widget: MathWidget, objectIndex: Int, delta: Offset): MathWidget {
@@ -147,16 +152,10 @@ fun translateMathWidgetObject(widget: MathWidget, objectIndex: Int, delta: Offse
     }
     val updatedObjects = widget.geoObjects.toMutableList()
     updatedObjects[objectIndex] = updatedObjects[objectIndex].translatedBy(delta.x, delta.y)
-    val updatedViewport = calculateMathWidgetBounds(updatedObjects)?.expanded(48f) ?: widget.contentViewport
-    return widget.copy(
-        geoObjects = updatedObjects,
-        contentViewport = updatedViewport
-    )
+    return widget.reframeToGeometry(updatedObjects)
 }
 
 fun applyMathWidgetTransform(widget: MathWidget, matrix: Matrix): MathWidget {
-    return widget.copy(
-        geoObjects = widget.geoObjects.map { it.transformedBy(matrix) },
-        contentViewport = calculateMathWidgetBounds(widget.geoObjects.map { it.transformedBy(matrix) })?.expanded(48f) ?: widget.contentViewport
-    )
+    val updatedObjects = widget.geoObjects.map { it.transformedBy(matrix) }
+    return widget.reframeToGeometry(updatedObjects)
 }
