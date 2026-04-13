@@ -660,34 +660,6 @@ fun CanvasScreen(
     var cursorPosition by remember { mutableStateOf<Offset?>(null) }
     var isEraserActive by remember { mutableStateOf(false) }
 
-    fun cancelActiveDrawingStroke() {
-        val activeStrokeId = inProgressStrokeId
-        val activeInkId = inProgressInkId
-        if (activeStrokeId == null && activeInkId == null) {
-            return
-        }
-
-        if (activeStrokeId != null) {
-            strokeManager.cancelStroke(activeStrokeId)
-        }
-        inProgressViewRef.value?.cancelUnfinishedStrokes()
-        if (activeInkId != null) {
-            committedInkIds.remove(activeInkId)
-            inProgressInkBrushes.remove(activeInkId)
-            pendingStrokesByInkId.remove(activeInkId)
-        }
-
-        activePredictionSession = null
-        inProgressStrokeId = null
-        inProgressInkId = null
-        activePointerId = -1
-        activeStrokePageIndex = null
-        activeStrokePageBounds = null
-        inProgressOverlayVisible = false
-        cursorPosition = null
-        isEraserActive = false
-    }
-
     fun persistCanvasHeight(totalHeight: Float, pageHeight: Float) {
         val currentWidth = savedCanvasWidth ?: return
         if (savedCanvasHeight != null && kotlin.math.abs(savedCanvasHeight!! - totalHeight) < 0.5f) {
@@ -1706,7 +1678,6 @@ fun CanvasScreen(
                                 if (!canvasTransformActive) {
                                     canvasTransformActive = true
                                     isTransforming = true
-                                    cancelActiveDrawingStroke()
                                 }
                                 if (isMultiTouch) {
                                     gestureHadMultiTouch = true
@@ -1841,7 +1812,6 @@ fun CanvasScreen(
 
                                 setOnTouchListener { _, rawEvent ->
                                     if (rawEvent.pointerCount >= 2) {
-                                        cancelActiveDrawingStroke()
                                         return@setOnTouchListener false
                                     }
 
