@@ -16,6 +16,7 @@ class MathTouchRouter(
     private val onFocusedWidgetChanged: (Int?) -> Unit = {}
 ) {
     var bubblePreviewEnabled: Boolean = false
+    var allowStylusDirectInteraction: Boolean = false
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var activeWidgetId: Long = -1L
     private var activeFrameHandle: MathWidgetFrameHandle = MathWidgetFrameHandle.NONE
@@ -36,7 +37,9 @@ class MathTouchRouter(
     fun onTouchEvent(event: MotionEvent): Boolean {
         val actionIndex = event.actionIndex
         val toolType = if (actionIndex in 0 until event.pointerCount) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
-        if (!bubblePreviewEnabled && toolType != MotionEvent.TOOL_TYPE_FINGER) {
+        val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
+        val isStylusLikeTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER || toolType == MotionEvent.TOOL_TYPE_MOUSE
+        if (!bubblePreviewEnabled && !isFingerTool && !(allowStylusDirectInteraction && isStylusLikeTool)) {
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                 clearGestureState()
             }

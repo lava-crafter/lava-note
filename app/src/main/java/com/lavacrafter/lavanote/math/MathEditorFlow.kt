@@ -9,8 +9,9 @@ fun defaultMathEditorRequest(
     selectedWidgetIndex: Int?,
     widgets: List<MathWidget>
 ): MathEditorRequest {
-    val selectedWidgetIds = selectedWidgetIndex
-        ?.let { widgets.getOrNull(it)?.id }
+    val selectedWidget = selectedWidgetIndex?.let { widgets.getOrNull(it) }
+    val selectedWidgetIds = selectedWidget
+        ?.id
         ?.let { listOf(it) }
         .orEmpty()
     return MathEditorRequest(
@@ -36,7 +37,8 @@ fun defaultMathEditorRequest(
             else -> Offset(workspaceOrigin.x + 120f, workspaceOrigin.y)
         },
         selectedWidgetIndex = selectedWidgetIndex,
-        selectedWidgetIds = selectedWidgetIds
+        selectedWidgetIds = selectedWidgetIds,
+        measurementDisplayMode = selectedWidget?.measurementDisplayMode ?: MathMeasurementDisplayMode.OFF
     )
 }
 
@@ -46,7 +48,7 @@ fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
     val searchStageHint = when (searchSelectionMode) {
         MathSearchSelectionMode.START_BOUNDARY -> "先选左边界。"
         MathSearchSelectionMode.END_BOUNDARY -> "再选右边界。"
-        MathSearchSelectionMode.GUESS -> "最后选猜测点。"
+        MathSearchSelectionMode.GUESS -> "最后点选猜测点，系统会选范围内最近的候选。"
     }
     return when (operation) {
         MathEditorOperation.NEW_PAGE -> "定义新数学页面。"

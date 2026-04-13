@@ -34,7 +34,8 @@ class MathWidgetRenderer {
         viewport: RectF,
         zoom: Float,
         selected: Boolean = false,
-        showAnchors: Boolean = false
+        showAnchors: Boolean = false,
+        showWidgetChrome: Boolean = true
     ) {
         if (!RectF.intersects(widget.bounds, viewport)) {
             return
@@ -42,7 +43,7 @@ class MathWidgetRenderer {
 
         val saveCount = canvas.save()
         try {
-            drawFrame(canvas, widget, zoom, selected)
+            drawFrame(canvas, widget, zoom, selected, showWidgetChrome)
             canvas.clipRect(widget.bounds)
             canvas.concat(widget.contentToDocumentMatrix())
             drawBackground(canvas, widget)
@@ -63,7 +64,7 @@ class MathWidgetRenderer {
             if (showAnchors || selected) {
                 drawAnchors(canvas, widget, zoom)
             }
-            if (widget.showMeasurements && selected) {
+            if (widget.measurementDisplayMode.shouldShowMeasurements(selected)) {
                 drawMeasurements(canvas, widget, zoom)
             }
         } finally {
@@ -79,8 +80,8 @@ class MathWidgetRenderer {
         }
     }
 
-    private fun drawFrame(canvas: Canvas, widget: MathWidget, zoom: Float, selected: Boolean) {
-        if (widget.interactionMode == MathWidgetInteractionMode.FUNCTION) {
+    private fun drawFrame(canvas: Canvas, widget: MathWidget, zoom: Float, selected: Boolean, showWidgetChrome: Boolean) {
+        if (!showWidgetChrome || widget.interactionMode == MathWidgetInteractionMode.FUNCTION) {
             return
         }
         val bounds = widget.bounds
@@ -336,7 +337,16 @@ fun Canvas.drawMathWidget(
     zoom: Float,
     renderer: MathWidgetRenderer,
     selected: Boolean = false,
-    showAnchors: Boolean = false
+    showAnchors: Boolean = false,
+    showWidgetChrome: Boolean = true
 ) {
-    renderer.draw(this, widget, viewport, zoom, selected = selected, showAnchors = showAnchors)
+    renderer.draw(
+        canvas = this,
+        widget = widget,
+        viewport = viewport,
+        zoom = zoom,
+        selected = selected,
+        showAnchors = showAnchors,
+        showWidgetChrome = showWidgetChrome
+    )
 }

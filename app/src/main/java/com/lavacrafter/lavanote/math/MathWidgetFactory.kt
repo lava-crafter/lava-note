@@ -292,6 +292,7 @@ fun createMathWidgetFromGeoObjects(
     gridVisible: Boolean = true,
     axisVisible: Boolean = true,
     backgroundColor: Int = android.graphics.Color.WHITE,
+    measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.LOCKED,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -305,6 +306,7 @@ fun createMathWidgetFromGeoObjects(
         axisVisible = axisVisible,
         backgroundColor = backgroundColor,
         label = label,
+        measurementDisplayMode = measurementDisplayMode,
         interactionMode = interactionMode,
         dependency = dependency
     )

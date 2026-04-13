@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.lavanote.math.GeoObject
 import com.lavacrafter.lavanote.math.GraphOrientation
 import com.lavacrafter.lavanote.math.LineRepresentation
+import com.lavacrafter.lavanote.math.MathMeasurementDisplayMode
 import com.lavacrafter.lavanote.math.MathWidgetDependencySpec
 import com.lavacrafter.lavanote.math.MathWidgetInteractionMode
 import com.lavacrafter.lavanote.math.MathWidget
@@ -13,7 +14,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class MathSnapshot(
-    val version: Int = 3,
+    val version: Int = 4,
     val widgets: List<MathWidgetData> = emptyList()
 )
 
@@ -34,6 +35,7 @@ data class MathWidgetData(
     val axisColor: Int = android.graphics.Color.BLACK,
     val label: String? = null,
     val showMeasurements: Boolean = true,
+    val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     val dependency: MathWidgetDependencySpec? = null
 )
@@ -138,13 +140,19 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         gridColor = gridColor,
         axisColor = axisColor,
         label = label,
-        showMeasurements = showMeasurements,
+        showMeasurements = measurementDisplayMode != MathMeasurementDisplayMode.OFF,
+        measurementDisplayMode = measurementDisplayMode,
         interactionMode = interactionMode,
         dependency = dependency
     )
 }
 
 fun MathWidgetData.toMathWidget(): MathWidget {
+    val resolvedMeasurementDisplayMode = if (measurementDisplayMode != MathMeasurementDisplayMode.HOVER_TAP_ONLY || showMeasurements) {
+        measurementDisplayMode
+    } else {
+        MathMeasurementDisplayMode.OFF
+    }
     return MathWidget(
         id = id,
         geoObjects = geoObjects.map { it.toGeoObject() },
@@ -160,6 +168,7 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         gridColor = gridColor,
         axisColor = axisColor,
         label = label,
+        measurementDisplayMode = resolvedMeasurementDisplayMode,
         showMeasurements = showMeasurements,
         interactionMode = interactionMode,
         dependency = dependency

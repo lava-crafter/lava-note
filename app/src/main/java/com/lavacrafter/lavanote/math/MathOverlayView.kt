@@ -26,6 +26,15 @@ class MathOverlayView @JvmOverloads constructor(
             postInvalidate()
         }
 
+    var showWidgetChrome: Boolean = true
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
     var selectedWidgetIndex: Int? = null
         set(value) {
             if (field == value) {
@@ -114,7 +123,8 @@ class MathOverlayView @JvmOverloads constructor(
                     viewport = visibleRect,
                     zoom = viewportTransform.safeScale,
                     selected = isSelected || isPreview,
-                    showAnchors = showAnchors || isSelected || isPreview
+                    showAnchors = showAnchors || isSelected || isPreview,
+                    showWidgetChrome = showWidgetChrome
                 )
             }
             preview.forEach { widget ->
@@ -124,7 +134,8 @@ class MathOverlayView @JvmOverloads constructor(
                     viewport = visibleRect,
                     zoom = viewportTransform.safeScale,
                     selected = false,
-                    showAnchors = false
+                    showAnchors = false,
+                    showWidgetChrome = showWidgetChrome
                 )
             }
         } finally {

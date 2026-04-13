@@ -93,6 +93,7 @@ fun MathEditorDialog(
     var axisStartY by remember { mutableStateOf(request.axisStart?.y?.toString().orEmpty()) }
     var axisEndX by remember { mutableStateOf(request.axisEnd?.x?.toString().orEmpty()) }
     var axisEndY by remember { mutableStateOf(request.axisEnd?.y?.toString().orEmpty()) }
+    var measurementDisplayMode by remember { mutableStateOf(request.measurementDisplayMode) }
     var gridVisible by remember { mutableStateOf(request.gridVisible) }
     var axisVisible by remember { mutableStateOf(request.axisVisible) }
 
@@ -132,6 +133,7 @@ fun MathEditorDialog(
             axisEnd = axisEndX.toFloatOrNull()?.let { x -> axisEndY.toFloatOrNull()?.let { y -> Offset(x, y) } },
             selectedWidgetIndex = request.selectedWidgetIndex,
             selectedWidgetIds = request.selectedWidgetIds,
+            measurementDisplayMode = measurementDisplayMode,
             gridVisible = gridVisible,
             axisVisible = axisVisible
         )
@@ -191,6 +193,7 @@ fun MathEditorDialog(
         axisStartY = request.axisStart?.y?.toString().orEmpty()
         axisEndX = request.axisEnd?.x?.toString().orEmpty()
         axisEndY = request.axisEnd?.y?.toString().orEmpty()
+        measurementDisplayMode = request.measurementDisplayMode
         gridVisible = request.gridVisible
         axisVisible = request.axisVisible
     }
@@ -226,6 +229,20 @@ fun MathEditorDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Text("显示", style = MaterialTheme.typography.labelLarge)
+            ModeRow(
+                current = measurementDisplayMode,
+                labels = listOf(
+                    MathMeasurementDisplayMode.ALWAYS_ON to "常驻",
+                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "点击 / 悬浮",
+                    MathMeasurementDisplayMode.OFF to "关闭"
+                ),
+                onSelect = {
+                    measurementDisplayMode = it
+                    emitRequest()
+                }
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

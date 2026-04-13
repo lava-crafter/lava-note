@@ -79,6 +79,7 @@ data class MathEditorRequest(
     val axisEnd: Offset? = null,
     val selectedWidgetIndex: Int? = null,
     val selectedWidgetIds: List<Long> = emptyList(),
+    val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.OFF,
     val gridVisible: Boolean = true,
     val axisVisible: Boolean = true
 )
@@ -172,6 +173,7 @@ fun MathWidgetDependencySpec.toRequest(selectedWidgetIndex: Int?): MathEditorReq
         axisEnd = axisEndX?.let { x -> axisEndY?.let { y -> Offset(x, y) } },
         selectedWidgetIndex = selectedWidgetIndex,
         selectedWidgetIds = selectedWidgetIds,
+        measurementDisplayMode = measurementDisplayMode,
         gridVisible = true,
         axisVisible = true
     )
@@ -226,7 +228,7 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
         else -> request.toDependencySpec(groupId = request.dependencyGroupId ?: nextMathDependencyGroupId(), sourceWidgetIds = sourceWidgetIds)
     }
 
-    return when (request.operation) {
+    val createdWidgets = when (request.operation) {
         MathEditorOperation.NEW_PAGE -> {
             listOf(
                 createMathPageWidget(
@@ -507,6 +509,10 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
             listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: "轴对称", sourceWidget, dependencySpec))
         }
     }
+
+    return createdWidgets.map { widget ->
+        widget.copy(measurementDisplayMode = request.measurementDisplayMode)
+    }
 }
 
 private fun widgetFromDocumentObject(
@@ -521,6 +527,7 @@ private fun widgetFromDocumentObject(
         gridVisible = sourceWidget?.gridVisible ?: true,
         axisVisible = sourceWidget?.axisVisible ?: true,
         backgroundColor = sourceWidget?.backgroundColor ?: android.graphics.Color.WHITE,
+        measurementDisplayMode = sourceWidget?.measurementDisplayMode ?: MathMeasurementDisplayMode.HOVER_TAP_ONLY,
         interactionMode = MathWidgetInteractionMode.LOCKED,
         dependency = dependency
     )
@@ -538,6 +545,7 @@ private fun widgetFromLocalObjects(
         gridVisible = sourceWidget?.gridVisible ?: true,
         axisVisible = sourceWidget?.axisVisible ?: true,
         backgroundColor = sourceWidget?.backgroundColor ?: android.graphics.Color.WHITE,
+        measurementDisplayMode = sourceWidget?.measurementDisplayMode ?: MathMeasurementDisplayMode.HOVER_TAP_ONLY,
         interactionMode = MathWidgetInteractionMode.LOCKED,
         dependency = dependency
     )
@@ -657,7 +665,7 @@ private fun nearestAnchorTriple(points: List<Offset>, guess: Offset): Triple<Off
                 val first = points[firstIndex]
                 val second = points[secondIndex]
                 val third = points[thirdIndex]
-                val score = distance(first, guess) + distance(second, guess) + distance(third, guess)
+                val score = distance(tripleCentroid(first, second, third), guess)
                 if (score < bestScore) {
                     bestScore = score
                     bestTriple = Triple(first, second, third)
@@ -666,6 +674,13 @@ private fun nearestAnchorTriple(points: List<Offset>, guess: Offset): Triple<Off
         }
     }
     return bestTriple
+}
+
+private fun tripleCentroid(first: Offset, second: Offset, third: Offset): Offset {
+    return Offset(
+        (first.x + second.x + third.x) / 3f,
+        (first.y + second.y + third.y) / 3f
+    )
 }
 
 private fun RectF.topLeft(): Offset = Offset(left, top)

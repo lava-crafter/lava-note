@@ -41,6 +41,13 @@ enum class MathWidgetInteractionMode {
 }
 
 @Serializable
+enum class MathMeasurementDisplayMode {
+    ALWAYS_ON,
+    HOVER_TAP_ONLY,
+    OFF
+}
+
+@Serializable
 enum class MathPointDefinitionMode {
     COORDINATE,
     INTEGER,
@@ -109,6 +116,7 @@ data class MathWidgetDependencySpec(
     val axisEndY: Float? = null,
     val selectedWidgetId: Long? = null,
     val selectedWidgetIds: List<Long> = emptyList(),
+    val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
     val sourceWidgetIds: List<Long> = emptyList()
 )
 
@@ -440,6 +448,7 @@ data class MathWidget(
     val gridColor: Int = 0xFFD7DCE1.toInt(),
     val axisColor: Int = Color.BLACK,
     val label: String? = null,
+    val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
     val showMeasurements: Boolean = true,
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     val dependency: MathWidgetDependencySpec? = null
@@ -801,8 +810,17 @@ fun MathWidget.asPreview(alphaScale: Float = 0.55f): MathWidget {
         gridVisible = if (hasGeometry) false else gridVisible,
         axisVisible = if (hasGeometry) false else axisVisible,
         interactionMode = if (hasGeometry) MathWidgetInteractionMode.FUNCTION else interactionMode,
+        measurementDisplayMode = MathMeasurementDisplayMode.OFF,
         showMeasurements = false
     )
+}
+
+fun MathMeasurementDisplayMode.shouldShowMeasurements(selected: Boolean): Boolean {
+    return when (this) {
+        MathMeasurementDisplayMode.ALWAYS_ON -> true
+        MathMeasurementDisplayMode.HOVER_TAP_ONLY -> selected
+        MathMeasurementDisplayMode.OFF -> false
+    }
 }
 
 fun MathWidget.contentToDocument(pointX: Float, pointY: Float): Offset {

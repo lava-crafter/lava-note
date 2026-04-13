@@ -143,7 +143,12 @@ private fun rebuildDependentMathWidgets(
 
             val preservedWidgets = rebuiltWidgets.mapIndexed { index, widget ->
                 if (index < oldWidgets.size) {
-                    normalizeMathWorkspaceWidget(widget.copy(id = oldWidgets[index].id))
+                    normalizeMathWorkspaceWidget(
+                        widget.copy(
+                            id = oldWidgets[index].id,
+                            measurementDisplayMode = oldWidgets[index].measurementDisplayMode
+                        )
+                    )
                 } else {
                     normalizeMathWorkspaceWidget(widget)
                 }
@@ -166,8 +171,7 @@ private fun normalizeMathWorkspaceWidget(widget: MathWidget): MathWidget {
     return widget.copy(
         backgroundColor = Color.TRANSPARENT,
         gridVisible = false,
-        axisVisible = false,
-        showMeasurements = false
+        axisVisible = false
     )
 }
 
@@ -248,6 +252,7 @@ fun MathPageScreen(
         }
         mathOverlayViewRef.value?.selectedWidgetIndex = selectedWidgetIndex
         mathOverlayViewRef.value?.previewWidgetIndex = mathSelectionPreviewWidgetIndex
+        mathOverlayViewRef.value?.showWidgetChrome = false
         mathOverlayViewRef.value?.refresh()
     }
 
@@ -309,7 +314,7 @@ fun MathPageScreen(
                 persistMathWidgets()
             },
             onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex }
-        )
+        ).also { it.allowStylusDirectInteraction = true }
     }
 
     LaunchedEffect(showMathEditor) {
@@ -385,6 +390,8 @@ fun MathPageScreen(
             val toolType = if (actionIndex in 0 until pointerCount) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
             val isStylusTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
             val isMouseTool = toolType == MotionEvent.TOOL_TYPE_MOUSE
+            val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
+            val isDirectMathTool = isFingerTool || isStylusTool || isMouseTool
             val isHoverEvent = event.actionMasked == MotionEvent.ACTION_HOVER_ENTER || event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_EXIT
             if (showMathEditor && mathEditorRequest.requiresCanvasSelection() && (isStylusTool || isMouseTool)) {
                 val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
@@ -469,11 +476,13 @@ fun MathPageScreen(
                 return true
             }
 
-            val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
-            if (isFingerTool && event.pointerCount == 1 && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (isDirectMathTool && event.pointerCount == 1 && event.actionMasked == MotionEvent.ACTION_DOWN) {
                 if (mathTouchRouter.onTouchEvent(event)) {
                     gestureMode = MathGestureMode.ROUTER
                     return true
+                }
+                if (!isFingerTool) {
+                    return false
                 }
                 gestureMode = MathGestureMode.PAN
                 activePanPointerId = event.getPointerId(actionIndex)
@@ -637,6 +646,7 @@ fun MathPageScreen(
                     factory = { ctx ->
                         MathOverlayView(ctx).apply {
                             setBackgroundColor(Color.TRANSPARENT)
+                            showWidgetChrome = false
                             mathOverlayViewRef.value = this
                         }
                     },
@@ -658,6 +668,7 @@ fun MathPageScreen(
                         view.selectedWidgetIndex = selectedWidgetIndex
                         view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
                         view.showAnchors = false
+                        view.showWidgetChrome = false
                         view.invalidate()
                     }
                 )
@@ -698,9 +709,15 @@ fun MathPageScreen(
                 },
                 onRequestChange = { newRequest ->
                     val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
+                    val updatedSelectedWidgetIndex = newRequest.selectedWidgetIndex
+                    if (newRequest.measurementDisplayMode != mathEditorRequest.measurementDisplayMode && updatedSelectedWidgetIndex != null && updatedSelectedWidgetIndex in mathWidgets.indices) {
+                        updateMathWidget(updatedSelectedWidgetIndex) { widget ->
+                            widget.copy(measurementDisplayMode = newRequest.measurementDisplayMode)
+                        }
+                    }
                     mathEditorRequest = newRequest
                     mathEditorOperation = newRequest.operation
-                    selectedWidgetIndex = newRequest.selectedWidgetIndex
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
                     if (selectionChanged) {
                         setMathSelectionPreview(null)
                     }
@@ -715,8 +732,7 @@ fun MathPageScreen(
                                 widget.copy(
                                     backgroundColor = Color.TRANSPARENT,
                                     gridVisible = false,
-                                    axisVisible = false,
-                                    showMeasurements = false
+                                    axisVisible = false
                                 )
                             }
                         }
