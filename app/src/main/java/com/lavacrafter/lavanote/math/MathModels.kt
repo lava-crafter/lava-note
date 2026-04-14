@@ -555,6 +555,9 @@ data class MathWidget(
         if (interactionMode != MathWidgetInteractionMode.DIRECT) {
             return MathWidgetFrameHandle.NONE
         }
+        if (geoObjects.isNotEmpty()) {
+            return MathWidgetFrameHandle.NONE
+        }
         val positions = frameHandlePositions(rotationHandleOffset)
         return when {
             distance(point, positions.rotation) <= handleRadiusPx -> MathWidgetFrameHandle.ROTATE
