@@ -937,6 +937,8 @@ fun CanvasScreen(
 
     fun refreshSelectionOverlay(previewVisible: Boolean = selectionController.mode == SelectionMode.TRANSFORMING) {
         val overlayView = selectionOverlayViewRef.value ?: return
+        val selectionVisible = selectionController.selectionBounds != null || selectionController.lassoPoints.isNotEmpty() || previewVisible
+        overlayView.visibility = if (selectionVisible) android.view.View.VISIBLE else android.view.View.GONE
         overlayView.updateSelection(
             bounds = selectionController.selectionBounds,
             transform = selectionController.transform,
@@ -1430,6 +1432,10 @@ fun CanvasScreen(
     }
 
     fun commitFinishedStroke(s: Stroke) {
+        android.util.Log.d(
+            "CanvasScreen",
+            "commitFinishedStroke: strokeId=${s.id} pageIndex=${s.pageIndex} points=${s.points.size} activePointerId=$activePointerId inProgressInkId=$inProgressInkId inProgressStrokeId=$inProgressStrokeId"
+        )
         synchronized(drawingData.lock) {
             drawingData.strokes.add(s)
             addUndoAction(drawingData, HistoryAction.AddStroke(s))
@@ -1454,6 +1460,10 @@ fun CanvasScreen(
     ) {
         try {
             val finished = finishedStrokes ?: inkView.getFinishedStrokes()
+            android.util.Log.d(
+                "CanvasScreen",
+                "commitAndDrainFinishedSdkStrokes: enter finishedCount=${finished.size} activePointerId=$activePointerId inProgressInkId=$inProgressInkId inProgressStrokeId=$inProgressStrokeId overlayVisible=$inProgressOverlayVisible"
+            )
             if (finished.isNotEmpty()) {
                 for ((inkId, inkStroke) in finished) {
                     if (committedInkIds.putIfAbsent(inkId, true) == null) {
@@ -1682,8 +1692,9 @@ fun CanvasScreen(
                             val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
                             val isMultiTouch = validChanges.size >= 2
                             val isFingerPan = validChanges.size == 1 && palmRejectionEnabled && !hasStylus && selectedToolType != ToolType.LASSO
+                            val isViewportGesture = validChanges.isNotEmpty() && !hasStylus && (isMultiTouch || isFingerPan)
                             
-                            if (validChanges.isNotEmpty() && (isMultiTouch || isFingerPan)) {
+                            if (isViewportGesture) {
                                 if (!canvasTransformActive) {
                                     canvasTransformActive = true
                                     isTransforming = true
@@ -1798,6 +1809,39 @@ fun CanvasScreen(
                     }
                 )
 
+                AndroidView(
+                    modifier = drawingSurfaceModifier.pointerInteropFilter { false },
+                    factory = { ctx ->
+                        MathOverlayView(ctx).apply {
+                            setBackgroundColor(Color.TRANSPARENT)
+                            isClickable = false
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            mathOverlayViewRef.value = this
+                        }
+                    },
+                    update = { view ->
+                        val mathOverlayVisible = mathModeEnabledState.value || showMathEditorState.value || mathWidgets.isNotEmpty() || mathSelectionPreviewWidgetIndex != null
+                        view.visibility = if (mathOverlayVisible) android.view.View.VISIBLE else android.view.View.GONE
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                        view.translationX = 0f
+                        view.translationY = 0f
+                        view.pivotX = 0f
+                        view.pivotY = 0f
+                        view.viewportTransform = viewportTransform
+                        view.viewportRect = viewportRect
+                        view.mathWidgets = mathWidgets.toList()
+                        view.selectedWidgetIndex = selectedMathWidgetIndex
+                        view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
+                        view.showAnchors = mathModeEnabledState.value
+                        if (!isTransforming) {
+                            view.invalidate()
+                        }
+                    }
+                )
+
                 if (useSdkInProgressRenderer) {
                     AndroidView(
                         modifier = drawingSurfaceModifier,
@@ -1820,6 +1864,11 @@ fun CanvasScreen(
                                 inProgressViewRef.value = this
 
                                 setOnTouchListener { _, rawEvent ->
+                                    if (rawEvent.pointerCount >= 2) {
+                                        android.util.Log.d("CanvasScreen", "touch multi-touch bypass pointerCount=${rawEvent.pointerCount}")
+                                        return@setOnTouchListener false
+                                    }
+
                                     val event = rawEvent
 
                                     val viewport = viewportTransformState.value
@@ -1836,9 +1885,15 @@ fun CanvasScreen(
                                         else -> actionIndex
                                     }
                                     val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+                                    val deviceName = event.device?.name?.orEmpty().orEmpty()
+                                    val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
+                                    val isStylusLikeTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER || toolType == MotionEvent.TOOL_TYPE_MOUSE || isStylusSource || isSamsungSpenLike(event)
                                     val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
+                                    val touchSummary = "action=${event.actionMasked} actionIndex=$actionIndex pointerCount=${event.pointerCount} toolType=$toolType stylusSource=$isStylusSource device=$deviceName selectedTool=${selectedToolTypeState.value} mathMode=${mathModeEnabledState.value} showMathEditor=${showMathEditorState.value} activePointerId=$activePointerId inProgressInkId=$inProgressInkId inProgressStrokeId=$inProgressStrokeId scale=$currentScale docPoint=(${documentPoint.x},${documentPoint.y})"
+                                    android.util.Log.d("CanvasScreen", "touch dispatch $touchSummary")
 
-                                    if (mathModeEnabledState.value && toolType == MotionEvent.TOOL_TYPE_FINGER) {
+                                    if (mathModeEnabledState.value && toolType == MotionEvent.TOOL_TYPE_FINGER && !isStylusSource) {
+                                        android.util.Log.d("CanvasScreen", "touch math-route finger $touchSummary")
                                         val mathHandled = mathTouchRouter.onTouchEvent(documentEvent)
                                         if (mathHandled) {
                                             documentEvent.recycle()
@@ -1846,11 +1901,15 @@ fun CanvasScreen(
                                         }
                                     }
 
-                                    if (mathModeEnabledState.value && showMathEditorState.value && mathEditorRequestState.value.requiresCanvasSelection() && (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_MOUSE)) {
+                                    if (mathModeEnabledState.value && showMathEditorState.value && mathEditorRequestState.value.requiresCanvasSelection() && isStylusLikeTool) {
                                         val currentRequest = mathEditorRequestState.value
                                         val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
                                         val target = mathTouchRouter.pickTargetAt(documentPoint)
-                                        val selectionPoint = if (toolType == MotionEvent.TOOL_TYPE_STYLUS && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+                                        android.util.Log.d(
+                                            "CanvasScreen",
+                                            "touch math-editor-select $touchSummary target=${target?.javaClass?.simpleName ?: "null"} targetWidget=${target.widgetIndexOrNull(mathWidgets)}"
+                                        )
+                                        val selectionPoint = if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
                                             snapIntegerPointForStylus(
                                                 documentPoint = documentPoint,
                                                 screenPoint = screenPoint,
@@ -1911,10 +1970,9 @@ fun CanvasScreen(
                                             palmRejectionEnabledState.value &&
                                             selectedToolTypeState.value != ToolType.LASSO &&
                                             (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
-                                            toolType != MotionEvent.TOOL_TYPE_STYLUS &&
-                                            toolType != MotionEvent.TOOL_TYPE_MOUSE &&
-                                            toolType != MotionEvent.TOOL_TYPE_ERASER
+                                            !isStylusLikeTool
                                         ) {
+                                            android.util.Log.d("CanvasScreen", "touch palm-reject $touchSummary")
                                             documentEvent.recycle(); return@setOnTouchListener false
                                         }
                                     }
@@ -1934,8 +1992,32 @@ fun CanvasScreen(
                                     val pageWidthPx = layout?.pageWidthPx ?: canvasConfig.dimensions?.width?.toFloat()
 
                                     if (isLassoTool) {
+                                        android.util.Log.d("CanvasScreen", "touch lasso-reject $touchSummary")
                                         activePredictionSession = null
                                         documentEvent.recycle(); return@setOnTouchListener false
+                                    }
+
+                                    if ((event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) && inProgressInkId != null && pointerId != activePointerId) {
+                                        android.util.Log.w("CanvasScreen", "touch actionDown clearing stale in-progress state before new stroke $touchSummary")
+                                        try {
+                                            inProgressInkId?.let { staleInkId ->
+                                                this.cancelStroke(staleInkId, event)
+                                            }
+                                        } catch (t: Throwable) {
+                                            android.util.Log.w("CanvasScreen", "touch actionDown cancelStroke failed", t)
+                                        }
+                                        activePredictionSession = null
+                                        inProgressInkId?.let { staleInkId ->
+                                            inProgressInkBrushes.remove(staleInkId)
+                                            committedInkIds.remove(staleInkId)
+                                            pendingStrokesByInkId.remove(staleInkId)
+                                        }
+                                        inProgressInkId = null
+                                        inProgressStrokeId = null
+                                        activeStrokePageIndex = null
+                                        activeStrokePageBounds = null
+                                        activePointerId = -1
+                                        inProgressOverlayVisible = false
                                     }
 
                                     if (effectivelyEraser) {
@@ -1963,6 +2045,10 @@ fun CanvasScreen(
                                     when (event.actionMasked) {
                                         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                                             if (inProgressInkId == null) {
+                                                android.util.Log.d(
+                                                    "CanvasScreen",
+                                                    "touch actionDown enter $touchSummary pageIndex=${pageSpec?.index} pageWidth=$pageWidthPx"
+                                                )
                                                 if (effectivelyEraser) {
                                                     val resolvedPageSpec = pageSpec ?: run {
                                                         documentEvent.recycle(); return@setOnTouchListener false
@@ -1996,7 +2082,7 @@ fun CanvasScreen(
                                                     val activeBrush = currentBrushState.value
                                                     val predictionProfile = resolveStrokePredictionProfile(
                                                         refreshRateHz = displayRefreshRate,
-                                                        isStylusInput = event.getToolType(actionIndex) == MotionEvent.TOOL_TYPE_STYLUS,
+                                                        isStylusInput = isStylusLikeTool,
                                                         isSamsungSpenLike = isSamsungSpenLike(event)
                                                     )
                                                     activePredictionSession = if (predictionProfile.enabled) {
@@ -2015,7 +2101,7 @@ fun CanvasScreen(
                                                     inProgressOverlayVisible = true
                                                     android.util.Log.d(
                                                         "CanvasScreen",
-                                                        "ACTION_DOWN startStroke activePointerId=$activePointerId strokeId=$inProgressStrokeId inkId=$inProgressInkId"
+                                                        "ACTION_DOWN startStroke activePointerId=$activePointerId strokeId=$inProgressStrokeId inkId=$inProgressInkId pageIndex=${resolvedPageSpec.index} pointerId=$pointerId toolType=${event.getToolType(actionIndex)}"
                                                     )
                                                 }
                                             }
@@ -2051,6 +2137,9 @@ fun CanvasScreen(
                                                         inProgressStrokeId?.let { id ->
                                                             strokeManager.addToStroke(id, documentEvent, pointerIndex)
                                                         }
+                                                        if (inProgressInkId == null) {
+                                                            android.util.Log.w("CanvasScreen", "touch move with null inProgressInkId $touchSummary")
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2062,7 +2151,7 @@ fun CanvasScreen(
                                                 if (inkId != null) {
                                                     android.util.Log.d(
                                                         "CanvasScreen",
-                                                        "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
+                                                        "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId $touchSummary"
                                                     )
                                                     try {
                                                         val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
@@ -2078,7 +2167,7 @@ fun CanvasScreen(
                                                         inProgressOverlayVisible = false
                                                     }
                                                 } else {
-                                                    android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId")
+                                                    android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId $touchSummary")
                                                     inProgressOverlayVisible = false
                                                 }
                                                 activePredictionSession = null
@@ -2095,7 +2184,7 @@ fun CanvasScreen(
                                             val canceledStrokeId = inProgressStrokeId
                                             val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
                                             if (canceledStroke != null) {
-                                                android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id}")
+                                                android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id} $touchSummary")
                                             }
                                             activePredictionSession?.record(event)
 
@@ -2145,43 +2234,22 @@ fun CanvasScreen(
                             inProgressView.translationY = 0f
                             inProgressView.pivotX = 0f
                             inProgressView.pivotY = 0f
-                            inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
+                            inProgressView.visibility = android.view.View.VISIBLE
+                            inProgressView.alpha = 1f
                         }
                     )
                 }
-
-                AndroidView(
-                    modifier = drawingSurfaceModifier.pointerInteropFilter { false },
-                    factory = { ctx ->
-                        MathOverlayView(ctx).apply {
-                            setBackgroundColor(Color.TRANSPARENT)
-                            mathOverlayViewRef.value = this
-                        }
-                    },
-                    update = { view ->
-                        view.scaleX = 1f
-                        view.scaleY = 1f
-                        view.translationX = 0f
-                        view.translationY = 0f
-                        view.pivotX = 0f
-                        view.pivotY = 0f
-                        view.viewportTransform = viewportTransform
-                        view.viewportRect = viewportRect
-                        view.mathWidgets = mathWidgets.toList()
-                        view.selectedWidgetIndex = selectedMathWidgetIndex
-                        view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
-                        view.showAnchors = mathModeEnabledState.value
-                        if (!isTransforming) {
-                            view.invalidate()
-                        }
-                    }
-                )
 
                 AndroidView(
                     modifier = drawingSurfaceModifier,
                     factory = { ctx ->
                         SelectionOverlayView(ctx).apply {
                             setBackgroundColor(Color.TRANSPARENT)
+                            visibility = android.view.View.GONE
+                            isClickable = false
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                             selectionOverlayLongPressDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
                                 override fun onDown(e: MotionEvent): Boolean {
                                     return true

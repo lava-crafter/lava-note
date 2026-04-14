@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.lavanote.manager.Stroke
@@ -93,6 +94,14 @@ class SelectionOverlayView @JvmOverloads constructor(
         previewStrokes = emptyList()
         previewVisible = false
         invalidate()
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        return false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        return false
     }
 
     override fun onDraw(canvas: Canvas) {

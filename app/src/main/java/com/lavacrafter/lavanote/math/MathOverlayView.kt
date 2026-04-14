@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.util.LruCache
+import android.view.MotionEvent
 import android.view.View
 import com.lavacrafter.lavanote.model.CanvasViewportTransform
 import kotlin.math.max
@@ -125,6 +126,14 @@ class MathOverlayView @JvmOverloads constructor(
 
     fun refresh() {
         postInvalidate()
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        return false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        return false
     }
 
     override fun onDraw(canvas: Canvas) {
