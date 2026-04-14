@@ -1561,11 +1561,14 @@ fun CanvasScreen(
             offsetY = normalizedOffsets.y
         }
         
+        var initialViewportSet by remember { mutableStateOf(false) }
+
         LaunchedEffect(canvasDimensions, maxWidth) {
-            if (scale < 0f && canvasDimensions != null && maxWidth > 0f) {
+            if (!initialViewportSet && canvasDimensions != null && maxWidth > 0f) {
                 scale = minCanvasScale
                 offsetX = (maxWidth - canvasDimensions.width * scale) / 2f
                 offsetY = topAnchorY
+                initialViewportSet = true
             } else if (scale < 0f && canvasDimensions == null) {
                 scale = 1f
                 offsetX = 0f
@@ -1817,10 +1820,6 @@ fun CanvasScreen(
                                 inProgressViewRef.value = this
 
                                 setOnTouchListener { _, rawEvent ->
-                                    if (rawEvent.pointerCount >= 2) {
-                                        return@setOnTouchListener false
-                                    }
-
                                     val event = rawEvent
 
                                     val viewport = viewportTransformState.value
