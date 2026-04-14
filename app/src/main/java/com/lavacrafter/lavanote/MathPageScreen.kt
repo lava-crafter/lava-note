@@ -84,6 +84,7 @@ import com.lavacrafter.lavanote.math.chooseAdaptiveGridSpacing
 import com.lavacrafter.lavanote.math.distance
 import com.lavacrafter.lavanote.math.snapIntegerPointForStylus
 import com.lavacrafter.lavanote.math.widgetIndexOrNull
+import com.lavacrafter.lavanote.math.toMathEditorRequest
 import com.lavacrafter.lavanote.model.CanvasViewportTransform
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -296,6 +297,19 @@ fun MathPageScreen(
         showMathEditor = true
     }
 
+    fun openMathEditorForWidget(widgetIndex: Int) {
+        val widget = mathWidgets.getOrNull(widgetIndex) ?: return
+        if (widget.geoObjects.isEmpty()) {
+            return
+        }
+        val request = widget.toMathEditorRequest(widgetIndex, mathWidgets.toList())
+        mathEditorOperation = request.operation
+        mathEditorRequest = request
+        selectedWidgetIndex = widgetIndex
+        setMathSelectionPreview(null)
+        showMathEditor = true
+    }
+
     val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
         MathTouchRouter(
             widgets = mathWidgets,
@@ -313,8 +327,12 @@ fun MathPageScreen(
                 refreshOverlay()
                 persistMathWidgets()
             },
-            onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex }
-        ).also { it.allowStylusDirectInteraction = true }
+            onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex },
+            onWidgetTapped = { widgetIndex -> openMathEditorForWidget(widgetIndex) }
+        ).also {
+            it.allowStylusDirectInteraction = true
+            it.allowRotationHandleInteraction = false
+        }
     }
 
     LaunchedEffect(showMathEditor) {

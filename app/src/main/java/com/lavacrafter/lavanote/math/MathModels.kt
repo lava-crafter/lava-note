@@ -713,7 +713,7 @@ data class MathWidget(
 
     fun measurements(): List<MathMeasurement> {
         val items = mutableListOf<MathMeasurement>()
-        if (bounds.width() > 0f && bounds.height() > 0f) {
+        if (geoObjects.isEmpty() && bounds.width() > 0f && bounds.height() > 0f) {
             val frameName = label?.takeIf { it.isNotBlank() } ?: "Widget"
             items += MathMeasurement("$frameName.width", bounds.width(), precision = 2)
             items += MathMeasurement("$frameName.height", bounds.height(), precision = 2)
@@ -823,6 +823,10 @@ fun MathMeasurementDisplayMode.shouldShowMeasurements(selected: Boolean): Boolea
     }
 }
 
+fun MathMeasurementDisplayMode.shouldShowPointCoordinates(selected: Boolean): Boolean {
+    return shouldShowMeasurements(selected)
+}
+
 fun MathWidget.contentToDocument(pointX: Float, pointY: Float): Offset {
     return contentToDocument(Offset(pointX, pointY))
 }
@@ -843,6 +847,63 @@ fun MathWidget.frameHandleNames(): List<MathWidgetFrameHandle> {
         MathWidgetFrameHandle.LEFT_CENTER,
         MathWidgetFrameHandle.ROTATE
     )
+}
+
+fun MathWidget.bodyRenderCacheKey(renderScale: Float, densityDpi: Int): String {
+    val transformValues = FloatArray(9)
+    transform.getValues(transformValues)
+    return buildString(256) {
+        append(id)
+        append('|')
+        append(renderScale)
+        append('|')
+        append(densityDpi)
+        append('|')
+        append(bounds.cacheKey())
+        append('|')
+        append(contentViewport?.cacheKey() ?: "null")
+        append('|')
+        append(gridVisible)
+        append('|')
+        append(axisVisible)
+        append('|')
+        append(gridSpacingPx)
+        append('|')
+        append(gridSubdivisions)
+        append('|')
+        append(backgroundColor)
+        append('|')
+        append(frameColor)
+        append('|')
+        append(gridColor)
+        append('|')
+        append(axisColor)
+        append('|')
+        append(geoObjects.hashCode())
+        append('|')
+        transformValues.forEachIndexed { index, value ->
+            if (index > 0) {
+                append(',')
+            }
+            append(value.cacheToken())
+        }
+    }
+}
+
+private fun RectF.cacheKey(): String {
+    return buildString(64) {
+        append(left.cacheToken())
+        append(',')
+        append(top.cacheToken())
+        append(',')
+        append(right.cacheToken())
+        append(',')
+        append(bottom.cacheToken())
+    }
+}
+
+private fun Float.cacheToken(): Int {
+    return (this * 100f).roundToInt()
 }
 
 private fun Float.absoluteValue(): Float {

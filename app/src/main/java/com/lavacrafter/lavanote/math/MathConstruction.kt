@@ -571,6 +571,102 @@ fun buildMathWidgetsFromDependency(
     }
 }
 
+fun MathWidget.toMathEditorRequest(
+    selectedWidgetIndex: Int?,
+    widgets: List<MathWidget>
+): MathEditorRequest {
+    dependency?.let { dependency ->
+        return dependency.toRequest(selectedWidgetIndex)
+    }
+
+    val operation = inferredMathEditorOperation()
+    val origin = bounds.safeCenter()
+    val baseRequest = defaultMathEditorRequest(operation, origin, selectedWidgetIndex, widgets)
+
+    return when (operation) {
+        MathEditorOperation.POINT -> {
+            val point = geoObjects.firstOrNull { it is GeoObject.Point } as? GeoObject.Point
+            val documentPoint = point?.let { contentToDocument(Offset(it.x, it.y)) } ?: origin
+            baseRequest.copy(
+                pointMode = MathPointDefinitionMode.COORDINATE,
+                point = documentPoint,
+                pointConstraintWidgetId = point?.constraintLineWidgetId,
+                pointConstraintLineIndex = point?.constraintLineIndex,
+                label = point?.label ?: label,
+                measurementDisplayMode = measurementDisplayMode,
+                gridVisible = gridVisible,
+                axisVisible = axisVisible
+            )
+        }
+
+        MathEditorOperation.LINE -> {
+            val line = geoObjects.firstOrNull { it is GeoObject.LineSegment } as? GeoObject.LineSegment
+            baseRequest.copy(
+                lineMode = line?.representation?.toLineDefinitionMode() ?: MathLineDefinitionMode.SEGMENT,
+                lineStart = line?.let { contentToDocument(Offset(it.startX, it.startY)) },
+                lineEnd = line?.let { contentToDocument(Offset(it.endX, it.endY)) },
+                label = line?.label ?: label,
+                measurementDisplayMode = measurementDisplayMode,
+                gridVisible = gridVisible,
+                axisVisible = axisVisible
+            )
+        }
+
+        MathEditorOperation.CIRCLE -> {
+            val circle = geoObjects.firstOrNull { it is GeoObject.Circle } as? GeoObject.Circle
+            val centerPoint = circle?.let { contentToDocument(Offset(it.centerX, it.centerY)) } ?: origin
+            val radiusPoint = circle?.let { contentToDocument(Offset(it.centerX + it.radius, it.centerY)) }
+            baseRequest.copy(
+                circleMode = MathCircleDefinitionMode.RADIUS,
+                circleCenter = centerPoint,
+                circleRadiusPoint = radiusPoint,
+                circleRadius = if (circle != null && radiusPoint != null) distance(centerPoint, radiusPoint) else baseRequest.circleRadius,
+                label = circle?.label ?: label,
+                measurementDisplayMode = measurementDisplayMode,
+                gridVisible = gridVisible,
+                axisVisible = axisVisible
+            )
+        }
+
+        MathEditorOperation.FUNCTION -> {
+            val graph = geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
+            baseRequest.copy(
+                expression = graph?.expression ?: baseRequest.expression,
+                variableName = graph?.variableName ?: baseRequest.variableName,
+                label = graph?.label ?: label,
+                measurementDisplayMode = measurementDisplayMode,
+                gridVisible = gridVisible,
+                axisVisible = axisVisible
+            )
+        }
+
+        else -> baseRequest.copy(
+            label = label,
+            measurementDisplayMode = measurementDisplayMode,
+            gridVisible = gridVisible,
+            axisVisible = axisVisible
+        )
+    }
+}
+
+private fun MathWidget.inferredMathEditorOperation(): MathEditorOperation {
+    return when (geoObjects.firstOrNull()) {
+        is GeoObject.Point -> MathEditorOperation.POINT
+        is GeoObject.LineSegment -> MathEditorOperation.LINE
+        is GeoObject.Circle -> MathEditorOperation.CIRCLE
+        is GeoObject.FunctionGraph -> MathEditorOperation.FUNCTION
+        null -> MathEditorOperation.NEW_PAGE
+    }
+}
+
+private fun LineRepresentation.toLineDefinitionMode(): MathLineDefinitionMode {
+    return when (this) {
+        LineRepresentation.SEGMENT -> MathLineDefinitionMode.SEGMENT
+        LineRepresentation.RAY -> MathLineDefinitionMode.RAY
+        LineRepresentation.LINE -> MathLineDefinitionMode.LINE
+    }
+}
+
 private fun combinedViewport(widgets: List<MathWidget>): RectF? {
     var viewport: RectF? = null
     widgets.forEach { widget ->

@@ -242,6 +242,11 @@ fun MathEditorDialog(
                     emitRequest()
                 }
             )
+            Text(
+                text = "常驻会把坐标贴在点附近；点击 / 悬浮只在选中预览时显示。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

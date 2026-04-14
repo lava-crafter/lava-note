@@ -426,28 +426,58 @@ class NoteContentRepository(
         canvas.translate(offsetX, offsetY)
         canvas.scale(scale, scale)
 
+        val strokePaint = Paint().apply {
+            style = Paint.Style.STROKE
+            isAntiAlias = true
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val fillPaint = Paint().apply {
+            style = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        val path = android.graphics.Path()
+
         strokes.forEach { stroke ->
-            val paint = Paint().apply {
-                color = stroke.brush.color
-                style = Paint.Style.STROKE
-                isAntiAlias = true
-                strokeWidth = stroke.brush.size
-                strokeCap = Paint.Cap.ROUND
-                strokeJoin = Paint.Join.ROUND
-            }
-            if (stroke.points.isNotEmpty()) {
-                val path = Path()
+            val meshList = stroke.geomData
+            if (!meshList.isNullOrEmpty()) {
+                fillPaint.color = stroke.brush.color
+                meshList.forEach { mesh ->
+                    val vertexCount = mesh.vertices.size / 2
+                    val indexCount = mesh.indices.size
+                    if (vertexCount > 0 && indexCount > 0) {
+                        try {
+                            canvas.drawVertices(
+                                Canvas.VertexMode.TRIANGLES,
+                                vertexCount,
+                                mesh.vertices,
+                                0, null, 0, null, 0,
+                                mesh.indices,
+                                0, indexCount,
+                                fillPaint
+                            )
+                        } catch (e: Exception) {
+                            // Fallback omitted for preview thumbnail
+                        }
+                    }
+                }
+            } else if (stroke.points.isNotEmpty()) {
+                strokePaint.color = stroke.brush.color
+                strokePaint.strokeWidth = stroke.brush.size
+                path.rewind()
                 val first = stroke.points[0]
                 path.moveTo(first.x, first.y)
                 for (index in 1 until stroke.points.size) {
                     val point = stroke.points[index]
                     path.lineTo(point.x, point.y)
                 }
-                canvas.drawPath(path, paint)
+                canvas.drawPath(path, strokePaint)
             } else {
                 val strokeBounds = stroke.bounds
                 if (strokeBounds != null) {
-                    canvas.drawRect(strokeBounds, paint)
+                    strokePaint.color = stroke.brush.color
+                    strokePaint.strokeWidth = stroke.brush.size
+                    canvas.drawRect(strokeBounds, strokePaint)
                 }
             }
         }

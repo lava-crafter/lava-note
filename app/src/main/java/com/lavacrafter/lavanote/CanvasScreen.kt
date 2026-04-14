@@ -1215,7 +1215,13 @@ fun CanvasScreen(
 
         if (toolCheckIndex != -1) {
             val toolType = event.getToolType(toolCheckIndex)
-            if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+            if (
+                palmRejectionEnabled &&
+                event.actionMasked == MotionEvent.ACTION_DOWN &&
+                toolType != MotionEvent.TOOL_TYPE_STYLUS &&
+                toolType != MotionEvent.TOOL_TYPE_MOUSE &&
+                toolType != MotionEvent.TOOL_TYPE_ERASER
+            ) {
                 return false
             }
         }
@@ -1902,7 +1908,14 @@ fun CanvasScreen(
                                     }
 
                                     if (toolCheckIndex != -1) {
-                                        if (palmRejectionEnabledState.value && selectedToolTypeState.value != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                                        if (
+                                            palmRejectionEnabledState.value &&
+                                            selectedToolTypeState.value != ToolType.LASSO &&
+                                            (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
+                                            toolType != MotionEvent.TOOL_TYPE_STYLUS &&
+                                            toolType != MotionEvent.TOOL_TYPE_MOUSE &&
+                                            toolType != MotionEvent.TOOL_TYPE_ERASER
+                                        ) {
                                             documentEvent.recycle(); return@setOnTouchListener false
                                         }
                                     }
@@ -2139,7 +2152,7 @@ fun CanvasScreen(
                 }
 
                 AndroidView(
-                    modifier = drawingSurfaceModifier,
+                    modifier = drawingSurfaceModifier.pointerInteropFilter { false },
                     factory = { ctx ->
                         MathOverlayView(ctx).apply {
                             setBackgroundColor(Color.TRANSPARENT)

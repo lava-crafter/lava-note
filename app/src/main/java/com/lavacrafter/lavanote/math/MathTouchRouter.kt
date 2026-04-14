@@ -13,10 +13,12 @@ class MathTouchRouter(
     private val displayScaleProvider: () -> Float = { 1f },
     private val onWidgetsChanged: (Set<Long>) -> Unit = {},
     private val onDragFinished: (MathWidget) -> Unit = {},
-    private val onFocusedWidgetChanged: (Int?) -> Unit = {}
+    private val onFocusedWidgetChanged: (Int?) -> Unit = {},
+    private val onWidgetTapped: (Int) -> Unit = {}
 ) {
     var bubblePreviewEnabled: Boolean = false
     var allowStylusDirectInteraction: Boolean = false
+    var allowRotationHandleInteraction: Boolean = true
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var activeWidgetId: Long = -1L
     private var activeFrameHandle: MathWidgetFrameHandle = MathWidgetFrameHandle.NONE
@@ -49,7 +51,8 @@ class MathTouchRouter(
         return when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> handleDown(event)
             MotionEvent.ACTION_MOVE -> handleMove(event)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> handleUp()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> handleUp(cancelled = false)
+            MotionEvent.ACTION_CANCEL -> handleUp(cancelled = true)
             else -> false
         }
     }
@@ -151,14 +154,18 @@ class MathTouchRouter(
         return true
     }
 
-    private fun handleUp(): Boolean {
+    private fun handleUp(cancelled: Boolean): Boolean {
         val currentIndex = widgets.indexOfFirst { it.id == activeWidgetId }
         val consumed = currentIndex in widgets.indices
+        val tappedWidgetIndex = if (!cancelled && consumed && !hasMoved) currentIndex else null
         if (consumed) {
             val widget = widgets[currentIndex]
             onDragFinished(widget)
         }
         clearGestureState()
+        if (tappedWidgetIndex != null) {
+            onWidgetTapped(tappedWidgetIndex)
+        }
         return consumed
     }
 
@@ -168,7 +175,7 @@ class MathTouchRouter(
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
             val frameHandle = widget.hitTestFrameHandle(documentPoint, effectiveHitRadius, rotationHandleOffset = rotationHandleOffset)
-            if (frameHandle == MathWidgetFrameHandle.ROTATE) {
+            if (frameHandle != MathWidgetFrameHandle.NONE && (allowRotationHandleInteraction || frameHandle != MathWidgetFrameHandle.ROTATE)) {
                 return widgetIndex to (frameHandle to null)
             }
 
