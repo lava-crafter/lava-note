@@ -6,6 +6,7 @@ import com.lavacrafter.lavanote.interaction.moveMathWidgetAnchor
 import com.lavacrafter.lavanote.interaction.moveMathWidgetBy
 import com.lavacrafter.lavanote.interaction.rotateMathWidgetContent
 import com.lavacrafter.lavanote.interaction.resizeMathWidgetFrame
+import kotlin.math.abs
 
 class MathTouchRouter(
     private val widgets: MutableList<MathWidget>,
@@ -122,6 +123,9 @@ class MathTouchRouter(
                 }
                 val currentContentPoint = widget.documentToContent(currentDocumentPoint) ?: return false
                 val delta = currentContentPoint - startContentPoint
+                if (!hasMoved && (abs(delta.x) > 1e-4f || abs(delta.y) > 1e-4f)) {
+                    hasMoved = true
+                }
                 startContentPoint = currentContentPoint
                 moveMathWidgetAnchor(widget, activeAnchorHit!!, delta)
             }
@@ -166,11 +170,15 @@ class MathTouchRouter(
         val currentIndex = widgets.indexOfFirst { it.id == activeWidgetId }
         val consumed = currentIndex in widgets.indices
         val tappedWidgetIndex = if (!cancelled && consumed && !hasMoved) currentIndex else null
+        val keepFocus = consumed && !cancelled
         if (consumed) {
             val widget = widgets[currentIndex]
             onDragFinished(widget)
         }
-        clearGestureState()
+        clearGestureState(clearFocus = !keepFocus)
+        if (keepFocus) {
+            onFocusedWidgetChanged(currentIndex)
+        }
         if (tappedWidgetIndex != null) {
             onWidgetTapped(tappedWidgetIndex)
         }
@@ -220,7 +228,7 @@ class MathTouchRouter(
         return null
     }
 
-    private fun clearGestureState() {
+    private fun clearGestureState(clearFocus: Boolean = true) {
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activeWidgetId = -1L
         activeFrameHandle = MathWidgetFrameHandle.NONE
@@ -229,6 +237,8 @@ class MathTouchRouter(
         startContentPoint = Offset.Zero
         startBounds = null
         hasMoved = false
-        onFocusedWidgetChanged(null)
+        if (clearFocus) {
+            onFocusedWidgetChanged(null)
+        }
     }
 }
