@@ -70,8 +70,8 @@ fun MathEditorDialog(
     var circleCenterX by remember { mutableStateOf(request.circleCenter?.x?.toString().orEmpty()) }
     var circleCenterY by remember { mutableStateOf(request.circleCenter?.y?.toString().orEmpty()) }
     var circleRadius by remember { mutableStateOf(request.circleRadius?.toString() ?: "90") }
-    var circleRadiusPointX by remember { mutableStateOf("") }
-    var circleRadiusPointY by remember { mutableStateOf("") }
+    var circleRadiusPointX by remember { mutableStateOf(request.circleRadiusPoint?.x?.toString().orEmpty()) }
+    var circleRadiusPointY by remember { mutableStateOf(request.circleRadiusPoint?.y?.toString().orEmpty()) }
     var circlePoint1X by remember { mutableStateOf(request.circlePoint1?.x?.toString().orEmpty()) }
     var circlePoint1Y by remember { mutableStateOf(request.circlePoint1?.y?.toString().orEmpty()) }
     var circlePoint2X by remember { mutableStateOf(request.circlePoint2?.x?.toString().orEmpty()) }

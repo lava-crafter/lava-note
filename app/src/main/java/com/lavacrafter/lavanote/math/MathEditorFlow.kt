@@ -21,7 +21,11 @@ fun defaultMathEditorRequest(
         point = workspaceOrigin,
         lineStart = Offset(workspaceOrigin.x - 120f, workspaceOrigin.y),
         lineEnd = Offset(workspaceOrigin.x + 120f, workspaceOrigin.y),
-        circleCenter = workspaceOrigin,
+        // In radius mode, the first tap should define center. Do not prefill center.
+        circleCenter = when (operation) {
+            MathEditorOperation.CIRCLE -> null
+            else -> workspaceOrigin
+        },
         guess = when (operation) {
             MathEditorOperation.ROTATE,
             MathEditorOperation.MIRROR_CENTER,

@@ -795,10 +795,12 @@ private fun DrawScope.drawMathWorkspaceGrid(
     val top = min(topLeft.y, bottomRight.y)
     val bottom = max(topLeft.y, bottomRight.y)
 
-    val spacing = chooseAdaptiveGridSpacing(64f, viewportTransform.safeScale)
-    val strokeScale = 1f / viewportTransform.safeScale.coerceAtLeast(0.001f)
+    val safeScale = viewportTransform.safeScale.coerceAtLeast(0.001f)
+    val spacing = chooseAdaptiveGridSpacing(64f, safeScale)
+    val strokeScale = 1f / safeScale
     val startX = floor(left / spacing) * spacing
     val startY = floor(top / spacing) * spacing
+    val contentTop = topInsetPx.coerceIn(0f, size.height)
     val minorColor = ComposeColor(0xFFDFE4EA)
     val majorColor = ComposeColor(0xFFBAC5D1)
     val axisColor = ComposeColor(0xFF5A6472)
@@ -809,7 +811,7 @@ private fun DrawScope.drawMathWorkspaceGrid(
         val isMajor = abs(x / spacing - kotlin.math.round(x / spacing)) <= 0.01f
         drawLine(
             color = if (isMajor) majorColor else minorColor,
-            start = Offset(screenX, 0f),
+            start = Offset(screenX, contentTop),
             end = Offset(screenX, size.height),
             strokeWidth = if (isMajor) 1.2f * strokeScale else 0.8f * strokeScale
         )
@@ -820,29 +822,73 @@ private fun DrawScope.drawMathWorkspaceGrid(
     while (y <= bottom + spacing) {
         val screenY = viewportTransform.documentToScreen(Offset(0f, y)).y
         val isMajor = abs(y / spacing - kotlin.math.round(y / spacing)) <= 0.01f
+        val clampedY = screenY.coerceIn(contentTop, size.height)
         drawLine(
             color = if (isMajor) majorColor else minorColor,
-            start = Offset(0f, screenY),
-            end = Offset(size.width, screenY),
+            start = Offset(0f, clampedY),
+            end = Offset(size.width, clampedY),
             strokeWidth = if (isMajor) 1.2f * strokeScale else 0.8f * strokeScale
         )
         y += spacing
     }
 
-    val axisScreenX = viewportTransform.documentToScreen(Offset(0f, 0f)).x
-    val axisScreenY = viewportTransform.documentToScreen(Offset(0f, 0f)).y
+    val originScreen = viewportTransform.documentToScreen(Offset(0f, 0f))
+    // Keep axes visible even when the true origin is outside the current viewport.
+    val axisScreenX = originScreen.x.coerceIn(0f, size.width)
+    val axisScreenY = originScreen.y.coerceIn(contentTop, size.height)
+    val axisStrokeWidth = max(1.5f, 2f * strokeScale)
     drawLine(
         color = axisColor,
-        start = Offset(axisScreenX, 0f),
+        start = Offset(axisScreenX, contentTop),
         end = Offset(axisScreenX, size.height),
-        strokeWidth = 2f * strokeScale
+        strokeWidth = axisStrokeWidth
     )
     drawLine(
         color = axisColor,
         start = Offset(0f, axisScreenY),
         end = Offset(size.width, axisScreenY),
-        strokeWidth = 2f * strokeScale
+        strokeWidth = axisStrokeWidth
     )
+
+    val majorTickStep = spacing
+    val minorTickStep = (majorTickStep * 0.5f).coerceAtLeast(1f)
+    val majorTickLength = 9f
+    val minorTickLength = 5f
+
+    fun isMajorTick(value: Float): Boolean {
+        val normalized = value / majorTickStep
+        return abs(normalized - kotlin.math.round(normalized)) <= 0.02f
+    }
+
+    var tickX = floor(left / minorTickStep) * minorTickStep
+    while (tickX <= right + minorTickStep) {
+        val screenX = viewportTransform.documentToScreen(Offset(tickX, 0f)).x
+        if (screenX in -1f..(size.width + 1f)) {
+            val half = if (isMajorTick(tickX)) majorTickLength else minorTickLength
+            drawLine(
+                color = axisColor,
+                start = Offset(screenX, (axisScreenY - half).coerceAtLeast(contentTop)),
+                end = Offset(screenX, (axisScreenY + half).coerceAtMost(size.height)),
+                strokeWidth = if (isMajorTick(tickX)) 1.6f else 1.2f
+            )
+        }
+        tickX += minorTickStep
+    }
+
+    var tickY = floor(top / minorTickStep) * minorTickStep
+    while (tickY <= bottom + minorTickStep) {
+        val screenY = viewportTransform.documentToScreen(Offset(0f, tickY)).y
+        if (screenY in (contentTop - 1f)..(size.height + 1f)) {
+            val half = if (isMajorTick(tickY)) majorTickLength else minorTickLength
+            drawLine(
+                color = axisColor,
+                start = Offset((axisScreenX - half).coerceAtLeast(0f), screenY),
+                end = Offset((axisScreenX + half).coerceAtMost(size.width), screenY),
+                strokeWidth = if (isMajorTick(tickY)) 1.6f else 1.2f
+            )
+        }
+        tickY += minorTickStep
+    }
 
     if (topInsetPx > 0f) {
         drawRect(
