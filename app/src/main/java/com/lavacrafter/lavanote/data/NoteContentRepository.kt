@@ -9,6 +9,9 @@ import android.graphics.Path
 import com.lavacrafter.lavanote.math.MathWidget
 import com.lavacrafter.lavanote.math.MathWidgetRenderer
 import com.lavacrafter.lavanote.math.drawMathWidget
+import com.lavacrafter.lavanote.math.ensureNextMathDependencyGroupIdAtLeast
+import com.lavacrafter.lavanote.math.ensureNextMathWidgetIdAtLeast
+import com.lavacrafter.lavanote.math.nextMathWidgetId
 import com.lavacrafter.lavanote.data.MathSnapshot
 import com.lavacrafter.lavanote.data.toMathWidget
 import com.lavacrafter.lavanote.data.toSnapshot
@@ -195,7 +198,32 @@ class NoteContentRepository(
     }
 
     private fun readMathWidgets(noteId: Long): List<MathWidget> {
-        return readMathSnapshot(noteId)?.widgets?.map { it.toMathWidget() } ?: emptyList()
+        val loadedWidgets = readMathSnapshot(noteId)?.widgets?.map { it.toMathWidget() } ?: emptyList()
+        if (loadedWidgets.isEmpty()) {
+            return emptyList()
+        }
+
+        val maxPersistedId = loadedWidgets.maxOfOrNull { widget -> widget.id.coerceAtLeast(0L) } ?: 0L
+        ensureNextMathWidgetIdAtLeast(maxPersistedId + 1L)
+
+        // Repair legacy/corrupted snapshots where widget ids are duplicated or non-positive.
+        val seenIds = mutableSetOf<Long>()
+        val normalizedWidgets = loadedWidgets.map { widget ->
+            val persistedId = widget.id
+            if (persistedId > 0L && seenIds.add(persistedId)) {
+                widget
+            } else {
+                widget.copy(id = nextMathWidgetId())
+            }
+        }
+
+        val maxNormalizedId = normalizedWidgets.maxOfOrNull { widget -> widget.id.coerceAtLeast(0L) } ?: 0L
+        ensureNextMathWidgetIdAtLeast(maxNormalizedId + 1L)
+
+        val maxDependencyGroupId = normalizedWidgets.mapNotNull { widget -> widget.dependency?.groupId }.maxOrNull() ?: 0L
+        ensureNextMathDependencyGroupIdAtLeast(maxDependencyGroupId + 1L)
+
+        return normalizedWidgets
     }
 
     private fun readMergedStrokeData(noteId: Long): LinkedHashMap<Int, StrokeData> {

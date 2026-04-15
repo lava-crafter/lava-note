@@ -7,11 +7,14 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.util.AttributeSet
 import android.util.LruCache
 import android.view.MotionEvent
 import android.view.View
+import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.lavanote.model.CanvasViewportTransform
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -32,6 +35,17 @@ class MathOverlayView @JvmOverloads constructor(
         isFilterBitmap = true
         isAntiAlias = true
     }
+    private val pointCoordinateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.FILL
+        textAlign = Paint.Align.LEFT
+        typeface = Typeface.create("Noto Sans", Typeface.NORMAL)
+    }
+
+    private data class ScreenPointCoordinateLabel(
+        val screenPoint: Offset,
+        val text: String
+    )
     private val bodyBitmapCache = object : LruCache<String, Bitmap>(BODY_BITMAP_CACHE_MAX_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int {
             return value.allocationByteCount / 1024
@@ -146,6 +160,8 @@ class MathOverlayView @JvmOverloads constructor(
             return
         }
 
+        val screenPointLabels = mutableListOf<ScreenPointCoordinateLabel>()
+
         canvas.save()
         canvas.concat(transformMatrix)
         try {
@@ -153,15 +169,79 @@ class MathOverlayView @JvmOverloads constructor(
                 val isSelected = index == selectedWidgetIndex
                 val isPreview = index == previewWidgetIndex
                 val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(isSelected || isPreview)
-                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, isSelected || isPreview, showAnchors || isSelected || isPreview, showWidgetChrome, showPointCoordinates)
+                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, isSelected || isPreview, showAnchors || isSelected || isPreview, showWidgetChrome, false)
+                if (showPointCoordinates) {
+                    collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
+                }
             }
             preview.forEach { widget ->
                 val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(false)
-                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, false, false, showWidgetChrome, showPointCoordinates)
+                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, false, false, showWidgetChrome, false)
+                if (showPointCoordinates) {
+                    collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
+                }
             }
         } finally {
             canvas.restore()
         }
+
+        drawScreenPointCoordinateLabels(canvas, screenPointLabels)
+    }
+
+    private fun collectScreenPointCoordinateLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        outLabels: MutableList<ScreenPointCoordinateLabel>
+    ) {
+        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
+            return
+        }
+
+        widget.geoObjects.forEach { geoObject ->
+            val point = geoObject as? GeoObject.Point ?: return@forEach
+            val documentPoint = widget.contentToDocument(Offset(point.x, point.y))
+            if (!documentPoint.x.isFinite() || !documentPoint.y.isFinite()) {
+                return@forEach
+            }
+            if (!visibleDocumentRect.contains(documentPoint.x, documentPoint.y)) {
+                return@forEach
+            }
+
+            val screenPoint = viewportTransform.documentToScreen(documentPoint)
+            if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
+                return@forEach
+            }
+
+            outLabels += ScreenPointCoordinateLabel(
+                screenPoint = screenPoint,
+                text = "(${formatCoordinate(point.x)}, ${formatCoordinate(point.y)})"
+            )
+        }
+    }
+
+    private fun drawScreenPointCoordinateLabels(canvas: Canvas, labels: List<ScreenPointCoordinateLabel>) {
+        if (labels.isEmpty()) {
+            return
+        }
+
+        val density = resources.displayMetrics.density
+        val textSize = 12f * density
+        val offsetX = 10f * density
+        val offsetY = 10f * density
+        val minMargin = 6f * density
+        pointCoordinateTextPaint.textSize = textSize
+
+        labels.forEach { label ->
+            val textWidth = pointCoordinateTextPaint.measureText(label.text)
+            val x = (label.screenPoint.x + offsetX).coerceIn(minMargin, width.toFloat() - textWidth - minMargin)
+            val y = (label.screenPoint.y - offsetY).coerceIn(textSize + minMargin, height.toFloat() - minMargin)
+            canvas.drawText(label.text, x, y, pointCoordinateTextPaint)
+        }
+    }
+
+    private fun formatCoordinate(value: Float): String {
+        val normalized = if (abs(value) < 0.0005f) 0f else value
+        return "%1$.2f".format(normalized).trimEnd('0').trimEnd('.')
     }
 
     private fun drawWidget(

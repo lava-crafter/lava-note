@@ -67,6 +67,8 @@ import com.lavacrafter.lavanote.math.MathEditorOperation
 import com.lavacrafter.lavanote.math.MathEditorRequest
 import com.lavacrafter.lavanote.math.MathOverlayView
 import com.lavacrafter.lavanote.math.MathTouchRouter
+import com.lavacrafter.lavanote.math.MathPointDefinitionMode
+import com.lavacrafter.lavanote.math.MathWidgetPickTarget
 import com.lavacrafter.lavanote.math.MathWidget
 import com.lavacrafter.lavanote.math.applyCanvasSelection
 import com.lavacrafter.lavanote.math.asPreview
@@ -92,6 +94,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 private fun rebuildDependentMathWidgets(
     widgets: MutableList<MathWidget>,
@@ -210,6 +213,7 @@ fun MathPageScreen(
     var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
     var showMathEditor by remember(noteId) { mutableStateOf(false) }
     var axisMenuExpanded by remember(noteId) { mutableStateOf(false) }
+    var stylusPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
     var mathEditorRequest by remember(noteId) {
         mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList()))
     }
@@ -293,6 +297,7 @@ fun MathPageScreen(
     fun openMathEditor(operation: MathEditorOperation) {
         mathEditorOperation = operation
         mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedWidgetIndex, mathWidgets.toList())
+        stylusPointPreviewPinned = false
         setMathSelectionPreview(null)
         showMathEditor = true
     }
@@ -306,6 +311,7 @@ fun MathPageScreen(
         mathEditorOperation = request.operation
         mathEditorRequest = request
         selectedWidgetIndex = widgetIndex
+        stylusPointPreviewPinned = false
         setMathSelectionPreview(null)
         showMathEditor = true
     }
@@ -338,6 +344,15 @@ fun MathPageScreen(
     LaunchedEffect(showMathEditor) {
         mathTouchRouter.bubblePreviewEnabled = showMathEditor
         refreshOverlay()
+    }
+
+    LaunchedEffect(showMathEditor, mathEditorRequest.operation, mathEditorRequest.pointMode) {
+        val supportsPinnedPointHover =
+            mathEditorRequest.operation == MathEditorOperation.POINT &&
+                mathEditorRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+        if (!showMathEditor || !supportsPinnedPointHover) {
+            stylusPointPreviewPinned = false
+        }
     }
 
     LaunchedEffect(noteId) {
@@ -425,6 +440,9 @@ fun MathPageScreen(
                     documentPoint
                 }
                 val target = mathTouchRouter.pickTargetAt(documentPoint)
+                val supportsPinnedPointHover =
+                    mathEditorRequest.operation == MathEditorOperation.POINT &&
+                        mathEditorRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
                 val isSearchOperation = mathEditorRequest.operation in setOf(
                     MathEditorOperation.INTERSECTION,
                     MathEditorOperation.ZERO,
@@ -433,6 +451,22 @@ fun MathPageScreen(
                 )
                 if (isHoverEvent) {
                     val previewRequest = when {
+                        supportsPinnedPointHover && !stylusPointPreviewPinned -> {
+                            val isIntegerPoint = mathEditorRequest.pointMode == MathPointDefinitionMode.INTEGER
+                            val hoverPoint = if (target is MathWidgetPickTarget.PointOnLine) {
+                                target.projectedPoint
+                            } else if (isIntegerPoint) {
+                                Offset(selectionPoint.x.roundToInt().toFloat(), selectionPoint.y.roundToInt().toFloat())
+                            } else {
+                                selectionPoint
+                            }
+                            mathEditorRequest.copy(
+                                point = hoverPoint,
+                                pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) target.widgetId else null,
+                                pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null
+                            )
+                        }
+
                         isSearchOperation -> {
                             val searchOrientation = primarySearchOrientation(mathEditorRequest, mathWidgets.toList())
                             val hoverAxisValue = when (searchOrientation) {
@@ -476,6 +510,9 @@ fun MathPageScreen(
                         documentPoint = selectionPoint,
                         widgets = mathWidgets.toList()
                     )
+                    if (supportsPinnedPointHover) {
+                        stylusPointPreviewPinned = true
+                    }
                     if (updatedRequest != mathEditorRequest) {
                         commitMathSelection(updatedRequest)
                     } else {
@@ -723,11 +760,18 @@ fun MathPageScreen(
                 widgets = mathWidgets.toList(),
                 onDismiss = {
                     showMathEditor = false
+                    stylusPointPreviewPinned = false
                     setMathSelectionPreview(null)
                 },
                 onRequestChange = { newRequest ->
                     val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
                     val updatedSelectedWidgetIndex = newRequest.selectedWidgetIndex
+                    val supportsPinnedPointHover =
+                        newRequest.operation == MathEditorOperation.POINT &&
+                            newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+                    if (!supportsPinnedPointHover) {
+                        stylusPointPreviewPinned = false
+                    }
                     if (newRequest.measurementDisplayMode != mathEditorRequest.measurementDisplayMode && updatedSelectedWidgetIndex != null && updatedSelectedWidgetIndex in mathWidgets.indices) {
                         updateMathWidget(updatedSelectedWidgetIndex) { widget ->
                             widget.copy(measurementDisplayMode = newRequest.measurementDisplayMode)

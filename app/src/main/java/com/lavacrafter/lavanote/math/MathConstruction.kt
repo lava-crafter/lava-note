@@ -13,6 +13,21 @@ fun nextMathDependencyGroupId(): Long {
     return mathDependencyGroupIdGenerator.getAndIncrement()
 }
 
+fun ensureNextMathDependencyGroupIdAtLeast(nextId: Long) {
+    if (nextId <= 1L) {
+        return
+    }
+    while (true) {
+        val current = mathDependencyGroupIdGenerator.get()
+        if (current >= nextId) {
+            return
+        }
+        if (mathDependencyGroupIdGenerator.compareAndSet(current, nextId)) {
+            return
+        }
+    }
+}
+
 @Serializable
 enum class MathEditorOperation {
     NEW_PAGE,

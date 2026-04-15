@@ -11,6 +11,21 @@ fun nextMathWidgetId(): Long {
     return mathWidgetIdGenerator.getAndIncrement()
 }
 
+fun ensureNextMathWidgetIdAtLeast(nextId: Long) {
+    if (nextId <= 1L) {
+        return
+    }
+    while (true) {
+        val current = mathWidgetIdGenerator.get()
+        if (current >= nextId) {
+            return
+        }
+        if (mathWidgetIdGenerator.compareAndSet(current, nextId)) {
+            return
+        }
+    }
+}
+
 fun createMathPageWidget(
     center: Offset,
     frameWidthPx: Float = 640f,
