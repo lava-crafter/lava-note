@@ -17,6 +17,11 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MathWidgetRenderer {
+    private companion object {
+        const val MAX_GRAPH_SAMPLE_POINTS = 8_000
+        const val RENDER_OVERSCAN_PX = 48f
+    }
+
     private val reusablePath = Path()
     private val graphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -91,29 +96,75 @@ class MathWidgetRenderer {
         return bitmap
     }
 
-    internal fun drawBody(canvas: Canvas, widget: MathWidget, zoom: Float) {
+    internal fun drawBody(
+        canvas: Canvas,
+        widget: MathWidget,
+        zoom: Float,
+        visibleDocumentRect: RectF? = null
+    ) {
         val bodySaveCount = canvas.save()
         try {
             canvas.clipRect(widget.bounds)
             canvas.concat(widget.contentToDocumentMatrix())
+            val renderViewport = resolveRenderViewport(widget, visibleDocumentRect)
+            canvas.clipRect(renderViewport)
             drawBackground(canvas, widget)
             if (widget.gridVisible) {
-                drawGrid(canvas, widget, zoom)
+                drawGrid(canvas, widget, zoom, renderViewport)
             }
             if (widget.axisVisible) {
-                drawAxes(canvas, widget, zoom)
+                drawAxes(canvas, widget, zoom, renderViewport)
             }
             widget.geoObjects.forEach { geoObject ->
                 when (geoObject) {
                     is GeoObject.Point -> drawPoint(canvas, geoObject, zoom)
                     is GeoObject.LineSegment -> drawLine(canvas, geoObject, zoom)
                     is GeoObject.Circle -> drawCircle(canvas, geoObject, zoom)
-                    is GeoObject.FunctionGraph -> drawFunctionGraph(canvas, widget, geoObject, zoom)
+                    is GeoObject.FunctionGraph -> drawFunctionGraph(canvas, geoObject, zoom, renderViewport)
                 }
             }
         } finally {
             canvas.restoreToCount(bodySaveCount)
         }
+    }
+
+    private fun resolveRenderViewport(widget: MathWidget, visibleDocumentRect: RectF?): RectF {
+        val contentViewport = widget.contentViewportOrDefault()
+        if (visibleDocumentRect == null || visibleDocumentRect.width() <= 0f || visibleDocumentRect.height() <= 0f) {
+            return contentViewport
+        }
+
+        val mappedVisibleRect = mapDocumentRectToContent(widget, visibleDocumentRect) ?: return contentViewport
+        mappedVisibleRect.inset(-RENDER_OVERSCAN_PX, -RENDER_OVERSCAN_PX)
+
+        val left = max(contentViewport.left, mappedVisibleRect.left)
+        val top = max(contentViewport.top, mappedVisibleRect.top)
+        val right = min(contentViewport.right, mappedVisibleRect.right)
+        val bottom = min(contentViewport.bottom, mappedVisibleRect.bottom)
+        if (right <= left || bottom <= top) {
+            return contentViewport
+        }
+        return RectF(left, top, right, bottom)
+    }
+
+    private fun mapDocumentRectToContent(widget: MathWidget, documentRect: RectF): RectF? {
+        val mappedPoints = listOf(
+            Offset(documentRect.left, documentRect.top),
+            Offset(documentRect.right, documentRect.top),
+            Offset(documentRect.left, documentRect.bottom),
+            Offset(documentRect.right, documentRect.bottom)
+        ).mapNotNull { point ->
+            widget.documentToContent(point)
+        }
+        if (mappedPoints.isEmpty()) {
+            return null
+        }
+        return RectF(
+            mappedPoints.minOf { point -> point.x },
+            mappedPoints.minOf { point -> point.y },
+            mappedPoints.maxOf { point -> point.x },
+            mappedPoints.maxOf { point -> point.y }
+        )
     }
 
     internal fun drawChrome(
@@ -174,8 +225,7 @@ class MathWidgetRenderer {
         }
     }
 
-    private fun drawGrid(canvas: Canvas, widget: MathWidget, zoom: Float) {
-        val viewport = widget.contentViewportOrDefault()
+    private fun drawGrid(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF) {
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         val majorSpacing = chooseAdaptiveGridSpacing(widget.gridSpacingPx, zoom)
         val subdivisionCount = widget.gridSubdivisions.coerceAtLeast(1)
@@ -203,8 +253,7 @@ class MathWidgetRenderer {
         }
     }
 
-    private fun drawAxes(canvas: Canvas, widget: MathWidget, zoom: Float) {
-        val viewport = widget.contentViewportOrDefault()
+    private fun drawAxes(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF) {
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         axisPaint.style = Paint.Style.STROKE
         axisPaint.strokeWidth = 1.5f * strokeScale
@@ -243,25 +292,44 @@ class MathWidgetRenderer {
         canvas.drawCircle(circle.centerX, circle.centerY, circle.radius, linePaint)
     }
 
-    private fun drawFunctionGraph(canvas: Canvas, widget: MathWidget, graph: GeoObject.FunctionGraph, zoom: Float) {
+    private fun drawFunctionGraph(
+        canvas: Canvas,
+        graph: GeoObject.FunctionGraph,
+        zoom: Float,
+        viewport: RectF
+    ) {
         val normalized = normalizeMathExpression(graph.expression, graph.variableName)
         val expression = compileExpression(normalized, graph.variableName) ?: return
-        val viewport = widget.contentViewportOrDefault()
-        val spacing = (graph.sampleSpacingPx / zoom.coerceAtLeast(0.001f)).coerceIn(1f, 24f)
-        val verticalMargin = viewport.height() * 0.5f
-        val jumpThreshold = viewport.height() * 0.75f
+        val safeZoom = zoom.coerceAtLeast(0.001f)
+        val baseSpacing = (graph.sampleSpacingPx / safeZoom).coerceIn(0.25f, 24f)
 
         reusablePath.rewind()
         var hasPreviousPoint = false
         var previousAxisValue = 0f
         when (graph.orientation) {
             GraphOrientation.Y_OF_X -> {
-                val start = graph.domainStart ?: viewport.left
-                val end = graph.domainEnd ?: viewport.right
+                val defaultStart = viewport.left
+                val defaultEnd = viewport.right
+                val domainStart = graph.domainStart ?: defaultStart
+                val domainEnd = graph.domainEnd ?: defaultEnd
+                val start = max(min(domainStart, domainEnd), defaultStart)
+                val end = min(max(domainStart, domainEnd), defaultEnd)
+                if (end <= start) {
+                    return
+                }
+
+                val axisSpan = (end - start).coerceAtLeast(1f)
+                val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
+                val dependentMin = viewport.top
+                val dependentMax = viewport.bottom
+                val dependentSpan = (dependentMax - dependentMin).coerceAtLeast(1f)
+                val dependentMargin = dependentSpan * 0.35f
+                val jumpThreshold = dependentSpan * 1.5f
+
                 var x = start
                 while (x <= end + 0.001f) {
                     val y = evaluateExpression(expression, graph.variableName, x)
-                    if (y != null && y.isFinite() && y >= viewport.top - verticalMargin && y <= viewport.bottom + verticalMargin) {
+                    if (y != null && y.isFinite() && y >= dependentMin - dependentMargin && y <= dependentMax + dependentMargin) {
                         if (!hasPreviousPoint || abs(y - previousAxisValue) > jumpThreshold) {
                             reusablePath.moveTo(x, y)
                         } else {
@@ -276,12 +344,28 @@ class MathWidgetRenderer {
                 }
             }
             GraphOrientation.X_OF_Y -> {
-                val start = graph.domainStart ?: viewport.top
-                val end = graph.domainEnd ?: viewport.bottom
+                val defaultStart = viewport.top
+                val defaultEnd = viewport.bottom
+                val domainStart = graph.domainStart ?: defaultStart
+                val domainEnd = graph.domainEnd ?: defaultEnd
+                val start = max(min(domainStart, domainEnd), defaultStart)
+                val end = min(max(domainStart, domainEnd), defaultEnd)
+                if (end <= start) {
+                    return
+                }
+
+                val axisSpan = (end - start).coerceAtLeast(1f)
+                val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
+                val dependentMin = viewport.left
+                val dependentMax = viewport.right
+                val dependentSpan = (dependentMax - dependentMin).coerceAtLeast(1f)
+                val dependentMargin = dependentSpan * 0.35f
+                val jumpThreshold = dependentSpan * 1.5f
+
                 var y = start
                 while (y <= end + 0.001f) {
                     val x = evaluateExpression(expression, graph.variableName, y)
-                    if (x != null && x.isFinite() && x >= viewport.left - verticalMargin && x <= viewport.right + verticalMargin) {
+                    if (x != null && x.isFinite() && x >= dependentMin - dependentMargin && x <= dependentMax + dependentMargin) {
                         if (!hasPreviousPoint || abs(x - previousAxisValue) > jumpThreshold) {
                             reusablePath.moveTo(x, y)
                         } else {

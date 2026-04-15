@@ -178,24 +178,29 @@ class MathOverlayView @JvmOverloads constructor(
             return
         }
 
-        val bodyScale = resolveBodyRenderScale(widget, zoom)
-        val densityDpi = resources.displayMetrics.densityDpi
-        val cacheKey = widget.bodyRenderCacheKey(bodyScale, densityDpi)
-        val bitmap = bodyBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled } ?: try {
-            renderer.renderBodyBitmap(widget, bodyScale)?.also { renderedBitmap ->
-                if (renderedBitmap.width > 0 && renderedBitmap.height > 0 && bodyBitmapCache.get(cacheKey) == null) {
-                    bodyBitmapCache.put(cacheKey, renderedBitmap)
+        val enableBodyBitmapCache = shouldUseBodyBitmapCache(widget, zoom)
+        val bitmap = if (enableBodyBitmapCache) {
+            val bodyScale = resolveBodyRenderScale(widget, zoom)
+            val densityDpi = resources.displayMetrics.densityDpi
+            val cacheKey = widget.bodyRenderCacheKey(bodyScale, densityDpi)
+            bodyBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled } ?: try {
+                renderer.renderBodyBitmap(widget, bodyScale)?.also { renderedBitmap ->
+                    if (renderedBitmap.width > 0 && renderedBitmap.height > 0 && bodyBitmapCache.get(cacheKey) == null) {
+                        bodyBitmapCache.put(cacheKey, renderedBitmap)
+                    }
                 }
+            } catch (throwable: Throwable) {
+                android.util.Log.w("MathOverlayView", "renderBodyBitmap failed for widget=${widget.id}", throwable)
+                null
             }
-        } catch (throwable: Throwable) {
-            android.util.Log.w("MathOverlayView", "renderBodyBitmap failed for widget=${widget.id}", throwable)
+        } else {
             null
         }
 
         if (bitmap != null && !bitmap.isRecycled) {
             canvas.drawBitmap(bitmap, null, widget.bounds, bodyBitmapPaint)
         } else {
-            renderer.drawBody(canvas, widget, zoom)
+            renderer.drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
         }
 
         renderer.drawChrome(
@@ -216,5 +221,13 @@ class MathOverlayView @JvmOverloads constructor(
         val bucketedZoom = if (zoom < 0.8f) 1f else if (zoom < 2.0f) max(1f, zoom).let { (it * 2f).roundToInt() / 2f } else max(1f, zoom).let { (it * 1f).roundToInt() / 1f }
         val maxScaleForSize = min(BODY_BITMAP_MAX_SIDE_PX / width, BODY_BITMAP_MAX_SIDE_PX / height)
         return min(bucketedZoom, maxScaleForSize)
+    }
+
+    private fun shouldUseBodyBitmapCache(widget: MathWidget, zoom: Float): Boolean {
+        if (widget.geoObjects.any { it is GeoObject.FunctionGraph }) {
+            return false
+        }
+        val projectedMaxSide = max(widget.bounds.width(), widget.bounds.height()) * zoom.coerceAtLeast(0.001f)
+        return projectedMaxSide <= BODY_BITMAP_MAX_SIDE_PX * 1.5f
     }
 }
