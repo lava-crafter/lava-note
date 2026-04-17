@@ -5,8 +5,9 @@
 主画布的笔迹系统不是单一控件，而是一个由 Compose、Android View、Ink SDK 和本地持久化拼起来的链路。当前实现主要分成四层：
 
 - `CanvasScreen.kt`：负责画布页面的总编排、触控分流、图层顺序和提交时机。
-- `InProgressStrokesView`：负责当前正在书写的笔迹预览和 SDK 级别的 stroke 收束。
-- `HistoryCanvasView`：负责已提交笔迹的历史渲染。
+- `InkBackendFactory` / `AndroidxInkBackend`：负责把原始触点数据和当前 InProgressStrokesView 包装到统一的 AndroidX Ink 管线里，后续厂商 SDK 只替换采集适配层。
+- `InProgressStrokesView`：负责当前正在书写的笔迹预览和 AndroidX Ink 级别的 stroke 收束。
+- `HistoryCanvasView`：负责已提交笔迹的历史渲染，内部通过 AndroidX Ink renderer 绘制。
 - `StrokeManager`：负责把原始触点数据整理成应用内部的 `Stroke`，并在需要时转换成 Ink SDK 所需的数据结构。
 
 笔迹和数学页共用同一块工作区，但它们的触控职责被拆开了：数学页负责图元选择和几何操作，笔迹层负责连续书写。这个拆分很重要，因为一旦交互层互相抢事件，就会表现成“能点不能写”或者“写第一笔会丢”。
@@ -15,11 +16,12 @@
 
 当前画布层级大致是：
 
-1. 历史笔迹层 `HistoryCanvasView`。
-2. 数学层 `MathOverlayView`。
-3. 当前笔迹层 `InProgressStrokesView`。
-4. 选择层 `SelectionOverlayView`。
-5. 额外的手势/工具入口层，例如套索相关的 `pointerInteropFilter`。
+1. 页面底图层，Compose 画出的白纸分页背景。
+2. 历史笔迹层 `HistoryCanvasView`，使用 AndroidX Ink renderer 直接绘制已提交笔迹。
+3. 数学层 `MathOverlayView`。
+4. 当前笔迹层 `InProgressStrokesView`。
+5. 选择层 `SelectionOverlayView`。
+6. 额外的手势/工具入口层，例如套索相关的 `pointerInteropFilter`。
 
 其中历史层负责已经落盘的内容，当前笔迹层负责正在写的内容，选择层只在真的有选区、预览或变换时才显示。空闲时如果仍然把选择层挂在最上层，就可能把触控命中抢走，所以现在它是“有内容才可见”。
 
@@ -33,7 +35,7 @@
 2. 根据 `actionIndex`、`toolCheckIndex`、`toolType`、设备名和 source 信息做输入分类。
 3. 先处理数学模式下的手指路由，再处理数学编辑器的逐步选点。
 4. 再做 palm rejection、套索/橡皮等工具分支。
-5. 最后才进入真正的写字状态机：`ACTION_DOWN` 创建 stroke，`ACTION_MOVE` 持续加点，`ACTION_UP` 或 `ACTION_CANCEL` 收束并提交。
+5. 最后才进入真正的写字状态机：`AndroidxInkBackend` 先把事件归一化，再把采样同时送入 `StrokeManager` 和 `InProgressStrokesView`，`ACTION_DOWN` 创建 stroke，`ACTION_MOVE` 持续加点，`ACTION_UP` 或 `ACTION_CANCEL` 收束并提交。
 
 大致可以理解成下面这条管线：
 
@@ -42,8 +44,8 @@ raw MotionEvent
   -> viewport 坐标变换
   -> stylus / finger / eraser / mouse 分类
   -> 数学模式路由或笔迹路由
-  -> StrokeManager.startStroke / addToStroke / finishStroke
-  -> InProgressStrokesView 收束 SDK stroke
+  -> AndroidxInkBackend.startStroke / addToStroke / finishStroke
+  -> InProgressStrokesView 收束 AndroidX stroke
   -> commitFinishedStroke
   -> HistoryCanvasView + repository 持久化
 ```
@@ -66,7 +68,7 @@ raw MotionEvent
 
 这么做是为了兼容部分机型上系统误报成 finger 的情况。对于这类设备，如果只看 `TOOL_TYPE_STYLUS`，S Pen 会被误判成普通触摸，结果要么被 palm rejection 拦掉，要么被路由到别的手势逻辑里。
 
-`StrokePredictionController.isSamsungSpenLike(...)` 也走了同样的思路：优先看设备名，再看 tool type 和 source。`StrokeManager` 在构造 Ink 输入时也会把这些 stylus-like 事件映射成 `InputToolType.STYLUS`，这样预测和正式落点能保持一致。
+`StrokePredictionController.isSamsungSpenLike(...)` 也走了同样的思路：优先看设备名，再看 tool type 和 source。`AndroidxInkBackend` 在构造 Ink 输入时会把这些 stylus-like 事件映射成 `InputToolType.STYLUS`，这样预测和正式落点能保持一致。
 
 ## 5. palm rejection 和 viewport 手势
 
@@ -106,13 +108,13 @@ raw MotionEvent
 
 ## 7. 历史渲染
 
-`HistoryCanvasView` 不会直接重放触摸事件，而是从 `drawingData.strokes` 重建历史层。当前实现优先使用 RenderNode 路径：
+`HistoryCanvasView` 不会直接重放触摸事件，而是从 `drawingData.strokes` 重建历史层。当前实现直接通过 AndroidX Ink 的 `CanvasStrokeRenderer` 画出每一条已提交 stroke：
 
-- 在 API 29+ 上，已提交 stroke 会被拆成独立 RenderNode。
-- `rebuildHistory()` 会根据当前可见 stroke 集合重建根节点。
-- 每次新增 stroke 都会 `addStroke(...)`，必要时触发 `updateRootNode()`。
+- `rebuildHistory()` 只触发重绘，不再维护 RenderNode 树。
+- 每条 stroke 都在当前页裁剪范围内直接绘制，使用同一份 viewport transform。
+- 历史层的输出和当前写字层共用同一套 Ink stroke 数据，因此不同设备的视觉结果更一致。
 
-这样做的好处是历史层比较稳定，当前写字层和历史层也能分开调试。
+这样做的好处是历史层可以在所有设备上统一使用 AndroidX Ink 的渲染路径，减少 RenderNode 分支带来的平台差异。
 
 ## 8. 交互层的特殊处理
 

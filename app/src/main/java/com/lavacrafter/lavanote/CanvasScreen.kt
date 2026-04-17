@@ -104,6 +104,7 @@ import com.lavacrafter.lavanote.data.BrushSettingsSnapshot
 import com.lavacrafter.lavanote.manager.StrokePredictionSession
 import com.lavacrafter.lavanote.manager.isSamsungSpenLike
 import com.lavacrafter.lavanote.manager.resolveStrokePredictionProfile
+import com.lavacrafter.lavanote.ink.InkBackendFactory
 import com.lavacrafter.lavanote.math.GeoObject
 import com.lavacrafter.lavanote.math.MathOverlayView
 import com.lavacrafter.lavanote.math.MathTouchRouter
@@ -417,8 +418,9 @@ fun CanvasScreen(
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
-    val useSdkInProgressRenderer = true
+    val useAndroidxInkBackend = true
     val noteDao = remember(context.applicationContext) { com.lavacrafter.lavanote.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
+    val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePredictionSession by remember(noteId) { mutableStateOf<StrokePredictionSession?>(null) }
@@ -482,7 +484,7 @@ fun CanvasScreen(
         }
         var unfinishedStroke: Stroke? = null
         if (activeStrokeId != null) {
-            unfinishedStroke = strokeManager.finishStroke(activeStrokeId, null)
+            unfinishedStroke = inkBackend.finishStroke(activeStrokeId, null)
             val activeInkId = inProgressInkId
             if (activeInkId != null) {
                 committedInkIds[activeInkId] = true
@@ -1045,9 +1047,9 @@ fun CanvasScreen(
         val translationX = anchorDocument.x - sourceBounds.centerX
         val translationY = anchorDocument.y - sourceBounds.centerY
         val pastedStrokes = clipboardStrokeData.mapNotNull { strokeData ->
-            strokeManager.buildStrokeFromData(
+            inkBackend.buildStrokeFromData(
                 strokeData = strokeData.copy(pageIndex = targetPageSpec.index),
-                strokeId = strokeManager.allocateStrokeId(),
+                strokeId = inkBackend.allocateStrokeId(),
                 translationX = translationX,
                 translationY = translationY
             )
@@ -1330,7 +1332,7 @@ fun CanvasScreen(
         if (selectedStrokes.isEmpty()) {
             return
         }
-        selectionController.clipboardStrokeData = selectedStrokes.map { strokeManager.toStrokeData(it) }
+        selectionController.clipboardStrokeData = selectedStrokes.map { inkBackend.toStrokeData(it) }
         selectionMenuVisible = false
     }
 
@@ -1463,7 +1465,7 @@ fun CanvasScreen(
         finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null
     ) {
         try {
-            val finished = finishedStrokes ?: inkView.getFinishedStrokes()
+            val finished = finishedStrokes ?: inkBackend.getFinishedInkStrokes(inkView)
             android.util.Log.d(
                 "CanvasScreen",
                 "commitAndDrainFinishedSdkStrokes: enter finishedCount=${finished.size} activePointerId=$activePointerId inProgressInkId=$inProgressInkId inProgressStrokeId=$inProgressStrokeId overlayVisible=$inProgressOverlayVisible"
@@ -1474,7 +1476,7 @@ fun CanvasScreen(
                         val pendingStroke = pendingStrokesByInkId.remove(inkId)
                         inProgressInkBrushes.remove(inkId)
                         if (pendingStroke != null) {
-                            val renderReadyStroke = strokeManager.buildStrokeFromInkStroke(
+                            val renderReadyStroke = inkBackend.buildStrokeFromInkStroke(
                                 pendingStroke.brush,
                                 inkStroke,
                                 pendingStroke.pageIndex
@@ -1487,13 +1489,13 @@ fun CanvasScreen(
                             commitFinishedStroke(mergedStroke)
                             android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
                         } else {
-                            val fallbackStroke = strokeManager.buildStrokeFromInkStroke(currentBrush, inkStroke, activeStrokePageIndex ?: 0)
+                            val fallbackStroke = inkBackend.buildStrokeFromInkStroke(currentBrush, inkStroke, activeStrokePageIndex ?: 0)
                             commitFinishedStroke(fallbackStroke)
                             android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
                         }
                     }
                 }
-                inkView.removeFinishedStrokes(finished.keys)
+                inkBackend.removeFinishedInkStrokes(inkView, finished.keys)
                 inProgressOverlayVisible = false
                 android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: removed=${finished.size}")
             }
@@ -1846,14 +1848,12 @@ fun CanvasScreen(
                     }
                 )
 
-                if (useSdkInProgressRenderer) {
+                if (useAndroidxInkBackend) {
                     AndroidView(
                         modifier = drawingSurfaceModifier,
                         factory = { ctx ->
                             InProgressStrokesView(ctx).apply {
-                                setBackgroundColor(Color.TRANSPARENT)
-                                useHighLatencyRenderHelper = false
-                                handoffDebounceTimeMs = displayPredictionProfile.handoffDebounceMs
+                                inkBackend.prepareInProgressView(this, displayPredictionProfile.handoffDebounceMs)
 
                                 addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
                                     override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
@@ -2031,7 +2031,7 @@ fun CanvasScreen(
                                         android.util.Log.w("CanvasScreen", "touch actionDown clearing stale in-progress state before new stroke $touchSummary")
                                         try {
                                             inProgressInkId?.let { staleInkId ->
-                                                this.cancelStroke(staleInkId, event)
+                                                    inkBackend.cancelInkStroke(this@apply, staleInkId, event)
                                             }
                                         } catch (t: Throwable) {
                                             android.util.Log.w("CanvasScreen", "touch actionDown cancelStroke failed", t)
@@ -2123,10 +2123,10 @@ fun CanvasScreen(
                                                     activePredictionSession?.record(event)
                                                     activeStrokePageIndex = resolvedPageSpec.index
                                                     activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: Float.MAX_VALUE, resolvedPageSpec.bottomPx)
-                                                    inProgressStrokeId = strokeManager.startStroke(documentEvent, activeBrush, resolvedPageSpec.index, activeStrokePageBounds!!)
-                                                    val inkBrush = strokeManager.createInkBrush(activeBrush)
+                                                    inProgressStrokeId = inkBackend.startStroke(documentEvent, activeBrush, resolvedPageSpec.index, activeStrokePageBounds!!)
+                                                    val inkBrush = inkBackend.createInkBrush(activeBrush)
                                                     val inkInputTransform = viewport.inkInputTransform()
-                                                    inProgressInkId = this.startStroke(event, pointerId, inkBrush, inkInputTransform.motionEventToWorldMatrix, inkInputTransform.strokeToWorldMatrix)
+                                                    inProgressInkId = inkBackend.startInkStroke(this@apply, event, pointerId, inkBrush, inkInputTransform.motionEventToWorldMatrix, inkInputTransform.strokeToWorldMatrix)
                                                     inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
                                                     inProgressOverlayVisible = true
                                                     android.util.Log.d(
@@ -2159,13 +2159,13 @@ fun CanvasScreen(
                                                         val predictionEvent = activePredictionSession?.record(event)
                                                         inProgressInkId?.let { inkId ->
                                                             if (predictionEvent != null) {
-                                                                this.addToStroke(event, activePointerId, inkId, predictionEvent)
+                                                                inkBackend.addToInkStroke(this@apply, event, activePointerId, inkId, predictionEvent)
                                                             } else {
-                                                                this.addToStroke(event, activePointerId, inkId)
+                                                                inkBackend.addToInkStroke(this@apply, event, activePointerId, inkId)
                                                             }
                                                         }
                                                         inProgressStrokeId?.let { id ->
-                                                            strokeManager.addToStroke(id, documentEvent, pointerIndex)
+                                                            inkBackend.addToStroke(id, documentEvent, pointerIndex)
                                                         }
                                                         if (inProgressInkId == null) {
                                                             android.util.Log.w("CanvasScreen", "touch move with null inProgressInkId $touchSummary")
@@ -2184,12 +2184,12 @@ fun CanvasScreen(
                                                         "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId $touchSummary"
                                                     )
                                                     try {
-                                                        val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
+                                                        val finishedStroke = inProgressStrokeId?.let { inkBackend.finishStroke(it, documentEvent) }
                                                         if (finishedStroke != null) {
                                                             pendingStrokesByInkId[inkId] = finishedStroke
                                                         }
                                                         activePredictionSession?.record(event)
-                                                        this.finishStroke(event, activePointerId, inkId)
+                                                        inkBackend.finishInkStroke(this@apply, event, activePointerId, inkId)
                                                         commitAndDrainFinishedSdkStrokes(this)
                                                         android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
                                                     } catch (t: Throwable) {
@@ -2212,7 +2212,7 @@ fun CanvasScreen(
                                         MotionEvent.ACTION_CANCEL -> {
                                             val canceledInkId = inProgressInkId
                                             val canceledStrokeId = inProgressStrokeId
-                                            val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
+                                            val canceledStroke = canceledStrokeId?.let { inkBackend.finishStroke(it, documentEvent) }
                                             if (canceledStroke != null) {
                                                 android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id} $touchSummary")
                                             }
@@ -2221,7 +2221,7 @@ fun CanvasScreen(
                                             if (canceledInkId != null && canceledStroke != null) {
                                                 pendingStrokesByInkId[canceledInkId] = canceledStroke
                                                 try {
-                                                    this.finishStroke(event, activePointerId, canceledInkId)
+                                                    inkBackend.finishInkStroke(this@apply, event, activePointerId, canceledInkId)
                                                     commitAndDrainFinishedSdkStrokes(this)
                                                 } catch (t: Throwable) {
                                                     android.util.Log.w("CanvasScreen", "ACTION_CANCEL finish/commit failed, fallback commit", t)
@@ -2230,8 +2230,8 @@ fun CanvasScreen(
                                             } else if (canceledStroke != null) {
                                                 commitFinishedStroke(canceledStroke)
                                             } else {
-                                                canceledInkId?.let { this.cancelStroke(it, event) }
-                                                canceledStrokeId?.let { strokeManager.cancelStroke(it) }
+                                                canceledInkId?.let { inkBackend.cancelInkStroke(this@apply, it, event) }
+                                                canceledStrokeId?.let { inkBackend.cancelStroke(it) }
                                             }
 
                                             canceledInkId?.let {

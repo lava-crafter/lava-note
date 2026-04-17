@@ -1,0 +1,180 @@
+package com.lavacrafter.lavanote.ink
+
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.view.MotionEvent
+import androidx.ink.authoring.InProgressStrokeId
+import androidx.ink.authoring.InProgressStrokesView
+import androidx.ink.brush.Brush as InkBrush
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.lavanote.data.StrokeData
+import com.lavacrafter.lavanote.manager.Stroke
+import com.lavacrafter.lavanote.manager.StrokeManager
+import com.lavacrafter.lavanote.manager.StrokePoint
+import com.lavacrafter.lavanote.model.Brush
+
+interface InkInputBackend {
+    val name: String
+
+    fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long)
+    fun createInkBrush(brush: Brush): InkBrush
+
+    fun startStroke(event: MotionEvent, brush: Brush, pageIndex: Int, pageBounds: RectF): Int
+    fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int)
+    fun finishStroke(id: Int, event: MotionEvent?): Stroke?
+    fun cancelStroke(id: Int)
+
+    fun allocateStrokeId(): Int
+    fun ensureNextIdAtLeast(nextValue: Int)
+
+    fun toStrokeData(stroke: Stroke): StrokeData
+    fun buildStrokeFromData(strokeData: StrokeData): Stroke?
+    fun buildStrokeFromData(
+        strokeData: StrokeData,
+        strokeId: Int,
+        translationX: Float = 0f,
+        translationY: Float = 0f
+    ): Stroke?
+
+    fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int): Stroke?
+    fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke
+
+    fun startInkStroke(
+        view: InProgressStrokesView,
+        event: MotionEvent,
+        pointerId: Int,
+        brush: InkBrush,
+        motionEventToWorldMatrix: Matrix,
+        strokeToWorldMatrix: Matrix
+    ): InProgressStrokeId
+
+    fun addToInkStroke(
+        view: InProgressStrokesView,
+        event: MotionEvent,
+        pointerId: Int,
+        strokeId: InProgressStrokeId,
+        predictedEvent: MotionEvent? = null
+    )
+
+    fun finishInkStroke(view: InProgressStrokesView, event: MotionEvent, pointerId: Int, strokeId: InProgressStrokeId)
+    fun cancelInkStroke(view: InProgressStrokesView, strokeId: InProgressStrokeId, event: MotionEvent)
+    fun getFinishedInkStrokes(view: InProgressStrokesView): Map<InProgressStrokeId, InkStroke>
+    fun removeFinishedInkStrokes(view: InProgressStrokesView, ids: Set<InProgressStrokeId>)
+}
+
+class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBackend {
+    override val name: String = "androidx"
+
+    override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) {
+        view.setBackgroundColor(Color.TRANSPARENT)
+        view.useHighLatencyRenderHelper = false
+        view.handoffDebounceTimeMs = handoffDebounceTimeMs
+        view.rendererFactory = { CanvasStrokeRenderer.create() }
+    }
+
+    override fun createInkBrush(brush: Brush): InkBrush {
+        return strokeManager.createInkBrush(brush)
+    }
+
+    override fun startStroke(event: MotionEvent, brush: Brush, pageIndex: Int, pageBounds: RectF): Int {
+        return strokeManager.startStroke(event, brush, pageIndex, pageBounds)
+    }
+
+    override fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int) {
+        strokeManager.addToStroke(id, event, pointerIndex)
+    }
+
+    override fun finishStroke(id: Int, event: MotionEvent?): Stroke? {
+        return strokeManager.finishStroke(id, event)
+    }
+
+    override fun cancelStroke(id: Int) {
+        strokeManager.cancelStroke(id)
+    }
+
+    override fun allocateStrokeId(): Int {
+        return strokeManager.allocateStrokeId()
+    }
+
+    override fun ensureNextIdAtLeast(nextValue: Int) {
+        strokeManager.ensureNextIdAtLeast(nextValue)
+    }
+
+    override fun toStrokeData(stroke: Stroke): StrokeData {
+        return strokeManager.toStrokeData(stroke)
+    }
+
+    override fun buildStrokeFromData(strokeData: StrokeData): Stroke? {
+        return strokeManager.buildStrokeFromData(strokeData)
+    }
+
+    override fun buildStrokeFromData(
+        strokeData: StrokeData,
+        strokeId: Int,
+        translationX: Float,
+        translationY: Float
+    ): Stroke? {
+        return strokeManager.buildStrokeFromData(strokeData, strokeId, translationX, translationY)
+    }
+
+    override fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int): Stroke? {
+        return strokeManager.buildStrokeFromPoints(strokeId, brush, points, pageIndex)
+    }
+
+    override fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke {
+        return strokeManager.buildStrokeFromInkStroke(brush, inkStroke, pageIndex)
+    }
+
+    override fun startInkStroke(
+        view: InProgressStrokesView,
+        event: MotionEvent,
+        pointerId: Int,
+        brush: InkBrush,
+        motionEventToWorldMatrix: Matrix,
+        strokeToWorldMatrix: Matrix
+    ): InProgressStrokeId {
+        return view.startStroke(event, pointerId, brush, motionEventToWorldMatrix, strokeToWorldMatrix)
+    }
+
+    override fun addToInkStroke(
+        view: InProgressStrokesView,
+        event: MotionEvent,
+        pointerId: Int,
+        strokeId: InProgressStrokeId,
+        predictedEvent: MotionEvent?
+    ) {
+        if (predictedEvent != null) {
+            view.addToStroke(event, pointerId, strokeId, predictedEvent)
+        } else {
+            view.addToStroke(event, pointerId, strokeId)
+        }
+    }
+
+    override fun finishInkStroke(view: InProgressStrokesView, event: MotionEvent, pointerId: Int, strokeId: InProgressStrokeId) {
+        view.finishStroke(event, pointerId, strokeId)
+    }
+
+    override fun cancelInkStroke(view: InProgressStrokesView, strokeId: InProgressStrokeId, event: MotionEvent) {
+        view.cancelStroke(strokeId, event)
+    }
+
+    override fun getFinishedInkStrokes(view: InProgressStrokesView): Map<InProgressStrokeId, InkStroke> {
+        return view.getFinishedStrokes()
+    }
+
+    override fun removeFinishedInkStrokes(view: InProgressStrokesView, ids: Set<InProgressStrokeId>) {
+        view.removeFinishedStrokes(ids)
+    }
+}
+
+object InkBackendFactory {
+    fun createInputBackend(strokeManager: StrokeManager): InkInputBackend {
+        return AndroidxInkBackend(strokeManager)
+    }
+
+    fun createHistoryRenderer(): InkHistoryRenderer {
+        return AndroidxInkHistoryRenderer()
+    }
+}
