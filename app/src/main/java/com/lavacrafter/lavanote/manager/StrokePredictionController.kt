@@ -1,6 +1,8 @@
 package com.lavacrafter.lavanote.manager
 
 import android.view.MotionEvent
+import android.view.InputDevice
+import androidx.input.motionprediction.common.Configuration
 import androidx.input.motionprediction.kalman.MultiPointerPredictor
 import java.util.Locale
 
@@ -68,18 +70,18 @@ fun resolveStrokePredictionProfile(
 }
 
 fun isSamsungSpenLike(event: MotionEvent): Boolean {
-    val toolType = event.getToolType(event.actionIndex)
-    if (toolType != MotionEvent.TOOL_TYPE_STYLUS) {
-        return false
+    val deviceName = event.device?.name?.lowercase(Locale.ROOT).orEmpty()
+    if (deviceName.contains("s pen") || deviceName.contains("spen") || deviceName.contains("samsung")) {
+        return true
     }
 
-    val deviceName = event.device?.name?.lowercase(Locale.ROOT).orEmpty()
-    return deviceName.contains("s pen") || deviceName.contains("spen") || deviceName.contains("samsung")
+    val toolType = event.getToolType(event.actionIndex)
+    return toolType == MotionEvent.TOOL_TYPE_STYLUS || event.isFromSource(InputDevice.SOURCE_STYLUS)
 }
 
 class StrokePredictionSession(profile: StrokePredictionProfile) {
     private val predictor = if (profile.enabled) {
-        MultiPointerPredictor().apply {
+        MultiPointerPredictor(Configuration.STRATEGY_BALANCED).apply {
             setReportRate(profile.reportIntervalMs)
         }
     } else {

@@ -1,0 +1,244 @@
+package com.lavacrafter.lavanote.math
+
+import android.view.MotionEvent
+import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.lavanote.interaction.moveMathWidgetAnchor
+import com.lavacrafter.lavanote.interaction.moveMathWidgetBy
+import com.lavacrafter.lavanote.interaction.rotateMathWidgetContent
+import com.lavacrafter.lavanote.interaction.resizeMathWidgetFrame
+import kotlin.math.abs
+
+class MathTouchRouter(
+    private val widgets: MutableList<MathWidget>,
+    private val screenToDocument: (Float, Float) -> Offset,
+    private val hitRadiusPx: Float = 40f,
+    private val displayScaleProvider: () -> Float = { 1f },
+    private val onWidgetsChanged: (Set<Long>) -> Unit = {},
+    private val onDragFinished: (MathWidget) -> Unit = {},
+    private val onFocusedWidgetChanged: (Int?) -> Unit = {},
+    private val onWidgetTapped: (Int) -> Unit = {}
+) {
+    var bubblePreviewEnabled: Boolean = false
+    var allowStylusDirectInteraction: Boolean = false
+    var allowRotationHandleInteraction: Boolean = true
+    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var activeWidgetId: Long = -1L
+    private var activeFrameHandle: MathWidgetFrameHandle = MathWidgetFrameHandle.NONE
+    private var activeAnchorHit: MathWidgetAnchorHit? = null
+    private var startDocumentPoint: Offset = Offset.Zero
+    private var startContentPoint: Offset = Offset.Zero
+    private var startBounds: android.graphics.RectF? = null
+    private var hasMoved: Boolean = false
+
+    private fun currentHitRadiusPx(): Float {
+        return hitRadiusPx / displayScaleProvider().coerceAtLeast(0.001f)
+    }
+
+    private fun currentRotationHandleOffsetPx(): Float {
+        return 32f / displayScaleProvider().coerceAtLeast(0.001f)
+    }
+
+    fun onTouchEvent(event: MotionEvent): Boolean {
+        val actionIndex = event.actionIndex
+        val toolType = if (actionIndex in 0 until event.pointerCount) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+        val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
+        val isStylusLikeTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER || toolType == MotionEvent.TOOL_TYPE_MOUSE
+        if (!bubblePreviewEnabled && !isFingerTool && !(allowStylusDirectInteraction && isStylusLikeTool)) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                clearGestureState()
+            }
+            return false
+        }
+
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> handleDown(event)
+            MotionEvent.ACTION_MOVE -> handleMove(event)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> handleUp(cancelled = false)
+            MotionEvent.ACTION_CANCEL -> handleUp(cancelled = true)
+            else -> false
+        }
+    }
+
+    private fun handleDown(event: MotionEvent): Boolean {
+        if (event.pointerCount > 1) {
+            clearGestureState()
+            return false
+        }
+
+        val pointerIndex = event.actionIndex
+        val documentPoint = screenToDocument(event.getX(pointerIndex), event.getY(pointerIndex))
+        val hit = findHit(documentPoint)
+        if (hit == null) {
+            clearGestureState()
+            return false
+        }
+
+        activePointerId = event.getPointerId(pointerIndex)
+        activeWidgetId = widgets.getOrNull(hit.first)?.id ?: -1L
+        activeFrameHandle = hit.second.first
+        activeAnchorHit = hit.second.second
+        startDocumentPoint = documentPoint
+        val activeWidget = widgets.getOrNull(hit.first)
+        startContentPoint = activeWidget?.documentToContent(documentPoint) ?: Offset.Zero
+        startBounds = activeWidget?.bounds?.let { android.graphics.RectF(it) }
+        hasMoved = false
+        onFocusedWidgetChanged(hit.first)
+        return true
+    }
+
+    fun pickTargetAt(point: Offset): MathWidgetPickTarget? {
+        val effectiveHitRadius = currentHitRadiusPx()
+        for (widgetIndex in widgets.indices.reversed()) {
+            val widget = widgets[widgetIndex]
+            val anchorHit = widget.hitTestKeyPoint(point, effectiveHitRadius)
+            if (anchorHit != null) {
+                return MathWidgetPickTarget.Anchor(anchorHit)
+            }
+
+            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
+            if (geometryTarget != null) {
+                return geometryTarget
+            }
+        }
+        return null
+    }
+
+    private fun handleMove(event: MotionEvent): Boolean {
+        val activeWidgetIndex = widgets.indexOfFirst { it.id == activeWidgetId }
+        if (activeWidgetIndex !in widgets.indices) {
+            return false
+        }
+        val pointerIndex = event.findPointerIndex(activePointerId).takeIf { it != -1 } ?: event.actionIndex
+        if (pointerIndex == -1) {
+            return false
+        }
+
+        val currentDocumentPoint = screenToDocument(event.getX(pointerIndex), event.getY(pointerIndex))
+        val widget = widgets[activeWidgetIndex]
+
+        val updatedWidget = when {
+            activeAnchorHit != null -> {
+                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                    return true
+                }
+                val currentContentPoint = widget.documentToContent(currentDocumentPoint) ?: return false
+                val delta = currentContentPoint - startContentPoint
+                if (!hasMoved && (abs(delta.x) > 1e-4f || abs(delta.y) > 1e-4f)) {
+                    hasMoved = true
+                }
+                startContentPoint = currentContentPoint
+                moveMathWidgetAnchor(widget, activeAnchorHit!!, delta)
+            }
+            activeFrameHandle == MathWidgetFrameHandle.MOVE -> {
+                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                    return true
+                }
+                hasMoved = true
+                val delta = currentDocumentPoint - startDocumentPoint
+                startDocumentPoint = currentDocumentPoint
+                moveMathWidgetBy(widget, delta)
+            }
+            activeFrameHandle == MathWidgetFrameHandle.ROTATE -> {
+                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                    return true
+                }
+                hasMoved = true
+                val rotated = rotateMathWidgetContent(widget, startDocumentPoint, currentDocumentPoint)
+                startDocumentPoint = currentDocumentPoint
+                rotated
+            }
+            activeFrameHandle != MathWidgetFrameHandle.NONE -> {
+                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                    return true
+                }
+                hasMoved = true
+                val startB = startBounds ?: return true
+                resizeMathWidgetFrame(widget, activeFrameHandle, startB, currentDocumentPoint)
+            }
+            else -> widget
+        }
+
+        if (updatedWidget != widget) {
+            widgets[activeWidgetIndex] = updatedWidget
+            onWidgetsChanged(setOf(updatedWidget.id))
+            onFocusedWidgetChanged(widgets.indexOfFirst { it.id == activeWidgetId }.takeIf { it >= 0 })
+        }
+        return true
+    }
+
+    private fun handleUp(cancelled: Boolean): Boolean {
+        val currentIndex = widgets.indexOfFirst { it.id == activeWidgetId }
+        val consumed = currentIndex in widgets.indices
+        val tappedWidgetIndex = if (!cancelled && consumed && !hasMoved) currentIndex else null
+        val keepFocus = consumed && !cancelled
+        if (consumed) {
+            val widget = widgets[currentIndex]
+            onDragFinished(widget)
+        }
+        clearGestureState(clearFocus = !keepFocus)
+        if (keepFocus) {
+            onFocusedWidgetChanged(currentIndex)
+        }
+        if (tappedWidgetIndex != null) {
+            onWidgetTapped(tappedWidgetIndex)
+        }
+        return consumed
+    }
+
+    private fun findHit(documentPoint: Offset): Pair<Int, Pair<MathWidgetFrameHandle, MathWidgetAnchorHit?>>? {
+        val effectiveHitRadius = currentHitRadiusPx()
+        val rotationHandleOffset = currentRotationHandleOffsetPx()
+        for (widgetIndex in widgets.indices.reversed()) {
+            val widget = widgets[widgetIndex]
+            val frameHandle = widget.hitTestFrameHandle(documentPoint, effectiveHitRadius, rotationHandleOffset = rotationHandleOffset)
+            if (frameHandle != MathWidgetFrameHandle.NONE && (allowRotationHandleInteraction || frameHandle != MathWidgetFrameHandle.ROTATE)) {
+                return widgetIndex to (frameHandle to null)
+            }
+
+            val anchorHit = widget.hitTestKeyPoint(documentPoint, effectiveHitRadius)
+            if (anchorHit != null) {
+                val obj = widget.geoObjects.getOrNull(anchorHit.objectIndex)
+                if (obj is com.lavacrafter.lavanote.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
+                    return widgetIndex to (MathWidgetFrameHandle.NONE to anchorHit)
+                }
+            }
+
+            val geometryTarget = widget.hitTestGeometry(documentPoint, effectiveHitRadius)
+            if (geometryTarget != null) {
+                return widgetIndex to when (geometryTarget) {
+                    is MathWidgetPickTarget.PointOnLine -> MathWidgetFrameHandle.NONE to null
+                    is MathWidgetPickTarget.Widget -> {
+                        if (widget.geoObjects.isEmpty()) {
+                            MathWidgetFrameHandle.MOVE to null
+                        } else {
+                            MathWidgetFrameHandle.NONE to null
+                        }
+                    }
+                    is MathWidgetPickTarget.Anchor -> {
+                        val obj = widget.geoObjects.getOrNull(geometryTarget.anchorHit.objectIndex)
+                        if (obj is com.lavacrafter.lavanote.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
+                            MathWidgetFrameHandle.NONE to geometryTarget.anchorHit
+                        } else {
+                            MathWidgetFrameHandle.NONE to null // Disable anchor drag for non-coordinate points/other geometry
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun clearGestureState(clearFocus: Boolean = true) {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        activeWidgetId = -1L
+        activeFrameHandle = MathWidgetFrameHandle.NONE
+        activeAnchorHit = null
+        startDocumentPoint = Offset.Zero
+        startContentPoint = Offset.Zero
+        startBounds = null
+        hasMoved = false
+        if (clearFocus) {
+            onFocusedWidgetChanged(null)
+        }
+    }
+}

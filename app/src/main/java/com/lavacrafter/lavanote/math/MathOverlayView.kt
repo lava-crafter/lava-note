@@ -1,0 +1,313 @@
+package com.lavacrafter.lavanote.math
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.util.AttributeSet
+import android.util.LruCache
+import android.view.MotionEvent
+import android.view.View
+import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.lavanote.model.CanvasViewportTransform
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class MathOverlayView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : View(context, attrs, defStyleAttr) {
+    private companion object {
+        const val BODY_BITMAP_CACHE_MAX_KB = 24 * 1024
+        const val BODY_BITMAP_MAX_SIDE_PX = 2048
+    }
+
+    private val transformMatrix = Matrix()
+    private val renderer = MathWidgetRenderer()
+    private val bodyBitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        isFilterBitmap = true
+        isAntiAlias = true
+    }
+    private val pointCoordinateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.FILL
+        textAlign = Paint.Align.LEFT
+        typeface = Typeface.create("Noto Sans", Typeface.NORMAL)
+    }
+
+    private data class ScreenPointCoordinateLabel(
+        val screenPoint: Offset,
+        val text: String
+    )
+    private val bodyBitmapCache = object : LruCache<String, Bitmap>(BODY_BITMAP_CACHE_MAX_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return value.allocationByteCount / 1024
+        }
+
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
+            if (oldValue !== newValue && !oldValue.isRecycled) {
+                oldValue.recycle()
+            }
+        }
+    }
+
+    var viewportRect: RectF? = null
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value?.let { RectF(it) }
+            postInvalidate()
+        }
+
+    var showWidgetChrome: Boolean = true
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
+    var selectedWidgetIndex: Int? = null
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
+    var previewWidgetIndex: Int? = null
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
+    var showAnchors: Boolean = false
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
+    var mathWidgets: List<MathWidget> = emptyList()
+        set(value) {
+            val normalized = value.toList()
+            if (field == normalized) {
+                return
+            }
+            field = normalized
+            postInvalidate()
+        }
+
+    var previewWidgets: List<MathWidget> = emptyList()
+        set(value) {
+            val normalized = value.toList()
+            if (field == normalized) {
+                return
+            }
+            field = normalized
+            postInvalidate()
+        }
+
+    var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            transformMatrix.set(value.documentToScreenMatrix())
+            postInvalidate()
+        }
+
+    init {
+        setBackgroundColor(Color.TRANSPARENT)
+        setWillNotDraw(false)
+    }
+
+    fun refresh() {
+        postInvalidate()
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        return false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        return false
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+
+        val visibleRect = viewportRect ?: return
+        val widgets = mathWidgets
+        val preview = previewWidgets
+        if (widgets.isEmpty() && preview.isEmpty()) {
+            return
+        }
+
+        val screenPointLabels = mutableListOf<ScreenPointCoordinateLabel>()
+
+        canvas.save()
+        canvas.concat(transformMatrix)
+        try {
+            widgets.forEachIndexed { index, widget ->
+                val isSelected = index == selectedWidgetIndex
+                val isPreview = index == previewWidgetIndex
+                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(isSelected || isPreview)
+                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, isSelected || isPreview, showAnchors || isSelected || isPreview, showWidgetChrome, false)
+                if (showPointCoordinates) {
+                    collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
+                }
+            }
+            preview.forEach { widget ->
+                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(false)
+                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, false, false, showWidgetChrome, false)
+                if (showPointCoordinates) {
+                    collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
+                }
+            }
+        } finally {
+            canvas.restore()
+        }
+
+        drawScreenPointCoordinateLabels(canvas, screenPointLabels)
+    }
+
+    private fun collectScreenPointCoordinateLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        outLabels: MutableList<ScreenPointCoordinateLabel>
+    ) {
+        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
+            return
+        }
+
+        widget.geoObjects.forEach { geoObject ->
+            val point = geoObject as? GeoObject.Point ?: return@forEach
+            val documentPoint = widget.contentToDocument(Offset(point.x, point.y))
+            if (!documentPoint.x.isFinite() || !documentPoint.y.isFinite()) {
+                return@forEach
+            }
+            if (!visibleDocumentRect.contains(documentPoint.x, documentPoint.y)) {
+                return@forEach
+            }
+
+            val screenPoint = viewportTransform.documentToScreen(documentPoint)
+            if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
+                return@forEach
+            }
+
+            outLabels += ScreenPointCoordinateLabel(
+                screenPoint = screenPoint,
+                text = "(${formatCoordinate(point.x)}, ${formatCoordinate(point.y)})"
+            )
+        }
+    }
+
+    private fun drawScreenPointCoordinateLabels(canvas: Canvas, labels: List<ScreenPointCoordinateLabel>) {
+        if (labels.isEmpty()) {
+            return
+        }
+
+        val density = resources.displayMetrics.density
+        val textSize = 12f * density
+        val offsetX = 10f * density
+        val offsetY = 10f * density
+        val minMargin = 6f * density
+        pointCoordinateTextPaint.textSize = textSize
+
+        labels.forEach { label ->
+            val textWidth = pointCoordinateTextPaint.measureText(label.text)
+            val x = (label.screenPoint.x + offsetX).coerceIn(minMargin, width.toFloat() - textWidth - minMargin)
+            val y = (label.screenPoint.y - offsetY).coerceIn(textSize + minMargin, height.toFloat() - minMargin)
+            canvas.drawText(label.text, x, y, pointCoordinateTextPaint)
+        }
+    }
+
+    private fun formatCoordinate(value: Float): String {
+        val normalized = if (abs(value) < 0.0005f) 0f else value
+        return "%1$.2f".format(normalized).trimEnd('0').trimEnd('.')
+    }
+
+    private fun drawWidget(
+        canvas: Canvas,
+        widget: MathWidget,
+        viewport: RectF,
+        zoom: Float,
+        selected: Boolean,
+        showAnchors: Boolean,
+        showWidgetChrome: Boolean,
+        showPointCoordinates: Boolean
+    ) {
+        if (!RectF.intersects(widget.bounds, viewport)) {
+            return
+        }
+
+        val enableBodyBitmapCache = shouldUseBodyBitmapCache(widget, zoom)
+        val bitmap = if (enableBodyBitmapCache) {
+            val bodyScale = resolveBodyRenderScale(widget, zoom)
+            val densityDpi = resources.displayMetrics.densityDpi
+            val cacheKey = widget.bodyRenderCacheKey(bodyScale, densityDpi)
+            bodyBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled } ?: try {
+                renderer.renderBodyBitmap(widget, bodyScale)?.also { renderedBitmap ->
+                    if (renderedBitmap.width > 0 && renderedBitmap.height > 0 && bodyBitmapCache.get(cacheKey) == null) {
+                        bodyBitmapCache.put(cacheKey, renderedBitmap)
+                    }
+                }
+            } catch (throwable: Throwable) {
+                android.util.Log.w("MathOverlayView", "renderBodyBitmap failed for widget=${widget.id}", throwable)
+                null
+            }
+        } else {
+            null
+        }
+
+        if (bitmap != null && !bitmap.isRecycled) {
+            canvas.drawBitmap(bitmap, null, widget.bounds, bodyBitmapPaint)
+        } else {
+            renderer.drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
+        }
+
+        renderer.drawChrome(
+            canvas = canvas,
+            widget = widget,
+            viewport = viewport,
+            zoom = zoom,
+            selected = selected,
+            showAnchors = showAnchors,
+            showWidgetChrome = showWidgetChrome,
+            showPointCoordinates = showPointCoordinates
+        )
+    }
+
+    private fun resolveBodyRenderScale(widget: MathWidget, zoom: Float): Float {
+        val width = widget.bounds.width().coerceAtLeast(1f)
+        val height = widget.bounds.height().coerceAtLeast(1f)
+        val bucketedZoom = if (zoom < 0.8f) 1f else if (zoom < 2.0f) max(1f, zoom).let { (it * 2f).roundToInt() / 2f } else max(1f, zoom).let { (it * 1f).roundToInt() / 1f }
+        val maxScaleForSize = min(BODY_BITMAP_MAX_SIDE_PX / width, BODY_BITMAP_MAX_SIDE_PX / height)
+        return min(bucketedZoom, maxScaleForSize)
+    }
+
+    private fun shouldUseBodyBitmapCache(widget: MathWidget, zoom: Float): Boolean {
+        if (widget.geoObjects.any { it is GeoObject.FunctionGraph }) {
+            return false
+        }
+        val projectedMaxSide = max(widget.bounds.width(), widget.bounds.height()) * zoom.coerceAtLeast(0.001f)
+        return projectedMaxSide <= BODY_BITMAP_MAX_SIDE_PX * 1.5f
+    }
+}

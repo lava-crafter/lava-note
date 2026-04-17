@@ -26,8 +26,10 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -102,6 +104,30 @@ import com.lavacrafter.lavanote.data.BrushSettingsSnapshot
 import com.lavacrafter.lavanote.manager.StrokePredictionSession
 import com.lavacrafter.lavanote.manager.isSamsungSpenLike
 import com.lavacrafter.lavanote.manager.resolveStrokePredictionProfile
+import com.lavacrafter.lavanote.math.GeoObject
+import com.lavacrafter.lavanote.math.MathOverlayView
+import com.lavacrafter.lavanote.math.MathTouchRouter
+import com.lavacrafter.lavanote.math.MathWidget
+import com.lavacrafter.lavanote.math.MathCircleDefinitionMode
+import com.lavacrafter.lavanote.math.MathEditorDialog
+import com.lavacrafter.lavanote.math.MathEditorOperation
+import com.lavacrafter.lavanote.math.MathEditorRequest
+import com.lavacrafter.lavanote.math.MathPointDefinitionMode
+import com.lavacrafter.lavanote.math.MathWidgetPickTarget
+import com.lavacrafter.lavanote.math.buildMathWidgetsFromRequest
+import com.lavacrafter.lavanote.math.applyCanvasSelection
+import com.lavacrafter.lavanote.math.asPreview
+import com.lavacrafter.lavanote.math.distance
+import com.lavacrafter.lavanote.math.defaultMathEditorRequest
+import com.lavacrafter.lavanote.math.createMathCircleWidget
+import com.lavacrafter.lavanote.math.createMathFunctionWidget
+import com.lavacrafter.lavanote.math.createMathLineWidget
+import com.lavacrafter.lavanote.math.createMathPageWidget
+import com.lavacrafter.lavanote.math.createMathPointWidget
+import com.lavacrafter.lavanote.math.widgetIndexOrNull
+import com.lavacrafter.lavanote.math.requiresCanvasSelection
+import com.lavacrafter.lavanote.math.selectionChangedComparedTo
+import com.lavacrafter.lavanote.math.snapIntegerPointForStylus
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -363,6 +389,7 @@ fun CanvasScreen(
     strokeManager: StrokeManager,
     contentRepository: NoteContentRepository,
     onPreviewPathUpdated: (String?) -> Unit,
+    onNavigateToMathPage: () -> Unit = {},
     onNavigateBack: () -> Unit = {}
 ) {
     val drawingData = remember(noteId) { DrawingData() }
@@ -383,6 +410,8 @@ fun CanvasScreen(
     var offsetX by remember { mutableStateOf(0f) }
     var offsetY by remember { mutableStateOf(0f) }
     var isTransforming by remember { mutableStateOf(false) }
+    var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
+    var shapesModeEnabled by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
@@ -403,12 +432,20 @@ fun CanvasScreen(
     val pendingStrokesByInkId = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Stroke>() }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
+    val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
+    val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
+    var selectedMathWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
     var savedCanvasPageHeight by remember(noteId) { mutableStateOf<Float?>(null) }
     var viewportFlingJob by remember(noteId) { mutableStateOf<Job?>(null) }
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
+    val canvasConfig = defaultCanvasConfig
+    val toolbarHeightDp = 60.dp
+    val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
+    val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
+    val mathHitRadiusPx = with(density) { 40.dp.toPx() }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
@@ -421,6 +458,12 @@ fun CanvasScreen(
             }
             android.util.Log.e("CanvasScreen", "$label failed", t)
         }
+    }
+
+    fun cancelViewportFling() {
+        viewportFlingJob?.cancel()
+        viewportFlingJob = null
+        viewportScroller.abortAnimation()
     }
 
     fun recordPendingOperation() {
@@ -502,25 +545,38 @@ fun CanvasScreen(
                 throw t
             }
             android.util.Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
-            com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), pendingOperationCount = 0)
+            com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
         }
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(result.strokes)
             drawingData.undoStack.clear()
             drawingData.redoStack.clear()
         }
+        mathWidgets.clear()
+        mathWidgets.addAll(result.mathWidgets)
         selectionController.clearSelection()
         selectionMenuVisible = false
         selectionMenuAnchor = null
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         selectionOverlayViewRef.value?.clearSelection()
+        selectedMathWidgetIndex = null
         pendingOperationCount.set(result.pendingOperationCount)
         loadVersion += 1
         historyCanvasViewRef.value?.rebuildHistory()
+        mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
     }
     
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
+    var mathModeEnabled by remember(noteId) { mutableStateOf(false) }
+    var mathMenuVisible by remember(noteId) { mutableStateOf(false) }
+    var showMathEditor by remember(noteId) { mutableStateOf(false) }
+    var stylusPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
+    var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
+    var mathEditorRequest by remember(noteId) {
+        mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, selectedMathWidgetIndex, mathWidgets.toList()))
+    }
+    var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
 
     val penPreset1 = remember(noteId) {
         BrushPresetState(BrushPresetId.PEN_1, ComposeColor.Black, 5f, 1f)
@@ -581,6 +637,16 @@ fun CanvasScreen(
             ?: BrushPresetId.HIGHLIGHTER_1
     }
 
+    fun openMathEditor(operation: MathEditorOperation) {
+        mathEditorOperation = operation
+        mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedMathWidgetIndex, mathWidgets.toList())
+        stylusPointPreviewPinned = false
+        mathSelectionPreviewWidgetIndex = null
+        mathOverlayViewRef.value?.previewWidgetIndex = null
+        mathModeEnabled = true
+        showMathEditor = true
+    }
+
     LaunchedEffect(noteId) {
         applyBrushSettingsSnapshot(appPreferences.brushSettings.first())
         brushSettingsLoaded = true
@@ -597,26 +663,6 @@ fun CanvasScreen(
     var eraserSize by remember { mutableStateOf(40f) }
     var cursorPosition by remember { mutableStateOf<Offset?>(null) }
     var isEraserActive by remember { mutableStateOf(false) }
-    var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
-    var shapesModeEnabled by remember { mutableStateOf(false) }
-    val canvasConfig = defaultCanvasConfig
-    val toolbarHeightDp = 60.dp
-    val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
-    val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
-
-    fun cancelViewportFling() {
-        viewportFlingJob?.cancel()
-        viewportFlingJob = null
-        viewportScroller.abortAnimation()
-    }
-
-    fun currentDocumentHeightPx(): Float? {
-        return savedCanvasHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
-    }
-
-    fun currentPageHeightPx(): Float? {
-        return savedCanvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
-    }
 
     fun persistCanvasHeight(totalHeight: Float, pageHeight: Float) {
         val currentWidth = savedCanvasWidth ?: return
@@ -639,6 +685,14 @@ fun CanvasScreen(
                 )
             }
         }
+    }
+
+    fun currentDocumentHeightPx(): Float? {
+        return savedCanvasHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
+    }
+
+    fun currentPageHeightPx(): Float? {
+        return savedCanvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
     }
 
     fun normalizedViewportOffsets(
@@ -805,11 +859,49 @@ fun CanvasScreen(
     }
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
     val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
+    val mathModeEnabledState = rememberUpdatedState(mathModeEnabled)
+    val showMathEditorState = rememberUpdatedState(showMathEditor)
+    val mathEditorRequestState = rememberUpdatedState(mathEditorRequest)
     val currentBrushState = rememberUpdatedState(currentBrush)
+
+    val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
+        MathTouchRouter(
+            widgets = mathWidgets,
+            screenToDocument = { x, y -> Offset(x, y) },
+            hitRadiusPx = mathHitRadiusPx,
+            displayScaleProvider = { if (scale < 0f) 1f else scale },
+            onWidgetsChanged = { _ ->
+                mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
+                mathOverlayViewRef.value?.refresh()
+            },
+            onDragFinished = {
+                val widgetsSnapshot = mathWidgets.toList()
+                persistChanges("saveMathWidgets noteId=$noteId") {
+                    val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
+                    onPreviewPathUpdated(previewPath)
+                }
+            },
+            onFocusedWidgetChanged = { focusedIndex ->
+                selectedMathWidgetIndex = focusedIndex
+                mathOverlayViewRef.value?.selectedWidgetIndex = focusedIndex
+            }
+        )
+    }
 
     LaunchedEffect(selectedToolType) {
         if (selectedToolType != ToolType.LASSO) {
             selectionMenuVisible = false
+        }
+    }
+
+    LaunchedEffect(mathModeEnabled, selectedToolType) {
+        if (!mathModeEnabled) {
+            mathMenuVisible = false
+            showMathEditor = false
+            return@LaunchedEffect
+        }
+        if (selectedToolType == ToolType.LASSO) {
+            selectedToolType = ToolType.PEN
         }
     }
 
@@ -849,6 +941,8 @@ fun CanvasScreen(
 
     fun refreshSelectionOverlay(previewVisible: Boolean = selectionController.mode == SelectionMode.TRANSFORMING) {
         val overlayView = selectionOverlayViewRef.value ?: return
+        val selectionVisible = selectionController.selectionBounds != null || selectionController.lassoPoints.isNotEmpty() || previewVisible
+        overlayView.visibility = if (selectionVisible) android.view.View.VISIBLE else android.view.View.GONE
         overlayView.updateSelection(
             bounds = selectionController.selectionBounds,
             transform = selectionController.transform,
@@ -1127,7 +1221,13 @@ fun CanvasScreen(
 
         if (toolCheckIndex != -1) {
             val toolType = event.getToolType(toolCheckIndex)
-            if (palmRejectionEnabled && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+            if (
+                palmRejectionEnabled &&
+                event.actionMasked == MotionEvent.ACTION_DOWN &&
+                toolType != MotionEvent.TOOL_TYPE_STYLUS &&
+                toolType != MotionEvent.TOOL_TYPE_MOUSE &&
+                toolType != MotionEvent.TOOL_TYPE_ERASER
+            ) {
                 return false
             }
         }
@@ -1336,6 +1436,10 @@ fun CanvasScreen(
     }
 
     fun commitFinishedStroke(s: Stroke) {
+        android.util.Log.d(
+            "CanvasScreen",
+            "commitFinishedStroke: strokeId=${s.id} pageIndex=${s.pageIndex} points=${s.points.size} activePointerId=$activePointerId inProgressInkId=$inProgressInkId inProgressStrokeId=$inProgressStrokeId"
+        )
         synchronized(drawingData.lock) {
             drawingData.strokes.add(s)
             addUndoAction(drawingData, HistoryAction.AddStroke(s))
@@ -1360,6 +1464,10 @@ fun CanvasScreen(
     ) {
         try {
             val finished = finishedStrokes ?: inkView.getFinishedStrokes()
+            android.util.Log.d(
+                "CanvasScreen",
+                "commitAndDrainFinishedSdkStrokes: enter finishedCount=${finished.size} activePointerId=$activePointerId inProgressInkId=$inProgressInkId inProgressStrokeId=$inProgressStrokeId overlayVisible=$inProgressOverlayVisible"
+            )
             if (finished.isNotEmpty()) {
                 for ((inkId, inkStroke) in finished) {
                     if (committedInkIds.putIfAbsent(inkId, true) == null) {
@@ -1467,11 +1575,14 @@ fun CanvasScreen(
             offsetY = normalizedOffsets.y
         }
         
+        var initialViewportSet by remember { mutableStateOf(false) }
+
         LaunchedEffect(canvasDimensions, maxWidth) {
-            if (scale < 0f && canvasDimensions != null && maxWidth > 0f) {
+            if (!initialViewportSet && canvasDimensions != null && maxWidth > 0f) {
                 scale = minCanvasScale
                 offsetX = (maxWidth - canvasDimensions.width * scale) / 2f
                 offsetY = topAnchorY
+                initialViewportSet = true
             } else if (scale < 0f && canvasDimensions == null) {
                 scale = 1f
                 offsetX = 0f
@@ -1487,6 +1598,85 @@ fun CanvasScreen(
                 (-offsetX + maxWidth) * invScale,
                 (-offsetY + maxHeight) * invScale
             )
+        }
+
+        fun refreshMathOverlay() {
+            mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
+            mathOverlayViewRef.value?.selectedWidgetIndex = selectedMathWidgetIndex
+            mathOverlayViewRef.value?.previewWidgetIndex = mathSelectionPreviewWidgetIndex
+            mathOverlayViewRef.value?.refresh()
+        }
+
+        fun setMathSelectionPreview(previewWidgetIndex: Int?) {
+            if (mathSelectionPreviewWidgetIndex == previewWidgetIndex) {
+                return
+            }
+            mathSelectionPreviewWidgetIndex = previewWidgetIndex
+            mathOverlayViewRef.value?.previewWidgetIndex = previewWidgetIndex
+        }
+
+        fun commitMathSelection(updatedRequest: MathEditorRequest) {
+            mathEditorRequest = updatedRequest
+            mathEditorOperation = updatedRequest.operation
+            selectedMathWidgetIndex = updatedRequest.selectedWidgetIndex
+            setMathSelectionPreview(null)
+            refreshMathOverlay()
+        }
+
+        fun persistMathWidgets() {
+            val widgetsSnapshot = mathWidgets.toList()
+            persistChanges("saveMathWidgets noteId=$noteId") {
+                val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
+                onPreviewPathUpdated(previewPath)
+            }
+        }
+
+        fun addMathWidget(widget: MathWidget) {
+            mathWidgets.add(widget)
+            selectedMathWidgetIndex = mathWidgets.lastIndex
+            refreshMathOverlay()
+            persistMathWidgets()
+        }
+
+        fun addMathWidgets(newWidgets: List<MathWidget>) {
+            if (newWidgets.isEmpty()) {
+                return
+            }
+            mathWidgets.addAll(newWidgets)
+            selectedMathWidgetIndex = mathWidgets.lastIndex
+            refreshMathOverlay()
+            persistMathWidgets()
+        }
+
+        fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
+            if (index !in mathWidgets.indices) {
+                return
+            }
+            mathWidgets[index] = updater(mathWidgets[index])
+            selectedMathWidgetIndex = index
+            refreshMathOverlay()
+            persistMathWidgets()
+        }
+
+        fun appendObjectToMathWidget(widgetIndex: Int?, fallbackWidget: MathWidget): Int {
+            val targetIndex = widgetIndex?.takeIf { it in mathWidgets.indices }
+            if (targetIndex != null) {
+                updateMathWidget(targetIndex) { widget ->
+                    widget.appendObject(fallbackWidget.geoObjects.firstOrNull() ?: return@updateMathWidget widget)
+                }
+                return targetIndex
+            }
+            addMathWidget(fallbackWidget)
+            return mathWidgets.lastIndex
+        }
+
+        fun createOrUpdateMathWidget(createWidget: () -> MathWidget, addObject: (MathWidget) -> MathWidget = { it }) {
+            val selectedIndex = selectedMathWidgetIndex?.takeIf { it in mathWidgets.indices }
+            if (selectedIndex != null) {
+                updateMathWidget(selectedIndex) { widget -> addObject(widget) }
+                return
+            }
+            addMathWidget(addObject(createWidget()))
         }
 
         Box(
@@ -1506,8 +1696,9 @@ fun CanvasScreen(
                             val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
                             val isMultiTouch = validChanges.size >= 2
                             val isFingerPan = validChanges.size == 1 && palmRejectionEnabled && !hasStylus && selectedToolType != ToolType.LASSO
+                            val isViewportGesture = validChanges.isNotEmpty() && !hasStylus && (isMultiTouch || isFingerPan)
                             
-                            if (validChanges.isNotEmpty() && (isMultiTouch || isFingerPan)) {
+                            if (isViewportGesture) {
                                 if (!canvasTransformActive) {
                                     canvasTransformActive = true
                                     isTransforming = true
@@ -1622,6 +1813,39 @@ fun CanvasScreen(
                     }
                 )
 
+                AndroidView(
+                    modifier = drawingSurfaceModifier.pointerInteropFilter { false },
+                    factory = { ctx ->
+                        MathOverlayView(ctx).apply {
+                            setBackgroundColor(Color.TRANSPARENT)
+                            isClickable = false
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            mathOverlayViewRef.value = this
+                        }
+                    },
+                    update = { view ->
+                        val mathOverlayVisible = mathModeEnabledState.value || showMathEditorState.value || mathWidgets.isNotEmpty() || mathSelectionPreviewWidgetIndex != null
+                        view.visibility = if (mathOverlayVisible) android.view.View.VISIBLE else android.view.View.GONE
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                        view.translationX = 0f
+                        view.translationY = 0f
+                        view.pivotX = 0f
+                        view.pivotY = 0f
+                        view.viewportTransform = viewportTransform
+                        view.viewportRect = viewportRect
+                        view.mathWidgets = mathWidgets.toList()
+                        view.selectedWidgetIndex = selectedMathWidgetIndex
+                        view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
+                        view.showAnchors = mathModeEnabledState.value
+                        if (!isTransforming) {
+                            view.invalidate()
+                        }
+                    }
+                )
+
                 if (useSdkInProgressRenderer) {
                     AndroidView(
                         modifier = drawingSurfaceModifier,
@@ -1645,6 +1869,7 @@ fun CanvasScreen(
 
                                 setOnTouchListener { _, rawEvent ->
                                     if (rawEvent.pointerCount >= 2) {
+                                        android.util.Log.d("CanvasScreen", "touch multi-touch bypass pointerCount=${rawEvent.pointerCount}")
                                         return@setOnTouchListener false
                                     }
 
@@ -1663,10 +1888,121 @@ fun CanvasScreen(
                                         MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
                                         else -> actionIndex
                                     }
+                                    val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+                                    val deviceName = event.device?.name?.orEmpty().orEmpty()
+                                    val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
+                                    val isStylusLikeTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER || toolType == MotionEvent.TOOL_TYPE_MOUSE || isStylusSource || isSamsungSpenLike(event)
+                                    val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
+                                    val touchSummary = "action=${event.actionMasked} actionIndex=$actionIndex pointerCount=${event.pointerCount} toolType=$toolType stylusSource=$isStylusSource device=$deviceName selectedTool=${selectedToolTypeState.value} mathMode=${mathModeEnabledState.value} showMathEditor=${showMathEditorState.value} activePointerId=$activePointerId inProgressInkId=$inProgressInkId inProgressStrokeId=$inProgressStrokeId scale=$currentScale docPoint=(${documentPoint.x},${documentPoint.y})"
+                                    android.util.Log.d("CanvasScreen", "touch dispatch $touchSummary")
+
+                                    if (mathModeEnabledState.value && toolType == MotionEvent.TOOL_TYPE_FINGER && !isStylusSource) {
+                                        android.util.Log.d("CanvasScreen", "touch math-route finger $touchSummary")
+                                        val mathHandled = mathTouchRouter.onTouchEvent(documentEvent)
+                                        if (mathHandled) {
+                                            documentEvent.recycle()
+                                            return@setOnTouchListener true
+                                        }
+                                    }
+
+                                    if (mathModeEnabledState.value && showMathEditorState.value && mathEditorRequestState.value.requiresCanvasSelection() && isStylusLikeTool) {
+                                        val currentRequest = mathEditorRequestState.value
+                                        val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+                                        val target = mathTouchRouter.pickTargetAt(documentPoint)
+                                        val supportsPinnedPointHover =
+                                            currentRequest.operation == MathEditorOperation.POINT &&
+                                                currentRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+                                        android.util.Log.d(
+                                            "CanvasScreen",
+                                            "touch math-editor-select $touchSummary target=${target?.javaClass?.simpleName ?: "null"} targetWidget=${target.widgetIndexOrNull(mathWidgets)}"
+                                        )
+                                        val selectionPoint = if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+                                            snapIntegerPointForStylus(
+                                                documentPoint = documentPoint,
+                                                screenPoint = screenPoint,
+                                                viewportTransform = viewport,
+                                                maxScreenDistancePx = with(density) { 18.dp.toPx() }
+                                            )
+                                        } else {
+                                            documentPoint
+                                        }
+                                        when (event.actionMasked) {
+                                            MotionEvent.ACTION_HOVER_ENTER,
+                                            MotionEvent.ACTION_HOVER_MOVE -> {
+                                                val previewRequest = when {
+                                                    supportsPinnedPointHover && !stylusPointPreviewPinned -> {
+                                                        val isIntegerPoint = currentRequest.pointMode == MathPointDefinitionMode.INTEGER
+                                                        val hoverPoint = if (target is MathWidgetPickTarget.PointOnLine) {
+                                                            target.projectedPoint
+                                                        } else if (isIntegerPoint) {
+                                                            Offset(selectionPoint.x.roundToInt().toFloat(), selectionPoint.y.roundToInt().toFloat())
+                                                        } else {
+                                                            selectionPoint
+                                                        }
+                                                        currentRequest.copy(
+                                                            point = hoverPoint,
+                                                            pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) target.widgetId else null,
+                                                            pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null
+                                                        )
+                                                    }
+
+                                                    currentRequest.operation == MathEditorOperation.CIRCLE &&
+                                                        currentRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
+                                                        currentRequest.circleCenter != null -> {
+                                                        val circleCenter = currentRequest.circleCenter
+                                                        currentRequest.copy(
+                                                            circleRadiusPoint = selectionPoint,
+                                                            circleRadius = distance(circleCenter, selectionPoint)
+                                                        )
+                                                    }
+
+                                                    else -> null
+                                                }
+                                                if (previewRequest != null && previewRequest != currentRequest) {
+                                                    mathEditorRequest = previewRequest
+                                                    mathOverlayViewRef.value?.previewWidgets = if (showMathEditorState.value) {
+                                                        buildMathWidgetsFromRequest(previewRequest, mathWidgets.toList()).map { it.asPreview() }
+                                                    } else {
+                                                        emptyList()
+                                                    }
+                                                    mathOverlayViewRef.value?.refresh()
+                                                }
+                                                setMathSelectionPreview(target.widgetIndexOrNull(mathWidgets))
+                                            }
+                                            MotionEvent.ACTION_HOVER_EXIT,
+                                            MotionEvent.ACTION_CANCEL -> {
+                                                setMathSelectionPreview(null)
+                                            }
+                                            MotionEvent.ACTION_DOWN,
+                                            MotionEvent.ACTION_POINTER_DOWN -> {
+                                                val updatedRequest = currentRequest.applyCanvasSelection(
+                                                    target = target,
+                                                    documentPoint = selectionPoint,
+                                                    widgets = mathWidgets.toList()
+                                                )
+                                                if (supportsPinnedPointHover) {
+                                                    stylusPointPreviewPinned = true
+                                                }
+                                                if (updatedRequest != currentRequest) {
+                                                    commitMathSelection(updatedRequest)
+                                                } else {
+                                                    setMathSelectionPreview(null)
+                                                }
+                                            }
+                                            else -> Unit
+                                        }
+                                        documentEvent.recycle()
+                                        return@setOnTouchListener true
+                                    }
 
                                     if (toolCheckIndex != -1) {
-                                        val toolType = event.getToolType(toolCheckIndex)
-                                        if (palmRejectionEnabledState.value && selectedToolTypeState.value != ToolType.LASSO && toolType != MotionEvent.TOOL_TYPE_STYLUS && toolType != MotionEvent.TOOL_TYPE_MOUSE) {
+                                        if (
+                                            palmRejectionEnabledState.value &&
+                                            selectedToolTypeState.value != ToolType.LASSO &&
+                                            (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
+                                            !isStylusLikeTool
+                                        ) {
+                                            android.util.Log.d("CanvasScreen", "touch palm-reject $touchSummary")
                                             documentEvent.recycle(); return@setOnTouchListener false
                                         }
                                     }
@@ -1674,7 +2010,6 @@ fun CanvasScreen(
                                     val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
                                     val effectivelyEraser = selectedToolTypeState.value == ToolType.ERASER || isSideButtonPressed
                                     val isLassoTool = selectedToolTypeState.value == ToolType.LASSO
-                                    val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
                                     val documentHeightPx = currentDocumentHeightPx()
                                     val layout = currentPageLayout()
                                     val pageSpec = resolvePageSpecForPoint(
@@ -1687,8 +2022,32 @@ fun CanvasScreen(
                                     val pageWidthPx = layout?.pageWidthPx ?: canvasConfig.dimensions?.width?.toFloat()
 
                                     if (isLassoTool) {
+                                        android.util.Log.d("CanvasScreen", "touch lasso-reject $touchSummary")
                                         activePredictionSession = null
                                         documentEvent.recycle(); return@setOnTouchListener false
+                                    }
+
+                                    if ((event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) && inProgressInkId != null && pointerId != activePointerId) {
+                                        android.util.Log.w("CanvasScreen", "touch actionDown clearing stale in-progress state before new stroke $touchSummary")
+                                        try {
+                                            inProgressInkId?.let { staleInkId ->
+                                                this.cancelStroke(staleInkId, event)
+                                            }
+                                        } catch (t: Throwable) {
+                                            android.util.Log.w("CanvasScreen", "touch actionDown cancelStroke failed", t)
+                                        }
+                                        activePredictionSession = null
+                                        inProgressInkId?.let { staleInkId ->
+                                            inProgressInkBrushes.remove(staleInkId)
+                                            committedInkIds.remove(staleInkId)
+                                            pendingStrokesByInkId.remove(staleInkId)
+                                        }
+                                        inProgressInkId = null
+                                        inProgressStrokeId = null
+                                        activeStrokePageIndex = null
+                                        activeStrokePageBounds = null
+                                        activePointerId = -1
+                                        inProgressOverlayVisible = false
                                     }
 
                                     if (effectivelyEraser) {
@@ -1716,6 +2075,10 @@ fun CanvasScreen(
                                     when (event.actionMasked) {
                                         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                                             if (inProgressInkId == null) {
+                                                android.util.Log.d(
+                                                    "CanvasScreen",
+                                                    "touch actionDown enter $touchSummary pageIndex=${pageSpec?.index} pageWidth=$pageWidthPx"
+                                                )
                                                 if (effectivelyEraser) {
                                                     val resolvedPageSpec = pageSpec ?: run {
                                                         documentEvent.recycle(); return@setOnTouchListener false
@@ -1749,7 +2112,7 @@ fun CanvasScreen(
                                                     val activeBrush = currentBrushState.value
                                                     val predictionProfile = resolveStrokePredictionProfile(
                                                         refreshRateHz = displayRefreshRate,
-                                                        isStylusInput = event.getToolType(actionIndex) == MotionEvent.TOOL_TYPE_STYLUS,
+                                                        isStylusInput = isStylusLikeTool,
                                                         isSamsungSpenLike = isSamsungSpenLike(event)
                                                     )
                                                     activePredictionSession = if (predictionProfile.enabled) {
@@ -1768,7 +2131,7 @@ fun CanvasScreen(
                                                     inProgressOverlayVisible = true
                                                     android.util.Log.d(
                                                         "CanvasScreen",
-                                                        "ACTION_DOWN startStroke activePointerId=$activePointerId strokeId=$inProgressStrokeId inkId=$inProgressInkId"
+                                                        "ACTION_DOWN startStroke activePointerId=$activePointerId strokeId=$inProgressStrokeId inkId=$inProgressInkId pageIndex=${resolvedPageSpec.index} pointerId=$pointerId toolType=${event.getToolType(actionIndex)}"
                                                     )
                                                 }
                                             }
@@ -1804,6 +2167,9 @@ fun CanvasScreen(
                                                         inProgressStrokeId?.let { id ->
                                                             strokeManager.addToStroke(id, documentEvent, pointerIndex)
                                                         }
+                                                        if (inProgressInkId == null) {
+                                                            android.util.Log.w("CanvasScreen", "touch move with null inProgressInkId $touchSummary")
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1815,7 +2181,7 @@ fun CanvasScreen(
                                                 if (inkId != null) {
                                                     android.util.Log.d(
                                                         "CanvasScreen",
-                                                        "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId"
+                                                        "ACTION_UP finishing pointerId=$pointerId activePointerId=$activePointerId inkId=$inkId strokeId=$inProgressStrokeId $touchSummary"
                                                     )
                                                     try {
                                                         val finishedStroke = inProgressStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
@@ -1831,7 +2197,7 @@ fun CanvasScreen(
                                                         inProgressOverlayVisible = false
                                                     }
                                                 } else {
-                                                    android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId")
+                                                    android.util.Log.w("CanvasScreen", "ACTION_UP with null inProgressInkId $touchSummary")
                                                     inProgressOverlayVisible = false
                                                 }
                                                 activePredictionSession = null
@@ -1848,7 +2214,7 @@ fun CanvasScreen(
                                             val canceledStrokeId = inProgressStrokeId
                                             val canceledStroke = canceledStrokeId?.let { strokeManager.finishStroke(it, documentEvent) }
                                             if (canceledStroke != null) {
-                                                android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id}")
+                                                android.util.Log.d("CanvasScreen", "ACTION_CANCEL finalize strokeId=${canceledStroke.id} $touchSummary")
                                             }
                                             activePredictionSession?.record(event)
 
@@ -1898,7 +2264,8 @@ fun CanvasScreen(
                             inProgressView.translationY = 0f
                             inProgressView.pivotX = 0f
                             inProgressView.pivotY = 0f
-                            inProgressView.alpha = if (inProgressOverlayVisible) 1f else 0f
+                            inProgressView.visibility = android.view.View.VISIBLE
+                            inProgressView.alpha = 1f
                         }
                     )
                 }
@@ -1908,6 +2275,11 @@ fun CanvasScreen(
                     factory = { ctx ->
                         SelectionOverlayView(ctx).apply {
                             setBackgroundColor(Color.TRANSPARENT)
+                            visibility = android.view.View.GONE
+                            isClickable = false
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                             selectionOverlayLongPressDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
                                 override fun onDown(e: MotionEvent): Boolean {
                                     return true
@@ -2061,6 +2433,12 @@ fun CanvasScreen(
                     IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
                         Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                     }
+                    IconButton(onClick = onNavigateToMathPage) {
+                        Icon(imageVector = Icons.Default.Functions, contentDescription = "数学页", tint = ComposeColor.White)
+                    }
+                    IconButton(onClick = { openMathEditor(MathEditorOperation.FUNCTION) }) {
+                        Icon(imageVector = Icons.Default.Calculate, contentDescription = "数学编辑", tint = ComposeColor.White)
+                    }
                     IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
                         Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
                     }
@@ -2068,6 +2446,49 @@ fun CanvasScreen(
                     IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
                 }
             }
+        }
+
+        if (showMathEditor) {
+            MathEditorDialog(
+                visible = showMathEditor,
+                request = mathEditorRequest,
+                widgets = mathWidgets.toList(),
+                onDismiss = {
+                    showMathEditor = false
+                    mathModeEnabled = false
+                    stylusPointPreviewPinned = false
+                    setMathSelectionPreview(null)
+                },
+                onRequestChange = { newRequest ->
+                    val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
+                    val supportsPinnedPointHover =
+                        newRequest.operation == MathEditorOperation.POINT &&
+                            newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+                    if (!supportsPinnedPointHover) {
+                        stylusPointPreviewPinned = false
+                    }
+                    mathEditorRequest = newRequest
+                    mathEditorOperation = newRequest.operation
+                    selectedMathWidgetIndex = newRequest.selectedWidgetIndex
+                    if (selectionChanged) {
+                        setMathSelectionPreview(null)
+                        refreshMathOverlay()
+                    }
+                },
+                onCreateWidgets = { newWidgets ->
+                    addMathWidgets(newWidgets)
+                    if (newWidgets.isNotEmpty()) {
+                        selectedMathWidgetIndex = mathWidgets.lastIndex
+                        setMathSelectionPreview(null)
+                        refreshMathOverlay()
+                    }
+                },
+                onRenameSelectedWidget = { newLabel ->
+                    val index = selectedMathWidgetIndex ?: return@MathEditorDialog
+                    updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
+                },
+                modifier = Modifier.align(Alignment.TopStart)
+            )
         }
     }
 }

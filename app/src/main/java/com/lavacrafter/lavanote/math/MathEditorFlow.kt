@@ -1,0 +1,431 @@
+package com.lavacrafter.lavanote.math
+
+import androidx.compose.ui.geometry.Offset
+import kotlin.math.roundToInt
+
+fun defaultMathEditorRequest(
+    operation: MathEditorOperation,
+    workspaceOrigin: Offset,
+    selectedWidgetIndex: Int?,
+    widgets: List<MathWidget>
+): MathEditorRequest {
+    val selectedWidget = selectedWidgetIndex?.let { widgets.getOrNull(it) }
+    val selectedWidgetIds = selectedWidget
+        ?.id
+        ?.let { listOf(it) }
+        .orEmpty()
+    return MathEditorRequest(
+        operation = operation,
+        center = workspaceOrigin,
+        dependencyGroupId = nextMathDependencyGroupId(),
+        point = workspaceOrigin,
+        lineStart = Offset(workspaceOrigin.x - 120f, workspaceOrigin.y),
+        lineEnd = Offset(workspaceOrigin.x + 120f, workspaceOrigin.y),
+        // In radius mode, the first tap should define center. Do not prefill center.
+        circleCenter = when (operation) {
+            MathEditorOperation.CIRCLE -> null
+            else -> workspaceOrigin
+        },
+        guess = when (operation) {
+            MathEditorOperation.ROTATE,
+            MathEditorOperation.MIRROR_CENTER,
+            MathEditorOperation.MIRROR_AXIS -> null
+            else -> workspaceOrigin
+        },
+        axisStart = when (operation) {
+            MathEditorOperation.MIRROR_AXIS -> null
+            else -> Offset(workspaceOrigin.x - 120f, workspaceOrigin.y)
+        },
+        axisEnd = when (operation) {
+            MathEditorOperation.MIRROR_AXIS -> null
+            else -> Offset(workspaceOrigin.x + 120f, workspaceOrigin.y)
+        },
+        selectedWidgetIndex = selectedWidgetIndex,
+        selectedWidgetIds = selectedWidgetIds,
+        measurementDisplayMode = selectedWidget?.measurementDisplayMode ?: MathMeasurementDisplayMode.OFF
+    )
+}
+
+fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
+    val selectedWidgets = selectedWidgetIds.mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
+    val selectedLine = selectedWidgets.mapNotNull { it.firstLineSegmentOrNull() }.firstOrNull()
+    val searchStageHint = when (searchSelectionMode) {
+        MathSearchSelectionMode.START_BOUNDARY -> "先选左边界。"
+        MathSearchSelectionMode.END_BOUNDARY -> "再选右边界。"
+        MathSearchSelectionMode.GUESS -> "最后点选猜测点，系统会选范围内最近的候选。"
+    }
+    return when (operation) {
+        MathEditorOperation.NEW_PAGE -> "定义新数学页面。"
+        MathEditorOperation.POINT -> when (pointMode) {
+            MathPointDefinitionMode.COORDINATE -> "点选画布坐标，或直接输入坐标。"
+            MathPointDefinitionMode.INTEGER -> "点选画布位置，坐标会自动取整。"
+            MathPointDefinitionMode.INTERSECTION -> if (selectedWidgetIds.size < 2) {
+                "先点选两个图元，再提取交点。"
+            } else {
+                "已选中交点来源，继续微调猜测点即可。"
+            }
+            MathPointDefinitionMode.EXTREMUM_MIN -> if (selectedGraphWidgets(widgets).isEmpty()) {
+                "先点选函数图像，再给出搜索范围。"
+            } else {
+                "已选中函数图像，可以继续调搜索范围。"
+            }
+            MathPointDefinitionMode.EXTREMUM_MAX -> if (selectedGraphWidgets(widgets).isEmpty()) {
+                "先点选函数图像，再给出搜索范围。"
+            } else {
+                "已选中函数图像，可以继续调搜索范围。"
+            }
+        }
+        MathEditorOperation.LINE -> when {
+            lineStart == null -> "第一下点选起点。"
+            lineEnd == null -> "第二下点选终点。"
+            else -> "线已定义完成，可以继续微调。"
+        }
+        MathEditorOperation.CIRCLE -> when (circleMode) {
+            MathCircleDefinitionMode.RADIUS -> when {
+                circleCenter == null -> "第一下点选圆心。"
+                circleRadiusPoint == null -> "第二下点选半径点，或直接输入半径。"
+                else -> "圆已定义完成，可以继续微调。"
+            }
+            MathCircleDefinitionMode.THREE_POINT -> when {
+                circlePoint1 == null -> "依次点选三个圆上点。先选第一个点。"
+                circlePoint2 == null -> "再选第二个点。"
+                circlePoint3 == null -> "再选第三个点。"
+                else -> "三点定圆已完成。"
+            }
+        }
+        MathEditorOperation.FUNCTION -> "输入表达式后会实时预览，非法表达式会被忽略。"
+        MathEditorOperation.INTERSECTION -> if (selectedWidgetIds.size < 2) {
+            searchStageHint
+        } else {
+            searchStageHint
+        }
+        MathEditorOperation.ZERO -> if (selectedGraphWidgets(widgets).isEmpty()) {
+            "先点选函数图像，$searchStageHint"
+        } else {
+            searchStageHint
+        }
+        MathEditorOperation.EXTREMUM_MIN -> if (selectedGraphWidgets(widgets).isEmpty()) {
+            "先点选函数图像，$searchStageHint"
+        } else {
+            searchStageHint
+        }
+        MathEditorOperation.EXTREMUM_MAX -> if (selectedGraphWidgets(widgets).isEmpty()) {
+            "先点选函数图像，$searchStageHint"
+        } else {
+            searchStageHint
+        }
+        MathEditorOperation.MIDPOINT -> "点选两端点或图元，系统会取中点。"
+        MathEditorOperation.N_DIVISION -> "n 等分点已停用。"
+        MathEditorOperation.PARALLEL -> if (selectedLine == null) {
+            "先点选一条线，或者依次点两个点来定线。"
+        } else {
+            "已选中参考线，继续点选通过点。"
+        }
+        MathEditorOperation.PERPENDICULAR -> if (selectedLine == null) {
+            "先点选一条线，或者依次点两个点来定线。"
+        } else {
+            "已选中参考线，继续点选通过点。"
+        }
+        MathEditorOperation.PERPENDICULAR_BISECTOR -> if (selectedLine == null) {
+            "先点选一条线，或者依次点两个点来定线。"
+        } else {
+            "已选中参考线，继续确认即可。"
+        }
+        MathEditorOperation.EXTEND_LINE -> if (selectedLine == null) {
+            "先点选一条线，或者依次点两个点来定线。"
+        } else {
+            "已选中参考线，可以直接放入页面。"
+        }
+        MathEditorOperation.TANGENT -> if (selectedWidgetIds.isEmpty()) {
+            "第 1 步：先点选圆。触屏时可以直接点图元。"
+        } else {
+            "第 2 步：再点切点或通过点。"
+        }
+        MathEditorOperation.ANGLE_BISECTOR -> "点选三个角点，或直接依赖当前对象集合。"
+        MathEditorOperation.ROTATE -> when {
+            selectedWidgetIds.isEmpty() -> "第 1 步：先点要旋转的对象。触屏可直接点图元。"
+            guess == null -> "第 2 步：再点旋转中心，空白处或锚点都可以。"
+            else -> "中心已定，角度可在气泡里继续输入。"
+        }
+        MathEditorOperation.MIRROR_CENTER -> when {
+            selectedWidgetIds.isEmpty() -> "第 1 步：先点要中心对称的对象。"
+            guess == null -> "第 2 步：再点对称中心。"
+            else -> "对称中心已定，可以继续调整。"
+        }
+        MathEditorOperation.MIRROR_AXIS -> when {
+            selectedWidgetIds.isEmpty() -> "第 1 步：先点要轴对称的对象。"
+            axisStart == null -> "第 2 步：再点对称轴起点，最好直接落在图元或线段上。"
+            axisEnd == null -> "第 3 步：再点对称轴终点。"
+            else -> "对称轴已定，可以继续调整。"
+        }
+    }
+}
+
+fun MathEditorRequest.requiresCanvasSelection(): Boolean {
+    return when (operation) {
+        MathEditorOperation.NEW_PAGE,
+        MathEditorOperation.FUNCTION -> false
+        else -> true
+    }
+}
+
+fun MathEditorRequest.applyCanvasSelection(
+    target: MathWidgetPickTarget?,
+    documentPoint: Offset,
+    widgets: List<MathWidget>
+): MathEditorRequest {
+    val targetWidgetId = target?.widgetIdOrNull()
+    val targetPoint = target?.selectionPoint(widgets, documentPoint) ?: documentPoint
+    val targetWidgetIndex = targetWidgetId?.let { widgetId -> widgets.indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
+    val updatedSelectedWidgetIndex = targetWidgetIndex ?: selectedWidgetIndex
+    val selectedWidgets = selectedWidgetIds.mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
+    val selectedLine = selectedWidgets.mapNotNull { it.firstLineSegmentOrNull() }.firstOrNull()
+
+    fun withSelectedWidget(widgetId: Long, limit: Int): List<Long> {
+        if (limit <= 0) {
+            return selectedWidgetIds
+        }
+        val updated = selectedWidgetIds.toMutableList()
+        updated.remove(widgetId)
+        updated.add(widgetId)
+        return if (updated.size > limit) {
+            updated.takeLast(limit)
+        } else {
+            updated
+        }
+    }
+
+    return when (operation) {
+        MathEditorOperation.NEW_PAGE,
+        MathEditorOperation.FUNCTION -> this
+
+        MathEditorOperation.POINT -> when (pointMode) {
+            MathPointDefinitionMode.COORDINATE -> copy(
+                point = targetPoint,
+                pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) targetWidgetId else null,
+                pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+            MathPointDefinitionMode.INTEGER -> copy(
+                point = Offset(targetPoint.x.roundToInt().toFloat(), targetPoint.y.roundToInt().toFloat()),
+                pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) targetWidgetId else null,
+                pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+            MathPointDefinitionMode.INTERSECTION -> copy(
+                guess = targetPoint,
+                pointConstraintWidgetId = null,
+                pointConstraintLineIndex = null,
+                selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+            MathPointDefinitionMode.EXTREMUM_MIN,
+            MathPointDefinitionMode.EXTREMUM_MAX -> copy(
+                guess = targetPoint,
+                pointConstraintWidgetId = null,
+                pointConstraintLineIndex = null,
+                selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 1) else selectedWidgetIds,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        }
+
+        MathEditorOperation.LINE -> when {
+            lineStart == null -> copy(lineStart = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+            lineEnd == null -> copy(lineEnd = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+            else -> copy(lineStart = targetPoint, lineEnd = null, selectedWidgetIndex = updatedSelectedWidgetIndex)
+        }
+
+        MathEditorOperation.CIRCLE -> when (circleMode) {
+            MathCircleDefinitionMode.RADIUS -> when {
+                circleCenter == null -> copy(circleCenter = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+                circleRadiusPoint == null -> copy(
+                    circleRadiusPoint = targetPoint,
+                    circleRadius = distance(circleCenter, targetPoint),
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                )
+                else -> copy(
+                    circleRadiusPoint = targetPoint,
+                    circleRadius = distance(circleCenter, targetPoint),
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                )
+            }
+            MathCircleDefinitionMode.THREE_POINT -> when {
+                circlePoint1 == null -> copy(circlePoint1 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+                circlePoint2 == null -> copy(circlePoint2 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+                circlePoint3 == null -> copy(circlePoint3 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+                else -> copy(circlePoint1 = targetPoint, circlePoint2 = null, circlePoint3 = null, selectedWidgetIndex = updatedSelectedWidgetIndex)
+            }
+        }
+
+        MathEditorOperation.INTERSECTION,
+        MathEditorOperation.ZERO,
+        MathEditorOperation.EXTREMUM_MIN,
+        MathEditorOperation.EXTREMUM_MAX -> {
+            val searchValue = searchAxisValue(targetPoint, widgets)
+            when (searchSelectionMode) {
+                MathSearchSelectionMode.START_BOUNDARY -> copy(
+                    searchStartValue = searchValue,
+                    searchSelectionMode = MathSearchSelectionMode.END_BOUNDARY,
+                    selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                )
+                MathSearchSelectionMode.END_BOUNDARY -> copy(
+                    searchEndValue = searchValue,
+                    searchSelectionMode = MathSearchSelectionMode.GUESS,
+                    selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                )
+                MathSearchSelectionMode.GUESS -> copy(
+                    guess = targetPoint,
+                    selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                )
+            }
+        }
+
+        MathEditorOperation.MIDPOINT -> copy(
+            guess = targetPoint,
+            selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+            selectedWidgetIndex = updatedSelectedWidgetIndex
+        )
+
+        MathEditorOperation.N_DIVISION -> this
+
+        MathEditorOperation.PARALLEL,
+        MathEditorOperation.PERPENDICULAR,
+        MathEditorOperation.PERPENDICULAR_BISECTOR,
+        MathEditorOperation.EXTEND_LINE -> if (targetWidgetId != null && selectedLine == null) {
+            copy(
+                selectedWidgetIds = withSelectedWidget(targetWidgetId, 2),
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        } else {
+            copy(
+                guess = targetPoint,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        }
+
+        MathEditorOperation.TANGENT -> if (selectedWidgetIds.isEmpty() && targetWidgetId != null) {
+            copy(
+                selectedWidgetIds = withSelectedWidget(targetWidgetId, 1),
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        } else {
+            copy(
+                guess = targetPoint,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        }
+
+        MathEditorOperation.ANGLE_BISECTOR -> copy(
+            guess = targetPoint,
+            selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 3) else selectedWidgetIds,
+            selectedWidgetIndex = updatedSelectedWidgetIndex
+        )
+
+        MathEditorOperation.ROTATE -> if (selectedWidgetIds.isEmpty() && targetWidgetId != null) {
+            copy(
+                selectedWidgetIds = withSelectedWidget(targetWidgetId, 1),
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        } else {
+            copy(
+                guess = targetPoint,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        }
+
+        MathEditorOperation.MIRROR_CENTER -> if (selectedWidgetIds.isEmpty() && targetWidgetId != null) {
+            copy(
+                selectedWidgetIds = withSelectedWidget(targetWidgetId, 1),
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        } else {
+            copy(
+                guess = targetPoint,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+        }
+
+        MathEditorOperation.MIRROR_AXIS -> when {
+            selectedWidgetIds.isEmpty() && targetWidgetId != null -> copy(
+                selectedWidgetIds = withSelectedWidget(targetWidgetId, 1),
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
+            axisStart == null -> copy(axisStart = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+            axisEnd == null -> copy(axisEnd = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+            else -> copy(axisStart = targetPoint, axisEnd = null, selectedWidgetIndex = updatedSelectedWidgetIndex)
+        }
+    }
+}
+
+private fun MathWidgetPickTarget.widgetIdOrNull(): Long? {
+    return when (this) {
+        is MathWidgetPickTarget.Widget -> widgetId
+        is MathWidgetPickTarget.Anchor -> anchorHit.widgetId
+        is MathWidgetPickTarget.PointOnLine -> widgetId
+    }
+}
+
+private fun MathWidgetPickTarget.selectionPoint(widgets: List<MathWidget>, fallback: Offset): Offset {
+    return when (this) {
+        is MathWidgetPickTarget.Widget -> {
+            fallback
+        }
+        is MathWidgetPickTarget.Anchor -> {
+            widgets.firstOrNull { it.id == anchorHit.widgetId }?.contentToDocument(Offset(anchorHit.anchor.x, anchorHit.anchor.y)) ?: Offset(anchorHit.anchor.x, anchorHit.anchor.y)
+        }
+        is MathWidgetPickTarget.PointOnLine -> projectedPoint
+    }
+}
+
+private fun MathEditorRequest.selectedGraphWidgets(widgets: List<MathWidget>): List<MathWidget> {
+    if (selectedWidgetIds.isEmpty()) {
+        return emptyList()
+    }
+    return selectedWidgetIds.mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
+}
+
+fun MathEditorRequest.selectionChangedComparedTo(previous: MathEditorRequest): Boolean {
+    return selectedWidgetIndex != previous.selectedWidgetIndex ||
+        selectedWidgetIds != previous.selectedWidgetIds ||
+        pointConstraintWidgetId != previous.pointConstraintWidgetId ||
+    pointConstraintLineIndex != previous.pointConstraintLineIndex ||
+    searchSelectionMode != previous.searchSelectionMode ||
+    searchStartValue != previous.searchStartValue ||
+    searchEndValue != previous.searchEndValue ||
+    guess != previous.guess
+}
+
+fun MathWidgetPickTarget?.widgetIndexOrNull(widgets: List<MathWidget>): Int? {
+    val widgetId = when (this) {
+        is MathWidgetPickTarget.Widget -> widgetId
+        is MathWidgetPickTarget.Anchor -> anchorHit.widgetId
+        is MathWidgetPickTarget.PointOnLine -> widgetId
+        null -> return null
+    }
+    return widgets.indexOfFirst { it.id == widgetId }.takeIf { it >= 0 }
+}
+
+private fun MathEditorRequest.searchAxisValue(point: Offset, widgets: List<MathWidget>): Float {
+    return when (primarySearchOrientation(widgets)) {
+        GraphOrientation.Y_OF_X -> point.x
+        GraphOrientation.X_OF_Y -> point.y
+    }
+}
+
+private fun MathEditorRequest.primarySearchOrientation(widgets: List<MathWidget>): GraphOrientation {
+    fun MathWidget.functionGraphOrNull(): GeoObject.FunctionGraph? {
+        return geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
+    }
+
+    val selectedGraphOrientation = selectedGraphWidgets(widgets)
+        .mapNotNull { widget -> widget.functionGraphOrNull()?.orientation }
+        .firstOrNull()
+    if (selectedGraphOrientation != null) {
+        return selectedGraphOrientation
+    }
+
+    return widgets.mapNotNull { widget -> widget.functionGraphOrNull()?.orientation }.firstOrNull() ?: GraphOrientation.Y_OF_X
+}

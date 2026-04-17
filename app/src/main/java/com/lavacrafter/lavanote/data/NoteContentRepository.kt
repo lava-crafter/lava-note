@@ -6,6 +6,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import com.lavacrafter.lavanote.math.MathWidget
+import com.lavacrafter.lavanote.math.MathWidgetRenderer
+import com.lavacrafter.lavanote.math.drawMathWidget
+import com.lavacrafter.lavanote.math.ensureNextMathDependencyGroupIdAtLeast
+import com.lavacrafter.lavanote.math.ensureNextMathWidgetIdAtLeast
+import com.lavacrafter.lavanote.math.nextMathWidgetId
+import com.lavacrafter.lavanote.data.MathSnapshot
+import com.lavacrafter.lavanote.data.toMathWidget
+import com.lavacrafter.lavanote.data.toSnapshot
 import com.lavacrafter.lavanote.manager.Stroke
 import com.lavacrafter.lavanote.manager.StrokeManager
 import com.lavacrafter.lavanote.model.Brush
@@ -41,6 +50,7 @@ class NoteContentRepository(
     private val proto = ProtoBuf
     private val fileStore = NoteContentFileStore(context)
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
+    private val mathWidgetRenderer = MathWidgetRenderer()
 
     private fun mutexFor(noteId: Long): Mutex = synchronized(appendMutexByNote) {
         appendMutexByNote.getOrPut(noteId) { Mutex() }
@@ -48,22 +58,32 @@ class NoteContentRepository(
 
     suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val snapshot = readSnapshot(noteId)
+            val rebuilt = readMergedStrokes(noteId)
             val operations = readOperations(noteId)
-            val strokeMap = LinkedHashMap<Int, StrokeData>()
-
-            snapshot?.strokes?.forEach { strokeMap[it.id] = it }
-            operations.forEach { operation ->
-                applyOperation(strokeMap, operation)
-            }
-
-            val rebuilt = strokeMap.values.mapNotNull { strokeData ->
-                strokeManager.buildStrokeFromData(strokeData)
-            }
-            android.util.Log.d("NoteContentRepository", "loadNote noteId=$noteId snapshot=${snapshot?.strokes?.size ?: 0} ops=${operations.size} rebuilt=${rebuilt.size}")
+            val mathWidgets = readMathWidgets(noteId)
+            android.util.Log.d("NoteContentRepository", "loadNote noteId=$noteId strokes=${rebuilt.size} math=${mathWidgets.size} ops=${operations.size}")
             val maxStrokeId = rebuilt.maxOfOrNull { it.id } ?: 0
             strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
-            NoteLoadResult(strokes = rebuilt, pendingOperationCount = operations.size)
+            NoteLoadResult(strokes = rebuilt, mathWidgets = mathWidgets, pendingOperationCount = operations.size)
+        }
+    }
+
+    suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            fileStore.ensureNoteDir(noteId)
+            val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
+            val snapshot = MathSnapshot(widgets = widgets.map { it.toSnapshot() })
+            writeMathSnapshotAtomically(mathSnapshotFile, snapshot)
+            val strokes = readMergedStrokes(noteId)
+            return@withLock try {
+                generatePreview(noteId, strokes, widgets)
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.w("NoteContentRepository", "generatePreview for math failed noteId=$noteId", t)
+                null
+            }
         }
     }
 
@@ -95,14 +115,7 @@ class NoteContentRepository(
             fileStore.ensureNoteDir(noteId)
             val snapshotFile = fileStore.snapshotFile(noteId)
             val operationFile = fileStore.operationFile(noteId)
-            val persistedSnapshot = readSnapshot(noteId)
-            val persistedOperations = readOperations(noteId)
-
-            val mergedStrokeMap = LinkedHashMap<Int, StrokeData>()
-            persistedSnapshot?.strokes?.forEach { mergedStrokeMap[it.id] = it }
-            persistedOperations.forEach { operation ->
-                applyOperation(mergedStrokeMap, operation)
-            }
+            val mergedStrokeMap = readMergedStrokeData(noteId)
             strokes
                 .map { strokeManager.toStrokeData(it) }
                 .filter { it.points.isNotEmpty() }
@@ -119,7 +132,7 @@ class NoteContentRepository(
                 val previewStrokes = mergedStrokes.mapNotNull { strokeData ->
                     strokeManager.buildStrokeFromData(strokeData)
                 }
-                generatePreview(noteId, previewStrokes)
+                generatePreview(noteId, previewStrokes, readMathWidgets(noteId))
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
@@ -165,6 +178,70 @@ class NoteContentRepository(
         } catch (exception: Exception) {
             android.util.Log.w("NoteContentRepository", "readSnapshot failed noteId=$noteId", exception)
             null
+        }
+    }
+
+    private fun readMathSnapshot(noteId: Long): MathSnapshot? {
+        val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
+        if (!mathSnapshotFile.exists()) {
+            return null
+        }
+        return try {
+            GZIPInputStream(BufferedInputStream(FileInputStream(mathSnapshotFile))).use { inputStream ->
+                val bytes = inputStream.readBytes()
+                proto.decodeFromByteArray(MathSnapshot.serializer(), bytes)
+            }
+        } catch (exception: Exception) {
+            android.util.Log.w("NoteContentRepository", "readMathSnapshot failed noteId=$noteId", exception)
+            null
+        }
+    }
+
+    private fun readMathWidgets(noteId: Long): List<MathWidget> {
+        val loadedWidgets = readMathSnapshot(noteId)?.widgets?.map { it.toMathWidget() } ?: emptyList()
+        if (loadedWidgets.isEmpty()) {
+            return emptyList()
+        }
+
+        val maxPersistedId = loadedWidgets.maxOfOrNull { widget -> widget.id.coerceAtLeast(0L) } ?: 0L
+        ensureNextMathWidgetIdAtLeast(maxPersistedId + 1L)
+
+        // Repair legacy/corrupted snapshots where widget ids are duplicated or non-positive.
+        val seenIds = mutableSetOf<Long>()
+        val normalizedWidgets = loadedWidgets.map { widget ->
+            val persistedId = widget.id
+            if (persistedId > 0L && seenIds.add(persistedId)) {
+                widget
+            } else {
+                widget.copy(id = nextMathWidgetId())
+            }
+        }
+
+        val maxNormalizedId = normalizedWidgets.maxOfOrNull { widget -> widget.id.coerceAtLeast(0L) } ?: 0L
+        ensureNextMathWidgetIdAtLeast(maxNormalizedId + 1L)
+
+        val maxDependencyGroupId = normalizedWidgets.mapNotNull { widget -> widget.dependency?.groupId }.maxOrNull() ?: 0L
+        ensureNextMathDependencyGroupIdAtLeast(maxDependencyGroupId + 1L)
+
+        return normalizedWidgets
+    }
+
+    private fun readMergedStrokeData(noteId: Long): LinkedHashMap<Int, StrokeData> {
+        val snapshot = readSnapshot(noteId)
+        val operations = readOperations(noteId)
+        val strokeMap = LinkedHashMap<Int, StrokeData>()
+
+        snapshot?.strokes?.forEach { strokeMap[it.id] = it }
+        operations.forEach { operation ->
+            applyOperation(strokeMap, operation)
+        }
+        return strokeMap
+    }
+
+    private fun readMergedStrokes(noteId: Long): List<Stroke> {
+        val strokeMap = readMergedStrokeData(noteId)
+        return strokeMap.values.mapNotNull { strokeData ->
+            strokeManager.buildStrokeFromData(strokeData)
         }
     }
 
@@ -271,8 +348,52 @@ class NoteContentRepository(
         }
     }
 
-    private fun generatePreview(noteId: Long, strokes: List<Stroke>): String? {
-        if (strokes.isEmpty()) {
+    private fun writeMathSnapshotAtomically(mathSnapshotFile: File, snapshot: MathSnapshot) {
+        val parentFile = mathSnapshotFile.parentFile ?: throw IOException("math snapshot file missing parent directory")
+        val tempFile = File(parentFile, "math.bin.tmp")
+        val backupFile = File(parentFile, "math.bin.bak")
+
+        if (backupFile.exists() && !backupFile.delete()) {
+            throw IOException("Unable to clear stale math snapshot backup")
+        }
+
+        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
+            outputStream.write(proto.encodeToByteArray(MathSnapshot.serializer(), snapshot))
+            outputStream.flush()
+        }
+
+        var replacedSnapshot = false
+        try {
+            if (mathSnapshotFile.exists() && !mathSnapshotFile.renameTo(backupFile)) {
+                throw IOException("Unable to back up existing math snapshot")
+            }
+            if (!tempFile.renameTo(mathSnapshotFile)) {
+                throw IOException("Unable to replace math snapshot")
+            }
+            replacedSnapshot = true
+        } catch (exception: Exception) {
+            if (exception is java.util.concurrent.CancellationException) {
+                throw exception
+            }
+            if (replacedSnapshot) {
+                mathSnapshotFile.delete()
+                if (backupFile.exists()) {
+                    backupFile.renameTo(mathSnapshotFile)
+                }
+            }
+            throw exception
+        } finally {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+            if (backupFile.exists() && replacedSnapshot) {
+                backupFile.delete()
+            }
+        }
+    }
+
+    private fun generatePreview(noteId: Long, strokes: List<Stroke>, mathWidgets: List<MathWidget> = emptyList()): String? {
+        if (strokes.isEmpty() && mathWidgets.isEmpty()) {
             return null
         }
 
@@ -307,6 +428,18 @@ class NoteContentRepository(
             }
         }
 
+        mathWidgets.forEach { widget ->
+            val widgetBounds = widget.bounds
+            if (widgetBounds.width() > 0f && widgetBounds.height() > 0f) {
+                if (!hasBounds) {
+                    bounds.set(widgetBounds)
+                    hasBounds = true
+                } else {
+                    bounds.union(widgetBounds)
+                }
+            }
+        }
+
         if (!hasBounds || bounds.width() <= 0f || bounds.height() <= 0f) {
             return null
         }
@@ -321,29 +454,67 @@ class NoteContentRepository(
         canvas.translate(offsetX, offsetY)
         canvas.scale(scale, scale)
 
+        val strokePaint = Paint().apply {
+            style = Paint.Style.STROKE
+            isAntiAlias = true
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val fillPaint = Paint().apply {
+            style = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        val path = android.graphics.Path()
+
         strokes.forEach { stroke ->
-            val paint = Paint().apply {
-                color = stroke.brush.color
-                style = Paint.Style.STROKE
-                isAntiAlias = true
-                strokeWidth = stroke.brush.size
-                strokeCap = Paint.Cap.ROUND
-                strokeJoin = Paint.Join.ROUND
-            }
-            if (stroke.points.isNotEmpty()) {
-                val path = Path()
+            val meshList = stroke.geomData
+            if (!meshList.isNullOrEmpty()) {
+                fillPaint.color = stroke.brush.color
+                meshList.forEach { mesh ->
+                    val vertexCount = mesh.vertices.size / 2
+                    val indexCount = mesh.indices.size
+                    if (vertexCount > 0 && indexCount > 0) {
+                        try {
+                            canvas.drawVertices(
+                                Canvas.VertexMode.TRIANGLES,
+                                vertexCount,
+                                mesh.vertices,
+                                0, null, 0, null, 0,
+                                mesh.indices,
+                                0, indexCount,
+                                fillPaint
+                            )
+                        } catch (e: Exception) {
+                            // Fallback omitted for preview thumbnail
+                        }
+                    }
+                }
+            } else if (stroke.points.isNotEmpty()) {
+                strokePaint.color = stroke.brush.color
+                strokePaint.strokeWidth = stroke.brush.size
+                path.rewind()
                 val first = stroke.points[0]
                 path.moveTo(first.x, first.y)
                 for (index in 1 until stroke.points.size) {
                     val point = stroke.points[index]
                     path.lineTo(point.x, point.y)
                 }
-                canvas.drawPath(path, paint)
+                canvas.drawPath(path, strokePaint)
             } else {
                 val strokeBounds = stroke.bounds
                 if (strokeBounds != null) {
-                    canvas.drawRect(strokeBounds, paint)
+                    strokePaint.color = stroke.brush.color
+                    strokePaint.strokeWidth = stroke.brush.size
+                    canvas.drawRect(strokeBounds, strokePaint)
                 }
+            }
+        }
+
+        if (mathWidgets.isNotEmpty()) {
+            val previewViewport = android.graphics.RectF(bounds)
+            val mathRenderer = mathWidgetRenderer
+            mathWidgets.forEach { widget ->
+                canvas.drawMathWidget(widget, previewViewport, zoom = 1f, renderer = mathRenderer)
             }
         }
 

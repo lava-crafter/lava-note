@@ -64,3 +64,5 @@ gen/
 # Temporary debug files
 logcat_filtered.txt
 temp_aar_extract/
+
+prompts/

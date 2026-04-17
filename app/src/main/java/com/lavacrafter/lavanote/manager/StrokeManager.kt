@@ -1,6 +1,7 @@
 package com.lavacrafter.lavanote.manager
 
 import android.graphics.RectF
+import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.ink.brush.BrushBehavior
 import androidx.ink.brush.Brush as InkBrush
@@ -149,7 +150,10 @@ class StrokeManager {
 
         // 初始输入数据
         val inputBatch = MutableStrokeInputBatch()
-        val toolType = getInkToolType(event.getToolType(pointerIndex))
+        val toolType = getInkToolType(
+            androidType = event.getToolType(pointerIndex),
+            isStylusLike = isSamsungSpenLike(event) || event.isFromSource(InputDevice.SOURCE_STYLUS)
+        )
         
         // 添加第一个点
         inputBatch.add(
@@ -201,7 +205,10 @@ class StrokeManager {
         var addedCount = 0
         var lastSample = lastInputByStroke[id]
         
-        val toolType = getInkToolType(event.getToolType(pointerIndex))
+        val toolType = getInkToolType(
+            androidType = event.getToolType(pointerIndex),
+            isStylusLike = isSamsungSpenLike(event) || event.isFromSource(InputDevice.SOURCE_STYLUS)
+        )
         
         for (i in 0 until event.historySize) {
             val x = event.getHistoricalX(pointerIndex, i)
@@ -589,11 +596,12 @@ class StrokeManager {
         )
     }
 
-    private fun getInkToolType(androidType: Int): InputToolType {
-        return when (androidType) {
-            MotionEvent.TOOL_TYPE_STYLUS -> InputToolType.STYLUS
-            MotionEvent.TOOL_TYPE_FINGER -> InputToolType.TOUCH
-            MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
+    private fun getInkToolType(androidType: Int, isStylusLike: Boolean = false): InputToolType {
+        return when {
+            isStylusLike -> InputToolType.STYLUS
+            androidType == MotionEvent.TOOL_TYPE_STYLUS -> InputToolType.STYLUS
+            androidType == MotionEvent.TOOL_TYPE_FINGER -> InputToolType.TOUCH
+            androidType == MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
             else -> InputToolType.UNKNOWN
         }
     }

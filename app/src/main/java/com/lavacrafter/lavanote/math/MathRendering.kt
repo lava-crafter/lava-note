@@ -1,0 +1,698 @@
+package com.lavacrafter.lavanote.math
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Matrix
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.util.Log
+import androidx.compose.ui.geometry.Offset
+import net.objecthunter.exp4j.Expression
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class MathWidgetRenderer {
+    private companion object {
+        const val MAX_GRAPH_SAMPLE_POINTS = 8_000
+        const val RENDER_OVERSCAN_PX = 48f
+    }
+
+    private val reusablePath = Path()
+    private val graphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val measurementFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val measurementTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pointCoordinateFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pointCoordinateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val expressionCache = object : LinkedHashMap<String, Expression>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Expression>): Boolean {
+            return size > 64
+        }
+    }
+
+    fun draw(
+        canvas: Canvas,
+        widget: MathWidget,
+        viewport: RectF,
+        zoom: Float,
+        selected: Boolean = false,
+        showAnchors: Boolean = false,
+        showWidgetChrome: Boolean = true,
+        showPointCoordinates: Boolean = false
+    ) {
+        if (!RectF.intersects(widget.bounds, viewport)) {
+            return
+        }
+
+        val saveCount = canvas.save()
+        try {
+            drawBody(canvas, widget, zoom)
+            drawChrome(
+                canvas = canvas,
+                widget = widget,
+                viewport = viewport,
+                zoom = zoom,
+                selected = selected,
+                showAnchors = showAnchors,
+                showWidgetChrome = showWidgetChrome,
+                showPointCoordinates = showPointCoordinates
+            )
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
+    }
+
+    internal fun renderBodyBitmap(widget: MathWidget, renderScale: Float): Bitmap? {
+        val bounds = widget.bounds
+        if (bounds.width() <= 0f || bounds.height() <= 0f) {
+            return null
+        }
+
+        val safeScale = renderScale.coerceAtLeast(1f)
+        val maxSidePx = 2048f
+        val maxScaleForWidth = maxSidePx / bounds.width().coerceAtLeast(1f)
+        val maxScaleForHeight = maxSidePx / bounds.height().coerceAtLeast(1f)
+        val effectiveScale = safeScale.coerceAtMost(min(maxScaleForWidth, maxScaleForHeight))
+        val bitmapWidth = (bounds.width() * effectiveScale).roundToInt().coerceAtLeast(1)
+        val bitmapHeight = (bounds.height() * effectiveScale).roundToInt().coerceAtLeast(1)
+
+        val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
+        val bitmapCanvas = Canvas(bitmap)
+        bitmapCanvas.concat(Matrix().apply {
+            setScale(effectiveScale, effectiveScale)
+            postTranslate(-bounds.left, -bounds.top)
+        })
+        drawBody(bitmapCanvas, widget, effectiveScale)
+        return bitmap
+    }
+
+    internal fun drawBody(
+        canvas: Canvas,
+        widget: MathWidget,
+        zoom: Float,
+        visibleDocumentRect: RectF? = null
+    ) {
+        val bodySaveCount = canvas.save()
+        try {
+            canvas.clipRect(widget.bounds)
+            canvas.concat(widget.contentToDocumentMatrix())
+            val renderViewport = resolveRenderViewport(widget, visibleDocumentRect)
+            canvas.clipRect(renderViewport)
+            drawBackground(canvas, widget)
+            if (widget.gridVisible) {
+                drawGrid(canvas, widget, zoom, renderViewport)
+            }
+            if (widget.axisVisible) {
+                drawAxes(canvas, widget, zoom, renderViewport)
+            }
+            widget.geoObjects.forEach { geoObject ->
+                when (geoObject) {
+                    is GeoObject.Point -> drawPoint(canvas, geoObject, zoom)
+                    is GeoObject.LineSegment -> drawLine(canvas, geoObject, zoom)
+                    is GeoObject.Circle -> drawCircle(canvas, geoObject, zoom)
+                    is GeoObject.FunctionGraph -> drawFunctionGraph(canvas, geoObject, zoom, renderViewport)
+                }
+            }
+        } finally {
+            canvas.restoreToCount(bodySaveCount)
+        }
+    }
+
+    private fun resolveRenderViewport(widget: MathWidget, visibleDocumentRect: RectF?): RectF {
+        val contentViewport = widget.contentViewportOrDefault()
+        if (visibleDocumentRect == null || visibleDocumentRect.width() <= 0f || visibleDocumentRect.height() <= 0f) {
+            return contentViewport
+        }
+
+        val mappedVisibleRect = mapDocumentRectToContent(widget, visibleDocumentRect) ?: return contentViewport
+        mappedVisibleRect.inset(-RENDER_OVERSCAN_PX, -RENDER_OVERSCAN_PX)
+
+        val left = max(contentViewport.left, mappedVisibleRect.left)
+        val top = max(contentViewport.top, mappedVisibleRect.top)
+        val right = min(contentViewport.right, mappedVisibleRect.right)
+        val bottom = min(contentViewport.bottom, mappedVisibleRect.bottom)
+        if (right <= left || bottom <= top) {
+            return contentViewport
+        }
+        return RectF(left, top, right, bottom)
+    }
+
+    private fun mapDocumentRectToContent(widget: MathWidget, documentRect: RectF): RectF? {
+        val mappedPoints = listOf(
+            Offset(documentRect.left, documentRect.top),
+            Offset(documentRect.right, documentRect.top),
+            Offset(documentRect.left, documentRect.bottom),
+            Offset(documentRect.right, documentRect.bottom)
+        ).mapNotNull { point ->
+            widget.documentToContent(point)
+        }
+        if (mappedPoints.isEmpty()) {
+            return null
+        }
+        return RectF(
+            mappedPoints.minOf { point -> point.x },
+            mappedPoints.minOf { point -> point.y },
+            mappedPoints.maxOf { point -> point.x },
+            mappedPoints.maxOf { point -> point.y }
+        )
+    }
+
+    internal fun drawChrome(
+        canvas: Canvas,
+        widget: MathWidget,
+        viewport: RectF,
+        zoom: Float,
+        selected: Boolean = false,
+        showAnchors: Boolean = false,
+        showWidgetChrome: Boolean = true,
+        showPointCoordinates: Boolean = false
+    ) {
+        drawFrame(canvas, widget, zoom, selected, showWidgetChrome)
+        if (showAnchors || selected) {
+            drawAnchors(canvas, widget, zoom)
+        }
+        val measurementBounds = if (widget.measurementDisplayMode.shouldShowMeasurements(selected)) {
+            drawMeasurements(canvas, widget, zoom, showPointCoordinates)
+        } else {
+            null
+        }
+        if (showPointCoordinates) {
+            val pointCoordinateLabels = collectPointCoordinateLabels(widget, viewport, measurementBounds)
+            if (pointCoordinateLabels.isNotEmpty()) {
+                drawPointCoordinateLabels(canvas, pointCoordinateLabels)
+            }
+        }
+    }
+
+    private fun drawBackground(canvas: Canvas, widget: MathWidget) {
+        if (widget.backgroundColor != android.graphics.Color.TRANSPARENT) {
+            fillPaint.color = widget.backgroundColor
+            fillPaint.style = Paint.Style.FILL
+            canvas.drawRect(widget.contentViewportOrDefault(), fillPaint)
+        }
+    }
+
+    private fun drawFrame(canvas: Canvas, widget: MathWidget, zoom: Float, selected: Boolean, showWidgetChrome: Boolean) {
+        if (!showWidgetChrome || widget.interactionMode == MathWidgetInteractionMode.FUNCTION) {
+            return
+        }
+        val bounds = widget.bounds
+        if (bounds.width() <= 0f || bounds.height() <= 0f) {
+            return
+        }
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+
+        framePaint.style = Paint.Style.STROKE
+        framePaint.strokeWidth = if (selected) 2.5f * strokeScale else 1.5f * strokeScale
+        framePaint.color = if (selected) widget.axisColor else widget.frameColor
+        canvas.drawRect(bounds, framePaint)
+
+        if (selected && widget.interactionMode == MathWidgetInteractionMode.DIRECT) {
+            val positions = widget.frameHandlePositions(rotationHandleOffset = 32f * strokeScale)
+            val handleRadius = 7f * strokeScale
+            canvas.drawLine(positions.topCenter.x, positions.topCenter.y, positions.rotation.x, positions.rotation.y, framePaint)
+            drawHandle(canvas, positions.rotation, handleRadius * 0.95f, strokeScale)
+        }
+    }
+
+    private fun drawGrid(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF) {
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        val majorSpacing = chooseAdaptiveGridSpacing(widget.gridSpacingPx, zoom)
+        val subdivisionCount = widget.gridSubdivisions.coerceAtLeast(1)
+        val minorSpacing = majorSpacing / subdivisionCount.toFloat()
+
+        gridPaint.style = Paint.Style.STROKE
+        gridPaint.strokeWidth = 0.8f * strokeScale
+        gridPaint.color = widget.gridColor
+        gridPaint.alpha = 90
+
+        val startX = floor(viewport.left / minorSpacing) * minorSpacing
+        var x = startX
+        while (x <= viewport.right + minorSpacing) {
+            gridPaint.alpha = if (isMajorGridLine(x, majorSpacing)) 150 else 60
+            canvas.drawLine(x, viewport.top, x, viewport.bottom, gridPaint)
+            x += minorSpacing
+        }
+
+        val startY = floor(viewport.top / minorSpacing) * minorSpacing
+        var y = startY
+        while (y <= viewport.bottom + minorSpacing) {
+            gridPaint.alpha = if (isMajorGridLine(y, majorSpacing)) 150 else 60
+            canvas.drawLine(viewport.left, y, viewport.right, y, gridPaint)
+            y += minorSpacing
+        }
+    }
+
+    private fun drawAxes(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF) {
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        axisPaint.style = Paint.Style.STROKE
+        axisPaint.strokeWidth = 1.5f * strokeScale
+        axisPaint.color = widget.axisColor
+        axisPaint.alpha = 200
+
+        if (0f in viewport.left..viewport.right) {
+            canvas.drawLine(0f, viewport.top, 0f, viewport.bottom, axisPaint)
+        }
+        if (0f in viewport.top..viewport.bottom) {
+            canvas.drawLine(viewport.left, 0f, viewport.right, 0f, axisPaint)
+        }
+    }
+
+    private fun drawPoint(canvas: Canvas, point: GeoObject.Point, zoom: Float) {
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        configurePaint(pointPaint, point.color, point.alpha, Paint.Style.FILL, point.radius * strokeScale)
+        canvas.drawCircle(point.x, point.y, point.radius.coerceAtLeast(1f) * strokeScale, pointPaint)
+    }
+
+    private fun drawLine(canvas: Canvas, line: GeoObject.LineSegment, zoom: Float) {
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        configurePaint(linePaint, line.color, line.alpha, Paint.Style.STROKE, line.strokeWidth * strokeScale)
+        linePaint.strokeCap = Paint.Cap.ROUND
+        linePaint.strokeJoin = Paint.Join.ROUND
+        canvas.drawLine(line.startX, line.startY, line.endX, line.endY, linePaint)
+    }
+
+    private fun drawCircle(canvas: Canvas, circle: GeoObject.Circle, zoom: Float) {
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        if (circle.fillColor != null && circle.fillAlpha > 0f) {
+            configurePaint(fillPaint, circle.fillColor, circle.fillAlpha, Paint.Style.FILL, circle.strokeWidth * strokeScale)
+            canvas.drawCircle(circle.centerX, circle.centerY, circle.radius, fillPaint)
+        }
+        configurePaint(linePaint, circle.color, circle.alpha, Paint.Style.STROKE, circle.strokeWidth * strokeScale)
+        canvas.drawCircle(circle.centerX, circle.centerY, circle.radius, linePaint)
+    }
+
+    private fun drawFunctionGraph(
+        canvas: Canvas,
+        graph: GeoObject.FunctionGraph,
+        zoom: Float,
+        viewport: RectF
+    ) {
+        val normalized = normalizeMathExpression(graph.expression, graph.variableName)
+        val expression = compileExpression(normalized, graph.variableName) ?: return
+        val safeZoom = zoom.coerceAtLeast(0.001f)
+        val baseSpacing = (graph.sampleSpacingPx / safeZoom).coerceIn(0.25f, 24f)
+
+        reusablePath.rewind()
+        var hasPreviousPoint = false
+        var previousAxisValue = 0f
+        when (graph.orientation) {
+            GraphOrientation.Y_OF_X -> {
+                val defaultStart = viewport.left
+                val defaultEnd = viewport.right
+                val domainStart = graph.domainStart ?: defaultStart
+                val domainEnd = graph.domainEnd ?: defaultEnd
+                val start = max(min(domainStart, domainEnd), defaultStart)
+                val end = min(max(domainStart, domainEnd), defaultEnd)
+                if (end <= start) {
+                    return
+                }
+
+                val axisSpan = (end - start).coerceAtLeast(1f)
+                val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
+                val dependentMin = viewport.top
+                val dependentMax = viewport.bottom
+                val dependentSpan = (dependentMax - dependentMin).coerceAtLeast(1f)
+                val dependentMargin = dependentSpan * 0.35f
+                val jumpThreshold = dependentSpan * 1.5f
+
+                var x = start
+                while (x <= end + 0.001f) {
+                    val y = evaluateExpression(expression, graph.variableName, x)
+                    if (y != null && y.isFinite() && y >= dependentMin - dependentMargin && y <= dependentMax + dependentMargin) {
+                        if (!hasPreviousPoint || abs(y - previousAxisValue) > jumpThreshold) {
+                            reusablePath.moveTo(x, y)
+                        } else {
+                            reusablePath.lineTo(x, y)
+                        }
+                        hasPreviousPoint = true
+                        previousAxisValue = y
+                    } else {
+                        hasPreviousPoint = false
+                    }
+                    x += spacing
+                }
+            }
+            GraphOrientation.X_OF_Y -> {
+                val defaultStart = viewport.top
+                val defaultEnd = viewport.bottom
+                val domainStart = graph.domainStart ?: defaultStart
+                val domainEnd = graph.domainEnd ?: defaultEnd
+                val start = max(min(domainStart, domainEnd), defaultStart)
+                val end = min(max(domainStart, domainEnd), defaultEnd)
+                if (end <= start) {
+                    return
+                }
+
+                val axisSpan = (end - start).coerceAtLeast(1f)
+                val spacing = max(baseSpacing, axisSpan / MAX_GRAPH_SAMPLE_POINTS)
+                val dependentMin = viewport.left
+                val dependentMax = viewport.right
+                val dependentSpan = (dependentMax - dependentMin).coerceAtLeast(1f)
+                val dependentMargin = dependentSpan * 0.35f
+                val jumpThreshold = dependentSpan * 1.5f
+
+                var y = start
+                while (y <= end + 0.001f) {
+                    val x = evaluateExpression(expression, graph.variableName, y)
+                    if (x != null && x.isFinite() && x >= dependentMin - dependentMargin && x <= dependentMax + dependentMargin) {
+                        if (!hasPreviousPoint || abs(x - previousAxisValue) > jumpThreshold) {
+                            reusablePath.moveTo(x, y)
+                        } else {
+                            reusablePath.lineTo(x, y)
+                        }
+                        hasPreviousPoint = true
+                        previousAxisValue = x
+                    } else {
+                        hasPreviousPoint = false
+                    }
+                    y += spacing
+                }
+            }
+        }
+
+        if (reusablePath.isEmpty) {
+            return
+        }
+
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        configurePaint(graphPaint, graph.color, graph.alpha, Paint.Style.STROKE, graph.strokeWidth * strokeScale)
+        graphPaint.strokeCap = Paint.Cap.ROUND
+        graphPaint.strokeJoin = Paint.Join.ROUND
+        canvas.drawPath(reusablePath, graphPaint)
+    }
+
+    private fun compileExpression(expression: String, variableName: String): Expression? {
+        val cacheKey = "$variableName::$expression"
+        expressionCache[cacheKey]?.let { return it }
+        return try {
+            val compiled = buildExpression(expression, variableName) ?: return null
+            expressionCache[cacheKey] = compiled
+            compiled
+        } catch (throwable: Throwable) {
+            Log.w("MathWidgetRenderer", "Invalid expression: $expression", throwable)
+            null
+        }
+    }
+
+    private fun drawAnchors(canvas: Canvas, widget: MathWidget, zoom: Float) {
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        val radius = (8f * strokeScale).coerceAtLeast(3f * strokeScale)
+        if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+            return
+        }
+        widget.geoObjects.forEach { geoObject ->
+            geoObject.anchors().forEach { anchor ->
+                drawHandle(canvas, Offset(anchor.x, anchor.y), radius, strokeScale)
+            }
+        }
+    }
+
+    private fun drawMeasurements(canvas: Canvas, widget: MathWidget, zoom: Float, showPointCoordinates: Boolean): RectF? {
+        val measurements = widget.measurements().let { items ->
+            if (showPointCoordinates && widget.geoObjects.any { it is GeoObject.Point }) {
+                items.filterNot { measurement ->
+                    measurement.label.endsWith(".x") || measurement.label.endsWith(".y")
+                }
+            } else {
+                items
+            }
+        }
+        if (measurements.isEmpty()) {
+            return null
+        }
+
+        val viewport = widget.contentViewportOrDefault()
+        val textSize = (12f / zoom.coerceAtLeast(0.001f)).coerceAtLeast(8f)
+        measurementTextPaint.textSize = textSize
+        measurementTextPaint.color = android.graphics.Color.BLACK
+        measurementTextPaint.alpha = 220
+        measurementTextPaint.style = Paint.Style.FILL
+
+        val padding = 8f / zoom.coerceAtLeast(0.001f)
+        val lineHeight = textSize * 1.35f
+        val maxVisible = measurements.take(4)
+        val widthEstimate = maxVisible.maxOf { measurement ->
+            measurementTextPaint.measureText("${measurement.label}: ${measurement.formattedValue()}")
+        }.coerceAtLeast(120f / zoom.coerceAtLeast(0.001f))
+        val heightEstimate = lineHeight * maxVisible.size + padding * 2f
+        val background = RectF(
+            viewport.left + 6f,
+            viewport.top + 6f,
+            viewport.left + 6f + widthEstimate + padding * 2f,
+            viewport.top + 6f + heightEstimate
+        )
+
+        measurementFillPaint.color = android.graphics.Color.argb(210, 255, 255, 255)
+        measurementFillPaint.style = Paint.Style.FILL
+        canvas.drawRoundRect(background, 8f, 8f, measurementFillPaint)
+
+        var textY = background.top + padding + lineHeight * 0.8f
+        maxVisible.forEach { measurement ->
+            canvas.drawText("${measurement.label}: ${measurement.formattedValue()}", background.left + padding, textY, measurementTextPaint)
+            textY += lineHeight
+        }
+        return background
+    }
+
+    private fun collectPointCoordinateLabels(
+        widget: MathWidget,
+        viewport: RectF,
+        measurementBounds: RectF?
+    ): List<PointCoordinateLabel> {
+        val pointObjects = widget.geoObjects.withIndex().mapNotNull { indexedObject ->
+            (indexedObject.value as? GeoObject.Point)?.let { indexedObject.index to it }
+        }
+        if (pointObjects.isEmpty()) {
+            return emptyList()
+        }
+
+        val textSize = 12f
+        pointCoordinateTextPaint.textSize = textSize
+        pointCoordinateTextPaint.typeface = Typeface.create("Noto Sans", Typeface.NORMAL)
+        pointCoordinateTextPaint.color = android.graphics.Color.BLACK
+        pointCoordinateTextPaint.alpha = 230
+        pointCoordinateTextPaint.style = Paint.Style.FILL
+
+        pointCoordinateFillPaint.color = android.graphics.Color.argb(170, 255, 255, 255)
+        pointCoordinateFillPaint.style = Paint.Style.FILL
+
+        val fontMetrics = pointCoordinateTextPaint.fontMetrics
+        val padding = 4f
+        val cornerRadius = 5f
+        val labelPadding = 4f
+        val matrix = widget.contentToDocumentMatrix()
+        val occupiedRects = mutableListOf<RectF>()
+        val allowedBounds = intersectRect(viewport, widget.bounds) ?: RectF(viewport)
+
+        measurementBounds?.let { occupiedRects += it.expanded(labelPadding) }
+
+        return pointObjects.mapNotNull { (objectIndex, point) ->
+            val pointDocument = widget.contentToDocument(Offset(point.x, point.y))
+            val pointRadiusDocument = max(point.radius, 8f)
+            val text = "(${formatCoordinate(point.x)}, ${formatCoordinate(point.y)})"
+            val textWidth = pointCoordinateTextPaint.measureText(text)
+            val textHeight = fontMetrics.descent - fontMetrics.ascent
+            val candidateRects = pointCoordinateCandidateRects(
+                point = pointDocument,
+                pointRadius = pointRadiusDocument,
+                textWidth = textWidth,
+                textHeight = textHeight,
+                padding = padding
+            )
+            val obstacleRects = widget.geoObjects.withIndex().mapNotNull { (otherIndex, geoObject) ->
+                if (otherIndex == objectIndex) {
+                    null
+                } else {
+                    geoObject.boundsOrNull()?.let { bounds -> transformRect(matrix, bounds).expanded(labelPadding) }
+                }
+            } + occupiedRects
+            val placement = chooseBestPointCoordinatePlacement(candidateRects, obstacleRects, viewport = allowedBounds, point = pointDocument)
+            occupiedRects += placement.expanded(labelPadding)
+            PointCoordinateLabel(bounds = placement, text = text, cornerRadius = cornerRadius, padding = padding)
+        }
+    }
+
+    private fun drawPointCoordinateLabels(canvas: Canvas, labels: List<PointCoordinateLabel>) {
+        if (labels.isNotEmpty()) {
+            pointCoordinateTextPaint.textSize = 12f
+            pointCoordinateTextPaint.typeface = Typeface.create("Noto Sans", Typeface.NORMAL)
+            pointCoordinateTextPaint.color = android.graphics.Color.BLACK
+            pointCoordinateTextPaint.alpha = 230
+            pointCoordinateTextPaint.style = Paint.Style.FILL
+
+            pointCoordinateFillPaint.color = android.graphics.Color.argb(170, 255, 255, 255)
+            pointCoordinateFillPaint.style = Paint.Style.FILL
+            val fontMetrics = pointCoordinateTextPaint.fontMetrics
+            labels.forEach { label ->
+                canvas.drawRoundRect(label.bounds, label.cornerRadius, label.cornerRadius, pointCoordinateFillPaint)
+                canvas.drawText(
+                    label.text,
+                    label.bounds.left + label.padding,
+                    label.bounds.top + label.padding - fontMetrics.ascent,
+                    pointCoordinateTextPaint
+                )
+            }
+        }
+    }
+
+    private fun pointCoordinateCandidateRects(
+        point: Offset,
+        pointRadius: Float,
+        textWidth: Float,
+        textHeight: Float,
+        padding: Float
+    ): List<RectF> {
+        val gap = pointRadius + padding
+        val horizontalCenter = point.x - textWidth * 0.5f
+        val verticalCenter = point.y - textHeight * 0.5f
+        return listOf(
+            RectF(point.x + gap, point.y - gap - textHeight, point.x + gap + textWidth, point.y - gap),
+            RectF(point.x - gap - textWidth, point.y - gap - textHeight, point.x - gap, point.y - gap),
+            RectF(point.x + gap, point.y + gap, point.x + gap + textWidth, point.y + gap + textHeight),
+            RectF(point.x - gap - textWidth, point.y + gap, point.x - gap, point.y + gap + textHeight),
+            RectF(horizontalCenter, point.y - gap - textHeight, horizontalCenter + textWidth, point.y - gap),
+            RectF(horizontalCenter, point.y + gap, horizontalCenter + textWidth, point.y + gap + textHeight),
+            RectF(point.x - gap - textWidth, verticalCenter, point.x - gap, verticalCenter + textHeight),
+            RectF(point.x + gap, verticalCenter, point.x + gap + textWidth, verticalCenter + textHeight)
+        )
+    }
+
+    private fun chooseBestPointCoordinatePlacement(
+        candidates: List<RectF>,
+        obstacles: List<RectF>,
+        viewport: RectF,
+        point: Offset
+    ): RectF {
+        var bestCandidate = candidates.first()
+        var bestScore = Float.POSITIVE_INFINITY
+        candidates.forEach { candidate ->
+            var score = distance(point, Offset(candidate.centerX(), candidate.centerY()))
+            if (!containsRect(viewport, candidate)) {
+                score += 10_000f
+            }
+            obstacles.forEach { obstacle ->
+                if (RectF.intersects(candidate, obstacle)) {
+                    score += 25_000f + intersectionPenalty(candidate, obstacle)
+                }
+            }
+            if (score < bestScore) {
+                bestScore = score
+                bestCandidate = candidate
+            }
+        }
+        return bestCandidate
+    }
+
+    private fun intersectionPenalty(first: RectF, second: RectF): Float {
+        val left = max(first.left, second.left)
+        val top = max(first.top, second.top)
+        val right = minOf(first.right, second.right)
+        val bottom = minOf(first.bottom, second.bottom)
+        if (right <= left || bottom <= top) {
+            return 0f
+        }
+        return (right - left) * (bottom - top)
+    }
+
+    private fun containsRect(bounds: RectF, candidate: RectF): Boolean {
+        return candidate.left >= bounds.left && candidate.top >= bounds.top && candidate.right <= bounds.right && candidate.bottom <= bounds.bottom
+    }
+
+    private fun intersectRect(first: RectF, second: RectF): RectF? {
+        val left = maxOf(first.left, second.left)
+        val top = maxOf(first.top, second.top)
+        val right = minOf(first.right, second.right)
+        val bottom = minOf(first.bottom, second.bottom)
+        return if (right > left && bottom > top) {
+            RectF(left, top, right, bottom)
+        } else {
+            null
+        }
+    }
+
+    private fun transformRect(matrix: Matrix, rect: RectF): RectF {
+        val topLeft = mapPoint(matrix, rect.left, rect.top)
+        val topRight = mapPoint(matrix, rect.right, rect.top)
+        val bottomRight = mapPoint(matrix, rect.right, rect.bottom)
+        val bottomLeft = mapPoint(matrix, rect.left, rect.bottom)
+        val left = minOf(topLeft.x, topRight.x, bottomRight.x, bottomLeft.x)
+        val top = minOf(topLeft.y, topRight.y, bottomRight.y, bottomLeft.y)
+        val right = maxOf(topLeft.x, topRight.x, bottomRight.x, bottomLeft.x)
+        val bottom = maxOf(topLeft.y, topRight.y, bottomRight.y, bottomLeft.y)
+        return RectF(left, top, right, bottom)
+    }
+
+    private fun formatCoordinate(value: Float): String {
+        val normalized = if (abs(value) < 0.0005f) 0f else value
+        return "%1$.2f".format(normalized).trimEnd('0').trimEnd('.')
+    }
+
+    private data class PointCoordinateLabel(
+        val bounds: RectF,
+        val text: String,
+        val cornerRadius: Float,
+        val padding: Float
+    )
+
+    private fun drawHandle(canvas: Canvas, point: Offset, radius: Float, strokeScale: Float) {
+        fillPaint.color = android.graphics.Color.WHITE
+        fillPaint.style = Paint.Style.FILL
+        canvas.drawCircle(point.x, point.y, radius, fillPaint)
+        framePaint.color = android.graphics.Color.BLACK
+        framePaint.style = Paint.Style.STROKE
+        framePaint.strokeWidth = 1f * strokeScale
+        canvas.drawCircle(point.x, point.y, radius, framePaint)
+    }
+
+    private fun isMajorGridLine(value: Float, majorSpacing: Float): Boolean {
+        val normalized = abs(value / majorSpacing)
+        return abs(normalized - normalized.roundToInt()) <= 0.01f
+    }
+
+    private fun configurePaint(
+        paint: Paint,
+        color: Int,
+        alpha: Float,
+        style: Paint.Style,
+        strokeWidth: Float
+    ) {
+        paint.color = color
+        paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+        paint.style = style
+        paint.strokeWidth = strokeWidth.coerceAtLeast(0.01f)
+        paint.isAntiAlias = true
+    }
+}
+
+fun Canvas.drawMathWidget(
+    widget: MathWidget,
+    viewport: RectF,
+    zoom: Float,
+    renderer: MathWidgetRenderer,
+    selected: Boolean = false,
+    showAnchors: Boolean = false,
+    showWidgetChrome: Boolean = true,
+    showPointCoordinates: Boolean = false
+) {
+    renderer.draw(
+        canvas = this,
+        widget = widget,
+        viewport = viewport,
+        zoom = zoom,
+        selected = selected,
+        showAnchors = showAnchors,
+        showWidgetChrome = showWidgetChrome,
+        showPointCoordinates = showPointCoordinates
+    )
+}

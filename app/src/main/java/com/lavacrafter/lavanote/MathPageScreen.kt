@@ -1,0 +1,1099 @@
+package com.lavacrafter.lavanote
+
+import android.graphics.Color
+import android.graphics.RectF
+import android.view.MotionEvent
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Circle
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Transform
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.lavacrafter.lavanote.data.NoteContentRepository
+import com.lavacrafter.lavanote.math.GeoObject
+import com.lavacrafter.lavanote.math.MathCircleDefinitionMode
+import com.lavacrafter.lavanote.math.GraphOrientation
+import com.lavacrafter.lavanote.math.MathEditorDialog
+import com.lavacrafter.lavanote.math.MathEditorOperation
+import com.lavacrafter.lavanote.math.MathEditorRequest
+import com.lavacrafter.lavanote.math.MathOverlayView
+import com.lavacrafter.lavanote.math.MathTouchRouter
+import com.lavacrafter.lavanote.math.MathPointDefinitionMode
+import com.lavacrafter.lavanote.math.MathWidgetPickTarget
+import com.lavacrafter.lavanote.math.MathWidget
+import com.lavacrafter.lavanote.math.applyCanvasSelection
+import com.lavacrafter.lavanote.math.asPreview
+import com.lavacrafter.lavanote.math.defaultMathEditorRequest
+import com.lavacrafter.lavanote.math.buildMathWidgetsFromDependency
+import com.lavacrafter.lavanote.math.buildMathWidgetsFromRequest
+import com.lavacrafter.lavanote.math.createMathCircleWidget
+import com.lavacrafter.lavanote.math.createMathLineWidget
+import com.lavacrafter.lavanote.math.createMathPageWidget
+import com.lavacrafter.lavanote.math.createMathPointWidget
+import com.lavacrafter.lavanote.math.createMathFunctionWidget
+import com.lavacrafter.lavanote.math.requiresCanvasSelection
+import com.lavacrafter.lavanote.math.selectionChangedComparedTo
+import com.lavacrafter.lavanote.math.chooseAdaptiveGridSpacing
+import com.lavacrafter.lavanote.math.distance
+import com.lavacrafter.lavanote.math.snapIntegerPointForStylus
+import com.lavacrafter.lavanote.math.widgetIndexOrNull
+import com.lavacrafter.lavanote.math.toMathEditorRequest
+import com.lavacrafter.lavanote.model.CanvasViewportTransform
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private fun rebuildDependentMathWidgets(
+    widgets: MutableList<MathWidget>,
+    changedWidgetIds: Set<Long>
+): Boolean {
+    if (changedWidgetIds.isEmpty()) {
+        return false
+    }
+
+    var dirtySourceIds = changedWidgetIds.toMutableSet()
+    var didRebuild = false
+    repeat(16) {
+        if (dirtySourceIds.isEmpty()) {
+            return didRebuild
+        }
+
+        val snapshot = widgets.toList()
+        val dependencyGroups = snapshot.withIndex()
+            .mapNotNull { indexedWidget ->
+                indexedWidget.value.dependency?.let { dependency -> indexedWidget.index to dependency }
+            }
+            .groupBy({ it.second.groupId }, { it.first to it.second })
+            .values
+            .map { group -> group.sortedBy { it.first } }
+            .filter { group ->
+                group.any { (_, dependency) -> dependency.sourceWidgetIds.any { sourceWidgetId -> sourceWidgetId in dirtySourceIds } }
+            }
+            .sortedByDescending { group -> group.first().first }
+
+        if (dependencyGroups.isEmpty()) {
+            return didRebuild
+        }
+
+        val nextDirtyIds = mutableSetOf<Long>()
+        dependencyGroups.forEach { group ->
+            val oldIndices = group.map { it.first }
+            val oldWidgets = oldIndices.map { snapshot[it] }
+            val dependency = oldWidgets.firstOrNull()?.dependency ?: return@forEach
+            val rebuiltWidgets = buildMathWidgetsFromDependency(dependency, snapshot)
+
+            oldIndices.sortedDescending().forEach { index ->
+                widgets.removeAt(index)
+            }
+
+            if (rebuiltWidgets.isEmpty()) {
+                nextDirtyIds.addAll(oldWidgets.map { it.id })
+                didRebuild = true
+                return@forEach
+            }
+
+            val preservedWidgets = rebuiltWidgets.mapIndexed { index, widget ->
+                if (index < oldWidgets.size) {
+                    normalizeMathWorkspaceWidget(
+                        widget.copy(
+                            id = oldWidgets[index].id,
+                            measurementDisplayMode = oldWidgets[index].measurementDisplayMode
+                        )
+                    )
+                } else {
+                    normalizeMathWorkspaceWidget(widget)
+                }
+            }
+            widgets.addAll(oldIndices.first(), preservedWidgets)
+            nextDirtyIds.addAll(preservedWidgets.map { it.id })
+            if (oldWidgets.size > preservedWidgets.size) {
+                nextDirtyIds.addAll(oldWidgets.drop(preservedWidgets.size).map { it.id })
+            }
+            didRebuild = true
+        }
+
+        dirtySourceIds = nextDirtyIds
+    }
+
+    return didRebuild
+}
+
+private fun normalizeMathWorkspaceWidget(widget: MathWidget): MathWidget {
+    return widget.copy(
+        backgroundColor = Color.TRANSPARENT,
+        gridVisible = false,
+        axisVisible = false
+    )
+}
+
+private val mathAxisScaleOptions = listOf(
+    "1x" to 1f,
+    "2x" to 2f,
+    "4x" to 4f,
+    "8x" to 8f,
+    "16x" to 16f,
+    "32x" to 32f,
+    "64x" to 64f
+)
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun MathPageScreen(
+    noteId: Long,
+    contentRepository: NoteContentRepository,
+    onNavigateBack: () -> Unit,
+    onPreviewPathUpdated: (String?) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
+    val density = LocalDensity.current
+    val toolbarHeight = 72.dp
+    val toolbarHeightPx = with(density) { toolbarHeight.toPx() }
+    val mathHitRadiusPx = with(density) { 40.dp.toPx() }
+    val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
+    val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
+    var selectedWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var scale by remember(noteId) { mutableStateOf(-1f) }
+    var offsetX by remember(noteId) { mutableStateOf(0f) }
+    var offsetY by remember(noteId) { mutableStateOf(0f) }
+    var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
+    var showMathEditor by remember(noteId) { mutableStateOf(false) }
+    var axisMenuExpanded by remember(noteId) { mutableStateOf(false) }
+    var stylusPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
+    var mathEditorRequest by remember(noteId) {
+        mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList()))
+    }
+    var gestureMode by remember(noteId) { mutableStateOf(MathGestureMode.NONE) }
+    var activePanPointerId by remember(noteId) { mutableStateOf(MotionEvent.INVALID_POINTER_ID) }
+    var lastPanPoint by remember(noteId) { mutableStateOf(Offset.Zero) }
+    var lastTransformCentroid by remember(noteId) { mutableStateOf(Offset.Zero) }
+    var lastTransformSpan by remember(noteId) { mutableStateOf(0f) }
+
+    val viewportTransform = remember(scale, offsetX, offsetY) {
+        CanvasViewportTransform(
+            scale = scale.coerceAtLeast(0.001f),
+            offsetX = offsetX,
+            offsetY = offsetY,
+            invertYAxis = true
+        )
+    }
+    val viewportTransformState = rememberUpdatedState(viewportTransform)
+
+    fun persistMathWidgets() {
+        val widgetsSnapshot = mathWidgets.toList()
+        persistenceScope.launch {
+            try {
+                val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
+                onPreviewPathUpdated(previewPath)
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.e("MathPageScreen", "saveMathWidgets failed noteId=$noteId", t)
+            }
+        }
+    }
+
+    fun refreshOverlay() {
+        mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
+        mathOverlayViewRef.value?.previewWidgets = if (showMathEditor) {
+            buildMathWidgetsFromRequest(mathEditorRequest, mathWidgets.toList()).map { it.asPreview() }
+        } else {
+            emptyList()
+        }
+        mathOverlayViewRef.value?.selectedWidgetIndex = selectedWidgetIndex
+        mathOverlayViewRef.value?.previewWidgetIndex = mathSelectionPreviewWidgetIndex
+        mathOverlayViewRef.value?.showWidgetChrome = false
+        mathOverlayViewRef.value?.refresh()
+    }
+
+    fun setMathSelectionPreview(previewWidgetIndex: Int?) {
+        if (mathSelectionPreviewWidgetIndex == previewWidgetIndex) {
+            return
+        }
+        mathSelectionPreviewWidgetIndex = previewWidgetIndex
+        mathOverlayViewRef.value?.previewWidgetIndex = previewWidgetIndex
+    }
+
+    fun commitMathSelection(updatedRequest: MathEditorRequest) {
+        mathEditorRequest = updatedRequest
+        mathEditorOperation = updatedRequest.operation
+        selectedWidgetIndex = updatedRequest.selectedWidgetIndex
+        setMathSelectionPreview(null)
+        refreshOverlay()
+    }
+
+    fun addMathWidget(widget: MathWidget) {
+        mathWidgets.add(widget)
+        selectedWidgetIndex = mathWidgets.lastIndex
+        refreshOverlay()
+        persistMathWidgets()
+    }
+
+    fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
+        if (index !in mathWidgets.indices) {
+            return
+        }
+        mathWidgets[index] = updater(mathWidgets[index])
+        selectedWidgetIndex = index
+        refreshOverlay()
+        persistMathWidgets()
+    }
+
+    fun openMathEditor(operation: MathEditorOperation) {
+        mathEditorOperation = operation
+        mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedWidgetIndex, mathWidgets.toList())
+        stylusPointPreviewPinned = false
+        setMathSelectionPreview(null)
+        showMathEditor = true
+    }
+
+    fun openMathEditorForWidget(widgetIndex: Int) {
+        val widget = mathWidgets.getOrNull(widgetIndex) ?: return
+        if (widget.geoObjects.isEmpty()) {
+            return
+        }
+        val request = widget.toMathEditorRequest(widgetIndex, mathWidgets.toList())
+        mathEditorOperation = request.operation
+        mathEditorRequest = request
+        selectedWidgetIndex = widgetIndex
+        stylusPointPreviewPinned = false
+        setMathSelectionPreview(null)
+        showMathEditor = true
+    }
+
+    val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
+        MathTouchRouter(
+            widgets = mathWidgets,
+            screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
+            hitRadiusPx = mathHitRadiusPx,
+            displayScaleProvider = { viewportTransformState.value.safeScale },
+            onWidgetsChanged = { changedWidgetIds ->
+                rebuildDependentMathWidgets(mathWidgets, changedWidgetIds)
+                changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
+                    selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId }.takeIf { it >= 0 }
+                }
+                refreshOverlay()
+            },
+            onDragFinished = {
+                refreshOverlay()
+                persistMathWidgets()
+            },
+            onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex },
+            onWidgetTapped = { widgetIndex -> openMathEditorForWidget(widgetIndex) }
+        ).also {
+            it.allowStylusDirectInteraction = true
+            it.allowRotationHandleInteraction = false
+        }
+    }
+
+    LaunchedEffect(showMathEditor) {
+        mathTouchRouter.bubblePreviewEnabled = showMathEditor
+        refreshOverlay()
+    }
+
+    LaunchedEffect(showMathEditor, mathEditorRequest.operation, mathEditorRequest.pointMode) {
+        val supportsPinnedPointHover =
+            mathEditorRequest.operation == MathEditorOperation.POINT &&
+                mathEditorRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+        if (!showMathEditor || !supportsPinnedPointHover) {
+            stylusPointPreviewPinned = false
+        }
+    }
+
+    LaunchedEffect(noteId) {
+        val result = try {
+            contentRepository.loadNote(noteId)
+        } catch (t: Throwable) {
+            if (t is java.util.concurrent.CancellationException) {
+                throw t
+            }
+            android.util.Log.e("MathPageScreen", "loadNote failed noteId=$noteId", t)
+            com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
+        }
+
+        mathWidgets.clear()
+        mathWidgets.addAll(result.mathWidgets.map { normalizeMathWorkspaceWidget(it) })
+        selectedWidgetIndex = result.mathWidgets.lastIndex.takeIf { result.mathWidgets.isNotEmpty() }
+        refreshOverlay()
+        persistMathWidgets()
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ComposeColor(0xFFF5F2EA))
+    ) {
+        val viewportWidth = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val viewportHeight = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val contentTopInset = toolbarHeightPx + with(density) { 12.dp.toPx() }
+
+        fun setWorkspaceScale(targetScale: Float) {
+            val currentTransform = viewportTransformState.value
+            val anchorPoint = Offset(viewportWidth * 0.5f, (viewportHeight + contentTopInset) * 0.5f)
+            val anchorDocumentPoint = currentTransform.screenToDocument(anchorPoint)
+            val clampedScale = targetScale.coerceIn(0.25f, 64f)
+            scale = clampedScale
+            offsetX = anchorPoint.x - anchorDocumentPoint.x * clampedScale
+            offsetY = anchorPoint.y + anchorDocumentPoint.y * clampedScale
+        }
+
+        LaunchedEffect(viewportWidth, viewportHeight) {
+            if (scale < 0f) {
+                scale = 1f
+                offsetX = 0f
+                offsetY = contentTopInset
+            }
+        }
+
+        val viewportRect = remember(scale, offsetX, offsetY, viewportWidth, viewportHeight) {
+            val corners = listOf(
+                viewportTransform.screenToDocument(Offset(0f, 0f)),
+                viewportTransform.screenToDocument(Offset(viewportWidth, 0f)),
+                viewportTransform.screenToDocument(Offset(0f, viewportHeight)),
+                viewportTransform.screenToDocument(Offset(viewportWidth, viewportHeight))
+            )
+            val minX = corners.minOf { it.x }
+            val maxX = corners.maxOf { it.x }
+            val minY = corners.minOf { it.y }
+            val maxY = corners.maxOf { it.y }
+            RectF(minX, minY, maxX, maxY)
+        }
+
+        fun handleMathTouch(event: MotionEvent): Boolean {
+            val pointerCount = event.pointerCount
+            if (pointerCount == 0) {
+                return false
+            }
+            val actionIndex = event.actionIndex.coerceIn(0, pointerCount - 1)
+            val toolType = if (actionIndex in 0 until pointerCount) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+            val isStylusTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+            val isMouseTool = toolType == MotionEvent.TOOL_TYPE_MOUSE
+            val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
+            val isDirectMathTool = isFingerTool || isStylusTool || isMouseTool
+            val isHoverEvent = event.actionMasked == MotionEvent.ACTION_HOVER_ENTER || event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_EXIT
+            if (showMathEditor && mathEditorRequest.requiresCanvasSelection() && (isStylusTool || isMouseTool)) {
+                val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+                val documentPoint = viewportTransformState.value.screenToDocument(screenPoint)
+                val selectionPoint = if (toolType == MotionEvent.TOOL_TYPE_STYLUS && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+                    snapIntegerPointForStylus(
+                        documentPoint = documentPoint,
+                        screenPoint = screenPoint,
+                        viewportTransform = viewportTransformState.value,
+                        maxScreenDistancePx = with(density) { 18.dp.toPx() }
+                    )
+                } else {
+                    documentPoint
+                }
+                val target = mathTouchRouter.pickTargetAt(documentPoint)
+                val supportsPinnedPointHover =
+                    mathEditorRequest.operation == MathEditorOperation.POINT &&
+                        mathEditorRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+                val isSearchOperation = mathEditorRequest.operation in setOf(
+                    MathEditorOperation.INTERSECTION,
+                    MathEditorOperation.ZERO,
+                    MathEditorOperation.EXTREMUM_MIN,
+                    MathEditorOperation.EXTREMUM_MAX
+                )
+                if (isHoverEvent) {
+                    val previewRequest = when {
+                        supportsPinnedPointHover && !stylusPointPreviewPinned -> {
+                            val isIntegerPoint = mathEditorRequest.pointMode == MathPointDefinitionMode.INTEGER
+                            val hoverPoint = if (target is MathWidgetPickTarget.PointOnLine) {
+                                target.projectedPoint
+                            } else if (isIntegerPoint) {
+                                Offset(selectionPoint.x.roundToInt().toFloat(), selectionPoint.y.roundToInt().toFloat())
+                            } else {
+                                selectionPoint
+                            }
+                            mathEditorRequest.copy(
+                                point = hoverPoint,
+                                pointConstraintWidgetId = if (target is MathWidgetPickTarget.PointOnLine) target.widgetId else null,
+                                pointConstraintLineIndex = if (target is MathWidgetPickTarget.PointOnLine) target.lineIndex else null
+                            )
+                        }
+
+                        isSearchOperation -> {
+                            val searchOrientation = primarySearchOrientation(mathEditorRequest, mathWidgets.toList())
+                            val hoverAxisValue = when (searchOrientation) {
+                                GraphOrientation.Y_OF_X -> selectionPoint.x
+                                GraphOrientation.X_OF_Y -> selectionPoint.y
+                            }
+                            when (mathEditorRequest.searchSelectionMode) {
+                                com.lavacrafter.lavanote.math.MathSearchSelectionMode.START_BOUNDARY -> mathEditorRequest.copy(searchStartValue = hoverAxisValue)
+                                com.lavacrafter.lavanote.math.MathSearchSelectionMode.END_BOUNDARY -> mathEditorRequest.copy(searchEndValue = hoverAxisValue)
+                                com.lavacrafter.lavanote.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(guess = selectionPoint)
+                            }
+                        }
+
+                        mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
+                            mathEditorRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
+                            mathEditorRequest.circleCenter != null -> {
+                            val circleCenter = mathEditorRequest.circleCenter!!
+                            mathEditorRequest.copy(
+                                circleRadiusPoint = selectionPoint,
+                                circleRadius = distance(circleCenter, selectionPoint)
+                            )
+                        }
+
+                        else -> null
+                    }
+                    if (previewRequest != null && previewRequest != mathEditorRequest) {
+                        mathEditorRequest = previewRequest
+                        refreshOverlay()
+                    }
+                    setMathSelectionPreview(
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_HOVER_EXIT -> null
+                            else -> target.widgetIndexOrNull(mathWidgets)
+                        }
+                    )
+                    return true
+                }
+                if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                    val updatedRequest = mathEditorRequest.applyCanvasSelection(
+                        target = target,
+                        documentPoint = selectionPoint,
+                        widgets = mathWidgets.toList()
+                    )
+                    if (supportsPinnedPointHover) {
+                        stylusPointPreviewPinned = true
+                    }
+                    if (updatedRequest != mathEditorRequest) {
+                        commitMathSelection(updatedRequest)
+                    } else {
+                        setMathSelectionPreview(null)
+                    }
+                    return true
+                }
+                return true
+            }
+            if (gestureMode == MathGestureMode.ROUTER) {
+                mathTouchRouter.onTouchEvent(event)
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    gestureMode = MathGestureMode.NONE
+                    activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                }
+                return true
+            }
+
+            if (isDirectMathTool && event.pointerCount == 1 && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                if (mathTouchRouter.onTouchEvent(event)) {
+                    gestureMode = MathGestureMode.ROUTER
+                    return true
+                }
+                if (!isFingerTool) {
+                    return false
+                }
+                gestureMode = MathGestureMode.PAN
+                activePanPointerId = event.getPointerId(actionIndex)
+                lastPanPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+                return true
+            }
+
+            if (event.pointerCount >= 2) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                        gestureMode = MathGestureMode.TRANSFORM
+                        lastTransformCentroid = event.centroid()
+                        lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
+                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+                        if (gestureMode != MathGestureMode.TRANSFORM) {
+                            gestureMode = MathGestureMode.TRANSFORM
+                            lastTransformCentroid = event.centroid()
+                            lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
+                        }
+
+                        val currentCentroid = event.centroid()
+                        val currentSpan = event.averageSpan().coerceAtLeast(1f)
+                        val previousScale = scale.coerceAtLeast(0.001f)
+                        scale = (scale * (currentSpan / lastTransformSpan.coerceAtLeast(1f))).coerceIn(0.25f, 64f)
+                        val scaleRatio = scale / previousScale
+                        val pan = currentCentroid - lastTransformCentroid
+                        val adjustedOffsetX = (offsetX + pan.x - currentCentroid.x) * scaleRatio + currentCentroid.x
+                        val adjustedOffsetY = (offsetY + pan.y - currentCentroid.y) * scaleRatio + currentCentroid.y
+                        offsetX = adjustedOffsetX
+                        offsetY = adjustedOffsetY
+                        lastTransformCentroid = currentCentroid
+                        lastTransformSpan = currentSpan
+                        return true
+                    }
+
+                    MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        gestureMode = MathGestureMode.NONE
+                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                }
+            }
+
+            if (gestureMode == MathGestureMode.PAN) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> {
+                        val pointerIndex = event.findPointerIndex(activePanPointerId).takeIf { it != -1 } ?: actionIndex
+                        if (pointerIndex != -1) {
+                            val currentPoint = Offset(event.getX(pointerIndex), event.getY(pointerIndex))
+                            val delta = currentPoint - lastPanPoint
+                            offsetX += delta.x
+                            offsetY += delta.y
+                            lastPanPoint = currentPoint
+                            return true
+                        }
+                    }
+
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        gestureMode = MathGestureMode.NONE
+                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                }
+            }
+
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                gestureMode = MathGestureMode.NONE
+                activePanPointerId = MotionEvent.INVALID_POINTER_ID
+            }
+
+            return false
+        }
+
+        @Composable
+        fun mathToolbarAction(
+            label: String,
+            icon: androidx.compose.ui.graphics.vector.ImageVector,
+            onClick: () -> Unit
+        ) {
+            MathToolbarButton(label = label, icon = icon, onClick = onClick)
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Surface(
+                color = ComposeColor(0xFF262A31),
+                tonalElevation = 4.dp,
+                shadowElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回",
+                            tint = ComposeColor.White
+                        )
+                    }
+
+                    mathToolbarAction("新页", Icons.Default.Add) { openMathEditor(MathEditorOperation.NEW_PAGE) }
+                    mathToolbarAction("点", Icons.Default.FiberManualRecord) { openMathEditor(MathEditorOperation.POINT) }
+                    mathToolbarAction("线段", Icons.Default.HorizontalRule) { openMathEditor(MathEditorOperation.LINE) }
+                    mathToolbarAction("圆", Icons.Default.Circle) { openMathEditor(MathEditorOperation.CIRCLE) }
+                    mathToolbarAction("函数", Icons.Default.Functions) { openMathEditor(MathEditorOperation.FUNCTION) }
+                    mathToolbarAction("几何", Icons.Default.Calculate) { openMathEditor(MathEditorOperation.INTERSECTION) }
+                    Box {
+                        FilledTonalButton(
+                            onClick = { axisMenuExpanded = true },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 44.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.ZoomIn, contentDescription = "坐标轴", modifier = Modifier.padding(end = 8.dp))
+                            Text("坐标轴")
+                        }
+                        DropdownMenu(
+                            expanded = axisMenuExpanded,
+                            onDismissRequest = { axisMenuExpanded = false }
+                        ) {
+                            mathAxisScaleOptions.forEach { (label, presetScale) ->
+                                DropdownMenuItem(
+                                    text = { Text(if (abs(presetScale - scale) <= 0.01f) "✓ $label" else label) },
+                                    onClick = {
+                                        setWorkspaceScale(presetScale)
+                                        axisMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    mathToolbarAction("变换", Icons.Default.Transform) { openMathEditor(MathEditorOperation.ROTATE) }
+                    mathToolbarAction("清空", Icons.Default.DeleteSweep) {
+                        mathWidgets.clear()
+                        selectedWidgetIndex = null
+                        refreshOverlay()
+                        persistMathWidgets()
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawMathWorkspaceGrid(
+                        viewportTransform = viewportTransformState.value,
+                        widthPx = size.width,
+                        heightPx = size.height,
+                        topInsetPx = contentTopInset
+                    )
+                }
+
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        MathOverlayView(ctx).apply {
+                            setBackgroundColor(Color.TRANSPARENT)
+                            showWidgetChrome = false
+                            mathOverlayViewRef.value = this
+                        }
+                    },
+                    update = { view ->
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                        view.translationX = 0f
+                        view.translationY = 0f
+                        view.pivotX = 0f
+                        view.pivotY = 0f
+                        view.viewportTransform = viewportTransformState.value
+                        view.viewportRect = viewportRect
+                        view.mathWidgets = mathWidgets.toList()
+                        view.previewWidgets = if (showMathEditor) {
+                            buildMathWidgetsFromRequest(mathEditorRequest, mathWidgets.toList()).map { it.asPreview() }
+                        } else {
+                            emptyList()
+                        }
+                        view.selectedWidgetIndex = selectedWidgetIndex
+                        view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
+                        view.showAnchors = false
+                        view.showWidgetChrome = false
+                        view.invalidate()
+                    }
+                )
+
+                if (
+                    showMathEditor && mathEditorOperation in setOf(
+                        MathEditorOperation.INTERSECTION,
+                        MathEditorOperation.ZERO,
+                        MathEditorOperation.EXTREMUM_MIN,
+                        MathEditorOperation.EXTREMUM_MAX
+                    )
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawSearchBoundaryPreview(
+                            viewportTransform = viewportTransformState.value,
+                            request = mathEditorRequest,
+                            widgets = mathWidgets.toList()
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInteropFilter { event -> handleMathTouch(event) }
+                )
+            }
+        }
+
+        if (showMathEditor) {
+            MathEditorDialog(
+                visible = showMathEditor,
+                request = mathEditorRequest,
+                widgets = mathWidgets.toList(),
+                onDismiss = {
+                    showMathEditor = false
+                    stylusPointPreviewPinned = false
+                    setMathSelectionPreview(null)
+                },
+                onRequestChange = { newRequest ->
+                    val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
+                    val updatedSelectedWidgetIndex = newRequest.selectedWidgetIndex
+                    val supportsPinnedPointHover =
+                        newRequest.operation == MathEditorOperation.POINT &&
+                            newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+                    if (!supportsPinnedPointHover) {
+                        stylusPointPreviewPinned = false
+                    }
+                    if (newRequest.measurementDisplayMode != mathEditorRequest.measurementDisplayMode && updatedSelectedWidgetIndex != null && updatedSelectedWidgetIndex in mathWidgets.indices) {
+                        updateMathWidget(updatedSelectedWidgetIndex) { widget ->
+                            widget.copy(measurementDisplayMode = newRequest.measurementDisplayMode)
+                        }
+                    }
+                    mathEditorRequest = newRequest
+                    mathEditorOperation = newRequest.operation
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                    if (selectionChanged) {
+                        setMathSelectionPreview(null)
+                    }
+                    refreshOverlay()
+                },
+                onCreateWidgets = { newWidgets ->
+                    if (newWidgets.isNotEmpty()) {
+                        val normalizedWidgets = if (mathEditorOperation == MathEditorOperation.NEW_PAGE) {
+                            newWidgets
+                        } else {
+                            newWidgets.map { widget ->
+                                widget.copy(
+                                    backgroundColor = Color.TRANSPARENT,
+                                    gridVisible = false,
+                                    axisVisible = false
+                                )
+                            }
+                        }
+                        mathWidgets.addAll(normalizedWidgets)
+                        selectedWidgetIndex = mathWidgets.lastIndex
+                        setMathSelectionPreview(null)
+                        refreshOverlay()
+                        persistMathWidgets()
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MathToolbarButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        modifier = Modifier.heightIn(min = 44.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = label, modifier = Modifier.padding(end = 8.dp))
+        Text(label)
+    }
+}
+
+private fun DrawScope.drawMathWorkspaceGrid(
+    viewportTransform: CanvasViewportTransform,
+    widthPx: Float,
+    heightPx: Float,
+    topInsetPx: Float,
+) {
+    val topLeft = viewportTransform.screenToDocument(Offset(0f, 0f))
+    val bottomRight = viewportTransform.screenToDocument(Offset(widthPx, heightPx))
+    val left = min(topLeft.x, bottomRight.x)
+    val right = max(topLeft.x, bottomRight.x)
+    val top = min(topLeft.y, bottomRight.y)
+    val bottom = max(topLeft.y, bottomRight.y)
+
+    val safeScale = viewportTransform.safeScale.coerceAtLeast(0.001f)
+    val spacing = chooseAdaptiveGridSpacing(64f, safeScale)
+    val strokeScale = 1f / safeScale
+    val startX = floor(left / spacing) * spacing
+    val startY = floor(top / spacing) * spacing
+    val contentTop = topInsetPx.coerceIn(0f, size.height)
+    val minorColor = ComposeColor(0xFFDFE4EA)
+    val majorColor = ComposeColor(0xFFBAC5D1)
+    val axisColor = ComposeColor(0xFF5A6472)
+
+    var x = startX
+    while (x <= right + spacing) {
+        val screenX = viewportTransform.documentToScreen(Offset(x, 0f)).x
+        val isMajor = abs(x / spacing - kotlin.math.round(x / spacing)) <= 0.01f
+        drawLine(
+            color = if (isMajor) majorColor else minorColor,
+            start = Offset(screenX, contentTop),
+            end = Offset(screenX, size.height),
+            strokeWidth = if (isMajor) 1.2f * strokeScale else 0.8f * strokeScale
+        )
+        x += spacing
+    }
+
+    var y = startY
+    while (y <= bottom + spacing) {
+        val screenY = viewportTransform.documentToScreen(Offset(0f, y)).y
+        val isMajor = abs(y / spacing - kotlin.math.round(y / spacing)) <= 0.01f
+        val clampedY = screenY.coerceIn(contentTop, size.height)
+        drawLine(
+            color = if (isMajor) majorColor else minorColor,
+            start = Offset(0f, clampedY),
+            end = Offset(size.width, clampedY),
+            strokeWidth = if (isMajor) 1.2f * strokeScale else 0.8f * strokeScale
+        )
+        y += spacing
+    }
+
+    val originScreen = viewportTransform.documentToScreen(Offset(0f, 0f))
+    // Keep axes visible even when the true origin is outside the current viewport.
+    val axisScreenX = originScreen.x.coerceIn(0f, size.width)
+    val axisScreenY = originScreen.y.coerceIn(contentTop, size.height)
+    val axisStrokeWidth = max(1.5f, 2f * strokeScale)
+    drawLine(
+        color = axisColor,
+        start = Offset(axisScreenX, contentTop),
+        end = Offset(axisScreenX, size.height),
+        strokeWidth = axisStrokeWidth
+    )
+    drawLine(
+        color = axisColor,
+        start = Offset(0f, axisScreenY),
+        end = Offset(size.width, axisScreenY),
+        strokeWidth = axisStrokeWidth
+    )
+
+    val majorTickStep = spacing
+    val minorTickStep = (majorTickStep * 0.5f).coerceAtLeast(1f)
+    val majorTickLength = 9f
+    val minorTickLength = 5f
+
+    fun isMajorTick(value: Float): Boolean {
+        val normalized = value / majorTickStep
+        return abs(normalized - kotlin.math.round(normalized)) <= 0.02f
+    }
+
+    var tickX = floor(left / minorTickStep) * minorTickStep
+    while (tickX <= right + minorTickStep) {
+        val screenX = viewportTransform.documentToScreen(Offset(tickX, 0f)).x
+        if (screenX in -1f..(size.width + 1f)) {
+            val half = if (isMajorTick(tickX)) majorTickLength else minorTickLength
+            drawLine(
+                color = axisColor,
+                start = Offset(screenX, (axisScreenY - half).coerceAtLeast(contentTop)),
+                end = Offset(screenX, (axisScreenY + half).coerceAtMost(size.height)),
+                strokeWidth = if (isMajorTick(tickX)) 1.6f else 1.2f
+            )
+        }
+        tickX += minorTickStep
+    }
+
+    var tickY = floor(top / minorTickStep) * minorTickStep
+    while (tickY <= bottom + minorTickStep) {
+        val screenY = viewportTransform.documentToScreen(Offset(0f, tickY)).y
+        if (screenY in (contentTop - 1f)..(size.height + 1f)) {
+            val half = if (isMajorTick(tickY)) majorTickLength else minorTickLength
+            drawLine(
+                color = axisColor,
+                start = Offset((axisScreenX - half).coerceAtLeast(0f), screenY),
+                end = Offset((axisScreenX + half).coerceAtMost(size.width), screenY),
+                strokeWidth = if (isMajorTick(tickY)) 1.6f else 1.2f
+            )
+        }
+        tickY += minorTickStep
+    }
+
+    if (topInsetPx > 0f) {
+        drawRect(
+            color = ComposeColor(0x0A000000),
+            topLeft = Offset(0f, 0f),
+            size = androidx.compose.ui.geometry.Size(size.width, topInsetPx)
+        )
+    }
+}
+
+private enum class MathGestureMode {
+    NONE,
+    ROUTER,
+    PAN,
+    TRANSFORM
+}
+
+private fun MotionEvent.centroid(): Offset {
+    if (pointerCount == 0) {
+        return Offset.Zero
+    }
+    var sumX = 0f
+    var sumY = 0f
+    for (index in 0 until pointerCount) {
+        sumX += getX(index)
+        sumY += getY(index)
+    }
+    return Offset(sumX / pointerCount.toFloat(), sumY / pointerCount.toFloat())
+}
+
+private fun MotionEvent.averageSpan(): Float {
+    if (pointerCount < 2) {
+        return 0f
+    }
+    val centroid = centroid()
+    var total = 0f
+    for (index in 0 until pointerCount) {
+        total += distanceTo(Offset(getX(index), getY(index)), centroid)
+    }
+    return total / pointerCount.toFloat()
+}
+
+private fun distanceTo(first: Offset, second: Offset): Float {
+    return kotlin.math.hypot(first.x - second.x, first.y - second.y)
+}
+
+private fun DrawScope.drawSearchBoundaryPreview(
+    viewportTransform: CanvasViewportTransform,
+    request: MathEditorRequest,
+    widgets: List<MathWidget>
+) {
+    val orientation = primarySearchOrientation(request, widgets)
+    val previewAlpha = 0.14f
+    val lineAlpha = 0.85f
+
+    val startValue = request.searchStartValue
+    val endValue = request.searchEndValue
+    val guessPoint = request.guess
+
+    when (orientation) {
+        GraphOrientation.Y_OF_X -> {
+            val startX = startValue?.let { viewportTransform.documentToScreen(Offset(it, 0f)).x }
+            val endX = endValue?.let { viewportTransform.documentToScreen(Offset(it, 0f)).x }
+            if (startX != null) {
+                drawRect(
+                    color = ComposeColor(0xFF1E88E5).copy(alpha = previewAlpha),
+                    topLeft = Offset(0f, 0f),
+                    size = androidx.compose.ui.geometry.Size(startX.coerceAtLeast(0f), size.height)
+                )
+                drawLine(
+                    color = ComposeColor(0xFF1E88E5).copy(alpha = lineAlpha),
+                    start = Offset(startX, 0f),
+                    end = Offset(startX, size.height),
+                    strokeWidth = 4f
+                )
+            }
+            if (endX != null) {
+                drawRect(
+                    color = ComposeColor(0xFFE53935).copy(alpha = previewAlpha),
+                    topLeft = Offset(endX.coerceAtMost(size.width), 0f),
+                    size = androidx.compose.ui.geometry.Size((size.width - endX).coerceAtLeast(0f), size.height)
+                )
+                drawLine(
+                    color = ComposeColor(0xFFE53935).copy(alpha = lineAlpha),
+                    start = Offset(endX, 0f),
+                    end = Offset(endX, size.height),
+                    strokeWidth = 4f
+                )
+            }
+        }
+
+        GraphOrientation.X_OF_Y -> {
+            val startY = startValue?.let { viewportTransform.documentToScreen(Offset(0f, it)).y }
+            val endY = endValue?.let { viewportTransform.documentToScreen(Offset(0f, it)).y }
+            if (startY != null) {
+                drawRect(
+                    color = ComposeColor(0xFF1E88E5).copy(alpha = previewAlpha),
+                    topLeft = Offset(0f, 0f),
+                    size = androidx.compose.ui.geometry.Size(size.width, startY.coerceAtLeast(0f))
+                )
+                drawLine(
+                    color = ComposeColor(0xFF1E88E5).copy(alpha = lineAlpha),
+                    start = Offset(0f, startY),
+                    end = Offset(size.width, startY),
+                    strokeWidth = 4f
+                )
+            }
+            if (endY != null) {
+                drawRect(
+                    color = ComposeColor(0xFFE53935).copy(alpha = previewAlpha),
+                    topLeft = Offset(0f, endY.coerceAtMost(size.height)),
+                    size = androidx.compose.ui.geometry.Size(size.width, (size.height - endY).coerceAtLeast(0f))
+                )
+                drawLine(
+                    color = ComposeColor(0xFFE53935).copy(alpha = lineAlpha),
+                    start = Offset(0f, endY),
+                    end = Offset(size.width, endY),
+                    strokeWidth = 4f
+                )
+            }
+        }
+    }
+
+    if (guessPoint != null) {
+        val screenGuess = viewportTransform.documentToScreen(guessPoint)
+        drawCircle(
+            color = ComposeColor(0xFFFFA000),
+            radius = 10f,
+            center = screenGuess
+        )
+        drawCircle(
+            color = ComposeColor.White,
+            radius = 4f,
+            center = screenGuess
+        )
+    }
+}
+
+private fun primarySearchOrientation(request: MathEditorRequest, widgets: List<MathWidget>): GraphOrientation {
+    fun widgetOrientation(widget: MathWidget): GraphOrientation? {
+        return widget.geoObjects.firstOrNull { it is GeoObject.FunctionGraph }?.let { graph ->
+            (graph as GeoObject.FunctionGraph).orientation
+        }
+    }
+
+    request.selectedWidgetIndex?.let { index ->
+        widgets.getOrNull(index)?.let { widget ->
+            widgetOrientation(widget)?.let { return it }
+        }
+    }
+
+    request.selectedWidgetIds.asSequence()
+        .mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
+        .mapNotNull { widget -> widgetOrientation(widget) }
+        .firstOrNull()
+        ?.let { return it }
+
+    widgets.asSequence()
+        .mapNotNull { widget -> widgetOrientation(widget) }
+        .firstOrNull()
+        ?.let { return it }
+
+    return GraphOrientation.Y_OF_X
+}

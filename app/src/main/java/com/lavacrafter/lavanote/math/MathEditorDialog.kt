@@ -1,0 +1,920 @@
+package com.lavacrafter.lavanote.math
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun MathEditorDialog(
+    visible: Boolean,
+    request: MathEditorRequest,
+    widgets: List<MathWidget>,
+    onDismiss: () -> Unit,
+    onRequestChange: (MathEditorRequest) -> Unit,
+    onCreateWidgets: (List<MathWidget>) -> Unit,
+    onRenameSelectedWidget: ((String?) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    if (!visible) {
+        return
+    }
+
+    var operation by remember { mutableStateOf(request.operation) }
+    var isOperationMenuExpanded by remember { mutableStateOf(false) }
+    var creationLabel by remember { mutableStateOf(request.label.orEmpty()) }
+    var expression by remember { mutableStateOf(request.expression) }
+    var variableName by remember { mutableStateOf(request.variableName) }
+    var pointMode by remember { mutableStateOf(request.pointMode) }
+    var lineMode by remember { mutableStateOf(request.lineMode) }
+    var circleMode by remember { mutableStateOf(request.circleMode) }
+    var pointConstraintWidgetId by remember { mutableStateOf(request.pointConstraintWidgetId) }
+    var pointConstraintLineIndex by remember { mutableStateOf(request.pointConstraintLineIndex) }
+    val dependencyGroupId = remember(request.dependencyGroupId) {
+        request.dependencyGroupId ?: nextMathDependencyGroupId()
+    }
+    var pointX by remember { mutableStateOf(request.point?.x?.toString().orEmpty()) }
+    var pointY by remember { mutableStateOf(request.point?.y?.toString().orEmpty()) }
+    var lineStartX by remember { mutableStateOf(request.lineStart?.x?.toString().orEmpty()) }
+    var lineStartY by remember { mutableStateOf(request.lineStart?.y?.toString().orEmpty()) }
+    var lineEndX by remember { mutableStateOf(request.lineEnd?.x?.toString().orEmpty()) }
+    var lineEndY by remember { mutableStateOf(request.lineEnd?.y?.toString().orEmpty()) }
+    var circleCenterX by remember { mutableStateOf(request.circleCenter?.x?.toString().orEmpty()) }
+    var circleCenterY by remember { mutableStateOf(request.circleCenter?.y?.toString().orEmpty()) }
+    var circleRadius by remember { mutableStateOf(request.circleRadius?.toString() ?: "90") }
+    var circleRadiusPointX by remember { mutableStateOf(request.circleRadiusPoint?.x?.toString().orEmpty()) }
+    var circleRadiusPointY by remember { mutableStateOf(request.circleRadiusPoint?.y?.toString().orEmpty()) }
+    var circlePoint1X by remember { mutableStateOf(request.circlePoint1?.x?.toString().orEmpty()) }
+    var circlePoint1Y by remember { mutableStateOf(request.circlePoint1?.y?.toString().orEmpty()) }
+    var circlePoint2X by remember { mutableStateOf(request.circlePoint2?.x?.toString().orEmpty()) }
+    var circlePoint2Y by remember { mutableStateOf(request.circlePoint2?.y?.toString().orEmpty()) }
+    var circlePoint3X by remember { mutableStateOf(request.circlePoint3?.x?.toString().orEmpty()) }
+    var circlePoint3Y by remember { mutableStateOf(request.circlePoint3?.y?.toString().orEmpty()) }
+    var guessX by remember { mutableStateOf(request.guess?.x?.toString().orEmpty()) }
+    var guessY by remember { mutableStateOf(request.guess?.y?.toString().orEmpty()) }
+    var searchStartValue by remember { mutableStateOf(request.searchStartValue?.toString().orEmpty()) }
+    var searchEndValue by remember { mutableStateOf(request.searchEndValue?.toString().orEmpty()) }
+    var searchSelectionMode by remember { mutableStateOf(request.searchSelectionMode) }
+    var searchRadius by remember { mutableStateOf(request.searchRadius.toString()) }
+    var frameWidth by remember { mutableStateOf(request.frameWidthPx.toString()) }
+    var frameHeight by remember { mutableStateOf(request.frameHeightPx.toString()) }
+    var nDivision by remember { mutableStateOf(request.n.toString()) }
+    var angleValue by remember { mutableStateOf(request.angle.toString()) }
+    var useRadians by remember { mutableStateOf(request.useRadians) }
+    var axisStartX by remember { mutableStateOf(request.axisStart?.x?.toString().orEmpty()) }
+    var axisStartY by remember { mutableStateOf(request.axisStart?.y?.toString().orEmpty()) }
+    var axisEndX by remember { mutableStateOf(request.axisEnd?.x?.toString().orEmpty()) }
+    var axisEndY by remember { mutableStateOf(request.axisEnd?.y?.toString().orEmpty()) }
+    var measurementDisplayMode by remember { mutableStateOf(request.measurementDisplayMode) }
+    var gridVisible by remember { mutableStateOf(request.gridVisible) }
+    var axisVisible by remember { mutableStateOf(request.axisVisible) }
+
+    fun buildRequest(): MathEditorRequest {
+        return MathEditorRequest(
+            operation = operation,
+            center = request.center,
+            dependencyGroupId = dependencyGroupId,
+            pointMode = pointMode,
+            lineMode = lineMode,
+            circleMode = circleMode,
+            point = pointX.toFloatOrNull()?.let { x -> pointY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            pointConstraintWidgetId = pointConstraintWidgetId,
+            pointConstraintLineIndex = pointConstraintLineIndex,
+            lineStart = lineStartX.toFloatOrNull()?.let { x -> lineStartY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            lineEnd = lineEndX.toFloatOrNull()?.let { x -> lineEndY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            circleCenter = circleCenterX.toFloatOrNull()?.let { x -> circleCenterY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            circleRadius = circleRadius.toFloatOrNull() ?: 90f,
+            circleRadiusPoint = circleRadiusPointX.toFloatOrNull()?.let { x -> circleRadiusPointY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            circlePoint1 = circlePoint1X.toFloatOrNull()?.let { x -> circlePoint1Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            circlePoint2 = circlePoint2X.toFloatOrNull()?.let { x -> circlePoint2Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            circlePoint3 = circlePoint3X.toFloatOrNull()?.let { x -> circlePoint3Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            expression = expression,
+            variableName = variableName,
+            label = creationLabel.trim().ifBlank { null },
+            frameWidthPx = frameWidth.toFloatOrNull() ?: 640f,
+            frameHeightPx = frameHeight.toFloatOrNull() ?: 420f,
+            guess = guessX.toFloatOrNull()?.let { x -> guessY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            searchStartValue = searchStartValue.toFloatOrNull(),
+            searchEndValue = searchEndValue.toFloatOrNull(),
+            searchSelectionMode = searchSelectionMode,
+            searchRadius = searchRadius.toFloatOrNull() ?: 250f,
+            n = nDivision.toIntOrNull()?.coerceAtLeast(2) ?: 2,
+            angle = angleValue.toFloatOrNull() ?: 0f,
+            useRadians = useRadians,
+            axisStart = axisStartX.toFloatOrNull()?.let { x -> axisStartY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            axisEnd = axisEndX.toFloatOrNull()?.let { x -> axisEndY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            selectedWidgetIndex = request.selectedWidgetIndex,
+            selectedWidgetIds = request.selectedWidgetIds,
+            measurementDisplayMode = measurementDisplayMode,
+            gridVisible = gridVisible,
+            axisVisible = axisVisible
+        )
+    }
+
+    fun emitRequest() {
+        onRequestChange(buildRequest())
+    }
+
+    val currentRequest = buildRequest()
+    val selectionHint = remember(currentRequest, widgets) { currentRequest.selectionHint(widgets) }
+    val previewWidgets = remember(currentRequest, widgets) { buildMathWidgetsFromRequest(currentRequest, widgets) }
+    val canPreview = previewWidgets.isNotEmpty()
+
+    LaunchedEffect(request) {
+        if (request == currentRequest) {
+            return@LaunchedEffect
+        }
+        operation = request.operation
+        creationLabel = request.label.orEmpty()
+        expression = request.expression
+        variableName = request.variableName
+        pointMode = request.pointMode
+        lineMode = request.lineMode
+        circleMode = request.circleMode
+        pointConstraintWidgetId = request.pointConstraintWidgetId
+        pointConstraintLineIndex = request.pointConstraintLineIndex
+        pointX = request.point?.x?.toString().orEmpty()
+        pointY = request.point?.y?.toString().orEmpty()
+        lineStartX = request.lineStart?.x?.toString().orEmpty()
+        lineStartY = request.lineStart?.y?.toString().orEmpty()
+        lineEndX = request.lineEnd?.x?.toString().orEmpty()
+        lineEndY = request.lineEnd?.y?.toString().orEmpty()
+        circleCenterX = request.circleCenter?.x?.toString().orEmpty()
+        circleCenterY = request.circleCenter?.y?.toString().orEmpty()
+        circleRadius = request.circleRadius?.toString() ?: "90"
+        circleRadiusPointX = request.circleRadiusPoint?.x?.toString().orEmpty()
+        circleRadiusPointY = request.circleRadiusPoint?.y?.toString().orEmpty()
+        circlePoint1X = request.circlePoint1?.x?.toString().orEmpty()
+        circlePoint1Y = request.circlePoint1?.y?.toString().orEmpty()
+        circlePoint2X = request.circlePoint2?.x?.toString().orEmpty()
+        circlePoint2Y = request.circlePoint2?.y?.toString().orEmpty()
+        circlePoint3X = request.circlePoint3?.x?.toString().orEmpty()
+        circlePoint3Y = request.circlePoint3?.y?.toString().orEmpty()
+        guessX = request.guess?.x?.toString().orEmpty()
+        guessY = request.guess?.y?.toString().orEmpty()
+        searchStartValue = request.searchStartValue?.toString().orEmpty()
+        searchEndValue = request.searchEndValue?.toString().orEmpty()
+        searchSelectionMode = request.searchSelectionMode
+        searchRadius = request.searchRadius.toString()
+        frameWidth = request.frameWidthPx.toString()
+        frameHeight = request.frameHeightPx.toString()
+        nDivision = request.n.toString()
+        angleValue = request.angle.toString()
+        useRadians = request.useRadians
+        axisStartX = request.axisStart?.x?.toString().orEmpty()
+        axisStartY = request.axisStart?.y?.toString().orEmpty()
+        axisEndX = request.axisEnd?.x?.toString().orEmpty()
+        axisEndY = request.axisEnd?.y?.toString().orEmpty()
+        measurementDisplayMode = request.measurementDisplayMode
+        gridVisible = request.gridVisible
+        axisVisible = request.axisVisible
+    }
+    val hiddenToolbarOperations = setOf(
+        MathEditorOperation.NEW_PAGE,
+        MathEditorOperation.POINT,
+        MathEditorOperation.LINE,
+        MathEditorOperation.CIRCLE,
+        MathEditorOperation.FUNCTION,
+        MathEditorOperation.N_DIVISION
+    )
+    val searchOperations = setOf(
+        MathEditorOperation.INTERSECTION,
+        MathEditorOperation.ZERO,
+        MathEditorOperation.EXTREMUM_MIN,
+        MathEditorOperation.EXTREMUM_MAX
+    )
+    val menuOperations = MathEditorOperation.entries.filterNot { it in hiddenToolbarOperations }
+    val selectedWidget = currentRequest.selectedWidgetIndex?.let { widgets.getOrNull(it) }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        tonalElevation = 8.dp,
+        shadowElevation = 14.dp,
+        modifier = modifier
+            .padding(12.dp)
+            .widthIn(min = 260.dp, max = 380.dp)
+            .heightIn(max = 560.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(14.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("显示", style = MaterialTheme.typography.labelLarge)
+            ModeRow(
+                current = measurementDisplayMode,
+                labels = listOf(
+                    MathMeasurementDisplayMode.ALWAYS_ON to "常驻",
+                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "点击 / 悬浮",
+                    MathMeasurementDisplayMode.OFF to "关闭"
+                ),
+                onSelect = {
+                    measurementDisplayMode = it
+                    emitRequest()
+                }
+            )
+            Text(
+                text = "常驻会把坐标贴在点附近；点击 / 悬浮只在选中预览时显示。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(titleFor(operation), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = selectionHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("关闭")
+                }
+            }
+
+            HorizontalDivider()
+
+            Text("工具", style = MaterialTheme.typography.labelLarge)
+            BoxedOperationMenu(
+                operation = operation,
+                onOperationChange = {
+                    operation = it
+                    if (it in searchOperations) {
+                        searchSelectionMode = MathSearchSelectionMode.START_BOUNDARY
+                    }
+                    emitRequest()
+                },
+                expanded = isOperationMenuExpanded,
+                onExpandedChange = { isOperationMenuExpanded = it },
+                operations = menuOperations
+            )
+
+            if (selectedWidget != null) {
+                HorizontalDivider()
+                Text("已选对象", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = definitionSummary(selectedWidget),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = selectedWidget.label.orEmpty(),
+                    onValueChange = { newValue -> onRenameSelectedWidget?.invoke(newValue.trim().ifBlank { null }) },
+                    label = { Text("名称") },
+                    singleLine = true,
+                    enabled = onRenameSelectedWidget != null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (operation == MathEditorOperation.POINT) {
+                Text(
+                    text = "点默认用坐标定义；可切到整数、交点或极值模式。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (pointConstraintWidgetId != null) {
+                    Text(
+                        text = "当前点会继续约束在选中的直线上。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                ModeRow(
+                    current = pointMode,
+                    labels = listOf(
+                        MathPointDefinitionMode.COORDINATE to "坐标",
+                        MathPointDefinitionMode.INTEGER to "整点",
+                        MathPointDefinitionMode.INTERSECTION to "交点",
+                        MathPointDefinitionMode.EXTREMUM_MIN to "极小",
+                        MathPointDefinitionMode.EXTREMUM_MAX to "极大"
+                    ),
+                    onSelect = {
+                        pointMode = it
+                        emitRequest()
+                    }
+                )
+                OutlinedTextField(
+                    value = pointX,
+                    onValueChange = {
+                        pointX = it
+                        emitRequest()
+                    },
+                    label = { Text("X") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = pointY,
+                    onValueChange = {
+                        pointY = it
+                        emitRequest()
+                    },
+                    label = { Text("Y") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (operation == MathEditorOperation.LINE) {
+                Text(
+                    text = "按顺序确定两个点。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ModeRow(
+                    current = lineMode,
+                    labels = listOf(
+                        MathLineDefinitionMode.SEGMENT to "线段",
+                        MathLineDefinitionMode.RAY to "射线",
+                        MathLineDefinitionMode.LINE to "直线"
+                    ),
+                    onSelect = {
+                        lineMode = it
+                        emitRequest()
+                    }
+                )
+                OutlinedTextField(
+                    value = lineStartX,
+                    onValueChange = {
+                        lineStartX = it
+                        emitRequest()
+                    },
+                    label = { Text("起点 X") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = lineStartY,
+                    onValueChange = {
+                        lineStartY = it
+                        emitRequest()
+                    },
+                    label = { Text("起点 Y") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = lineEndX,
+                    onValueChange = {
+                        lineEndX = it
+                        emitRequest()
+                    },
+                    label = { Text("终点 X") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = lineEndY,
+                    onValueChange = {
+                        lineEndY = it
+                        emitRequest()
+                    },
+                    label = { Text("终点 Y") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (operation == MathEditorOperation.CIRCLE) {
+                Text(
+                    text = "半径模式用圆心 + 半径点；三点模式用三个点定圆。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ModeRow(
+                    current = circleMode,
+                    labels = listOf(
+                        MathCircleDefinitionMode.RADIUS to "半径",
+                        MathCircleDefinitionMode.THREE_POINT to "三点"
+                    ),
+                    onSelect = {
+                        circleMode = it
+                        emitRequest()
+                    }
+                )
+                if (circleMode == MathCircleDefinitionMode.RADIUS) {
+                    OutlinedTextField(
+                        value = circleCenterX,
+                        onValueChange = {
+                            circleCenterX = it
+                            emitRequest()
+                        },
+                        label = { Text("圆心 X") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = circleCenterY,
+                        onValueChange = {
+                            circleCenterY = it
+                            emitRequest()
+                        },
+                        label = { Text("圆心 Y") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = circleRadiusPointX,
+                        onValueChange = {
+                            circleRadiusPointX = it
+                            emitRequest()
+                        },
+                        label = { Text("半径点 X") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = circleRadiusPointY,
+                        onValueChange = {
+                            circleRadiusPointY = it
+                            emitRequest()
+                        },
+                        label = { Text("半径点 Y") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = circleRadius,
+                        onValueChange = {
+                            circleRadius = it
+                            emitRequest()
+                        },
+                        label = { Text("半径数值") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = circlePoint1X,
+                        onValueChange = {
+                            circlePoint1X = it
+                            emitRequest()
+                        },
+                        label = { Text("点 1 X") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = circlePoint1Y,
+                        onValueChange = {
+                            circlePoint1Y = it
+                            emitRequest()
+                        },
+                        label = { Text("点 1 Y") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = circlePoint2X,
+                        onValueChange = {
+                            circlePoint2X = it
+                            emitRequest()
+                        },
+                        label = { Text("点 2 X") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = circlePoint2Y,
+                        onValueChange = {
+                            circlePoint2Y = it
+                            emitRequest()
+                        },
+                        label = { Text("点 2 Y") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = circlePoint3X,
+                        onValueChange = {
+                            circlePoint3X = it
+                            emitRequest()
+                        },
+                        label = { Text("点 3 X") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = circlePoint3Y,
+                        onValueChange = {
+                            circlePoint3Y = it
+                            emitRequest()
+                        },
+                        label = { Text("点 3 Y") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (operation == MathEditorOperation.NEW_PAGE) {
+                OutlinedTextField(
+                    value = frameWidth,
+                    onValueChange = {
+                        frameWidth = it
+                        emitRequest()
+                    },
+                    label = { Text("宽度") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = frameHeight,
+                    onValueChange = {
+                        frameHeight = it
+                        emitRequest()
+                    },
+                    label = { Text("高度") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = gridVisible, onCheckedChange = {
+                        gridVisible = it
+                        emitRequest()
+                    })
+                    Text("网格")
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Checkbox(checked = axisVisible, onCheckedChange = {
+                        axisVisible = it
+                        emitRequest()
+                    })
+                    Text("坐标轴")
+                }
+            }
+
+            if (operation == MathEditorOperation.FUNCTION) {
+                Text(
+                    text = "函数直接绘制在坐标系上。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = expression,
+                    onValueChange = {
+                        expression = it
+                        emitRequest()
+                    },
+                    label = { Text("LaTeX / 方程") },
+                    singleLine = false,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = variableName,
+                    onValueChange = {
+                        variableName = it.ifBlank { "x" }
+                        emitRequest()
+                    },
+                    label = { Text("变量名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (operation in setOf(
+                    MathEditorOperation.INTERSECTION,
+                    MathEditorOperation.ZERO,
+                    MathEditorOperation.EXTREMUM_MIN,
+                    MathEditorOperation.EXTREMUM_MAX,
+                    MathEditorOperation.PARALLEL,
+                    MathEditorOperation.PERPENDICULAR,
+                    MathEditorOperation.PERPENDICULAR_BISECTOR,
+                    MathEditorOperation.EXTEND_LINE,
+                    MathEditorOperation.TANGENT,
+                    MathEditorOperation.ANGLE_BISECTOR,
+                    MathEditorOperation.ROTATE,
+                    MathEditorOperation.MIRROR_CENTER,
+                    MathEditorOperation.MIRROR_AXIS
+                )) {
+                Text(
+                    text = "先输入边界和猜测点，再在画布上确认。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ModeRow(
+                    current = searchSelectionMode,
+                    labels = listOf(
+                        MathSearchSelectionMode.START_BOUNDARY to "左边界",
+                        MathSearchSelectionMode.END_BOUNDARY to "右边界",
+                        MathSearchSelectionMode.GUESS to "猜测点"
+                    ),
+                    onSelect = {
+                        searchSelectionMode = it
+                        emitRequest()
+                    }
+                )
+                OutlinedTextField(
+                    value = searchStartValue,
+                    onValueChange = {
+                        searchStartValue = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }
+                        emitRequest()
+                    },
+                    label = { Text("左边界 / 起始值") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = searchEndValue,
+                    onValueChange = {
+                        searchEndValue = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }
+                        emitRequest()
+                    },
+                    label = { Text("右边界 / 结束值") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = guessX,
+                    onValueChange = {
+                        guessX = it
+                        emitRequest()
+                    },
+                    label = { Text("猜测 X") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = guessY,
+                    onValueChange = {
+                        guessY = it
+                        emitRequest()
+                    },
+                    label = { Text("猜测 Y") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (operation == MathEditorOperation.ROTATE) {
+                OutlinedTextField(
+                    value = angleValue,
+                    onValueChange = {
+                        angleValue = it
+                        emitRequest()
+                    },
+                    label = { Text("角度") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = useRadians, onCheckedChange = {
+                        useRadians = it
+                        emitRequest()
+                    })
+                    Text("弧度制")
+                }
+            }
+
+            if (operation == MathEditorOperation.MIRROR_AXIS) {
+                OutlinedTextField(
+                    value = axisStartX,
+                    onValueChange = {
+                        axisStartX = it
+                        emitRequest()
+                    },
+                    label = { Text("轴起点 X") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = axisStartY,
+                    onValueChange = {
+                        axisStartY = it
+                        emitRequest()
+                    },
+                    label = { Text("轴起点 Y") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = axisEndX,
+                    onValueChange = {
+                        axisEndX = it
+                        emitRequest()
+                    },
+                    label = { Text("轴终点 X") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = axisEndY,
+                    onValueChange = {
+                        axisEndY = it
+                        emitRequest()
+                    },
+                    label = { Text("轴终点 Y") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (!canPreview) {
+                Text(
+                    text = "当前配置还不能生成图元。",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("取消")
+                }
+                Button(
+                    onClick = {
+                        if (previewWidgets.isNotEmpty()) {
+                            onCreateWidgets(previewWidgets)
+                        }
+                        onDismiss()
+                    },
+                    enabled = canPreview
+                ) {
+                    Text("放入页面")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> ModeRow(
+    current: T,
+    labels: List<Pair<T, String>>,
+    onSelect: (T) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        labels.forEach { (value, label) ->
+            TextButton(onClick = { onSelect(value) }) {
+                Text(if (value == current) "[$label]" else label)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxedOperationMenu(
+    operation: MathEditorOperation,
+    onOperationChange: (MathEditorOperation) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    operations: List<MathEditorOperation>
+) {
+    androidx.compose.foundation.layout.Box {
+        TextButton(onClick = { onExpandedChange(true) }) {
+            Text(operationLabel(operation))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+            operations.forEach { entry ->
+                DropdownMenuItem(
+                    text = { Text(operationLabel(entry)) },
+                    onClick = {
+                        onOperationChange(entry)
+                        onExpandedChange(false)
+                    }
+                )
+            }
+        }
+    }
+}
+
+private fun definitionSummary(widget: MathWidget): String {
+    val dependency = widget.dependency ?: return "直接图元"
+    return when (dependency.operation) {
+        MathEditorOperation.POINT -> {
+            when (dependency.pointMode) {
+                MathPointDefinitionMode.COORDINATE -> if (dependency.pointConstraintWidgetId != null) {
+                    "点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f}), 约束于直线"
+                } else {
+                    "点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f})"
+                }
+                MathPointDefinitionMode.INTEGER -> if (dependency.pointConstraintWidgetId != null) {
+                    "整点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f}), 约束于直线"
+                } else {
+                    "整点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f})"
+                }
+                MathPointDefinitionMode.INTERSECTION -> "交点定义"
+                MathPointDefinitionMode.EXTREMUM_MIN -> "极小值定义"
+                MathPointDefinitionMode.EXTREMUM_MAX -> "极大值定义"
+            }
+        }
+        MathEditorOperation.LINE -> {
+            val kind = when (dependency.lineMode) {
+                MathLineDefinitionMode.SEGMENT -> "线段"
+                MathLineDefinitionMode.RAY -> "射线"
+                MathLineDefinitionMode.LINE -> "直线"
+            }
+            "$kind: (${dependency.lineStartX ?: 0f}, ${dependency.lineStartY ?: 0f}) -> (${dependency.lineEndX ?: 0f}, ${dependency.lineEndY ?: 0f})"
+        }
+        MathEditorOperation.CIRCLE -> {
+            when (dependency.circleMode) {
+                MathCircleDefinitionMode.RADIUS -> "圆: 圆心(${dependency.circleCenterX ?: 0f}, ${dependency.circleCenterY ?: 0f}), 半径${dependency.circleRadius ?: 0f}"
+                MathCircleDefinitionMode.THREE_POINT -> "圆: 三点定义"
+            }
+        }
+        MathEditorOperation.FUNCTION -> "函数: ${dependency.expression}"
+        MathEditorOperation.INTERSECTION -> "交点: 计算定义"
+        MathEditorOperation.ZERO -> "零点: 计算定义"
+        MathEditorOperation.EXTREMUM_MIN -> "极小值: 计算定义"
+        MathEditorOperation.EXTREMUM_MAX -> "极大值: 计算定义"
+        MathEditorOperation.MIDPOINT -> "中点: 计算定义"
+        MathEditorOperation.N_DIVISION -> "n 等分点: 计算定义"
+        MathEditorOperation.PARALLEL -> "平行线: 计算定义"
+        MathEditorOperation.PERPENDICULAR -> "垂线: 计算定义"
+        MathEditorOperation.PERPENDICULAR_BISECTOR -> "中垂线: 计算定义"
+        MathEditorOperation.EXTEND_LINE -> "延长线: 计算定义"
+        MathEditorOperation.TANGENT -> "切线: 计算定义"
+        MathEditorOperation.ANGLE_BISECTOR -> "角平分线: 计算定义"
+        MathEditorOperation.ROTATE -> "旋转: 变换定义"
+        MathEditorOperation.MIRROR_CENTER -> "中心对称: 变换定义"
+        MathEditorOperation.MIRROR_AXIS -> "轴对称: 变换定义"
+        MathEditorOperation.NEW_PAGE -> "新页面"
+    }
+}
+
+private fun titleFor(operation: MathEditorOperation): String {
+    return when (operation) {
+        MathEditorOperation.NEW_PAGE -> "新页面"
+        MathEditorOperation.POINT -> "添加点"
+        MathEditorOperation.LINE -> "添加线段"
+        MathEditorOperation.CIRCLE -> "添加圆"
+        MathEditorOperation.FUNCTION -> "函数 / 方程"
+        MathEditorOperation.INTERSECTION -> "交点"
+        MathEditorOperation.ZERO -> "零点"
+        MathEditorOperation.EXTREMUM_MIN -> "极小值"
+        MathEditorOperation.EXTREMUM_MAX -> "极大值"
+        MathEditorOperation.MIDPOINT -> "中点"
+        MathEditorOperation.N_DIVISION -> "n 等分点"
+        MathEditorOperation.PARALLEL -> "平行线"
+        MathEditorOperation.PERPENDICULAR -> "垂线"
+        MathEditorOperation.PERPENDICULAR_BISECTOR -> "中垂线"
+        MathEditorOperation.EXTEND_LINE -> "延长线"
+        MathEditorOperation.TANGENT -> "切线"
+        MathEditorOperation.ANGLE_BISECTOR -> "角平分线"
+        MathEditorOperation.ROTATE -> "旋转"
+        MathEditorOperation.MIRROR_CENTER -> "中心对称"
+        MathEditorOperation.MIRROR_AXIS -> "轴对称"
+    }
+}
+
+private fun operationLabel(operation: MathEditorOperation): String {
+    return when (operation) {
+        MathEditorOperation.NEW_PAGE -> "新页面"
+        MathEditorOperation.POINT -> "点"
+        MathEditorOperation.LINE -> "线段"
+        MathEditorOperation.CIRCLE -> "圆"
+        MathEditorOperation.FUNCTION -> "函数 / 方程"
+        MathEditorOperation.INTERSECTION -> "交点"
+        MathEditorOperation.ZERO -> "零点"
+        MathEditorOperation.EXTREMUM_MIN -> "极小值"
+        MathEditorOperation.EXTREMUM_MAX -> "极大值"
+        MathEditorOperation.MIDPOINT -> "中点"
+        MathEditorOperation.N_DIVISION -> "n 等分点"
+        MathEditorOperation.PARALLEL -> "平行线"
+        MathEditorOperation.PERPENDICULAR -> "垂线"
+        MathEditorOperation.PERPENDICULAR_BISECTOR -> "中垂线"
+        MathEditorOperation.EXTEND_LINE -> "延长线"
+        MathEditorOperation.TANGENT -> "切线"
+        MathEditorOperation.ANGLE_BISECTOR -> "角平分线"
+        MathEditorOperation.ROTATE -> "旋转"
+        MathEditorOperation.MIRROR_CENTER -> "中心对称"
+        MathEditorOperation.MIRROR_AXIS -> "轴对称"
+    }
+}
