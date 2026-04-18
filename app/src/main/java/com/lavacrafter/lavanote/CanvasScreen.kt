@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.zIndex
 import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.graphics.lowlatency.GLFrontBufferedRenderer
@@ -421,6 +422,8 @@ fun CanvasScreen(
     val useAndroidxInkBackend = true
     val noteDao = remember(context.applicationContext) { com.lavacrafter.notes.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
+    val inkBackendLabel = remember(inkBackend) { inkBackend.displayName }
+    val showInputBackendBadge = true
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePredictionSession by remember(noteId) { mutableStateOf<StrokePredictionSession?>(null) }
@@ -1769,6 +1772,27 @@ fun CanvasScreen(
                             )
                         )
                     }
+                }
+            }
+
+            if (showInputBackendBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = toolbarHeightDp + 12.dp, end = 12.dp)
+                        .zIndex(10f)
+                        .background(
+                            ComposeColor(0xCC1F1F1F),
+                            androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = "监听/采集: $inkBackendLabel",
+                        color = ComposeColor.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1
+                    )
                 }
             }
 

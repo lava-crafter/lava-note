@@ -16,6 +16,7 @@ import com.lavacrafter.notes.model.Brush
 
 interface InkInputBackend {
     val name: String
+    val displayName: String
 
     fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long)
     fun createInkBrush(brush: Brush): InkBrush
@@ -65,6 +66,7 @@ interface InkInputBackend {
 
 class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBackend {
     override val name: String = "androidx"
+    override val displayName: String = "AndroidX Ink"
 
     override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) {
         view.setBackgroundColor(Color.TRANSPARENT)
