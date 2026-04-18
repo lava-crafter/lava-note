@@ -1,5 +1,7 @@
 package com.lavacrafter.notes.ink
 
+import android.app.ActivityManager
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
@@ -173,7 +175,17 @@ object InkBackendFactory {
         return AndroidxInkBackend(strokeManager)
     }
 
-    fun createHistoryRenderer(): InkHistoryRenderer {
-        return AndroidxInkHistoryRenderer()
+    fun createHistoryRenderer(context: Context): InkHistoryRenderer {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val isLowRamDevice = activityManager?.isLowRamDevice == true
+        val tileSizePx = if (isLowRamDevice) 384 else 512
+        val maxCacheSizeKb = if (isLowRamDevice) 24 * 1024 else 64 * 1024
+        val tileOverlapPx = if (isLowRamDevice) 16 else 24
+        return TiledInkHistoryRenderer(
+            delegate = AndroidxInkHistoryRenderer(),
+            tileSizePx = tileSizePx,
+            maxCacheSizeKb = maxCacheSizeKb,
+            tileOverlapPx = tileOverlapPx
+        )
     }
 }

@@ -1,4 +1,4 @@
-package com.lavacrafter.notes
+package com.lavacrafter.lavanote
 
 import android.content.Context
 import android.graphics.Color
@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.zIndex
 import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.graphics.lowlatency.GLFrontBufferedRenderer
@@ -72,19 +71,12 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.notes.data.AppPreferences
-import com.lavacrafter.notes.data.HistoryAction
-import com.lavacrafter.notes.data.NoteContentRepository
-import com.lavacrafter.notes.data.DrawingData
-import com.lavacrafter.notes.manager.StrokeManager
-import com.lavacrafter.notes.manager.Stroke
-import com.lavacrafter.notes.model.Brush
-import com.lavacrafter.notes.model.CanvasConfig
-import com.lavacrafter.notes.model.CanvasViewportTransform
-import com.lavacrafter.notes.model.PageLayout
-import com.lavacrafter.notes.model.PageSpec
-import com.lavacrafter.notes.model.PenMode
-import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.*
+import com.lavacrafter.notes.data.*
+import com.lavacrafter.notes.ink.*
+import com.lavacrafter.notes.manager.*
+import com.lavacrafter.notes.math.*
+import com.lavacrafter.notes.model.*
 import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.activity.compose.BackHandler
@@ -100,36 +92,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
-import com.lavacrafter.notes.data.BrushPresetSnapshot
-import com.lavacrafter.notes.data.BrushSettingsSnapshot
-import com.lavacrafter.notes.manager.StrokePredictionSession
-import com.lavacrafter.notes.manager.isSamsungSpenLike
-import com.lavacrafter.notes.manager.resolveStrokePredictionProfile
-import com.lavacrafter.notes.ink.InkBackendFactory
-import com.lavacrafter.notes.math.GeoObject
-import com.lavacrafter.notes.math.MathOverlayView
-import com.lavacrafter.notes.math.MathTouchRouter
-import com.lavacrafter.notes.math.MathWidget
-import com.lavacrafter.notes.math.MathCircleDefinitionMode
-import com.lavacrafter.notes.math.MathEditorDialog
-import com.lavacrafter.notes.math.MathEditorOperation
-import com.lavacrafter.notes.math.MathEditorRequest
-import com.lavacrafter.notes.math.MathPointDefinitionMode
-import com.lavacrafter.notes.math.MathWidgetPickTarget
-import com.lavacrafter.notes.math.buildMathWidgetsFromRequest
-import com.lavacrafter.notes.math.applyCanvasSelection
-import com.lavacrafter.notes.math.asPreview
-import com.lavacrafter.notes.math.distance
-import com.lavacrafter.notes.math.defaultMathEditorRequest
-import com.lavacrafter.notes.math.createMathCircleWidget
-import com.lavacrafter.notes.math.createMathFunctionWidget
-import com.lavacrafter.notes.math.createMathLineWidget
-import com.lavacrafter.notes.math.createMathPageWidget
-import com.lavacrafter.notes.math.createMathPointWidget
-import com.lavacrafter.notes.math.widgetIndexOrNull
-import com.lavacrafter.notes.math.requiresCanvasSelection
-import com.lavacrafter.notes.math.selectionChangedComparedTo
-import com.lavacrafter.notes.math.snapIntegerPointForStylus
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -422,8 +384,6 @@ fun CanvasScreen(
     val useAndroidxInkBackend = true
     val noteDao = remember(context.applicationContext) { com.lavacrafter.notes.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
-    val inkBackendLabel = remember(inkBackend) { inkBackend.displayName }
-    val showInputBackendBadge = true
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
     var activePredictionSession by remember(noteId) { mutableStateOf<StrokePredictionSession?>(null) }
@@ -550,7 +510,7 @@ fun CanvasScreen(
                 throw t
             }
             android.util.Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
-            com.lavacrafter.notes.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
+            NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
         }
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(result.strokes)
@@ -1749,96 +1709,10 @@ fun CanvasScreen(
                 },
             contentAlignment = Alignment.TopStart
         ) {
-            if (pageLayout != null) {
-                ComposeCanvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = viewportScale,
-                            scaleY = viewportScale,
-                            translationX = offsetX,
-                            translationY = offsetY,
-                            transformOrigin = TransformOrigin(0f, 0f)
-                        )
-                ) {
-                    val pageSpecs = pageLayout.pageSpecs(currentDocumentHeightPx() ?: 0f)
-                    pageSpecs.forEach { pageSpec ->
-                        drawRect(
-                            color = ComposeColor.White,
-                            topLeft = Offset(0f, pageSpec.topPx),
-                            size = ComposeSize(
-                                width = pageLayout.pageWidthPx,
-                                height = (pageSpec.bottomPx - pageSpec.topPx).coerceAtLeast(0f)
-                            )
-                        )
-                    }
-                }
-            }
-
-            if (showInputBackendBadge) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = toolbarHeightDp + 12.dp, end = 12.dp)
-                        .zIndex(10f)
-                        .background(
-                            ComposeColor(0xCC1F1F1F),
-                            androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
-                        )
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                ) {
-                    Text(
-                        text = "监听/采集: $inkBackendLabel",
-                        color = ComposeColor.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1
-                    )
-                }
-            }
-
             Box(modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds()
             ) {
-                AndroidView(
-                    modifier = drawingSurfaceModifier,
-                    factory = { ctx ->
-                        HistoryCanvasView(ctx).apply {
-                            initData(drawingData)
-                            this.canvasConfig = canvasConfig
-                            this.viewportRect = viewportRect
-                            this.pageSize = canvasPageSize
-                            this.documentHeightPx = currentDocumentHeightPx()
-                            this.pageGapPx = canvasPageGapPx
-                            historyCanvasViewRef.value = this
-                        }
-                    },
-                    update = { view ->
-                        view.scaleX = 1f
-                        view.scaleY = 1f
-                        view.translationX = 0f
-                        view.translationY = 0f
-                        view.pivotX = 0f
-                        view.pivotY = 0f
-                        view.setViewportTransform(viewportTransform)
-
-                        view.canvasConfig = canvasConfig
-                        view.viewportRect = viewportRect
-                        view.pageSize = canvasPageSize
-                        view.documentHeightPx = currentDocumentHeightPx()
-                        view.pageGapPx = canvasPageGapPx
-                        
-                        view.setLayerType(if (isTransforming) android.view.View.LAYER_TYPE_HARDWARE else android.view.View.LAYER_TYPE_NONE, null)
-
-                        if (appliedLoadVersion != loadVersion) {
-                            appliedLoadVersion = loadVersion
-                            view.rebuildHistory()
-                        } else if (!isTransforming) {
-                            view.invalidate()
-                        }
-                    }
-                )
-
                 AndroidView(
                     modifier = drawingSurfaceModifier.pointerInteropFilter { false },
                     factory = { ctx ->
@@ -1867,6 +1741,45 @@ fun CanvasScreen(
                         view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
                         view.showAnchors = mathModeEnabledState.value
                         if (!isTransforming) {
+                            view.invalidate()
+                        }
+                    }
+                )
+
+                AndroidView(
+                    modifier = drawingSurfaceModifier,
+                    factory = { ctx ->
+                        HistoryCanvasView(ctx).apply {
+                            initData(drawingData)
+                            this.canvasConfig = canvasConfig
+                            this.viewportRect = viewportRect
+                            this.pageSize = canvasPageSize
+                            this.documentHeightPx = currentDocumentHeightPx()
+                            this.pageGapPx = canvasPageGapPx
+                            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                            historyCanvasViewRef.value = this
+                        }
+                    },
+                    update = { view ->
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                        view.translationX = 0f
+                        view.translationY = 0f
+                        view.pivotX = 0f
+                        view.pivotY = 0f
+                        view.setViewportTransform(viewportTransform)
+
+                        view.canvasConfig = canvasConfig
+                        view.viewportRect = viewportRect
+                        view.pageSize = canvasPageSize
+                        view.documentHeightPx = currentDocumentHeightPx()
+                        view.pageGapPx = canvasPageGapPx
+                        view.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+
+                        if (appliedLoadVersion != loadVersion) {
+                            appliedLoadVersion = loadVersion
+                            view.rebuildHistory()
+                        } else if (!isTransforming) {
                             view.invalidate()
                         }
                     }

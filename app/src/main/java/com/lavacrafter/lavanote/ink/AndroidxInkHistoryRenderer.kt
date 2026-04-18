@@ -1,9 +1,7 @@
 package com.lavacrafter.notes.ink
 
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Matrix
-import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Size
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
@@ -22,7 +20,9 @@ data class InkHistoryRenderState(
     val documentHeightPx: Float?,
     val pageGapPx: Float,
     val viewportTransform: CanvasViewportTransform,
-    val viewportRect: RectF?
+    val viewportRect: RectF?,
+    val contentRevision: Long,
+    val pageBackgroundRenderer: PageBackgroundRenderer = PaperPageBackgroundRenderer
 )
 
 interface InkHistoryRenderer {
@@ -33,24 +33,23 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
     private val strokeRenderer = CanvasStrokeRenderer.create()
     private val strokeMatrix = Matrix()
     private val fallbackStrokeIds = HashSet<Int>()
-    private val paperBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.FILL
-        setShadowLayer(10f, 5f, 5f, Color.argb(80, 0, 0, 0))
-    }
-    private val screenPaperRect = RectF()
 
     override fun render(canvas: Canvas, state: InkHistoryRenderState) {
-        val drawingData = state.drawingData ?: return
         val pageSize = state.pageSize
+        val pageLayout = pageSize?.let { size ->
+            PageLayout(size.width.toFloat(), size.height.toFloat(), state.pageGapPx)
+        }
+
+        state.pageBackgroundRenderer.render(canvas, pageLayout, state)
+
+        val drawingData = state.drawingData ?: return
         val visibleRect = state.viewportRect
 
         strokeMatrix.set(state.viewportTransform.documentToScreenMatrix())
 
         canvas.save()
         try {
-            if (pageSize != null) {
-                val pageLayout = PageLayout(pageSize.width.toFloat(), pageSize.height.toFloat(), state.pageGapPx)
+            if (pageLayout != null) {
                 val effectiveDocumentHeight = (state.documentHeightPx ?: pageSize.height.toFloat()).coerceAtLeast(pageSize.height.toFloat())
                 val pageSpecs = pageLayout.pageSpecs(effectiveDocumentHeight)
 
@@ -61,7 +60,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                             return@pageLoop
                         }
 
-                        drawPaper(canvas, paperRect)
                         val pageStrokes = drawingData.strokesInPage(pageSpec.index)
                         if (pageStrokes.isNotEmpty()) {
                             canvas.save()
@@ -81,12 +79,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                     }
                 }
             } else {
-                val dimensions = state.canvasConfig.dimensions
-                if (dimensions != null) {
-                    val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
-                    drawPaper(canvas, paperRect)
-                }
-
                 synchronized(drawingData.lock) {
                     val pageStrokes = drawingData.strokesInPage(0)
                     if (pageStrokes.isNotEmpty()) {
@@ -113,11 +105,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         } finally {
             canvas.restore()
         }
-    }
-
-    private fun drawPaper(canvas: Canvas, paperRect: RectF) {
-        val screenRect = mapToScreenRect(paperRect)
-        canvas.drawRect(screenRect, paperBackgroundPaint)
     }
 
     private fun mapToScreenRect(documentRect: RectF): RectF {

@@ -1,8 +1,11 @@
 package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.manager.Stroke
+import java.util.concurrent.atomic.AtomicLong
 
-class PageIndexedStrokeList : AbstractMutableList<Stroke>() {
+class PageIndexedStrokeList(
+    private val onChanged: () -> Unit
+) : AbstractMutableList<Stroke>() {
     private val backing = mutableListOf<Stroke>()
     private val strokesByPage = mutableMapOf<Int, MutableList<Stroke>>()
 
@@ -16,11 +19,13 @@ class PageIndexedStrokeList : AbstractMutableList<Stroke>() {
     override fun add(index: Int, element: Stroke) {
         backing.add(index, element)
         addToPageBucket(element)
+        onChanged()
     }
 
     override fun removeAt(index: Int): Stroke {
         val removed = backing.removeAt(index)
         removeFromPageBucket(removed)
+        onChanged()
         return removed
     }
 
@@ -42,12 +47,19 @@ class PageIndexedStrokeList : AbstractMutableList<Stroke>() {
                 strokesByPage[element.pageIndex] = mutableListOf(element)
             }
         }
+        if (previous.id != element.id || previous.pageIndex != element.pageIndex || previous !== element) {
+            onChanged()
+        }
         return previous
     }
 
     override fun clear() {
+        if (backing.isEmpty()) {
+            return
+        }
         backing.clear()
         strokesByPage.clear()
+        onChanged()
     }
 
     override fun addAll(index: Int, elements: Collection<Stroke>): Boolean {
@@ -56,12 +68,19 @@ class PageIndexedStrokeList : AbstractMutableList<Stroke>() {
         }
         backing.addAll(index, elements)
         elements.forEach { addToPageBucket(it) }
+        onChanged()
         return true
     }
 
     fun replaceAll(elements: Collection<Stroke>) {
-        clear()
-        addAll(elements)
+        if (backing.size == elements.size && backing == elements) {
+            return
+        }
+        backing.clear()
+        strokesByPage.clear()
+        backing.addAll(elements)
+        elements.forEach { addToPageBucket(it) }
+        onChanged()
     }
 
     fun strokesInPage(pageIndex: Int): List<Stroke> {
@@ -89,7 +108,12 @@ sealed class HistoryAction {
 
 class DrawingData {
     val lock = Any()
-    val strokes = PageIndexedStrokeList()
+    private val revisionCounter = AtomicLong(0L)
+    val contentRevision: Long
+        get() = revisionCounter.get()
+    val strokes = PageIndexedStrokeList {
+        revisionCounter.incrementAndGet()
+    }
     val undoStack = mutableListOf<HistoryAction>()
     val redoStack = mutableListOf<HistoryAction>()
 

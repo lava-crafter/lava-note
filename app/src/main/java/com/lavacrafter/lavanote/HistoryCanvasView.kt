@@ -10,6 +10,8 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
+import com.lavacrafter.notes.ink.PageBackgroundRenderer
+import com.lavacrafter.notes.ink.PaperPageBackgroundRenderer
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
@@ -18,9 +20,18 @@ class HistoryCanvasView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
-    private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer()
+    private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
+
+    var pageBackgroundRenderer: PageBackgroundRenderer = PaperPageBackgroundRenderer
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
@@ -34,10 +45,6 @@ class HistoryCanvasView @JvmOverloads constructor(
     var canvasConfig: CanvasConfig = CanvasConfig()
         set(value) {
             field = value
-            setLayerType(
-                if (value.dimensions != null) LAYER_TYPE_SOFTWARE else LAYER_TYPE_HARDWARE,
-                null
-            )
             postInvalidate()
         }
 
@@ -79,6 +86,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     init {
         setWillNotDraw(false)
+        setLayerType(LAYER_TYPE_HARDWARE, null)
     }
 
     fun initData(data: DrawingData) {
@@ -122,7 +130,9 @@ class HistoryCanvasView @JvmOverloads constructor(
                 documentHeightPx = documentHeightPx,
                 pageGapPx = pageGapPx,
                 viewportTransform = viewportTransform,
-                viewportRect = viewportRect
+                viewportRect = viewportRect,
+                contentRevision = drawingData?.contentRevision ?: 0L,
+                pageBackgroundRenderer = pageBackgroundRenderer
             )
         )
     }
