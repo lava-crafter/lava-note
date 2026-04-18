@@ -1409,6 +1409,10 @@ fun CanvasScreen(
             drawingData.strokes.add(s)
             addUndoAction(drawingData, HistoryAction.AddStroke(s))
             drawingData.redoStack.clear()
+            android.util.Log.d(
+                "CanvasScreen",
+                "commitFinishedStroke: stored strokeId=${s.id} totalStrokes=${drawingData.strokes.size} contentRevision=${drawingData.contentRevision} undo=${drawingData.undoStack.size} redo=${drawingData.redoStack.size}"
+            )
         }
         if (historyCanvasViewRef.value == null) {
             android.util.Log.e("CanvasScreen", "commitFinishedStroke: historyCanvasViewRef is NULL!")
@@ -1459,8 +1463,12 @@ fun CanvasScreen(
                     }
                 }
                 inkBackend.removeFinishedInkStrokes(inkView, finished.keys)
+                finished.keys.forEach { committedInkIds.remove(it) }
                 inProgressOverlayVisible = false
-                android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: removed=${finished.size}")
+                android.util.Log.d(
+                    "CanvasScreen",
+                    "commitAndDrainFinishedSdkStrokes: removed=${finished.size} pending=${pendingStrokesByInkId.size} committed=${committedInkIds.size} overlayVisible=$inProgressOverlayVisible"
+                )
             }
         } catch (t: Throwable) {
             android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes failed", t)
@@ -1805,18 +1813,7 @@ fun CanvasScreen(
                                 inProgressViewRef.value = this
 
                                 setOnTouchListener { _, rawEvent ->
-                                    if (rawEvent.pointerCount >= 2) {
-                                        android.util.Log.d("CanvasScreen", "touch multi-touch bypass pointerCount=${rawEvent.pointerCount}")
-                                        return@setOnTouchListener false
-                                    }
-
                                     val event = rawEvent
-
-                                    val viewport = viewportTransformState.value
-                                    val currentScale = viewport.safeScale
-                                    val inverseMatrix = viewport.screenToDocumentMatrix()
-                                    val documentEvent = MotionEvent.obtain(event)
-                                    documentEvent.transform(inverseMatrix)
 
                                     val actionIndex = event.actionIndex
                                     val pointerId = event.getPointerId(actionIndex)
@@ -1829,6 +1826,21 @@ fun CanvasScreen(
                                     val deviceName = event.device?.name?.orEmpty().orEmpty()
                                     val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
                                     val isStylusLikeTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER || toolType == MotionEvent.TOOL_TYPE_MOUSE || isStylusSource || isSamsungSpenLike(event)
+
+                                    if (rawEvent.pointerCount >= 2 && !isStylusLikeTool) {
+                                        android.util.Log.d(
+                                            "CanvasScreen",
+                                            "touch multi-touch bypass pointerCount=${rawEvent.pointerCount} toolType=$toolType stylusSource=$isStylusSource device=$deviceName"
+                                        )
+                                        return@setOnTouchListener false
+                                    }
+
+                                    val viewport = viewportTransformState.value
+                                    val currentScale = viewport.safeScale
+                                    val inverseMatrix = viewport.screenToDocumentMatrix()
+                                    val documentEvent = MotionEvent.obtain(event)
+                                    documentEvent.transform(inverseMatrix)
+
                                     val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
                                     val touchSummary = "action=${event.actionMasked} actionIndex=$actionIndex pointerCount=${event.pointerCount} toolType=$toolType stylusSource=$isStylusSource device=$deviceName selectedTool=${selectedToolTypeState.value} mathMode=${mathModeEnabledState.value} showMathEditor=${showMathEditorState.value} activePointerId=$activePointerId inProgressInkId=$inProgressInkId inProgressStrokeId=$inProgressStrokeId scale=$currentScale docPoint=(${documentPoint.x},${documentPoint.y})"
                                     android.util.Log.d("CanvasScreen", "touch dispatch $touchSummary")

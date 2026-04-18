@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.util.Log
 import android.util.LruCache
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -56,11 +57,19 @@ class TiledInkHistoryRenderer(
     override fun render(canvas: Canvas, state: InkHistoryRenderState) {
         val visibleDocumentRect = state.viewportRect
         if (visibleDocumentRect == null) {
+            Log.d(
+                "TiledInkHistoryRenderer",
+                "render bypass visibleRect=null revision=${state.contentRevision} pageSize=${state.pageSize?.width}x${state.pageSize?.height} documentHeightPx=${state.documentHeightPx} scale=${state.viewportTransform.safeScale}"
+            )
             delegate.render(canvas, state)
             return
         }
 
         val documentBounds = resolveDocumentBounds(state) ?: run {
+            Log.d(
+                "TiledInkHistoryRenderer",
+                "render bypass documentBounds=null revision=${state.contentRevision} visibleRect=$visibleDocumentRect scale=${state.viewportTransform.safeScale}"
+            )
             delegate.render(canvas, state)
             return
         }
@@ -77,6 +86,11 @@ class TiledInkHistoryRenderer(
         val startTileY = floor(clippedVisibleDocumentRect.top / tileDocumentSize).toInt()
         val endTileY = floor((clippedVisibleDocumentRect.bottom - 0.0001f) / tileDocumentSize).toInt()
         val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
+        val tileCount = (endTileX - startTileX + 1).coerceAtLeast(0) * (endTileY - startTileY + 1).coerceAtLeast(0)
+        Log.d(
+            "TiledInkHistoryRenderer",
+            "render revision=${state.contentRevision} visibleRect=$visibleDocumentRect documentBounds=$documentBounds scale=${state.viewportTransform.safeScale} bucket=$scaleBucket tileSizePx=$tileSizePx tileDocumentSize=$tileDocumentSize tiles=$tileCount hidden=${state.hiddenStrokeIds.size}"
+        )
 
         for (tileX in startTileX..endTileX) {
             val tileLeft = tileX * tileDocumentSize
@@ -133,13 +147,17 @@ class TiledInkHistoryRenderer(
     ): Bitmap {
         val key = buildTileKey(state, renderDocumentRect, scaleBucket, tileX, tileY)
         synchronized(cache) {
-            cache.get(key)?.let { return it }
+            cache.get(key)?.let {
+                Log.d("TiledInkHistoryRenderer", "tile hit x=$tileX y=$tileY rev=${state.contentRevision} rect=$renderDocumentRect")
+                return it
+            }
         }
 
         val bitmap = renderTileBitmap(state, renderDocumentRect, scaleBucket)
         synchronized(cache) {
             cache.put(key, bitmap)
         }
+        Log.d("TiledInkHistoryRenderer", "tile miss x=$tileX y=$tileY rev=${state.contentRevision} rect=$renderDocumentRect")
         return bitmap
     }
 
