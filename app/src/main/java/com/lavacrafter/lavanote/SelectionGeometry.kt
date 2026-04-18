@@ -1,14 +1,14 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.graphics.Matrix
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Region
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.lavanote.data.StrokeData
-import com.lavacrafter.lavanote.manager.Stroke
-import com.lavacrafter.lavanote.manager.StrokeManager
-import com.lavacrafter.lavanote.manager.StrokePoint
+import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.manager.StrokePoint
 import kotlin.math.ceil
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -346,7 +346,6 @@ fun computeSelectionTransform(start: SelectionGestureStart, currentPointer: Offs
                 SelectionHandle.LEFT_CENTER -> {
                     newLeft = min(localPointer.x, right - minDimX)
                 }
-                else -> Unit
             }
 
             val isCorner = start.handle == SelectionHandle.TOP_LEFT || start.handle == SelectionHandle.TOP_RIGHT || 
@@ -377,7 +376,6 @@ fun computeSelectionTransform(start: SelectionGestureStart, currentPointer: Offs
                         newRight = left + newW
                         newBottom = top + newH
                     }
-                    else -> Unit
                 }
             }
 

@@ -1,6 +1,6 @@
-package com.lavacrafter.lavanote.data
+package com.lavacrafter.notes.data
 
-import com.lavacrafter.lavanote.model.PenMode
+import com.lavacrafter.notes.model.PenMode
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -46,7 +46,7 @@ data class NoteSnapshot(
 )
 
 data class NoteLoadResult(
-    val strokes: List<com.lavacrafter.lavanote.manager.Stroke>,
-    val mathWidgets: List<com.lavacrafter.lavanote.math.MathWidget> = emptyList(),
+    val strokes: List<com.lavacrafter.notes.manager.Stroke>,
+    val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val pendingOperationCount: Int
 )

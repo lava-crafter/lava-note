@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column

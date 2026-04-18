@@ -1,20 +1,20 @@
-package com.lavacrafter.lavanote.interaction
+package com.lavacrafter.notes.interaction
 
 import android.graphics.Matrix
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.lavanote.math.GeoObject
-import com.lavacrafter.lavanote.math.GeoObjectAnchor
-import com.lavacrafter.lavanote.math.MathWidget
-import com.lavacrafter.lavanote.math.MathWidgetAnchorHit
-import com.lavacrafter.lavanote.math.MathWidgetFrameHandle
-import com.lavacrafter.lavanote.math.constraintLineOrNull
-import com.lavacrafter.lavanote.math.calculateMathWidgetBounds
-import com.lavacrafter.lavanote.math.distance
-import com.lavacrafter.lavanote.math.midpoint
-import com.lavacrafter.lavanote.math.expanded
-import com.lavacrafter.lavanote.math.projectPointToLine
-import com.lavacrafter.lavanote.math.safeCenter
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.GeoObjectAnchor
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetAnchorHit
+import com.lavacrafter.notes.math.MathWidgetFrameHandle
+import com.lavacrafter.notes.math.constraintLineOrNull
+import com.lavacrafter.notes.math.calculateMathWidgetBounds
+import com.lavacrafter.notes.math.distance
+import com.lavacrafter.notes.math.midpoint
+import com.lavacrafter.notes.math.expanded
+import com.lavacrafter.notes.math.projectPointToLine
+import com.lavacrafter.notes.math.safeCenter
 import kotlin.math.atan2
 
 private fun MathWidget.reframeToGeometry(updatedObjects: List<GeoObject>): MathWidget {
@@ -71,7 +71,6 @@ fun resizeMathWidgetFrame(
             newBottom = currentPointer.y
         }
         MathWidgetFrameHandle.LEFT_CENTER -> newLeft = currentPointer.x
-        else -> Unit
     }
 
     if (newRight - newLeft < minSizePx) {

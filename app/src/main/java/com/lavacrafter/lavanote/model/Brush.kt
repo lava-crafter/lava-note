@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.model
+package com.lavacrafter.notes.model
 
 enum class ToolType { PEN, HIGHLIGHTER, ERASER, LASSO }
 

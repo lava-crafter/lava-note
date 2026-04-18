@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.ink
+package com.lavacrafter.notes.ink
 
 import android.graphics.Color
 import android.graphics.Matrix
@@ -7,13 +7,12 @@ import android.view.MotionEvent
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.brush.Brush as InkBrush
-import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.lavanote.data.StrokeData
-import com.lavacrafter.lavanote.manager.Stroke
-import com.lavacrafter.lavanote.manager.StrokeManager
-import com.lavacrafter.lavanote.manager.StrokePoint
-import com.lavacrafter.lavanote.model.Brush
+import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.model.Brush
 
 interface InkInputBackend {
     val name: String
@@ -69,9 +68,7 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
 
     override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) {
         view.setBackgroundColor(Color.TRANSPARENT)
-        view.useHighLatencyRenderHelper = false
         view.handoffDebounceTimeMs = handoffDebounceTimeMs
-        view.rendererFactory = { CanvasStrokeRenderer.create() }
     }
 
     override fun createInkBrush(brush: Brush): InkBrush {

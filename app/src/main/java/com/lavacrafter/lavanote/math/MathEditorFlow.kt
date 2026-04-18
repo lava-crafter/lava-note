@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.roundToInt

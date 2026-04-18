@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,7 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.lavacrafter.lavanote.data.FolderEntity
+import com.lavacrafter.notes.data.FolderEntity
 
 @Composable
 fun AppSidebar(
@@ -48,7 +48,7 @@ fun AppSidebar(
                 )
             } else {
                 Icon(
-                    Icons.Default.Note,
+                    Icons.AutoMirrored.Filled.Note,
                     contentDescription = null,
                     modifier = Modifier.size(28.dp),
                     tint = MaterialTheme.colorScheme.primary
@@ -63,7 +63,7 @@ fun AppSidebar(
             label = { if (isExpanded) Text("All Notes") },
             selected = selectedFolderId == null,
             onClick = { onFolderSelected(null) },
-            icon = { Icon(Icons.Default.Note, contentDescription = "All Notes") },
+            icon = { Icon(Icons.AutoMirrored.Filled.Note, contentDescription = "All Notes") },
             modifier = itemsPadding
         )
 

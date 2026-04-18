@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.content.Context
 import android.graphics.Color
@@ -49,7 +49,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -57,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.graphics.lowlatency.GLFrontBufferedRenderer
 import androidx.graphics.opengl.egl.EGLManager
 import androidx.ink.geometry.ImmutableBox
@@ -71,19 +71,19 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.lavanote.data.AppPreferences
-import com.lavacrafter.lavanote.data.HistoryAction
-import com.lavacrafter.lavanote.data.NoteContentRepository
-import com.lavacrafter.lavanote.data.DrawingData
-import com.lavacrafter.lavanote.manager.StrokeManager
-import com.lavacrafter.lavanote.manager.Stroke
-import com.lavacrafter.lavanote.model.Brush
-import com.lavacrafter.lavanote.model.CanvasConfig
-import com.lavacrafter.lavanote.model.CanvasViewportTransform
-import com.lavacrafter.lavanote.model.PageLayout
-import com.lavacrafter.lavanote.model.PageSpec
-import com.lavacrafter.lavanote.model.PenMode
-import com.lavacrafter.lavanote.model.ToolType
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.HistoryAction
+import com.lavacrafter.notes.data.NoteContentRepository
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.model.PageSpec
+import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.ToolType
 import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.activity.compose.BackHandler
@@ -99,36 +99,36 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
-import com.lavacrafter.lavanote.data.BrushPresetSnapshot
-import com.lavacrafter.lavanote.data.BrushSettingsSnapshot
-import com.lavacrafter.lavanote.manager.StrokePredictionSession
-import com.lavacrafter.lavanote.manager.isSamsungSpenLike
-import com.lavacrafter.lavanote.manager.resolveStrokePredictionProfile
-import com.lavacrafter.lavanote.ink.InkBackendFactory
-import com.lavacrafter.lavanote.math.GeoObject
-import com.lavacrafter.lavanote.math.MathOverlayView
-import com.lavacrafter.lavanote.math.MathTouchRouter
-import com.lavacrafter.lavanote.math.MathWidget
-import com.lavacrafter.lavanote.math.MathCircleDefinitionMode
-import com.lavacrafter.lavanote.math.MathEditorDialog
-import com.lavacrafter.lavanote.math.MathEditorOperation
-import com.lavacrafter.lavanote.math.MathEditorRequest
-import com.lavacrafter.lavanote.math.MathPointDefinitionMode
-import com.lavacrafter.lavanote.math.MathWidgetPickTarget
-import com.lavacrafter.lavanote.math.buildMathWidgetsFromRequest
-import com.lavacrafter.lavanote.math.applyCanvasSelection
-import com.lavacrafter.lavanote.math.asPreview
-import com.lavacrafter.lavanote.math.distance
-import com.lavacrafter.lavanote.math.defaultMathEditorRequest
-import com.lavacrafter.lavanote.math.createMathCircleWidget
-import com.lavacrafter.lavanote.math.createMathFunctionWidget
-import com.lavacrafter.lavanote.math.createMathLineWidget
-import com.lavacrafter.lavanote.math.createMathPageWidget
-import com.lavacrafter.lavanote.math.createMathPointWidget
-import com.lavacrafter.lavanote.math.widgetIndexOrNull
-import com.lavacrafter.lavanote.math.requiresCanvasSelection
-import com.lavacrafter.lavanote.math.selectionChangedComparedTo
-import com.lavacrafter.lavanote.math.snapIntegerPointForStylus
+import com.lavacrafter.notes.data.BrushPresetSnapshot
+import com.lavacrafter.notes.data.BrushSettingsSnapshot
+import com.lavacrafter.notes.manager.StrokePredictionSession
+import com.lavacrafter.notes.manager.isSamsungSpenLike
+import com.lavacrafter.notes.manager.resolveStrokePredictionProfile
+import com.lavacrafter.notes.ink.InkBackendFactory
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.MathOverlayView
+import com.lavacrafter.notes.math.MathTouchRouter
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathCircleDefinitionMode
+import com.lavacrafter.notes.math.MathEditorDialog
+import com.lavacrafter.notes.math.MathEditorOperation
+import com.lavacrafter.notes.math.MathEditorRequest
+import com.lavacrafter.notes.math.MathPointDefinitionMode
+import com.lavacrafter.notes.math.MathWidgetPickTarget
+import com.lavacrafter.notes.math.buildMathWidgetsFromRequest
+import com.lavacrafter.notes.math.applyCanvasSelection
+import com.lavacrafter.notes.math.asPreview
+import com.lavacrafter.notes.math.distance
+import com.lavacrafter.notes.math.defaultMathEditorRequest
+import com.lavacrafter.notes.math.createMathCircleWidget
+import com.lavacrafter.notes.math.createMathFunctionWidget
+import com.lavacrafter.notes.math.createMathLineWidget
+import com.lavacrafter.notes.math.createMathPageWidget
+import com.lavacrafter.notes.math.createMathPointWidget
+import com.lavacrafter.notes.math.widgetIndexOrNull
+import com.lavacrafter.notes.math.requiresCanvasSelection
+import com.lavacrafter.notes.math.selectionChangedComparedTo
+import com.lavacrafter.notes.math.snapIntegerPointForStylus
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -419,7 +419,7 @@ fun CanvasScreen(
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val useAndroidxInkBackend = true
-    val noteDao = remember(context.applicationContext) { com.lavacrafter.lavanote.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
+    val noteDao = remember(context.applicationContext) { com.lavacrafter.notes.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
@@ -547,7 +547,7 @@ fun CanvasScreen(
                 throw t
             }
             android.util.Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
-            com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
+            com.lavacrafter.notes.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
         }
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(result.strokes)

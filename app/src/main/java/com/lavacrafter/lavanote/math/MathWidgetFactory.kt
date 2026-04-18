@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset

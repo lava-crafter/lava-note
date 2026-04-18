@@ -12,7 +12,7 @@ Lava Note is a Jetpack Compose whiteboard focused on fast handwriting, per-brush
 
 1. Confirm `local.properties` exists with `sdk.dir` and that your `JAVA_HOME` references JDK 17.
 2. From the project root, run `./gradlew assembleDebug`. The APK will appear under `app/build/outputs/apk/debug/app-debug.apk`.
-3. This build uses `com.lavacrafter.lavanote` as the `applicationId` and targets SDK 34 with a `minSdkVersion` of 24.
+3. This build uses `com.lavacrafter.notes` as the `applicationId` and targets SDK 34 with a `minSdkVersion` of 24.
 
 ## Development notes
 

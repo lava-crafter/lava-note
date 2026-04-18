@@ -1,12 +1,12 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.lavacrafter.lavanote.data.AppDatabase
-import com.lavacrafter.lavanote.data.FolderEntity
-import com.lavacrafter.lavanote.data.NoteContentFileStore
-import com.lavacrafter.lavanote.data.NoteEntity
+import com.lavacrafter.notes.data.AppDatabase
+import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.NoteEntity
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -47,7 +47,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun createNote(title: String, folderId: Long?): Flow<Long> = flow {
-        val prefs = com.lavacrafter.lavanote.data.AppPreferences(getApplication())
+        val prefs = com.lavacrafter.notes.data.AppPreferences(getApplication())
         val config = prefs.defaultCanvasConfig.first()
         val width = config.dimensions?.width?.toFloat()
         val height = config.dimensions?.height?.toFloat()

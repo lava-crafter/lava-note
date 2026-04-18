@@ -1,7 +1,7 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.lavanote.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.CanvasViewportTransform
 import kotlin.math.roundToInt
 
 fun snapIntegerPointForStylus(

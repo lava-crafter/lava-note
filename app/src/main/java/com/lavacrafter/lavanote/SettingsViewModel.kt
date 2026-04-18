@@ -1,10 +1,10 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.lavacrafter.lavanote.data.AppPreferences
-import com.lavacrafter.lavanote.model.CanvasConfig
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.model.CanvasConfig
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine

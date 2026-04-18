@@ -1,15 +1,15 @@
-package com.lavacrafter.lavanote.data
+package com.lavacrafter.notes.data
 
 import android.graphics.Matrix
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.lavanote.math.GeoObject
-import com.lavacrafter.lavanote.math.GraphOrientation
-import com.lavacrafter.lavanote.math.LineRepresentation
-import com.lavacrafter.lavanote.math.MathMeasurementDisplayMode
-import com.lavacrafter.lavanote.math.MathWidgetDependencySpec
-import com.lavacrafter.lavanote.math.MathWidgetInteractionMode
-import com.lavacrafter.lavanote.math.MathWidget
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.GraphOrientation
+import com.lavacrafter.notes.math.LineRepresentation
+import com.lavacrafter.notes.math.MathMeasurementDisplayMode
+import com.lavacrafter.notes.math.MathWidgetDependencySpec
+import com.lavacrafter.notes.math.MathWidgetInteractionMode
+import com.lavacrafter.notes.math.MathWidget
 import kotlinx.serialization.Serializable
 
 @Serializable

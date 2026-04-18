@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.ink
+package com.lavacrafter.notes.ink
 
 import android.graphics.Canvas
 import android.graphics.Color
@@ -7,12 +7,12 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Size
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
-import com.lavacrafter.lavanote.StrokePreviewRenderer
-import com.lavacrafter.lavanote.data.DrawingData
-import com.lavacrafter.lavanote.manager.Stroke
-import com.lavacrafter.lavanote.model.CanvasConfig
-import com.lavacrafter.lavanote.model.CanvasViewportTransform
-import com.lavacrafter.lavanote.model.PageLayout
+import com.lavacrafter.notes.StrokePreviewRenderer
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
 
 data class InkHistoryRenderState(
     val drawingData: DrawingData?,

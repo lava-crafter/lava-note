@@ -1,11 +1,11 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.lavanote.interaction.moveMathWidgetAnchor
-import com.lavacrafter.lavanote.interaction.moveMathWidgetBy
-import com.lavacrafter.lavanote.interaction.rotateMathWidgetContent
-import com.lavacrafter.lavanote.interaction.resizeMathWidgetFrame
+import com.lavacrafter.notes.interaction.moveMathWidgetAnchor
+import com.lavacrafter.notes.interaction.moveMathWidgetBy
+import com.lavacrafter.notes.interaction.rotateMathWidgetContent
+import com.lavacrafter.notes.interaction.resizeMathWidgetFrame
 import kotlin.math.abs
 
 class MathTouchRouter(
@@ -198,7 +198,7 @@ class MathTouchRouter(
             val anchorHit = widget.hitTestKeyPoint(documentPoint, effectiveHitRadius)
             if (anchorHit != null) {
                 val obj = widget.geoObjects.getOrNull(anchorHit.objectIndex)
-                if (obj is com.lavacrafter.lavanote.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
+                if (obj is com.lavacrafter.notes.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
                     return widgetIndex to (MathWidgetFrameHandle.NONE to anchorHit)
                 }
             }
@@ -216,7 +216,7 @@ class MathTouchRouter(
                     }
                     is MathWidgetPickTarget.Anchor -> {
                         val obj = widget.geoObjects.getOrNull(geometryTarget.anchorHit.objectIndex)
-                        if (obj is com.lavacrafter.lavanote.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
+                        if (obj is com.lavacrafter.notes.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
                             MathWidgetFrameHandle.NONE to geometryTarget.anchorHit
                         } else {
                             MathWidgetFrameHandle.NONE to null // Disable anchor drag for non-coordinate points/other geometry

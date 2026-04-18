@@ -1,10 +1,10 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import androidx.ink.geometry.outlinesToPath
-import com.lavacrafter.lavanote.manager.Stroke
+import com.lavacrafter.notes.manager.Stroke
 
 internal object StrokePreviewRenderer {
     fun drawStroke(canvas: Canvas, stroke: Stroke, alphaMultiplier: Float = 1f) {

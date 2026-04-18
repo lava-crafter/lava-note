@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,9 +10,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.lavacrafter.lavanote.data.AppDatabase
-import com.lavacrafter.lavanote.data.NoteContentRepository
-import com.lavacrafter.lavanote.manager.StrokeManager
+import com.lavacrafter.notes.data.AppDatabase
+import com.lavacrafter.notes.data.NoteContentRepository
+import com.lavacrafter.notes.manager.StrokeManager
 import android.util.Log
 import androidx.ink.nativeloader.NativeLoader
 import kotlinx.coroutines.launch

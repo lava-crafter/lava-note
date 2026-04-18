@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.data
+package com.lavacrafter.notes.data
 
 import androidx.room.Entity
 import androidx.room.ForeignKey

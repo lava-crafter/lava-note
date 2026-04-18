@@ -1,7 +1,7 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.lavanote.data.StrokeData
+import com.lavacrafter.notes.data.StrokeData
 
 enum class SelectionMode {
     NONE,

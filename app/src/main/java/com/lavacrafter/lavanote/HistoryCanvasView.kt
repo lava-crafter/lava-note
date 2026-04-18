@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.content.Context
 import android.graphics.Matrix
@@ -6,12 +6,12 @@ import android.graphics.RectF
 import android.util.AttributeSet
 import android.util.Size
 import android.view.View
-import com.lavacrafter.lavanote.data.DrawingData
-import com.lavacrafter.lavanote.ink.InkBackendFactory
-import com.lavacrafter.lavanote.ink.InkHistoryRenderState
-import com.lavacrafter.lavanote.ink.InkHistoryRenderer
-import com.lavacrafter.lavanote.model.CanvasConfig
-import com.lavacrafter.lavanote.model.CanvasViewportTransform
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.ink.InkBackendFactory
+import com.lavacrafter.notes.ink.InkHistoryRenderState
+import com.lavacrafter.notes.ink.InkHistoryRenderer
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
 
 class HistoryCanvasView @JvmOverloads constructor(
     context: Context,
@@ -97,11 +97,11 @@ class HistoryCanvasView @JvmOverloads constructor(
         postInvalidate()
     }
 
-    fun addStroke(stroke: com.lavacrafter.lavanote.manager.Stroke) {
+    fun addStroke(stroke: com.lavacrafter.notes.manager.Stroke) {
         postInvalidate()
     }
 
-    fun removeStrokes(toRemove: List<com.lavacrafter.lavanote.manager.Stroke>) {
+    fun removeStrokes(toRemove: List<com.lavacrafter.notes.manager.Stroke>) {
         postInvalidate()
     }
 

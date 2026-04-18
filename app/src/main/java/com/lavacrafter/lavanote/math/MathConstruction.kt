@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
@@ -687,10 +687,11 @@ private fun combinedViewport(widgets: List<MathWidget>): RectF? {
     widgets.forEach { widget ->
         val candidate = widget.contentViewport ?: widget.bounds.takeIf { it.width() > 0f && it.height() > 0f }
         if (candidate != null) {
-            viewport = if (viewport == null) {
+            val currentViewport = viewport
+            viewport = if (currentViewport == null) {
                 RectF(candidate)
             } else {
-                viewport!!.apply { union(candidate) }
+                currentViewport.apply { union(candidate) }
             }
         }
     }

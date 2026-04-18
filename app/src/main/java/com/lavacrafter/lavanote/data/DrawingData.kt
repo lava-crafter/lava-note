@@ -1,6 +1,6 @@
-package com.lavacrafter.lavanote.data
+package com.lavacrafter.notes.data
 
-import com.lavacrafter.lavanote.manager.Stroke
+import com.lavacrafter.notes.manager.Stroke
 
 class PageIndexedStrokeList : AbstractMutableList<Stroke>() {
     private val backing = mutableListOf<Stroke>()

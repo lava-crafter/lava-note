@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.manager
+package com.lavacrafter.notes.manager
 
 import android.graphics.RectF
 import android.view.InputDevice
@@ -16,11 +16,11 @@ import androidx.ink.strokes.InProgressStroke
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke as InkStroke
 import androidx.ink.strokes.StrokeInput
-import com.lavacrafter.lavanote.data.PointData
-import com.lavacrafter.lavanote.data.StrokeData
-import com.lavacrafter.lavanote.model.Brush
-import com.lavacrafter.lavanote.model.PenMode
-import com.lavacrafter.lavanote.model.ToolType
+import com.lavacrafter.notes.data.PointData
+import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.ToolType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.round
@@ -283,9 +283,7 @@ class StrokeManager {
 
         if (addedCount > 0) {
             inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
-            if (lastSample != null) {
-                lastInputByStroke[id] = lastSample
-            }
+            lastInputByStroke[id] = lastSample
         }
     }
 
