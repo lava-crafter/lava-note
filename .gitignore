@@ -5,6 +5,7 @@ canvas_diff.txt
 diff.txt
 main_CanvasScreen.kt
 logcat_filtered.txt
+.tmp_*.txt
 logs/
 prompts/
 
