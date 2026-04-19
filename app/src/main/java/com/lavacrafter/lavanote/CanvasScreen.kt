@@ -1444,24 +1444,28 @@ fun CanvasScreen(
                 for ((inkId, inkStroke) in finished) {
                     if (committedInkIds.putIfAbsent(inkId, true) == null) {
                         val pendingStroke = pendingStrokesByInkId.remove(inkId)
-                        inProgressInkBrushes.remove(inkId)
-                        if (pendingStroke != null) {
-                            val renderReadyStroke = inkBackend.buildStrokeFromInkStroke(
-                                pendingStroke.brush,
-                                inkStroke,
-                                pendingStroke.pageIndex
-                            )
-                            val pendingBounds = pendingStroke.bounds
-                            val sdkBounds = renderReadyStroke.bounds
-                            val resolvedBounds = pendingBounds ?: sdkBounds
-                            val mergedStroke = renderReadyStroke.copy(
-                                id = pendingStroke.id,
-                                points = pendingStroke.points,
-                                brush = pendingStroke.brush,
-                                bounds = resolvedBounds,
-                                pageIndex = pendingStroke.pageIndex
-                            )
+                        val fallbackBrush = pendingStroke?.brush ?: inProgressInkBrushes[inkId] ?: currentBrushState.value
+                        val fallbackPageIndex = pendingStroke?.pageIndex ?: activeStrokePageIndex ?: 0
+                        val fallbackStrokeId = pendingStroke?.id ?: inkBackend.allocateStrokeId()
+                        val renderReadyStroke = inkBackend.buildStrokeFromInkStroke(
+                            fallbackStrokeId,
+                            fallbackBrush,
+                            inkStroke,
+                            fallbackPageIndex,
+                            pendingStroke?.points ?: emptyList()
+                        )
+                        val pendingBounds = pendingStroke?.bounds
+                        val sdkBounds = renderReadyStroke.bounds
+                        val resolvedBounds = pendingBounds ?: sdkBounds
+                        val mergedStroke = if (resolvedBounds != renderReadyStroke.bounds) {
+                            renderReadyStroke.copy(bounds = resolvedBounds)
+                        } else {
+                            renderReadyStroke
+                        }
 
+                        inProgressInkBrushes.remove(inkId)
+
+                        if (pendingStroke != null) {
                             if (pendingBounds == null && sdkBounds != null) {
                                 android.util.Log.w(
                                     "CanvasScreen",
@@ -1484,8 +1488,7 @@ fun CanvasScreen(
                                 "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId strokeId=${pendingStroke.id} source=sdk-merged"
                             )
                         } else {
-                            val fallbackStroke = inkBackend.buildStrokeFromInkStroke(currentBrush, inkStroke, activeStrokePageIndex ?: 0)
-                            commitFinishedStroke(fallbackStroke)
+                            commitFinishedStroke(mergedStroke)
                             android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
                         }
                     }

@@ -41,6 +41,14 @@ interface InkInputBackend {
     ): Stroke?
 
     fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int): Stroke?
+    fun buildStrokeFromInkStroke(
+        strokeId: Int,
+        brush: Brush,
+        inkStroke: InkStroke,
+        pageIndex: Int,
+        points: List<StrokePoint> = emptyList()
+    ): Stroke
+
     fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke
 
     fun startInkStroke(
@@ -122,6 +130,16 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
 
     override fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int): Stroke? {
         return strokeManager.buildStrokeFromPoints(strokeId, brush, points, pageIndex)
+    }
+
+    override fun buildStrokeFromInkStroke(
+        strokeId: Int,
+        brush: Brush,
+        inkStroke: InkStroke,
+        pageIndex: Int,
+        points: List<StrokePoint>
+    ): Stroke {
+        return strokeManager.buildStrokeFromInkStroke(strokeId, brush, inkStroke, pageIndex, points)
     }
 
     override fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke {

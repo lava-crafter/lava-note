@@ -60,7 +60,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                             return@pageLoop
                         }
 
-                        val pageStrokes = drawingData.strokesInPage(pageSpec.index)
+                        val pageStrokes = drawingData.strokesInPage(pageSpec.index, visibleRect)
                         if (pageStrokes.isNotEmpty()) {
                             canvas.save()
                             canvas.clipRect(mapToScreenRect(paperRect))
@@ -80,7 +80,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 }
             } else {
                 synchronized(drawingData.lock) {
-                    val pageStrokes = drawingData.strokesInPage(0)
+                    val pageStrokes = drawingData.strokesInPage(0, visibleRect)
                     if (pageStrokes.isNotEmpty()) {
                         val dimensions = state.canvasConfig.dimensions
                         if (dimensions != null) {

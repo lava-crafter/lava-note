@@ -5,7 +5,6 @@ import android.graphics.Matrix
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.util.Size
-import android.util.Log
 import android.view.View
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkBackendFactory
@@ -115,16 +114,11 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     fun rebuildHistory() {
-        android.util.Log.d("HistoryCanvasView", "rebuildHistory: invalidate")
         invalidate()
     }
 
     override fun onDraw(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
-        Log.d(
-            "HistoryCanvasView",
-            "onDraw size=${width}x${height} layerType=$layerType revision=${drawingData?.contentRevision ?: 0L} hidden=${hiddenStrokeIds.size} pageSize=${pageSize?.width}x${pageSize?.height} documentHeightPx=$documentHeightPx pageGapPx=$pageGapPx viewportRect=$viewportRect scale=${viewportTransform.scale} offset=(${viewportTransform.offsetX},${viewportTransform.offsetY}) invertYAxis=${viewportTransform.invertYAxis}"
-        )
         historyRenderer.render(
             canvas,
             InkHistoryRenderState(

@@ -293,21 +293,32 @@ class StrokeManager {
         lastInputByStroke.remove(id)
     }
 
-    fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke {
-        android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: START")
+    fun buildStrokeFromInkStroke(
+        strokeId: Int,
+        brush: Brush,
+        inkStroke: InkStroke,
+        pageIndex: Int,
+        points: List<StrokePoint> = emptyList()
+    ): Stroke {
+        android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: START strokeId=$strokeId")
         val geomData = extractMeshFromInkStroke(inkStroke)
         android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: geomData.size=${geomData.size}")
-        val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(nextId.getAndIncrement(), brush, inkStroke, geomData, pageIndex = pageIndex)
-        val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
+        val box = inkStroke.shape.computeBoundingBox()
+        val bounds = box?.let { RectF(it.xMin, it.yMin, it.xMax, it.yMax) }
+        ensureNextIdAtLeast(strokeId + 1)
         return Stroke(
-            id = nextId.getAndIncrement(),
+            id = strokeId,
             brush = brush,
             inkStroke = inkStroke,
             geomData = geomData,
             bounds = bounds,
-            points = emptyList(),
+            points = points,
             pageIndex = pageIndex
         )
+    }
+
+    fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke {
+        return buildStrokeFromInkStroke(allocateStrokeId(), brush, inkStroke, pageIndex)
     }
 
     fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int): Stroke? {
