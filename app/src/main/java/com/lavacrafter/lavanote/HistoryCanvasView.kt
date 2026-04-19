@@ -12,6 +12,7 @@ import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.PaperPageBackgroundRenderer
+import com.lavacrafter.notes.ink.TiledInkHistoryRenderer
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
@@ -115,6 +116,25 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun rebuildHistory() {
         invalidate()
+    }
+
+    fun prefetchVisibleTiles() {
+        val tiledRenderer = historyRenderer as? TiledInkHistoryRenderer ?: return
+        val currentDrawingData = drawingData ?: return
+        tiledRenderer.prefetch(
+            InkHistoryRenderState(
+                drawingData = currentDrawingData,
+                hiddenStrokeIds = hiddenStrokeIds,
+                canvasConfig = canvasConfig,
+                pageSize = pageSize,
+                documentHeightPx = documentHeightPx,
+                pageGapPx = pageGapPx,
+                viewportTransform = viewportTransform,
+                viewportRect = viewportRect,
+                contentRevision = currentDrawingData.contentRevision,
+                pageBackgroundRenderer = pageBackgroundRenderer
+            )
+        )
     }
 
     override fun onDraw(canvas: android.graphics.Canvas) {

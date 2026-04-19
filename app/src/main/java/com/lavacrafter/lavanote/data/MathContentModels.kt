@@ -14,7 +14,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class MathSnapshot(
-    val version: Int = 4,
+    val version: Int = 5,
     val widgets: List<MathWidgetData> = emptyList()
 )
 
@@ -37,7 +37,8 @@ data class MathWidgetData(
     val showMeasurements: Boolean = true,
     val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
-    val dependency: MathWidgetDependencySpec? = null
+    val dependency: MathWidgetDependencySpec? = null,
+    val pageIndex: Int = 0
 )
 
 @Serializable
@@ -143,7 +144,8 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         showMeasurements = measurementDisplayMode != MathMeasurementDisplayMode.OFF,
         measurementDisplayMode = measurementDisplayMode,
         interactionMode = interactionMode,
-        dependency = dependency
+        dependency = dependency,
+        pageIndex = pageIndex
     )
 }
 
@@ -171,7 +173,8 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         measurementDisplayMode = resolvedMeasurementDisplayMode,
         showMeasurements = showMeasurements,
         interactionMode = interactionMode,
-        dependency = dependency
+        dependency = dependency,
+        pageIndex = pageIndex.coerceAtLeast(0)
     )
 }
 

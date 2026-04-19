@@ -123,6 +123,80 @@ private fun removeStrokeById(strokes: MutableList<Stroke>, id: Int) {
     }
 }
 
+private fun rebuildDependentMathWidgets(
+    widgets: MutableList<MathWidget>,
+    changedWidgetIds: Set<Long>
+): Boolean {
+    if (changedWidgetIds.isEmpty()) {
+        return false
+    }
+
+    var dirtySourceIds = changedWidgetIds.toMutableSet()
+    var didRebuild = false
+    repeat(16) {
+        if (dirtySourceIds.isEmpty()) {
+            return didRebuild
+        }
+
+        val snapshot = widgets.toList()
+        val dependencyGroups = snapshot.withIndex()
+            .mapNotNull { indexedWidget ->
+                indexedWidget.value.dependency?.let { dependency -> indexedWidget.index to dependency }
+            }
+            .groupBy({ it.second.groupId }, { it.first to it.second })
+            .values
+            .map { group -> group.sortedBy { it.first } }
+            .filter { group ->
+                group.any { (_, dependency) -> dependency.sourceWidgetIds.any { sourceWidgetId -> sourceWidgetId in dirtySourceIds } }
+            }
+            .sortedByDescending { group -> group.first().first }
+
+        if (dependencyGroups.isEmpty()) {
+            return didRebuild
+        }
+
+        val nextDirtyIds = mutableSetOf<Long>()
+        dependencyGroups.forEach { group ->
+            val oldIndices = group.map { it.first }
+            val oldWidgets = oldIndices.map { snapshot[it] }
+            val dependency = oldWidgets.firstOrNull()?.dependency ?: return@forEach
+            val rebuiltWidgets = buildMathWidgetsFromDependency(dependency, snapshot, pageIndex = oldWidgets.firstOrNull()?.pageIndex ?: 0)
+
+            oldIndices.sortedDescending().forEach { index ->
+                widgets.removeAt(index)
+            }
+
+            if (rebuiltWidgets.isEmpty()) {
+                nextDirtyIds.addAll(oldWidgets.map { it.id })
+                didRebuild = true
+                return@forEach
+            }
+
+            val preservedWidgets = rebuiltWidgets.mapIndexed { index, widget ->
+                if (index < oldWidgets.size) {
+                    widget.copy(
+                        id = oldWidgets[index].id,
+                        measurementDisplayMode = oldWidgets[index].measurementDisplayMode,
+                        pageIndex = oldWidgets[index].pageIndex
+                    )
+                } else {
+                    widget
+                }
+            }
+            widgets.addAll(oldIndices.first(), preservedWidgets)
+            nextDirtyIds.addAll(preservedWidgets.map { it.id })
+            if (oldWidgets.size > preservedWidgets.size) {
+                nextDirtyIds.addAll(oldWidgets.drop(preservedWidgets.size).map { it.id })
+            }
+            didRebuild = true
+        }
+
+        dirtySourceIds = nextDirtyIds
+    }
+
+    return didRebuild
+}
+
 private fun removeStrokesById(strokes: MutableList<Stroke>, toRemove: List<Stroke>) {
     if (toRemove.isEmpty()) return
     val ids = toRemove.map { it.id }.toHashSet()
@@ -352,7 +426,7 @@ private fun eraseStrokesAt(x: Float, y: Float, radius: Float, pageIndex: Int, dr
 fun CanvasScreen(
     noteId: Long,
     strokeManager: StrokeManager,
-    contentRepository: NoteContentRepository,
+    contentRepository: DocumentSource,
     onPreviewPathUpdated: (String?) -> Unit,
     onNavigateToMathPage: () -> Unit = {},
     onNavigateBack: () -> Unit = {}
@@ -401,6 +475,7 @@ fun CanvasScreen(
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
     val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
+    var activeMathPageIndex by remember(noteId) { mutableStateOf(0) }
     var selectedMathWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
     var savedCanvasPageHeight by remember(noteId) { mutableStateOf<Float?>(null) }
@@ -413,8 +488,15 @@ fun CanvasScreen(
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
     val mathHitRadiusPx = with(density) { 40.dp.toPx() }
-
-    fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
+    var mathModeEnabled by remember(noteId) { mutableStateOf(false) }
+    var mathMenuVisible by remember(noteId) { mutableStateOf(false) }
+    var showMathEditor by remember(noteId) { mutableStateOf(false) }
+    var stylusPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
+    var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
+    var mathEditorRequest by remember(noteId) {
+        mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, selectedMathWidgetIndex, mathWidgets.filter { it.pageIndex == activeMathPageIndex }))
+    }
+    var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
 
     fun persistChanges(label: String, block: suspend () -> Unit): Job = persistenceScope.launch {
         try {
@@ -426,6 +508,93 @@ fun CanvasScreen(
             android.util.Log.e("CanvasScreen", "$label failed", t)
         }
     }
+
+    fun currentMathPageWidgets(): List<MathWidget> {
+        return mathWidgets.filter { it.pageIndex == activeMathPageIndex }
+    }
+
+    fun currentMathPageWidgetIndices(): List<Int> {
+        return mathWidgets.indices.filter { mathWidgets[it].pageIndex == activeMathPageIndex }
+    }
+
+    fun currentMathPageWidgetIndex(pageLocalIndex: Int): Int? {
+        return currentMathPageWidgetIndices().getOrNull(pageLocalIndex)
+    }
+
+    fun currentMathSelectedWidgetIndex(): Int? {
+        return selectedMathWidgetIndex?.takeIf { it in currentMathPageWidgets().indices }
+    }
+
+    fun syncMathOverlay() {
+        val pageWidgets = currentMathPageWidgets()
+        mathOverlayViewRef.value?.mathWidgets = pageWidgets
+        mathOverlayViewRef.value?.previewWidgets = if (showMathEditor) {
+            buildMathWidgetsFromRequest(mathEditorRequest, pageWidgets, pageIndex = activeMathPageIndex).map { it.asPreview() }
+        } else {
+            emptyList()
+        }
+        mathOverlayViewRef.value?.selectedWidgetIndex = currentMathSelectedWidgetIndex()
+        mathOverlayViewRef.value?.previewWidgetIndex = mathSelectionPreviewWidgetIndex
+        mathOverlayViewRef.value?.showWidgetChrome = false
+        mathOverlayViewRef.value?.refresh()
+    }
+
+    fun persistMathWidgets() {
+        val widgetsSnapshot = currentMathPageWidgets()
+        persistChanges("saveMathWidgets noteId=$noteId") {
+            val previewPath = contentRepository.saveMathWidgets(noteId, activeMathPageIndex, widgetsSnapshot)
+            onPreviewPathUpdated(previewPath)
+        }
+    }
+
+    fun addMathWidget(widget: MathWidget) {
+        val pageWidget = widget.copy(pageIndex = activeMathPageIndex)
+        mathWidgets.add(pageWidget)
+        selectedMathWidgetIndex = currentMathPageWidgets().lastIndex
+        syncMathOverlay()
+        persistMathWidgets()
+    }
+
+    fun addMathWidgets(newWidgets: List<MathWidget>) {
+        if (newWidgets.isEmpty()) {
+            return
+        }
+        mathWidgets.addAll(newWidgets.map { it.copy(pageIndex = activeMathPageIndex) })
+        selectedMathWidgetIndex = currentMathPageWidgets().lastIndex
+        syncMathOverlay()
+        persistMathWidgets()
+    }
+
+    fun updateMathWidget(pageLocalIndex: Int, updater: (MathWidget) -> MathWidget) {
+        val targetIndex = currentMathPageWidgetIndex(pageLocalIndex) ?: return
+        mathWidgets[targetIndex] = updater(mathWidgets[targetIndex]).copy(pageIndex = activeMathPageIndex)
+        selectedMathWidgetIndex = pageLocalIndex
+        syncMathOverlay()
+        persistMathWidgets()
+    }
+
+    fun appendObjectToMathWidget(widgetIndex: Int?, fallbackWidget: MathWidget): Int {
+        val targetIndex = widgetIndex?.takeIf { it in currentMathPageWidgets().indices }
+        if (targetIndex != null) {
+            updateMathWidget(targetIndex) { widget ->
+                widget.appendObject(fallbackWidget.geoObjects.firstOrNull() ?: return@updateMathWidget widget)
+            }
+            return targetIndex
+        }
+        addMathWidget(fallbackWidget.copy(pageIndex = activeMathPageIndex))
+        return currentMathPageWidgets().lastIndex
+    }
+
+    fun createOrUpdateMathWidget(createWidget: () -> MathWidget, addObject: (MathWidget) -> MathWidget = { it }) {
+        val selectedIndex = selectedMathWidgetIndex?.takeIf { it in currentMathPageWidgets().indices }
+        if (selectedIndex != null) {
+            updateMathWidget(selectedIndex) { widget -> addObject(widget) }
+            return
+        }
+        addMathWidget(addObject(createWidget()).copy(pageIndex = activeMathPageIndex))
+    }
+
+    fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
 
     fun cancelViewportFling() {
         viewportFlingJob?.cancel()
@@ -531,20 +700,11 @@ fun CanvasScreen(
         pendingOperationCount.set(result.pendingOperationCount)
         loadVersion += 1
         historyCanvasViewRef.value?.rebuildHistory()
-        mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
+        syncMathOverlay()
     }
     
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
-    var mathModeEnabled by remember(noteId) { mutableStateOf(false) }
-    var mathMenuVisible by remember(noteId) { mutableStateOf(false) }
-    var showMathEditor by remember(noteId) { mutableStateOf(false) }
-    var stylusPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
-    var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
-    var mathEditorRequest by remember(noteId) {
-        mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, selectedMathWidgetIndex, mathWidgets.toList()))
-    }
-    var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
 
     val penPreset1 = remember(noteId) {
         BrushPresetState(BrushPresetId.PEN_1, ComposeColor.Black, 5f, 1f)
@@ -607,7 +767,7 @@ fun CanvasScreen(
 
     fun openMathEditor(operation: MathEditorOperation) {
         mathEditorOperation = operation
-        mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedMathWidgetIndex, mathWidgets.toList())
+        mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedMathWidgetIndex, currentMathPageWidgets())
         stylusPointPreviewPinned = false
         mathSelectionPreviewWidgetIndex = null
         mathOverlayViewRef.value?.previewWidgetIndex = null
@@ -834,20 +994,29 @@ fun CanvasScreen(
 
     val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
         MathTouchRouter(
-            widgets = mathWidgets,
+            widgetsProvider = { currentMathPageWidgets() },
+            updateWidget = { pageLocalIndex, updater ->
+                updateMathWidget(pageLocalIndex, updater)
+            },
             screenToDocument = { x, y -> Offset(x, y) },
             hitRadiusPx = mathHitRadiusPx,
             displayScaleProvider = { if (scale < 0f) 1f else scale },
-            onWidgetsChanged = { _ ->
-                mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
-                mathOverlayViewRef.value?.refresh()
+            onWidgetsChanged = { changedWidgetIds ->
+                val didRebuild = rebuildDependentMathWidgets(mathWidgets, changedWidgetIds)
+                changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
+                    selectedMathWidgetIndex = currentMathPageWidgets().indexOfFirst { it.id == changedWidgetId }.takeIf { it >= 0 }
+                }
+                syncMathOverlay()
+                if (didRebuild) {
+                    persistChanges("saveMathWidgets noteId=$noteId") {
+                        val previewPath = contentRepository.saveMathWidgets(noteId, mathWidgets.toList())
+                        onPreviewPathUpdated(previewPath)
+                    }
+                }
             },
             onDragFinished = {
-                val widgetsSnapshot = mathWidgets.toList()
-                persistChanges("saveMathWidgets noteId=$noteId") {
-                    val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
-                    onPreviewPathUpdated(previewPath)
-                }
+                syncMathOverlay()
+                persistMathWidgets()
             },
             onFocusedWidgetChanged = { focusedIndex ->
                 selectedMathWidgetIndex = focusedIndex
@@ -1558,6 +1727,18 @@ fun CanvasScreen(
             pageCount = pageCount
         ) ?: 0
 
+        LaunchedEffect(currentPageIndex) {
+            activeMathPageIndex = currentPageIndex
+            selectedMathWidgetIndex = null
+            mathSelectionPreviewWidgetIndex = null
+            syncMathOverlay()
+        }
+
+        LaunchedEffect(currentPageIndex, loadVersion) {
+            delay(120)
+            historyCanvasViewRef.value?.prefetchVisibleTiles()
+        }
+
         fun addNextPage() {
             val layout = pageLayout ?: return
             val pageHeightPx = currentPageHeightPx() ?: return
@@ -1606,10 +1787,7 @@ fun CanvasScreen(
         }
 
         fun refreshMathOverlay() {
-            mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
-            mathOverlayViewRef.value?.selectedWidgetIndex = selectedMathWidgetIndex
-            mathOverlayViewRef.value?.previewWidgetIndex = mathSelectionPreviewWidgetIndex
-            mathOverlayViewRef.value?.refresh()
+            syncMathOverlay()
         }
 
         fun setMathSelectionPreview(previewWidgetIndex: Int?) {
@@ -1626,62 +1804,6 @@ fun CanvasScreen(
             selectedMathWidgetIndex = updatedRequest.selectedWidgetIndex
             setMathSelectionPreview(null)
             refreshMathOverlay()
-        }
-
-        fun persistMathWidgets() {
-            val widgetsSnapshot = mathWidgets.toList()
-            persistChanges("saveMathWidgets noteId=$noteId") {
-                val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
-                onPreviewPathUpdated(previewPath)
-            }
-        }
-
-        fun addMathWidget(widget: MathWidget) {
-            mathWidgets.add(widget)
-            selectedMathWidgetIndex = mathWidgets.lastIndex
-            refreshMathOverlay()
-            persistMathWidgets()
-        }
-
-        fun addMathWidgets(newWidgets: List<MathWidget>) {
-            if (newWidgets.isEmpty()) {
-                return
-            }
-            mathWidgets.addAll(newWidgets)
-            selectedMathWidgetIndex = mathWidgets.lastIndex
-            refreshMathOverlay()
-            persistMathWidgets()
-        }
-
-        fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
-            if (index !in mathWidgets.indices) {
-                return
-            }
-            mathWidgets[index] = updater(mathWidgets[index])
-            selectedMathWidgetIndex = index
-            refreshMathOverlay()
-            persistMathWidgets()
-        }
-
-        fun appendObjectToMathWidget(widgetIndex: Int?, fallbackWidget: MathWidget): Int {
-            val targetIndex = widgetIndex?.takeIf { it in mathWidgets.indices }
-            if (targetIndex != null) {
-                updateMathWidget(targetIndex) { widget ->
-                    widget.appendObject(fallbackWidget.geoObjects.firstOrNull() ?: return@updateMathWidget widget)
-                }
-                return targetIndex
-            }
-            addMathWidget(fallbackWidget)
-            return mathWidgets.lastIndex
-        }
-
-        fun createOrUpdateMathWidget(createWidget: () -> MathWidget, addObject: (MathWidget) -> MathWidget = { it }) {
-            val selectedIndex = selectedMathWidgetIndex?.takeIf { it in mathWidgets.indices }
-            if (selectedIndex != null) {
-                updateMathWidget(selectedIndex) { widget -> addObject(widget) }
-                return
-            }
-            addMathWidget(addObject(createWidget()))
         }
 
         Box(
@@ -1766,7 +1888,7 @@ fun CanvasScreen(
                         }
                     },
                     update = { view ->
-                        val mathOverlayVisible = mathModeEnabledState.value || showMathEditorState.value || mathWidgets.isNotEmpty() || mathSelectionPreviewWidgetIndex != null
+                        val mathOverlayVisible = mathModeEnabledState.value || showMathEditorState.value || currentMathPageWidgets().isNotEmpty() || mathSelectionPreviewWidgetIndex != null
                         view.visibility = if (mathOverlayVisible) android.view.View.VISIBLE else android.view.View.GONE
                         view.scaleX = 1f
                         view.scaleY = 1f
@@ -1776,8 +1898,8 @@ fun CanvasScreen(
                         view.pivotY = 0f
                         view.viewportTransform = viewportTransform
                         view.viewportRect = viewportRect
-                        view.mathWidgets = mathWidgets.toList()
-                        view.selectedWidgetIndex = selectedMathWidgetIndex
+                        view.mathWidgets = currentMathPageWidgets()
+                        view.selectedWidgetIndex = currentMathSelectedWidgetIndex()
                         view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
                         view.showAnchors = mathModeEnabledState.value
                         if (!isTransforming) {
@@ -1918,7 +2040,7 @@ fun CanvasScreen(
                                                 currentRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
                                         android.util.Log.d(
                                             "CanvasScreen",
-                                            "touch math-editor-select $touchSummary target=${target?.javaClass?.simpleName ?: "null"} targetWidget=${target.widgetIndexOrNull(mathWidgets)}"
+                                            "touch math-editor-select $touchSummary target=${target?.javaClass?.simpleName ?: "null"} targetWidget=${target.widgetIndexOrNull(currentMathPageWidgets())}"
                                         )
                                         val selectionPoint = if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
                                             snapIntegerPointForStylus(
@@ -1965,13 +2087,13 @@ fun CanvasScreen(
                                                 if (previewRequest != null && previewRequest != currentRequest) {
                                                     mathEditorRequest = previewRequest
                                                     mathOverlayViewRef.value?.previewWidgets = if (showMathEditorState.value) {
-                                                        buildMathWidgetsFromRequest(previewRequest, mathWidgets.toList()).map { it.asPreview() }
+                                                        buildMathWidgetsFromRequest(previewRequest, currentMathPageWidgets(), pageIndex = activeMathPageIndex).map { it.asPreview() }
                                                     } else {
                                                         emptyList()
                                                     }
                                                     mathOverlayViewRef.value?.refresh()
                                                 }
-                                                setMathSelectionPreview(target.widgetIndexOrNull(mathWidgets))
+                                                setMathSelectionPreview(target.widgetIndexOrNull(currentMathPageWidgets()))
                                             }
                                             MotionEvent.ACTION_HOVER_EXIT,
                                             MotionEvent.ACTION_CANCEL -> {
@@ -1982,7 +2104,7 @@ fun CanvasScreen(
                                                 val updatedRequest = currentRequest.applyCanvasSelection(
                                                     target = target,
                                                     documentPoint = selectionPoint,
-                                                    widgets = mathWidgets.toList()
+                                                    widgets = currentMathPageWidgets()
                                                 )
                                                 if (supportsPinnedPointHover) {
                                                     stylusPointPreviewPinned = true
@@ -2471,7 +2593,8 @@ fun CanvasScreen(
             MathEditorDialog(
                 visible = showMathEditor,
                 request = mathEditorRequest,
-                widgets = mathWidgets.toList(),
+                widgets = currentMathPageWidgets(),
+                pageIndex = activeMathPageIndex,
                 onDismiss = {
                     showMathEditor = false
                     mathModeEnabled = false
@@ -2496,11 +2619,8 @@ fun CanvasScreen(
                 },
                 onCreateWidgets = { newWidgets ->
                     addMathWidgets(newWidgets)
-                    if (newWidgets.isNotEmpty()) {
-                        selectedMathWidgetIndex = mathWidgets.lastIndex
-                        setMathSelectionPreview(null)
-                        refreshMathOverlay()
-                    }
+                    setMathSelectionPreview(null)
+                    refreshMathOverlay()
                 },
                 onRenameSelectedWidget = { newLabel ->
                     val index = selectedMathWidgetIndex ?: return@MathEditorDialog

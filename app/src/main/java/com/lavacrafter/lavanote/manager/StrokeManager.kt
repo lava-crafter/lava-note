@@ -300,9 +300,6 @@ class StrokeManager {
         pageIndex: Int,
         points: List<StrokePoint> = emptyList()
     ): Stroke {
-        android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: START strokeId=$strokeId")
-        val geomData = extractMeshFromInkStroke(inkStroke)
-        android.util.Log.d("StrokeManager", "buildStrokeFromInkStroke: geomData.size=${geomData.size}")
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = box?.let { RectF(it.xMin, it.yMin, it.xMax, it.yMax) }
         ensureNextIdAtLeast(strokeId + 1)
@@ -310,7 +307,7 @@ class StrokeManager {
             id = strokeId,
             brush = brush,
             inkStroke = inkStroke,
-            geomData = geomData,
+            geomData = null,
             bounds = bounds,
             points = points,
             pageIndex = pageIndex
@@ -364,7 +361,6 @@ class StrokeManager {
         inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
         inProgressStroke.finishInput()
         val inkStroke = inProgressStroke.toImmutable()
-        val geomData = extractMeshFromInkStroke(inkStroke)
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = if (box != null) RectF(box.xMin, box.yMin, box.xMax, box.yMax) else null
 
@@ -373,7 +369,7 @@ class StrokeManager {
             id = strokeId,
             brush = brush,
             inkStroke = inkStroke,
-            geomData = geomData,
+            geomData = null,
             bounds = bounds,
             points = points,
             pageIndex = pageIndex
@@ -395,17 +391,12 @@ class StrokeManager {
         // 转换为不可变的 InkStroke
         val inkStroke = data.inProgressStroke.toImmutable()
         
-        // 修改 2: 提取几何数据 (用于历史层绘制)
-        // 这一步解决了“折线”问题，因为我们只在结束时提取一次确定的三角形
-        val geomData = extractMeshFromInkStroke(inkStroke)
-        android.util.Log.d("StrokeManager", "finishStroke: id=$id geomData.size=${geomData.size}")
-        
         // 计算边界
         val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(
             id = id,
             brush = data.brush,
             inkStroke = inkStroke,
-            geomData = geomData,
+            geomData = null,
             bounds = null,
             points = data.points.toList(),
             pageIndex = data.pageIndex
@@ -416,7 +407,7 @@ class StrokeManager {
             id = id,
             brush = data.brush,
             inkStroke = inkStroke,
-            geomData = geomData,
+            geomData = null,
             bounds = bounds,
             points = data.points.toList(),
             pageIndex = data.pageIndex
@@ -637,8 +628,8 @@ data class Stroke(
     val id: Int,
     val brush: Brush,
     val inkStroke: InkStroke,
-    // 允许为空，因为烘焙到 FBO 后我们会设为 null 以释放内存
-    var geomData: List<MeshGeom>? = null, 
+    // Mesh geometry is kept nullable and left empty on the hot path; preview can rebuild from inkStroke/points when needed.
+    var geomData: List<MeshGeom>? = null,
     val bounds: RectF? = null,
     val points: List<StrokePoint> = emptyList(),
     val pageIndex: Int

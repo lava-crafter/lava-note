@@ -112,6 +112,50 @@ class TiledInkHistoryRenderer(
         }
     }
 
+    fun prefetch(state: InkHistoryRenderState) {
+        val visibleDocumentRect = state.viewportRect ?: return
+        val documentBounds = resolveDocumentBounds(state) ?: return
+
+        val clippedVisibleDocumentRect = RectF(visibleDocumentRect)
+        if (!clippedVisibleDocumentRect.intersect(documentBounds)) {
+            return
+        }
+
+        val scaleBucket = bucketScale(state.viewportTransform.safeScale)
+        val tileDocumentSize = tileSizePx / scaleBucket
+        val startTileX = floor(clippedVisibleDocumentRect.left / tileDocumentSize).toInt()
+        val endTileX = floor((clippedVisibleDocumentRect.right - 0.0001f) / tileDocumentSize).toInt()
+        val startTileY = floor(clippedVisibleDocumentRect.top / tileDocumentSize).toInt()
+        val endTileY = floor((clippedVisibleDocumentRect.bottom - 0.0001f) / tileDocumentSize).toInt()
+
+        for (tileX in startTileX..endTileX) {
+            val tileLeft = tileX * tileDocumentSize
+            val tileRight = min(tileLeft + tileDocumentSize, documentBounds.right)
+            if (tileRight <= documentBounds.left) {
+                continue
+            }
+            for (tileY in startTileY..endTileY) {
+                val tileTop = tileY * tileDocumentSize
+                val tileBottom = min(tileTop + tileDocumentSize, documentBounds.bottom)
+                if (tileBottom <= documentBounds.top) {
+                    continue
+                }
+
+                val tileDocumentRect = RectF(
+                    max(tileLeft, documentBounds.left),
+                    max(tileTop, documentBounds.top),
+                    tileRight,
+                    tileBottom
+                )
+                if (tileDocumentRect.width() <= 0f || tileDocumentRect.height() <= 0f) {
+                    continue
+                }
+
+                obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY)
+            }
+        }
+    }
+
     private fun obtainTileBitmap(
         state: InkHistoryRenderState,
         renderDocumentRect: RectF,

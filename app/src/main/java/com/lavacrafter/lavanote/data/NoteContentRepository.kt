@@ -6,12 +6,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import com.lavacrafter.notes.StrokePreviewRenderer
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.math.drawMathWidget
 import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
 import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
 import com.lavacrafter.notes.math.nextMathWidgetId
+import com.lavacrafter.notes.data.DocumentPageSnapshot
+import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.MathSnapshot
 import com.lavacrafter.notes.data.toMathWidget
 import com.lavacrafter.notes.data.toSnapshot
@@ -44,7 +47,7 @@ import kotlin.math.round
 class NoteContentRepository(
     private val context: Context,
     private val strokeManager: StrokeManager
-) {
+) : DocumentSource {
     // 2 MB upper bound to avoid OOM/crash when operation log is partially written after process kill.
     private val maxOperationPayloadSize = 2 * 1024 * 1024
     private val proto = ProtoBuf
@@ -56,7 +59,7 @@ class NoteContentRepository(
         appendMutexByNote.getOrPut(noteId) { Mutex() }
     }
 
-    suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
+    override suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val rebuilt = readMergedStrokes(noteId)
             val operations = readOperations(noteId)
@@ -68,15 +71,34 @@ class NoteContentRepository(
         }
     }
 
-    suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
+    override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot = withContext(Dispatchers.IO) {
+        val result = loadNote(noteId)
+        DocumentPageSnapshot(
+            pageIndex = pageIndex,
+            strokes = result.strokes.filter { it.pageIndex == pageIndex },
+            mathWidgets = result.mathWidgets.filter { it.pageIndex == pageIndex }
+        )
+    }
+
+    override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? {
+        var previewPath: String? = null
+        widgets.groupBy { it.pageIndex }.forEach { (pageIndex, pageWidgets) ->
+            previewPath = saveMathWidgets(noteId, pageIndex, pageWidgets)
+        }
+        return previewPath
+    }
+
+    override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             fileStore.ensureNoteDir(noteId)
             val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
-            val snapshot = MathSnapshot(widgets = widgets.map { it.toSnapshot() })
+            val existingWidgets = readMathWidgets(noteId)
+            val mergedWidgets = existingWidgets.filterNot { it.pageIndex == pageIndex } + widgets.map { it.copy(pageIndex = pageIndex) }
+            val snapshot = MathSnapshot(widgets = mergedWidgets.map { it.toSnapshot() })
             writeMathSnapshotAtomically(mathSnapshotFile, snapshot)
             val strokes = readMergedStrokes(noteId)
             return@withLock try {
-                generatePreview(noteId, strokes, widgets)
+                generatePreview(noteId, strokes, mergedWidgets)
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
@@ -87,7 +109,7 @@ class NoteContentRepository(
         }
     }
 
-    suspend fun appendAdd(noteId: Long, stroke: Stroke) {
+    override suspend fun appendAdd(noteId: Long, stroke: Stroke) {
         val strokeData = strokeManager.toStrokeData(stroke)
         if (strokeData.points.isEmpty()) {
             android.util.Log.w("NoteContentRepository", "appendAdd skipped empty points noteId=$noteId strokeId=${stroke.id}")
@@ -97,7 +119,7 @@ class NoteContentRepository(
         android.util.Log.d("NoteContentRepository", "appendAdd noteId=$noteId strokeId=${stroke.id} points=${strokeData.points.size}")
     }
 
-    suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
+    override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
         if (targetIds.isEmpty()) {
             return
         }
@@ -105,12 +127,12 @@ class NoteContentRepository(
         android.util.Log.d("NoteContentRepository", "appendRemoveMany noteId=$noteId ids=${targetIds.size}")
     }
 
-    suspend fun appendClear(noteId: Long) {
+    override suspend fun appendClear(noteId: Long) {
         appendOperation(noteId, NoteOperation(type = OpType.CLEAR))
         android.util.Log.d("NoteContentRepository", "appendClear noteId=$noteId")
     }
 
-    suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
+    override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             fileStore.ensureNoteDir(noteId)
             val snapshotFile = fileStore.snapshotFile(noteId)
@@ -143,11 +165,11 @@ class NoteContentRepository(
         }
     }
 
-    fun deleteNoteFiles(noteId: Long) {
+    override fun deleteNoteFiles(noteId: Long) {
         fileStore.deleteNoteFiles(noteId)
     }
 
-    fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
+    override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
         fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
     }
 
@@ -454,60 +476,8 @@ class NoteContentRepository(
         canvas.translate(offsetX, offsetY)
         canvas.scale(scale, scale)
 
-        val strokePaint = Paint().apply {
-            style = Paint.Style.STROKE
-            isAntiAlias = true
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        val fillPaint = Paint().apply {
-            style = Paint.Style.FILL
-            isAntiAlias = true
-        }
-        val path = android.graphics.Path()
-
         strokes.forEach { stroke ->
-            val meshList = stroke.geomData
-            if (!meshList.isNullOrEmpty()) {
-                fillPaint.color = stroke.brush.color
-                meshList.forEach { mesh ->
-                    val vertexCount = mesh.vertices.size / 2
-                    val indexCount = mesh.indices.size
-                    if (vertexCount > 0 && indexCount > 0) {
-                        try {
-                            canvas.drawVertices(
-                                Canvas.VertexMode.TRIANGLES,
-                                vertexCount,
-                                mesh.vertices,
-                                0, null, 0, null, 0,
-                                mesh.indices,
-                                0, indexCount,
-                                fillPaint
-                            )
-                        } catch (e: Exception) {
-                            // Fallback omitted for preview thumbnail
-                        }
-                    }
-                }
-            } else if (stroke.points.isNotEmpty()) {
-                strokePaint.color = stroke.brush.color
-                strokePaint.strokeWidth = stroke.brush.size
-                path.rewind()
-                val first = stroke.points[0]
-                path.moveTo(first.x, first.y)
-                for (index in 1 until stroke.points.size) {
-                    val point = stroke.points[index]
-                    path.lineTo(point.x, point.y)
-                }
-                canvas.drawPath(path, strokePaint)
-            } else {
-                val strokeBounds = stroke.bounds
-                if (strokeBounds != null) {
-                    strokePaint.color = stroke.brush.color
-                    strokePaint.strokeWidth = stroke.brush.size
-                    canvas.drawRect(strokeBounds, strokePaint)
-                }
-            }
+            StrokePreviewRenderer.drawStroke(canvas, stroke)
         }
 
         if (mathWidgets.isNotEmpty()) {

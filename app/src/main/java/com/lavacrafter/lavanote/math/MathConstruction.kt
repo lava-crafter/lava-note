@@ -194,7 +194,11 @@ fun MathWidgetDependencySpec.toRequest(selectedWidgetIndex: Int?): MathEditorReq
     )
 }
 
-fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWidget>): List<MathWidget> {
+fun buildMathWidgetsFromRequest(
+    request: MathEditorRequest,
+    widgets: List<MathWidget>,
+    pageIndex: Int = widgets.firstOrNull()?.pageIndex ?: 0
+): List<MathWidget> {
     val guess = request.guess ?: request.center
     val selectedWidget = request.selectedWidgetIndex?.let { widgets.getOrNull(it) }
     val selectedWidgets = when {
@@ -250,6 +254,7 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
                     center = request.center,
                     frameWidthPx = request.frameWidthPx,
                     frameHeightPx = request.frameHeightPx,
+                    pageIndex = pageIndex,
                     label = request.label,
                     gridVisible = request.gridVisible,
                     axisVisible = request.axisVisible
@@ -294,6 +299,7 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
                 createMathPointWidgetAt(
                     point = constrainedPoint,
                     label = request.label,
+                    pageIndex = pageIndex,
                     interactionMode = mode,
                     dependency = dependencySpec,
                     constraintLineWidgetId = request.pointConstraintWidgetId,
@@ -313,6 +319,7 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
                     end = end,
                     label = request.label,
                     representation = request.lineMode.toLineRepresentation(),
+                    pageIndex = pageIndex,
                     interactionMode = MathWidgetInteractionMode.DIRECT,
                     dependency = dependencySpec
                 )
@@ -350,6 +357,7 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
                 createMathWidgetFromGeoObjects(
                     geoObjects = listOf(circle),
                     label = request.label,
+                    pageIndex = pageIndex,
                     interactionMode = MathWidgetInteractionMode.DIRECT,
                     dependency = dependencySpec
                 )
@@ -368,6 +376,7 @@ fun buildMathWidgetsFromRequest(request: MathEditorRequest, widgets: List<MathWi
                     input = request.expression,
                     variableName = request.variableName,
                     label = request.label,
+                    pageIndex = pageIndex,
                     interactionMode = MathWidgetInteractionMode.FUNCTION,
                     dependency = dependencySpec
                 ).copy(
@@ -539,6 +548,7 @@ private fun widgetFromDocumentObject(
     return createMathWidgetFromGeoObjects(
         geoObjects = listOf(geoObject),
         label = label,
+        pageIndex = sourceWidget?.pageIndex ?: 0,
         gridVisible = sourceWidget?.gridVisible ?: true,
         axisVisible = sourceWidget?.axisVisible ?: true,
         backgroundColor = sourceWidget?.backgroundColor ?: android.graphics.Color.WHITE,
@@ -557,6 +567,7 @@ private fun widgetFromLocalObjects(
     return createMathWidgetFromGeoObjects(
         geoObjects = geoObjects,
         label = label,
+        pageIndex = sourceWidget?.pageIndex ?: 0,
         gridVisible = sourceWidget?.gridVisible ?: true,
         axisVisible = sourceWidget?.axisVisible ?: true,
         backgroundColor = sourceWidget?.backgroundColor ?: android.graphics.Color.WHITE,
@@ -568,13 +579,14 @@ private fun widgetFromLocalObjects(
 
 fun buildMathWidgetsFromDependency(
     dependency: MathWidgetDependencySpec,
-    widgets: List<MathWidget>
+    widgets: List<MathWidget>,
+    pageIndex: Int = widgets.firstOrNull()?.pageIndex ?: 0
 ): List<MathWidget> {
     val selectedWidgetIndex = dependency.selectedWidgetId?.let { selectedId ->
         widgets.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
     }
     val request = dependency.toRequest(selectedWidgetIndex)
-    return buildMathWidgetsFromRequest(request, widgets).map { widget ->
+    return buildMathWidgetsFromRequest(request, widgets, pageIndex = pageIndex).map { widget ->
         if (widget.interactionMode == MathWidgetInteractionMode.FUNCTION) {
             widget
         } else {
