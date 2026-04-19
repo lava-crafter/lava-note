@@ -135,3 +135,16 @@ raw MotionEvent
 - 一次异常的笔势之后，写字状态没有被彻底清空，下一笔第一下可能被旧状态挡住。
 
 当前版本已经把这三层都处理掉，所以最新 retest 能恢复正常书写。
+
+## 10. 笔迹样式持久化
+
+主笔记现在把实时层的样式输入直接落到历史层，仍然走 AndroidX Ink 的采样和重建链路，不再手写一套替代渲染。
+
+- `StrokeData` 现在带有 `epsilon`，用于让重建时的 Ink brush 和实时层保持一致。
+- `PointData` 和运行时 `StrokePoint` 现在会保留 `tiltRadians` 和 `orientationRadians`，这样 stylus 轨迹在回放时还能保留笔触质感。
+- `StrokeData` 现在也会保存 `strokeUnitLengthCm`，这样粗细和压感在回放与选区变换后仍能保持和实时层一致的物理尺度。
+- `CanvasScreen.kt` 构造当前笔刷时显式使用和 Ink backend 一致的 epsilon，避免实时层和历史层的笔划形态漂移。
+- `StrokeManager` 负责把 `MotionEvent` 采样直接转换成 `StrokeInput`，保存时也直接从这些样式字段反推 `StrokeData`，保证历史层重建仍然经过 AndroidX Ink。
+- `NoteSnapshot` 已升级到 version 4；旧笔记因为字段有默认值，仍然可以继续加载。
+
+这个方向的原则很简单：几何和样式都尽量交给 AndroidX Ink，仓库里只保存重建所需的最小数据，不存完整 mesh，也不把历史渲染再分叉成另一套专用格式。

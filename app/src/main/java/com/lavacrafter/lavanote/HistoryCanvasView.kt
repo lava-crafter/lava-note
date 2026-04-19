@@ -39,10 +39,6 @@ class HistoryCanvasView @JvmOverloads constructor(
     var canvasConfig: CanvasConfig = CanvasConfig()
         set(value) {
             field = value
-            setLayerType(
-                if (value.dimensions != null) LAYER_TYPE_SOFTWARE else LAYER_TYPE_HARDWARE,
-                null
-            )
             postInvalidate()
         }
 
@@ -81,6 +77,8 @@ class HistoryCanvasView @JvmOverloads constructor(
             field = value?.let { RectF(it) }
             postInvalidate()
         }
+
+    var onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null
 
     init {
         setWillNotDraw(false)
@@ -164,6 +162,10 @@ class HistoryCanvasView @JvmOverloads constructor(
                 pageBackgroundRenderer = PaperPageBackgroundRenderer
             )
         )
+        val renderedStrokeIds = currentDrawingData?.strokes?.mapTo(hashSetOf()) { it.id }.orEmpty()
+        post {
+            onRenderedStrokeIds?.invoke(renderedStrokeIds)
+        }
     }
 
     private fun Matrix.toCanvasViewportTransform(fallback: CanvasViewportTransform): CanvasViewportTransform {

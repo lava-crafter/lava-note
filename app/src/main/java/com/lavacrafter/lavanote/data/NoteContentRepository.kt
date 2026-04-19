@@ -146,7 +146,7 @@ class NoteContentRepository(
                 }
 
             val mergedStrokes = mergedStrokeMap.values.toList()
-            val snapshot = NoteSnapshot(strokes = mergedStrokes)
+            val snapshot = NoteSnapshot(version = 4, strokes = mergedStrokes)
 
             writeSnapshotAtomically(snapshotFile, operationFile, snapshot)
             android.util.Log.d("NoteContentRepository", "compact noteId=$noteId snapshotStrokes=${mergedStrokes.size}")

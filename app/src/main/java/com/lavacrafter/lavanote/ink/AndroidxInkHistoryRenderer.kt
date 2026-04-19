@@ -133,16 +133,16 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
     }
 
     private fun drawStrokeSafely(canvas: Canvas, stroke: Stroke) {
+        if (fallbackStrokeIds.contains(stroke.id)) {
+            drawFallbackStroke(canvas, stroke)
+            return
+        }
+
         if (!canvas.isHardwareAccelerated) {
             android.util.Log.d(
                 "AndroidxInkHistoryRenderer",
                 "drawStrokeSafely: software canvas fallback strokeId=${stroke.id}"
             )
-            drawFallbackStroke(canvas, stroke)
-            return
-        }
-
-        if (fallbackStrokeIds.contains(stroke.id)) {
             drawFallbackStroke(canvas, stroke)
             return
         }

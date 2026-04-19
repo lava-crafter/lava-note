@@ -23,7 +23,13 @@ interface InkInputBackend {
     fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long)
     fun createInkBrush(brush: Brush): InkBrush
 
-    fun startStroke(event: MotionEvent, brush: Brush, pageIndex: Int, pageBounds: RectF): Int
+    fun startStroke(
+        event: MotionEvent,
+        brush: Brush,
+        pageIndex: Int,
+        pageBounds: RectF,
+        strokeUnitLengthCm: Float = androidx.ink.strokes.StrokeInput.NO_STROKE_UNIT_LENGTH
+    ): Int
     fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int)
     fun finishStroke(id: Int, event: MotionEvent?): Stroke?
     fun cancelStroke(id: Int)
@@ -46,7 +52,8 @@ interface InkInputBackend {
         brush: Brush,
         inkStroke: InkStroke,
         pageIndex: Int,
-        points: List<StrokePoint> = emptyList()
+        points: List<StrokePoint> = emptyList(),
+        strokeUnitLengthCm: Float = androidx.ink.strokes.StrokeInput.NO_STROKE_UNIT_LENGTH
     ): Stroke
 
     fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke
@@ -87,8 +94,14 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
         return strokeManager.createInkBrush(brush)
     }
 
-    override fun startStroke(event: MotionEvent, brush: Brush, pageIndex: Int, pageBounds: RectF): Int {
-        return strokeManager.startStroke(event, brush, pageIndex, pageBounds)
+    override fun startStroke(
+        event: MotionEvent,
+        brush: Brush,
+        pageIndex: Int,
+        pageBounds: RectF,
+        strokeUnitLengthCm: Float
+    ): Int {
+        return strokeManager.startStroke(event, brush, pageIndex, pageBounds, strokeUnitLengthCm)
     }
 
     override fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int) {
@@ -137,9 +150,10 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
         brush: Brush,
         inkStroke: InkStroke,
         pageIndex: Int,
-        points: List<StrokePoint>
+        points: List<StrokePoint>,
+        strokeUnitLengthCm: Float
     ): Stroke {
-        return strokeManager.buildStrokeFromInkStroke(strokeId, brush, inkStroke, pageIndex, points)
+        return strokeManager.buildStrokeFromInkStroke(strokeId, brush, inkStroke, pageIndex, points, strokeUnitLengthCm)
     }
 
     override fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke {

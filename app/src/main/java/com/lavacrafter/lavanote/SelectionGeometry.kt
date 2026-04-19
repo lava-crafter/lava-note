@@ -253,10 +253,18 @@ fun transformStroke(stroke: Stroke, matrix: Matrix, strokeManager: StrokeManager
             x = pointArray[0],
             y = pointArray[1],
             pressure = point.pressure,
-            elapsedTimeMillis = point.elapsedTimeMillis
+            elapsedTimeMillis = point.elapsedTimeMillis,
+            tiltRadians = point.tiltRadians,
+            orientationRadians = point.orientationRadians
         )
     }
-    return strokeManager.buildStrokeFromPoints(stroke.id, stroke.brush, mappedPoints, stroke.pageIndex)
+    return strokeManager.buildStrokeFromPoints(
+        stroke.id,
+        stroke.brush,
+        mappedPoints,
+        stroke.pageIndex,
+        stroke.strokeUnitLengthCm
+    )
 }
 
 fun computeSelectionTransform(start: SelectionGestureStart, currentPointer: Offset): SelectionTransform {

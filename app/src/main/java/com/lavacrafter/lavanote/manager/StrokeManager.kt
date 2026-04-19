@@ -23,12 +23,12 @@ import com.lavacrafter.notes.model.PenMode
 import com.lavacrafter.notes.model.ToolType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.PI
 import kotlin.math.round
 
 @OptIn(ExperimentalInkCustomBrushApi::class)
 class StrokeManager {
     private val nextId = AtomicInteger(1)
-    private val fixedStrokeUnitLengthCm = StrokeInput.NO_STROKE_UNIT_LENGTH
     
     // 修改 1: 公开 activeStrokes 给 Renderer 使用
     val activeStrokes = ConcurrentHashMap<Int, InProgressStrokeData>()
@@ -77,7 +77,9 @@ class StrokeManager {
                 x = round(point.x * 100f) / 100f,
                 y = round(point.y * 100f) / 100f,
                 p = round(point.pressure * 100f) / 100f,
-                t = point.elapsedTimeMillis
+                t = point.elapsedTimeMillis,
+                tiltRadians = point.tiltRadians,
+                orientationRadians = point.orientationRadians
             )
         }
 
@@ -88,6 +90,8 @@ class StrokeManager {
             width = stroke.brush.size,
             toolType = typeCode,
             penMode = penModeCode,
+            epsilon = stroke.brush.epsilon,
+            strokeUnitLengthCm = stroke.strokeUnitLengthCm,
             pageIndex = stroke.pageIndex
         )
     }
@@ -118,23 +122,38 @@ class StrokeManager {
                 x = point.x + translationX,
                 y = point.y + translationY,
                 pressure = point.p,
-                elapsedTimeMillis = point.t
+                elapsedTimeMillis = point.t,
+                tiltRadians = point.tiltRadians,
+                orientationRadians = point.orientationRadians
             )
         }
         val brush = Brush(
             type = toolType,
             color = strokeData.color,
             size = strokeData.width,
-            penMode = penMode
+            penMode = penMode,
+            epsilon = strokeData.epsilon
         )
-        return buildStrokeFromPoints(strokeId, brush, points, strokeData.pageIndex)
+        return buildStrokeFromPoints(
+            strokeId = strokeId,
+            brush = brush,
+            points = points,
+            pageIndex = strokeData.pageIndex,
+            strokeUnitLengthCm = strokeData.strokeUnitLengthCm
+        )
     }
 
     fun allocateStrokeId(): Int {
         return nextId.getAndIncrement()
     }
 
-    fun startStroke(event: MotionEvent, brush: Brush, pageIndex: Int, pageBounds: RectF): Int {
+    fun startStroke(
+        event: MotionEvent,
+        brush: Brush,
+        pageIndex: Int,
+        pageBounds: RectF,
+        strokeUnitLengthCm: Float
+    ): Int {
         val id = nextId.getAndIncrement()
         val pointerIndex = event.actionIndex
         val pointerId = event.getPointerId(pointerIndex)
@@ -154,23 +173,12 @@ class StrokeManager {
             androidType = event.getToolType(pointerIndex),
             isStylusLike = isSamsungSpenLike(event) || event.isFromSource(InputDevice.SOURCE_STYLUS)
         )
+        val isStylusLike = toolType == InputToolType.STYLUS
+        val initialSample = captureInputSample(event, pointerIndex, 0L, isStylusLike)
         
         // 添加第一个点
-        inputBatch.add(
-            StrokeInput.create(
-                x = event.getX(pointerIndex),
-                y = event.getY(pointerIndex),
-                elapsedTimeMillis = 0L, // Start at 0 relative time
-                toolType = toolType,
-                strokeUnitLengthCm = fixedStrokeUnitLengthCm,
-                pressure = event.getPressure(pointerIndex)
-            )
-        )
-        lastInputByStroke[id] = InputSample(
-            x = event.getX(pointerIndex),
-            y = event.getY(pointerIndex),
-            elapsedTimeMillis = 0L
-        )
+        inputBatch.add(createStrokeInput(initialSample, toolType, strokeUnitLengthCm))
+        lastInputByStroke[id] = initialSample
         
         inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
 
@@ -180,14 +188,10 @@ class StrokeManager {
             brush = brush,
             pageIndex = pageIndex,
             pageBounds = pageBounds,
+            strokeUnitLengthCm = strokeUnitLengthCm,
             inProgressStroke = inProgressStroke,
             points = mutableListOf(
-                StrokePoint(
-                    x = event.getX(pointerIndex),
-                    y = event.getY(pointerIndex),
-                    pressure = event.getPressure(pointerIndex),
-                    elapsedTimeMillis = 0L
-                )
+                createStrokePoint(initialSample)
             )
         )
         activeStrokes[id] = data
@@ -209,42 +213,26 @@ class StrokeManager {
             androidType = event.getToolType(pointerIndex),
             isStylusLike = isSamsungSpenLike(event) || event.isFromSource(InputDevice.SOURCE_STYLUS)
         )
+        val isStylusLike = toolType == InputToolType.STYLUS
         
         for (i in 0 until event.historySize) {
-            val x = event.getHistoricalX(pointerIndex, i)
-            val y = event.getHistoricalY(pointerIndex, i)
-            if (y < data.pageBounds.top || y >= data.pageBounds.bottom) {
-                continue
-            }
             val elapsedTimeMillis = event.getHistoricalEventTime(i) - startTime
-            if (lastSample != null && lastSample.x == x && lastSample.y == y && lastSample.elapsedTimeMillis == elapsedTimeMillis) {
+            val sample = captureInputSample(event, pointerIndex, elapsedTimeMillis, isStylusLike, historyIndex = i)
+            if (sample.y < data.pageBounds.top || sample.y >= data.pageBounds.bottom) {
                 continue
             }
-             inputBatch.add(
-                StrokeInput.create(
-                    x = x,
-                    y = y,
-                    elapsedTimeMillis = elapsedTimeMillis,
-                    toolType = toolType,
-                    strokeUnitLengthCm = fixedStrokeUnitLengthCm,
-                    pressure = event.getHistoricalPressure(pointerIndex, i)
-                )
-            )
+            if (lastSample == sample) {
+                continue
+            }
+            inputBatch.add(createStrokeInput(sample, toolType, data.strokeUnitLengthCm))
             addedCount++
-            data.points.add(
-                StrokePoint(
-                    x = x,
-                    y = y,
-                    pressure = event.getHistoricalPressure(pointerIndex, i),
-                    elapsedTimeMillis = elapsedTimeMillis
-                )
-            )
-            lastSample = InputSample(x = x, y = y, elapsedTimeMillis = elapsedTimeMillis)
+            data.points.add(createStrokePoint(sample))
+            lastSample = sample
         }
 
-        val currentX = event.getX(pointerIndex)
-        val currentY = event.getY(pointerIndex)
-        if (currentY < data.pageBounds.top || currentY >= data.pageBounds.bottom) {
+        val currentElapsedTimeMillis = event.eventTime - startTime
+        val currentSample = captureInputSample(event, pointerIndex, currentElapsedTimeMillis, isStylusLike)
+        if (currentSample.y < data.pageBounds.top || currentSample.y >= data.pageBounds.bottom) {
             if (addedCount > 0) {
                 inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
                 if (lastSample != null) {
@@ -253,32 +241,11 @@ class StrokeManager {
             }
             return
         }
-        val currentElapsedTimeMillis = event.eventTime - startTime
-        if (lastSample == null || lastSample.x != currentX || lastSample.y != currentY || lastSample.elapsedTimeMillis != currentElapsedTimeMillis) {
-        inputBatch.add(
-            StrokeInput.create(
-                x = currentX,
-                y = currentY,
-                elapsedTimeMillis = currentElapsedTimeMillis,
-                toolType = toolType,
-                strokeUnitLengthCm = fixedStrokeUnitLengthCm,
-                pressure = event.getPressure(pointerIndex)
-            )
-        )
+        if (lastSample != currentSample) {
+            inputBatch.add(createStrokeInput(currentSample, toolType, data.strokeUnitLengthCm))
             addedCount++
-            data.points.add(
-                StrokePoint(
-                    x = currentX,
-                    y = currentY,
-                    pressure = event.getPressure(pointerIndex),
-                    elapsedTimeMillis = currentElapsedTimeMillis
-                )
-            )
-            lastSample = InputSample(
-                x = currentX,
-                y = currentY,
-                elapsedTimeMillis = currentElapsedTimeMillis
-            )
+            data.points.add(createStrokePoint(currentSample))
+            lastSample = currentSample
         }
 
         if (addedCount > 0) {
@@ -298,7 +265,8 @@ class StrokeManager {
         brush: Brush,
         inkStroke: InkStroke,
         pageIndex: Int,
-        points: List<StrokePoint> = emptyList()
+        points: List<StrokePoint> = emptyList(),
+        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
     ): Stroke {
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = box?.let { RectF(it.xMin, it.yMin, it.xMax, it.yMax) }
@@ -310,7 +278,8 @@ class StrokeManager {
             geomData = null,
             bounds = bounds,
             points = points,
-            pageIndex = pageIndex
+            pageIndex = pageIndex,
+            strokeUnitLengthCm = strokeUnitLengthCm
         )
     }
 
@@ -318,7 +287,13 @@ class StrokeManager {
         return buildStrokeFromInkStroke(allocateStrokeId(), brush, inkStroke, pageIndex)
     }
 
-    fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int): Stroke? {
+    fun buildStrokeFromPoints(
+        strokeId: Int,
+        brush: Brush,
+        points: List<StrokePoint>,
+        pageIndex: Int,
+        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
+    ): Stroke? {
         if (points.isEmpty()) {
             return null
         }
@@ -342,16 +317,7 @@ class StrokeManager {
                 return@forEach
             }
 
-            inputBatch.add(
-                StrokeInput.create(
-                    x = point.x,
-                    y = point.y,
-                    elapsedTimeMillis = point.elapsedTimeMillis,
-                    toolType = toolType,
-                    strokeUnitLengthCm = fixedStrokeUnitLengthCm,
-                    pressure = point.pressure
-                )
-            )
+            inputBatch.add(createStrokeInput(point, toolType, strokeUnitLengthCm))
             
             lastX = point.x
             lastY = point.y
@@ -372,7 +338,8 @@ class StrokeManager {
             geomData = null,
             bounds = bounds,
             points = points,
-            pageIndex = pageIndex
+            pageIndex = pageIndex,
+            strokeUnitLengthCm = strokeUnitLengthCm
         )
     }
 
@@ -399,7 +366,8 @@ class StrokeManager {
             geomData = null,
             bounds = null,
             points = data.points.toList(),
-            pageIndex = data.pageIndex
+            pageIndex = data.pageIndex,
+            strokeUnitLengthCm = data.strokeUnitLengthCm
         )
         val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
 
@@ -410,7 +378,8 @@ class StrokeManager {
             geomData = null,
             bounds = bounds,
             points = data.points.toList(),
-            pageIndex = data.pageIndex
+            pageIndex = data.pageIndex,
+            strokeUnitLengthCm = data.strokeUnitLengthCm
         )
     }
 
@@ -592,8 +561,124 @@ class StrokeManager {
             family = family,
             colorIntArgb = brush.color,
             size = brush.size,
-            epsilon = 0.1f
+            epsilon = brush.epsilon
         )
+    }
+
+    private fun createStrokePoint(sample: InputSample): StrokePoint {
+        return StrokePoint(
+            x = sample.x,
+            y = sample.y,
+            pressure = sample.pressure,
+            elapsedTimeMillis = sample.elapsedTimeMillis,
+            tiltRadians = sample.tiltRadians,
+            orientationRadians = sample.orientationRadians
+        )
+    }
+
+    private fun createStrokeInput(
+        sample: InputSample,
+        toolType: InputToolType,
+        strokeUnitLengthCm: Float
+    ): StrokeInput {
+        return StrokeInput.create(
+            x = sample.x,
+            y = sample.y,
+            elapsedTimeMillis = sample.elapsedTimeMillis,
+            toolType = toolType,
+            strokeUnitLengthCm = strokeUnitLengthCm,
+            pressure = sample.pressure,
+            tiltRadians = sample.tiltRadians,
+            orientationRadians = sample.orientationRadians
+        )
+    }
+
+    private fun createStrokeInput(
+        point: StrokePoint,
+        toolType: InputToolType,
+        strokeUnitLengthCm: Float
+    ): StrokeInput {
+        return StrokeInput.create(
+            x = point.x,
+            y = point.y,
+            elapsedTimeMillis = point.elapsedTimeMillis,
+            toolType = toolType,
+            strokeUnitLengthCm = strokeUnitLengthCm,
+            pressure = point.pressure,
+            tiltRadians = point.tiltRadians,
+            orientationRadians = point.orientationRadians
+        )
+    }
+
+    private fun captureInputSample(
+        event: MotionEvent,
+        pointerIndex: Int,
+        elapsedTimeMillis: Long,
+        isStylusLike: Boolean,
+        historyIndex: Int? = null
+    ): InputSample {
+        val x = if (historyIndex == null) event.getX(pointerIndex) else event.getHistoricalX(pointerIndex, historyIndex)
+        val y = if (historyIndex == null) event.getY(pointerIndex) else event.getHistoricalY(pointerIndex, historyIndex)
+        val pressure = if (historyIndex == null) event.getPressure(pointerIndex) else event.getHistoricalPressure(pointerIndex, historyIndex)
+        val tiltRadians = if (isStylusLike) {
+            readStylusAxisValue(event, MotionEvent.AXIS_TILT, pointerIndex, historyIndex, StrokeInput.NO_TILT)
+        } else {
+            StrokeInput.NO_TILT
+        }
+        val orientationRadians = if (isStylusLike) {
+            val rawOrientation = readStylusAxisValue(
+                event = event,
+                axis = MotionEvent.AXIS_ORIENTATION,
+                pointerIndex = pointerIndex,
+                historyIndex = historyIndex,
+                defaultValue = StrokeInput.NO_ORIENTATION
+            )
+            if (rawOrientation == StrokeInput.NO_ORIENTATION) {
+                rawOrientation
+            } else {
+                normalizeInkOrientationRadians(rawOrientation)
+            }
+        } else {
+            StrokeInput.NO_ORIENTATION
+        }
+        return InputSample(
+            x = x,
+            y = y,
+            pressure = pressure,
+            tiltRadians = tiltRadians,
+            orientationRadians = orientationRadians,
+            elapsedTimeMillis = elapsedTimeMillis
+        )
+    }
+
+    private fun readStylusAxisValue(
+        event: MotionEvent,
+        axis: Int,
+        pointerIndex: Int,
+        historyIndex: Int?,
+        defaultValue: Float
+    ): Float {
+        if (!hasStylusAxis(event, axis)) {
+            return defaultValue
+        }
+        return if (historyIndex == null) {
+            event.getAxisValue(axis, pointerIndex)
+        } else {
+            event.getHistoricalAxisValue(axis, pointerIndex, historyIndex)
+        }
+    }
+
+    private fun hasStylusAxis(event: MotionEvent, axis: Int): Boolean {
+        return event.device?.getMotionRange(axis, InputDevice.SOURCE_STYLUS) != null
+    }
+
+    private fun normalizeInkOrientationRadians(orientationRadians: Float): Float {
+        val twoPi = (2f * PI.toFloat())
+        var normalized = (orientationRadians + 2.5f * PI.toFloat()) % twoPi
+        if (normalized < 0f) {
+            normalized += twoPi
+        }
+        return normalized
     }
 
     private fun getInkToolType(androidType: Int, isStylusLike: Boolean = false): InputToolType {
@@ -614,6 +699,7 @@ data class InProgressStrokeData(
     val brush: Brush,
     val pageIndex: Int,
     val pageBounds: RectF,
+    val strokeUnitLengthCm: Float,
     val inProgressStroke: InProgressStroke,
     val points: MutableList<StrokePoint>
 )
@@ -621,6 +707,9 @@ data class InProgressStrokeData(
 data class InputSample(
     val x: Float,
     val y: Float,
+    val pressure: Float,
+    val tiltRadians: Float,
+    val orientationRadians: Float,
     val elapsedTimeMillis: Long
 )
 
@@ -632,14 +721,17 @@ data class Stroke(
     var geomData: List<MeshGeom>? = null,
     val bounds: RectF? = null,
     val points: List<StrokePoint> = emptyList(),
-    val pageIndex: Int
+    val pageIndex: Int,
+    val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
 )
 
 data class StrokePoint(
     val x: Float,
     val y: Float,
     val pressure: Float,
-    val elapsedTimeMillis: Long
+    val elapsedTimeMillis: Long,
+    val tiltRadians: Float = StrokeInput.NO_TILT,
+    val orientationRadians: Float = StrokeInput.NO_ORIENTATION
 )
 
 data class MeshGeom(
