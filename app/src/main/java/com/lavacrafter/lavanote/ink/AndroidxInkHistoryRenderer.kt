@@ -68,7 +68,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                 if (stroke.id in state.hiddenStrokeIds) {
                                     return@strokeLoop
                                 }
-                                val bounds = stroke.bounds
+                                val bounds = resolveStrokeBounds(stroke)
                                 if (visibleRect != null && bounds != null && !intersects(bounds, visibleRect)) {
                                     return@strokeLoop
                                 }
@@ -91,7 +91,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                 if (stroke.id in state.hiddenStrokeIds) {
                                     return@strokeLoop
                                 }
-                                val bounds = stroke.bounds
+                                val bounds = resolveStrokeBounds(stroke)
                                 if (visibleRect != null && bounds != null && !intersects(bounds, visibleRect)) {
                                     return@strokeLoop
                                 }
@@ -115,6 +115,12 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
     private fun intersects(left: RectF, right: RectF): Boolean {
         return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top
+    }
+
+    private fun resolveStrokeBounds(stroke: Stroke): RectF? {
+        stroke.bounds?.let { return it }
+        val box = stroke.inkStroke.shape.computeBoundingBox() ?: return null
+        return RectF(box.xMin, box.yMin, box.xMax, box.yMax)
     }
 
     private fun drawStrokeSafely(canvas: Canvas, stroke: Stroke) {

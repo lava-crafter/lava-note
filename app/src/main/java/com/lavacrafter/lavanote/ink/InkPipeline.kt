@@ -180,12 +180,10 @@ object InkBackendFactory {
         val isLowRamDevice = activityManager?.isLowRamDevice == true
         val tileSizePx = if (isLowRamDevice) 384 else 512
         val maxCacheSizeKb = if (isLowRamDevice) 24 * 1024 else 64 * 1024
-        val tileOverlapPx = if (isLowRamDevice) 16 else 24
         return TiledInkHistoryRenderer(
             delegate = AndroidxInkHistoryRenderer(),
             tileSizePx = tileSizePx,
-            maxCacheSizeKb = maxCacheSizeKb,
-            tileOverlapPx = tileOverlapPx
+            maxCacheSizeKb = maxCacheSizeKb
         )
     }
 }

@@ -2,6 +2,7 @@ package com.lavacrafter.lavanote
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.os.Build
@@ -390,6 +391,7 @@ fun CanvasScreen(
     var activePointerId by remember { mutableStateOf(-1) }
     var activeStrokePageIndex by remember { mutableStateOf<Int?>(null) }
     var activeStrokePageBounds by remember { mutableStateOf<RectF?>(null) }
+    var activeStrokeEventToDocumentMatrix by remember { mutableStateOf<Matrix?>(null) }
     var activeLassoPageIndex by remember { mutableStateOf<Int?>(null) }
     var inProgressOverlayVisible by remember { mutableStateOf(false) }
     val inProgressInkBrushes = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Brush>() }
@@ -458,6 +460,7 @@ fun CanvasScreen(
             inProgressStrokeId = null
             inProgressInkId = null
             activePointerId = -1
+            activeStrokeEventToDocumentMatrix = null
             inProgressOverlayVisible = false
 
             unfinishedStroke?.let { stroke ->
@@ -1448,13 +1451,38 @@ fun CanvasScreen(
                                 inkStroke,
                                 pendingStroke.pageIndex
                             )
+                            val pendingBounds = pendingStroke.bounds
+                            val sdkBounds = renderReadyStroke.bounds
+                            val resolvedBounds = pendingBounds ?: sdkBounds
                             val mergedStroke = renderReadyStroke.copy(
                                 id = pendingStroke.id,
                                 points = pendingStroke.points,
-                                brush = pendingStroke.brush
+                                brush = pendingStroke.brush,
+                                bounds = resolvedBounds,
+                                pageIndex = pendingStroke.pageIndex
                             )
+
+                            if (pendingBounds == null && sdkBounds != null) {
+                                android.util.Log.w(
+                                    "CanvasScreen",
+                                    "commitAndDrainFinishedSdkStrokes: pending bounds missing, sdkBounds=$sdkBounds strokeId=${pendingStroke.id}"
+                                )
+                            } else if (sdkBounds != null && pendingBounds != null) {
+                                val pendingArea = pendingBounds.width().coerceAtLeast(1f) * pendingBounds.height().coerceAtLeast(1f)
+                                val sdkArea = sdkBounds.width().coerceAtLeast(1f) * sdkBounds.height().coerceAtLeast(1f)
+                                val areaRatio = if (pendingArea > sdkArea) pendingArea / sdkArea else sdkArea / pendingArea
+                                if (areaRatio > 6f) {
+                                    android.util.Log.w(
+                                        "CanvasScreen",
+                                        "commitAndDrainFinishedSdkStrokes: SDK/pending bounds diverge strokeId=${pendingStroke.id} areaRatio=$areaRatio pending=$pendingBounds sdk=$sdkBounds"
+                                    )
+                                }
+                            }
                             commitFinishedStroke(mergedStroke)
-                            android.util.Log.d("CanvasScreen", "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId")
+                            android.util.Log.d(
+                                "CanvasScreen",
+                                "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId strokeId=${pendingStroke.id} source=sdk-merged"
+                            )
                         } else {
                             val fallbackStroke = inkBackend.buildStrokeFromInkStroke(currentBrush, inkStroke, activeStrokePageIndex ?: 0)
                             commitFinishedStroke(fallbackStroke)
@@ -1463,7 +1491,8 @@ fun CanvasScreen(
                     }
                 }
                 inkBackend.removeFinishedInkStrokes(inkView, finished.keys)
-                finished.keys.forEach { committedInkIds.remove(it) }
+                // Do not remove keys from committedInkIds; keep them so we don't accidentally re-commit
+                // duplicate strokes if removeFinishedInkStrokes is asynchronous.
                 inProgressOverlayVisible = false
                 android.util.Log.d(
                     "CanvasScreen",
@@ -1782,7 +1811,6 @@ fun CanvasScreen(
                         view.pageSize = canvasPageSize
                         view.documentHeightPx = currentDocumentHeightPx()
                         view.pageGapPx = canvasPageGapPx
-                        view.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
 
                         if (appliedLoadVersion != loadVersion) {
                             appliedLoadVersion = loadVersion
@@ -1832,14 +1860,38 @@ fun CanvasScreen(
                                             "CanvasScreen",
                                             "touch multi-touch bypass pointerCount=${rawEvent.pointerCount} toolType=$toolType stylusSource=$isStylusSource device=$deviceName"
                                         )
+                                        // We are bypassing this event and future events for this gesture.
+                                        // Ensure we clean up any active stroke that was started by the first finger.
+                                        val canceledInkId = inProgressInkId
+                                        if (canceledInkId != null && activePointerId != -1) {
+                                            android.util.Log.d("CanvasScreen", "Synthesizing CANCEL due to multi-touch bypass")
+                                            val cancelEvent = MotionEvent.obtain(event)
+                                            cancelEvent.action = MotionEvent.ACTION_CANCEL
+                                            try {
+                                                inkBackend.cancelInkStroke(this@apply, canceledInkId, cancelEvent)
+                                                inProgressStrokeId?.let { inkBackend.cancelStroke(it) }
+                                                inProgressOverlayVisible = false
+                                            } catch (t: Throwable) {
+                                                android.util.Log.e("CanvasScreen", "Synthesize CANCEL failed", t)
+                                            } finally {
+                                                cancelEvent.recycle()
+                                            }
+                                        }
+                                        activePredictionSession = null
+                                        inProgressInkId = null
+                                        inProgressStrokeId = null
+                                        activeStrokePageIndex = null
+                                        activeStrokePageBounds = null
+                                        activePointerId = -1
+                                        activeStrokeEventToDocumentMatrix = null
                                         return@setOnTouchListener false
                                     }
 
                                     val viewport = viewportTransformState.value
                                     val currentScale = viewport.safeScale
-                                    val inverseMatrix = viewport.screenToDocumentMatrix()
+                                    val eventToDocumentMatrix = activeStrokeEventToDocumentMatrix ?: viewport.screenToDocumentMatrix()
                                     val documentEvent = MotionEvent.obtain(event)
-                                    documentEvent.transform(inverseMatrix)
+                                    documentEvent.transform(eventToDocumentMatrix)
 
                                     val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
                                     val touchSummary = "action=${event.actionMasked} actionIndex=$actionIndex pointerCount=${event.pointerCount} toolType=$toolType stylusSource=$isStylusSource device=$deviceName selectedTool=${selectedToolTypeState.value} mathMode=${mathModeEnabledState.value} showMathEditor=${showMathEditorState.value} activePointerId=$activePointerId inProgressInkId=$inProgressInkId inProgressStrokeId=$inProgressStrokeId scale=$currentScale docPoint=(${documentPoint.x},${documentPoint.y})"
@@ -1996,6 +2048,7 @@ fun CanvasScreen(
                                         activeStrokePageIndex = null
                                         activeStrokePageBounds = null
                                         activePointerId = -1
+                                        activeStrokeEventToDocumentMatrix = null
                                         inProgressOverlayVisible = false
                                     }
 
@@ -2034,6 +2087,7 @@ fun CanvasScreen(
                                                     }
                                                     android.util.Log.d("CanvasScreen", "ACTION_DOWN eraser pointerId=$pointerId")
                                                     activePointerId = pointerId
+                                                    activeStrokeEventToDocumentMatrix = Matrix(eventToDocumentMatrix)
                                                     activeStrokePageIndex = resolvedPageSpec.index
                                                     activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: Float.MAX_VALUE, resolvedPageSpec.bottomPx)
                                                     val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), (eraserSize / 2) / currentScale, resolvedPageSpec.index, drawingData)
@@ -2058,6 +2112,8 @@ fun CanvasScreen(
                                                         documentEvent.recycle(); return@setOnTouchListener false
                                                     }
                                                     activePointerId = pointerId
+                                                    val strokeEventToDocumentMatrix = Matrix(eventToDocumentMatrix)
+                                                    activeStrokeEventToDocumentMatrix = Matrix(strokeEventToDocumentMatrix)
                                                     val activeBrush = currentBrushState.value
                                                     val predictionProfile = resolveStrokePredictionProfile(
                                                         refreshRateHz = displayRefreshRate,
@@ -2074,8 +2130,15 @@ fun CanvasScreen(
                                                     activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: Float.MAX_VALUE, resolvedPageSpec.bottomPx)
                                                     inProgressStrokeId = inkBackend.startStroke(documentEvent, activeBrush, resolvedPageSpec.index, activeStrokePageBounds!!)
                                                     val inkBrush = inkBackend.createInkBrush(activeBrush)
-                                                    val inkInputTransform = viewport.inkInputTransform()
-                                                    inProgressInkId = inkBackend.startInkStroke(this@apply, event, pointerId, inkBrush, inkInputTransform.motionEventToWorldMatrix, inkInputTransform.strokeToWorldMatrix)
+                                                    val strokeToViewMatrix = viewportTransformState.value.documentToScreenMatrix()
+                                                    inProgressInkId = inkBackend.startInkStroke(
+                                                        this@apply,
+                                                        event,
+                                                        pointerId,
+                                                        inkBrush,
+                                                        strokeEventToDocumentMatrix,
+                                                        strokeToViewMatrix
+                                                    )
                                                     inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
                                                     inProgressOverlayVisible = true
                                                     android.util.Log.d(
@@ -2155,6 +2218,7 @@ fun CanvasScreen(
                                                 activeStrokePageIndex = null
                                                 activeStrokePageBounds = null
                                                 activePointerId = -1
+                                                activeStrokeEventToDocumentMatrix = null
                                             }
                                         }
 
@@ -2195,6 +2259,7 @@ fun CanvasScreen(
                                             activeStrokePageIndex = null
                                             activeStrokePageBounds = null
                                             activePointerId = -1
+                                            activeStrokeEventToDocumentMatrix = null
                                         }
 
                                         else -> {
@@ -2213,8 +2278,10 @@ fun CanvasScreen(
                             inProgressView.translationY = 0f
                             inProgressView.pivotX = 0f
                             inProgressView.pivotY = 0f
-                            inProgressView.visibility = android.view.View.VISIBLE
-                            inProgressView.alpha = 1f
+                            
+                            val shouldBeVisible = inProgressOverlayVisible && !isTransforming
+                            inProgressView.visibility = if (shouldBeVisible) android.view.View.VISIBLE else android.view.View.GONE
+                            inProgressView.alpha = if (shouldBeVisible) 1f else 0f
                         }
                     )
                 }

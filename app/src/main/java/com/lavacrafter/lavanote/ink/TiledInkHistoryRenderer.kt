@@ -17,7 +17,6 @@ class TiledInkHistoryRenderer(
     private val delegate: InkHistoryRenderer,
     private val tileSizePx: Int,
     maxCacheSizeKb: Int,
-    private val tileOverlapPx: Int = 24,
     private val scaleBucketStep: Float = 0.125f
 ) : InkHistoryRenderer {
     private data class TileKey(
@@ -115,25 +114,14 @@ class TiledInkHistoryRenderer(
                     continue
                 }
 
-                val renderDocumentRect = expandRenderRect(tileDocumentRect, documentBounds, scaleBucket)
-                val bitmap = obtainTileBitmap(state, renderDocumentRect, scaleBucket, tileX, tileY)
-                val renderScreenRect = RectF(renderDocumentRect).apply {
-                    documentToScreenMatrix.mapRect(this)
-                }
+                val bitmap = obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY)
                 val tileScreenRect = RectF(tileDocumentRect).apply {
                     documentToScreenMatrix.mapRect(this)
                 }
-                if (renderScreenRect.width() <= 0f || renderScreenRect.height() <= 0f) {
+                if (tileScreenRect.width() <= 0f || tileScreenRect.height() <= 0f) {
                     continue
                 }
-
-                canvas.save()
-                try {
-                    canvas.clipRect(tileScreenRect)
-                    canvas.drawBitmap(bitmap, null, renderScreenRect, bitmapPaint)
-                } finally {
-                    canvas.restore()
-                }
+                canvas.drawBitmap(bitmap, null, tileScreenRect, bitmapPaint)
             }
         }
     }
@@ -217,16 +205,6 @@ class TiledInkHistoryRenderer(
             pageSizeWidthBits = pageSize?.width?.toFloat()?.toBits() ?: 0,
             pageSizeHeightBits = pageSize?.height?.toFloat()?.toBits() ?: 0,
             invertYAxis = state.viewportTransform.invertYAxis
-        )
-    }
-
-    private fun expandRenderRect(renderRect: RectF, documentBounds: RectF, scaleBucket: Float): RectF {
-        val overlapDocumentPx = tileOverlapPx / scaleBucket
-        return RectF(
-            max(documentBounds.left, renderRect.left - overlapDocumentPx),
-            max(documentBounds.top, renderRect.top - overlapDocumentPx),
-            min(documentBounds.right, renderRect.right + overlapDocumentPx),
-            min(documentBounds.bottom, renderRect.bottom + overlapDocumentPx)
         )
     }
 
