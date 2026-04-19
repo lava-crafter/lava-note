@@ -22,17 +22,10 @@ class HistoryCanvasView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
+    private val tiledHistoryRenderer: TiledInkHistoryRenderer? = historyRenderer as? TiledInkHistoryRenderer
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
-
-    var pageBackgroundRenderer: PageBackgroundRenderer = PaperPageBackgroundRenderer
-        set(value) {
-            if (field == value) {
-                return
-            }
-            field = value
-            postInvalidate()
-        }
+    private var lastLoggedContentRevision: Long = Long.MIN_VALUE
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
@@ -46,6 +39,10 @@ class HistoryCanvasView @JvmOverloads constructor(
     var canvasConfig: CanvasConfig = CanvasConfig()
         set(value) {
             field = value
+            setLayerType(
+                if (value.dimensions != null) LAYER_TYPE_SOFTWARE else LAYER_TYPE_HARDWARE,
+                null
+            )
             postInvalidate()
         }
 
@@ -87,7 +84,6 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     init {
         setWillNotDraw(false)
-        setLayerType(LAYER_TYPE_HARDWARE, null)
     }
 
     fun initData(data: DrawingData) {
@@ -107,21 +103,17 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     fun addStroke(stroke: com.lavacrafter.notes.manager.Stroke) {
-        invalidate()
+        rebuildHistory()
     }
 
     fun removeStrokes(toRemove: List<com.lavacrafter.notes.manager.Stroke>) {
-        invalidate()
-    }
-
-    fun rebuildHistory() {
-        invalidate()
+        rebuildHistory()
     }
 
     fun prefetchVisibleTiles() {
-        val tiledRenderer = historyRenderer as? TiledInkHistoryRenderer ?: return
         val currentDrawingData = drawingData ?: return
-        tiledRenderer.prefetch(
+        val renderer = tiledHistoryRenderer ?: return
+        renderer.prefetch(
             InkHistoryRenderState(
                 drawingData = currentDrawingData,
                 hiddenStrokeIds = hiddenStrokeIds,
@@ -132,17 +124,35 @@ class HistoryCanvasView @JvmOverloads constructor(
                 viewportTransform = viewportTransform,
                 viewportRect = viewportRect,
                 contentRevision = currentDrawingData.contentRevision,
-                pageBackgroundRenderer = pageBackgroundRenderer
+                pageBackgroundRenderer = PaperPageBackgroundRenderer
             )
         )
     }
 
+    fun rebuildHistory() {
+        android.util.Log.d("HistoryCanvasView", "rebuildHistory: invalidate")
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            invalidate()
+        } else {
+            postInvalidate()
+        }
+    }
+
     override fun onDraw(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
+        val currentDrawingData = drawingData
+        val currentRevision = currentDrawingData?.contentRevision ?: 0L
+        if (currentRevision != lastLoggedContentRevision) {
+            android.util.Log.d(
+                "HistoryCanvasView",
+                "onDraw: revision=$currentRevision strokes=${currentDrawingData?.strokes?.size ?: 0} layerType=$layerType viewportRect=$viewportRect pageSize=$pageSize"
+            )
+            lastLoggedContentRevision = currentRevision
+        }
         historyRenderer.render(
             canvas,
             InkHistoryRenderState(
-                drawingData = drawingData,
+                drawingData = currentDrawingData,
                 hiddenStrokeIds = hiddenStrokeIds,
                 canvasConfig = canvasConfig,
                 pageSize = pageSize,
@@ -150,8 +160,8 @@ class HistoryCanvasView @JvmOverloads constructor(
                 pageGapPx = pageGapPx,
                 viewportTransform = viewportTransform,
                 viewportRect = viewportRect,
-                contentRevision = drawingData?.contentRevision ?: 0L,
-                pageBackgroundRenderer = pageBackgroundRenderer
+                contentRevision = currentRevision,
+                pageBackgroundRenderer = PaperPageBackgroundRenderer
             )
         )
     }

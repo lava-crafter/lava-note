@@ -1602,7 +1602,8 @@ fun CanvasScreen(
     fun commitAndDrainFinishedSdkStrokes(
         inkView: InProgressStrokesView,
         finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null
-    ) {
+    ): Int {
+        var committedCount = 0
         try {
             val finished = finishedStrokes ?: inkBackend.getFinishedInkStrokes(inkView)
             android.util.Log.d(
@@ -1652,12 +1653,14 @@ fun CanvasScreen(
                                 }
                             }
                             commitFinishedStroke(mergedStroke)
+                            committedCount += 1
                             android.util.Log.d(
                                 "CanvasScreen",
                                 "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId strokeId=${pendingStroke.id} source=sdk-merged"
                             )
                         } else {
                             commitFinishedStroke(mergedStroke)
+                            committedCount += 1
                             android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
                         }
                     }
@@ -1674,6 +1677,7 @@ fun CanvasScreen(
         } catch (t: Throwable) {
             android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes failed", t)
         }
+        return committedCount
     }
 
     DisposableEffect(lifecycleOwner, noteId) {
@@ -1822,8 +1826,7 @@ fun CanvasScreen(
                             val validChanges = event.changes.filter { !it.isConsumed }
                             val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
                             val isMultiTouch = validChanges.size >= 2
-                            val isFingerPan = validChanges.size == 1 && palmRejectionEnabled && !hasStylus && selectedToolType != ToolType.LASSO
-                            val isViewportGesture = validChanges.isNotEmpty() && !hasStylus && (isMultiTouch || isFingerPan)
+                            val isViewportGesture = validChanges.isNotEmpty() && isMultiTouch && !hasStylus
                             
                             if (isViewportGesture) {
                                 if (!canvasTransformActive) {
@@ -1853,10 +1856,6 @@ fun CanvasScreen(
                                     offsetX = normalizedOffsets.x
                                     offsetY = normalizedOffsets.y
                                     validChanges.forEach { it.consume() }
-                                    if (isFingerPan && validChanges.size == 1) {
-                                        val change = validChanges.first()
-                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
@@ -1918,7 +1917,6 @@ fun CanvasScreen(
                             this.pageSize = canvasPageSize
                             this.documentHeightPx = currentDocumentHeightPx()
                             this.pageGapPx = canvasPageGapPx
-                            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                             historyCanvasViewRef.value = this
                         }
                     },
@@ -2327,7 +2325,15 @@ fun CanvasScreen(
                                                         }
                                                         activePredictionSession?.record(event)
                                                         inkBackend.finishInkStroke(this@apply, event, activePointerId, inkId)
-                                                        commitAndDrainFinishedSdkStrokes(this)
+                                                        inProgressOverlayVisible = false
+                                                        val committedCount = commitAndDrainFinishedSdkStrokes(this)
+                                                        if (committedCount == 0 && finishedStroke != null && committedInkIds.putIfAbsent(inkId, true) == null) {
+                                                            commitFinishedStroke(finishedStroke)
+                                                            inProgressInkBrushes.remove(inkId)
+                                                            pendingStrokesByInkId.remove(inkId)
+                                                            historyCanvasViewRef.value?.rebuildHistory()
+                                                            android.util.Log.w("CanvasScreen", "ACTION_UP fallback committed strokeId=${finishedStroke.id} inkId=$inkId")
+                                                        }
                                                         android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
                                                     } catch (t: Throwable) {
                                                         android.util.Log.e("CanvasScreen", "ACTION_UP finishStroke failed", t)
@@ -2405,7 +2411,7 @@ fun CanvasScreen(
                             inProgressView.pivotY = 0f
                             
                             val shouldBeVisible = inProgressOverlayVisible && !isTransforming
-                            inProgressView.visibility = if (shouldBeVisible) android.view.View.VISIBLE else android.view.View.GONE
+                            inProgressView.visibility = android.view.View.VISIBLE
                             inProgressView.alpha = if (shouldBeVisible) 1f else 0f
                         }
                     )

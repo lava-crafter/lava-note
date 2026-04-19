@@ -1,7 +1,9 @@
 package com.lavacrafter.notes.ink
 
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Size
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
@@ -33,23 +35,24 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
     private val strokeRenderer = CanvasStrokeRenderer.create()
     private val strokeMatrix = Matrix()
     private val fallbackStrokeIds = HashSet<Int>()
+    private val paperBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+        setShadowLayer(10f, 5f, 5f, Color.argb(80, 0, 0, 0))
+    }
+    private val screenPaperRect = RectF()
 
     override fun render(canvas: Canvas, state: InkHistoryRenderState) {
-        val pageSize = state.pageSize
-        val pageLayout = pageSize?.let { size ->
-            PageLayout(size.width.toFloat(), size.height.toFloat(), state.pageGapPx)
-        }
-
-        state.pageBackgroundRenderer.render(canvas, pageLayout, state)
-
         val drawingData = state.drawingData ?: return
+        val pageSize = state.pageSize
         val visibleRect = state.viewportRect
 
         strokeMatrix.set(state.viewportTransform.documentToScreenMatrix())
 
         canvas.save()
         try {
-            if (pageLayout != null) {
+            if (pageSize != null) {
+                val pageLayout = PageLayout(pageSize.width.toFloat(), pageSize.height.toFloat(), state.pageGapPx)
                 val effectiveDocumentHeight = (state.documentHeightPx ?: pageSize.height.toFloat()).coerceAtLeast(pageSize.height.toFloat())
                 val pageSpecs = pageLayout.pageSpecs(effectiveDocumentHeight)
 
@@ -60,7 +63,8 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                             return@pageLoop
                         }
 
-                        val pageStrokes = drawingData.strokesInPage(pageSpec.index, visibleRect)
+                        drawPaper(canvas, paperRect)
+                        val pageStrokes = drawingData.strokesInPage(pageSpec.index)
                         if (pageStrokes.isNotEmpty()) {
                             canvas.save()
                             canvas.clipRect(mapToScreenRect(paperRect))
@@ -68,7 +72,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                 if (stroke.id in state.hiddenStrokeIds) {
                                     return@strokeLoop
                                 }
-                                val bounds = resolveStrokeBounds(stroke)
+                                val bounds = stroke.bounds
                                 if (visibleRect != null && bounds != null && !intersects(bounds, visibleRect)) {
                                     return@strokeLoop
                                 }
@@ -79,8 +83,14 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                     }
                 }
             } else {
+                val dimensions = state.canvasConfig.dimensions
+                if (dimensions != null) {
+                    val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
+                    drawPaper(canvas, paperRect)
+                }
+
                 synchronized(drawingData.lock) {
-                    val pageStrokes = drawingData.strokesInPage(0, visibleRect)
+                    val pageStrokes = drawingData.strokesInPage(0)
                     if (pageStrokes.isNotEmpty()) {
                         val dimensions = state.canvasConfig.dimensions
                         if (dimensions != null) {
@@ -91,7 +101,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                 if (stroke.id in state.hiddenStrokeIds) {
                                     return@strokeLoop
                                 }
-                                val bounds = resolveStrokeBounds(stroke)
+                                val bounds = stroke.bounds
                                 if (visibleRect != null && bounds != null && !intersects(bounds, visibleRect)) {
                                     return@strokeLoop
                                 }
@@ -107,6 +117,11 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         }
     }
 
+    private fun drawPaper(canvas: Canvas, paperRect: RectF) {
+        val screenRect = mapToScreenRect(paperRect)
+        canvas.drawRect(screenRect, paperBackgroundPaint)
+    }
+
     private fun mapToScreenRect(documentRect: RectF): RectF {
         return RectF(documentRect).apply {
             strokeMatrix.mapRect(this)
@@ -117,13 +132,16 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top
     }
 
-    private fun resolveStrokeBounds(stroke: Stroke): RectF? {
-        stroke.bounds?.let { return it }
-        val box = stroke.inkStroke.shape.computeBoundingBox() ?: return null
-        return RectF(box.xMin, box.yMin, box.xMax, box.yMax)
-    }
-
     private fun drawStrokeSafely(canvas: Canvas, stroke: Stroke) {
+        if (!canvas.isHardwareAccelerated) {
+            android.util.Log.d(
+                "AndroidxInkHistoryRenderer",
+                "drawStrokeSafely: software canvas fallback strokeId=${stroke.id}"
+            )
+            drawFallbackStroke(canvas, stroke)
+            return
+        }
+
         if (fallbackStrokeIds.contains(stroke.id)) {
             drawFallbackStroke(canvas, stroke)
             return
