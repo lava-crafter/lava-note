@@ -52,15 +52,19 @@ class TiledInkHistoryRenderer(
         }
     }
 
-    override fun render(canvas: Canvas, state: InkHistoryRenderState) {
+    override fun render(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
+    ) {
         val visibleDocumentRect = state.viewportRect
         if (visibleDocumentRect == null) {
-            delegate.render(canvas, state)
+            delegate.render(canvas, state, strokeDrawer)
             return
         }
 
         val documentBounds = resolveDocumentBounds(state) ?: run {
-            delegate.render(canvas, state)
+            delegate.render(canvas, state, strokeDrawer)
             return
         }
 
@@ -100,7 +104,7 @@ class TiledInkHistoryRenderer(
                     continue
                 }
 
-                val bitmap = obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY)
+                val bitmap = obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY, strokeDrawer)
                 val tileScreenRect = RectF(tileDocumentRect).apply {
                     documentToScreenMatrix.mapRect(this)
                 }
@@ -151,7 +155,7 @@ class TiledInkHistoryRenderer(
                     continue
                 }
 
-                obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY)
+                obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY, null)
             }
         }
     }
@@ -161,7 +165,8 @@ class TiledInkHistoryRenderer(
         renderDocumentRect: RectF,
         scaleBucket: Float,
         tileX: Int,
-        tileY: Int
+        tileY: Int,
+        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ): Bitmap {
         val key = buildTileKey(state, renderDocumentRect, scaleBucket, tileX, tileY)
         synchronized(cache) {
@@ -170,7 +175,7 @@ class TiledInkHistoryRenderer(
             }
         }
 
-        val bitmap = renderTileBitmap(state, renderDocumentRect, scaleBucket)
+        val bitmap = renderTileBitmap(state, renderDocumentRect, scaleBucket, strokeDrawer)
         synchronized(cache) {
             cache.put(key, bitmap)
         }
@@ -180,7 +185,8 @@ class TiledInkHistoryRenderer(
     private fun renderTileBitmap(
         state: InkHistoryRenderState,
         renderDocumentRect: RectF,
-        scaleBucket: Float
+        scaleBucket: Float,
+        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ): Bitmap {
         val renderWidthPx = max(1, ceil(renderDocumentRect.width() * scaleBucket).toInt())
         val renderHeightPx = max(1, ceil(renderDocumentRect.height() * scaleBucket).toInt())
@@ -201,7 +207,8 @@ class TiledInkHistoryRenderer(
             state.copy(
                 viewportTransform = tileTransform,
                 viewportRect = RectF(renderDocumentRect)
-            )
+            ),
+            strokeDrawer
         )
         return bitmap
     }

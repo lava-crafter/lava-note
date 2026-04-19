@@ -10,9 +10,6 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
-import com.lavacrafter.notes.ink.PageBackgroundRenderer
-import com.lavacrafter.notes.ink.PaperPageBackgroundRenderer
-import com.lavacrafter.notes.ink.TiledInkHistoryRenderer
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
@@ -22,7 +19,6 @@ class HistoryCanvasView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
-    private val tiledHistoryRenderer: TiledInkHistoryRenderer? = historyRenderer as? TiledInkHistoryRenderer
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
@@ -82,6 +78,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     init {
         setWillNotDraw(false)
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
     }
 
     fun initData(data: DrawingData) {
@@ -91,13 +88,11 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
         this.viewportTransform = viewportTransform
-        postInvalidate()
     }
 
     @Deprecated("Use setViewportTransform")
     fun setTransform(matrix: Matrix) {
         viewportTransform = matrix.toCanvasViewportTransform(viewportTransform)
-        postInvalidate()
     }
 
     fun addStroke(stroke: com.lavacrafter.notes.manager.Stroke) {
@@ -106,25 +101,6 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun removeStrokes(toRemove: List<com.lavacrafter.notes.manager.Stroke>) {
         rebuildHistory()
-    }
-
-    fun prefetchVisibleTiles() {
-        val currentDrawingData = drawingData ?: return
-        val renderer = tiledHistoryRenderer ?: return
-        renderer.prefetch(
-            InkHistoryRenderState(
-                drawingData = currentDrawingData,
-                hiddenStrokeIds = hiddenStrokeIds,
-                canvasConfig = canvasConfig,
-                pageSize = pageSize,
-                documentHeightPx = documentHeightPx,
-                pageGapPx = pageGapPx,
-                viewportTransform = viewportTransform,
-                viewportRect = viewportRect,
-                contentRevision = currentDrawingData.contentRevision,
-                pageBackgroundRenderer = PaperPageBackgroundRenderer
-            )
-        )
     }
 
     fun rebuildHistory() {
@@ -143,7 +119,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         if (currentRevision != lastLoggedContentRevision) {
             android.util.Log.d(
                 "HistoryCanvasView",
-                "onDraw: revision=$currentRevision strokes=${currentDrawingData?.strokes?.size ?: 0} layerType=$layerType viewportRect=$viewportRect pageSize=$pageSize"
+                "onDraw: revision=$currentRevision strokes=${currentDrawingData?.strokes?.size ?: 0} layerType=$layerType canvasHw=${canvas.isHardwareAccelerated} viewportRect=$viewportRect pageSize=$pageSize"
             )
             lastLoggedContentRevision = currentRevision
         }
@@ -157,13 +133,12 @@ class HistoryCanvasView @JvmOverloads constructor(
                 documentHeightPx = documentHeightPx,
                 pageGapPx = pageGapPx,
                 viewportTransform = viewportTransform,
-                viewportRect = viewportRect,
-                contentRevision = currentRevision,
-                pageBackgroundRenderer = PaperPageBackgroundRenderer
+                viewportRect = this.viewportRect,
+                contentRevision = currentRevision
             )
-        )
+            )
         val renderedStrokeIds = currentDrawingData?.strokes?.mapTo(hashSetOf()) { it.id }.orEmpty()
-        post {
+        if (renderedStrokeIds.isNotEmpty()) {
             onRenderedStrokeIds?.invoke(renderedStrokeIds)
         }
     }

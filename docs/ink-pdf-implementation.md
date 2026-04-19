@@ -111,10 +111,10 @@ raw MotionEvent
 `HistoryCanvasView` 不会直接重放触摸事件，而是从 `drawingData.strokes` 重建历史层。当前实现直接通过 AndroidX Ink 的 `CanvasStrokeRenderer` 画出每一条已提交 stroke：
 
 - `rebuildHistory()` 只触发重绘，不再维护 RenderNode 树。
-- 每条 stroke 都在当前页裁剪范围内直接绘制，使用同一份 viewport transform。
+- 每条 stroke 都在文档坐标系内直接绘制，屏幕平移和缩放交给 Compose 的 `graphicsLayer` 处理。
 - 历史层的输出和当前写字层共用同一套 Ink stroke 数据，因此不同设备的视觉结果更一致。
 
-这样做的好处是历史层可以在所有设备上统一使用 AndroidX Ink 的渲染路径，减少 RenderNode 分支带来的平台差异。
+这样做的好处是历史层可以在所有设备上统一使用 AndroidX Ink 的渲染路径，并让宿主层只负责硬件合成和视口变换，减少历史层自身的状态分叉。
 
 ## 8. 交互层的特殊处理
 

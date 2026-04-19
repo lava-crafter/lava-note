@@ -657,10 +657,17 @@ fun CanvasScreen(
         }
         inProgressView.postInvalidateOnAnimation()
         refreshInProgressOverlayVisibility()
+        android.util.Log.d(
+            "CanvasScreen",
+            "drainFinishedInkCleanupQueue: removed=${finishedInkIds.size} pendingAfter=${pendingStrokesByInkId.size} overlayVisible=$inProgressOverlayVisible activeStrokeId=$inProgressStrokeId"
+        )
     }
 
     fun onHistoryStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
         queueFinishedInkCleanup(renderedStrokeIds)
+        inProgressViewRef.value?.post {
+            inProgressViewRef.value?.let { drainFinishedInkCleanupQueue(it) }
+        }
     }
 
     fun compactNow(): Job? {
@@ -858,6 +865,7 @@ fun CanvasScreen(
         savedCanvasPageHeight = pageHeight
         historyCanvasViewRef.value?.documentHeightPx = totalHeight
         historyCanvasViewRef.value?.pageSize = android.util.Size(currentWidth.toInt(), pageHeight.toInt())
+        historyCanvasViewRef.value?.pageGapPx = canvasPageGapPx
         persistChanges("updateCanvasSize noteId=$noteId") {
             val note = noteDao.getNoteById(noteId) ?: return@persistChanges
             if (note.canvasHeight != totalHeight || note.canvasPageHeight != pageHeight || note.canvasWidth != currentWidth) {
@@ -1797,6 +1805,13 @@ fun CanvasScreen(
     }
 
     val drawingSurfaceModifier = Modifier.fillMaxSize()
+    val historySurfaceModifier = drawingSurfaceModifier.graphicsLayer(
+        scaleX = viewportScale,
+        scaleY = viewportScale,
+        translationX = offsetX,
+        translationY = offsetY,
+        transformOrigin = TransformOrigin(0f, 0f)
+    )
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFF2B2B2B))) {
         val maxWidth = constraints.maxWidth.toFloat()
@@ -1817,11 +1832,6 @@ fun CanvasScreen(
             selectedMathWidgetIndex = null
             mathSelectionPreviewWidgetIndex = null
             syncMathOverlay()
-        }
-
-        LaunchedEffect(currentPageIndex, loadVersion) {
-            delay(120)
-            historyCanvasViewRef.value?.prefetchVisibleTiles()
         }
 
         fun addNextPage() {
@@ -1989,7 +1999,7 @@ fun CanvasScreen(
                 )
 
                 AndroidView(
-                    modifier = drawingSurfaceModifier,
+                    modifier = historySurfaceModifier,
                     factory = { ctx ->
                         HistoryCanvasView(ctx).apply {
                             initData(drawingData)
@@ -2015,6 +2025,8 @@ fun CanvasScreen(
                         view.pageSize = canvasPageSize
                         view.documentHeightPx = currentDocumentHeightPx()
                         view.pageGapPx = canvasPageGapPx
+                        
+                        view.canvasConfig = canvasConfig
 
                         if (appliedLoadVersion != loadVersion) {
                             appliedLoadVersion = loadVersion
