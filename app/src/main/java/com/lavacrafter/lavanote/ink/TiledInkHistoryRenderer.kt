@@ -22,6 +22,8 @@ class TiledInkHistoryRenderer(
         val backgroundRendererType: String,
         val backgroundRevision: Long,
         val hiddenStrokeIdsHash: Int,
+        val canvasWidthBits: Int,
+        val canvasHeightBits: Int,
         val scaleBucketBits: Int,
         val tileX: Int,
         val tileY: Int,
@@ -220,14 +222,24 @@ class TiledInkHistoryRenderer(
         tileY: Int
     ): TileKey {
         val pageSize = state.pageSize
-        val documentWidthPx = pageSize?.width?.toFloat() ?: state.canvasConfig.dimensions?.width?.toFloat() ?: renderDocumentRect.right
-        val documentHeightPx = state.documentHeightPx ?: pageSize?.height?.toFloat() ?: state.canvasConfig.dimensions?.height?.toFloat() ?: renderDocumentRect.bottom
+        val canvasDimensions = state.canvasDimensions
+        val documentWidthPx = pageSize?.width?.toFloat()
+            ?: canvasDimensions?.width?.toFloat()
+            ?: state.canvasConfig.dimensions?.width?.toFloat()
+            ?: renderDocumentRect.right
+        val documentHeightPx = state.documentHeightPx
+            ?: pageSize?.height?.toFloat()
+            ?: canvasDimensions?.height?.toFloat()
+            ?: state.canvasConfig.dimensions?.height?.toFloat()
+            ?: renderDocumentRect.bottom
         val backgroundRenderer = state.pageBackgroundRenderer
         return TileKey(
             contentRevision = state.contentRevision,
             backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
             backgroundRevision = backgroundRenderer.cacheRevision,
             hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
+            canvasWidthBits = canvasDimensions?.width?.toFloat()?.toBits() ?: 0,
+            canvasHeightBits = canvasDimensions?.height?.toFloat()?.toBits() ?: 0,
             scaleBucketBits = scaleBucket.toBits(),
             tileX = tileX,
             tileY = tileY,
@@ -254,7 +266,7 @@ class TiledInkHistoryRenderer(
             return RectF(0f, 0f, pageSize.width.toFloat(), heightPx)
         }
 
-        val dimensions = state.canvasConfig.dimensions ?: return null
+        val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions ?: return null
         return RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
     }
 }

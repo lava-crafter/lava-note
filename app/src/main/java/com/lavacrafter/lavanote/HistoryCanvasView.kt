@@ -42,6 +42,15 @@ class HistoryCanvasView @JvmOverloads constructor(
             postInvalidate()
         }
 
+    var canvasDimensions: Size? = null
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
     var pageSize: Size? = null
         set(value) {
             if (field == value) {
@@ -114,6 +123,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
             canvasConfig = canvasConfig,
+            canvasDimensions = canvasDimensions,
             pageSize = pageSize,
             documentHeightPx = documentHeightPx,
             pageGapPx = pageGapPx,
@@ -174,6 +184,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 drawingData = currentDrawingData,
                 hiddenStrokeIds = hiddenStrokeIds,
                 canvasConfig = canvasConfig,
+                canvasDimensions = canvasDimensions,
                 pageSize = pageSize,
                 documentHeightPx = documentHeightPx,
                 pageGapPx = pageGapPx,

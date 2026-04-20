@@ -1972,7 +1972,7 @@ fun CanvasScreen(
     val drawingSurfaceModifier = Modifier.fillMaxSize()
     val historySurfaceModifier = drawingSurfaceModifier
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFF2B2B2B))) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE6E6E6))) {
         val maxWidth = constraints.maxWidth.toFloat()
         val maxHeight = constraints.maxHeight.toFloat()
         val topAnchorY = toolbarHeightPx + canvasTopGapPx
@@ -2213,6 +2213,7 @@ fun CanvasScreen(
                         HistoryCanvasView(ctx).apply {
                             initData(drawingData)
                             this.canvasConfig = canvasConfig
+                            this.canvasDimensions = canvasDimensions
                             this.viewportRect = viewportRect
                             this.pageSize = canvasPageSize
                             this.documentHeightPx = currentDocumentHeightPx()
@@ -2231,6 +2232,7 @@ fun CanvasScreen(
                         view.setRenderScaleBucket(historyTransformPreviewScaleBucket ?: viewportTransform.safeScale)
 
                         view.canvasConfig = canvasConfig
+                        view.canvasDimensions = canvasDimensions
                         view.viewportRect = viewportRect
                         view.pageSize = canvasPageSize
                         view.documentHeightPx = currentDocumentHeightPx()
