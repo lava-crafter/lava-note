@@ -1732,11 +1732,14 @@ fun CanvasScreen(
                                     )
                                 }
                             }
+
+                            // Commit the SDK-finished stroke (merged with pending metadata/points) so
+                            // history gets a non-empty mesh/shape instead of local placeholder geometry.
                             commitFinishedStroke(mergedStroke)
                             committedCount += 1
                             android.util.Log.d(
                                 "CanvasScreen",
-                                "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId strokeId=${pendingStroke.id} source=sdk-merged"
+                                "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId strokeId=${mergedStroke.id} source=sdk-finished"
                             )
                         } else {
                             commitFinishedStroke(mergedStroke)
@@ -1805,13 +1808,7 @@ fun CanvasScreen(
     }
 
     val drawingSurfaceModifier = Modifier.fillMaxSize()
-    val historySurfaceModifier = drawingSurfaceModifier.graphicsLayer(
-        scaleX = viewportScale,
-        scaleY = viewportScale,
-        translationX = offsetX,
-        translationY = offsetY,
-        transformOrigin = TransformOrigin(0f, 0f)
-    )
+    val historySurfaceModifier = drawingSurfaceModifier
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFF2B2B2B))) {
         val maxWidth = constraints.maxWidth.toFloat()
@@ -2429,11 +2426,11 @@ fun CanvasScreen(
                                                         activePredictionSession?.record(event)
                                                         inkBackend.finishInkStroke(this@apply, event, activePointerId, inkId)
                                                         val committedCount = commitAndDrainFinishedSdkStrokes(this)
-                                                        if (committedCount == 0 && finishedStroke != null && committedInkIds.putIfAbsent(inkId, true) == null) {
-                                                            commitFinishedStroke(finishedStroke)
-                                                            inProgressInkBrushes.remove(inkId)
-                                                            historyCanvasViewRef.value?.rebuildHistory()
-                                                            android.util.Log.w("CanvasScreen", "ACTION_UP fallback committed strokeId=${finishedStroke.id} inkId=$inkId")
+                                                        if (committedCount == 0 && finishedStroke != null) {
+                                                            android.util.Log.d(
+                                                                "CanvasScreen",
+                                                                "ACTION_UP awaiting onStrokesFinished for inkId=$inkId strokeId=${finishedStroke.id} points=${finishedStroke.points.size}"
+                                                            )
                                                         }
                                                         android.util.Log.d("CanvasScreen", "ACTION_UP finishStroke invoked")
                                                     } catch (t: Throwable) {
