@@ -37,7 +37,7 @@
 4. 再做 palm rejection、套索/橡皮等工具分支。
 5. 最后才进入真正的写字状态机：`AndroidxInkBackend` 先把事件归一化，再把采样同时送入 `StrokeManager` 和 `InProgressStrokesView`，`ACTION_DOWN` 创建 stroke，`ACTION_MOVE` 持续加点，`ACTION_UP` 或 `ACTION_CANCEL` 收束并提交。
 
-实时层现在会先做页内起笔判定：只有第一笔落点在当前页矩形内时，`InProgressStrokesView` 才会开始收笔；开始后则继续采样，页外部分由一个全屏裁剪宿主按当前 viewport 的屏幕坐标裁掉，不会因为碰到边界而中断书写。
+实时层现在会先做页内起笔判定：只有第一笔落点在当前页矩形内时，`InProgressStrokesView` 才会开始收笔；开始后则继续采样，页外部分会通过宿主裁剪和实时视图的 `maskPath` 页外遮罩一起隐藏，不会因为碰到边界而中断书写。
 
 大致可以理解成下面这条管线：
 

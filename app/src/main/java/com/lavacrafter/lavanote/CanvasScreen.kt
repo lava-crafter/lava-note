@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
@@ -152,6 +153,31 @@ private fun RectF.toScreenClipBounds(viewportTransform: CanvasViewportTransform)
         ceil(maxX).toInt(),
         ceil(maxY).toInt()
     )
+}
+
+private fun Rect?.toInProgressStrokeMaskPath(viewWidth: Int, viewHeight: Int): Path? {
+    val visibleBounds = this ?: return null
+    if (viewWidth <= 0 || viewHeight <= 0) {
+        return null
+    }
+
+    return Path().apply {
+        fillType = Path.FillType.EVEN_ODD
+        addRect(
+            0f,
+            0f,
+            viewWidth.toFloat(),
+            viewHeight.toFloat(),
+            Path.Direction.CW
+        )
+        addRect(
+            visibleBounds.left.toFloat(),
+            visibleBounds.top.toFloat(),
+            visibleBounds.right.toFloat(),
+            visibleBounds.bottom.toFloat(),
+            Path.Direction.CW
+        )
+    }
 }
 
 private class ClippedInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context) {
@@ -2691,6 +2717,11 @@ fun CanvasScreen(
                         },
                         update = { host ->
                             val inProgressView = host.inProgressView
+                            val screenClipRect = inProgressStrokeClipBounds?.toScreenClipBounds(viewportTransform)
+                            val inProgressMaskPath = screenClipRect.toInProgressStrokeMaskPath(
+                                host.width,
+                                host.height
+                            )
                             inProgressView.scaleX = 1f
                             inProgressView.scaleY = 1f
                             inProgressView.translationX = 0f
@@ -2699,7 +2730,9 @@ fun CanvasScreen(
                             inProgressView.pivotY = 0f
 
                             drainFinishedInkCleanupQueue(inProgressView)
-                            host.setClipRect(inProgressStrokeClipBounds?.toScreenClipBounds(viewportTransform))
+                            host.setClipRect(screenClipRect)
+                            inProgressView.clipBounds = screenClipRect
+                            inProgressView.maskPath = inProgressMaskPath
 
                             val shouldBeVisible = inProgressOverlayVisible && !isTransforming
                             host.visibility = android.view.View.VISIBLE
