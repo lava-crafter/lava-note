@@ -76,18 +76,13 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 synchronized(drawingData.lock) {
                     pageSpecs.forEach pageLoop@{ pageSpec ->
                         val paperRectDocument = RectF(0f, pageSpec.topPx, pageLayout.pageWidthPx, pageSpec.bottomPx)
-                        
-                        // Check visibility in document space before transform
+
+                        // viewportRect is already in document space.
                         if (visibleRect != null) {
-                            // Transform visible rect to document space
-                            val visibleRectDoc = RectF(visibleRect)
-                            val screenToDocMatrix = state.viewportTransform.screenToDocumentMatrix()
-                            screenToDocMatrix.mapRect(visibleRectDoc)
-                            
-                            if (!intersects(paperRectDocument, visibleRectDoc)) {
+                            if (!intersects(paperRectDocument, visibleRect)) {
                                 android.util.Log.d(
                                     "AndroidxInkHistoryRenderer",
-                                    "skip page pageSpec.index=${pageSpec.index} paperRectDocument=$paperRectDocument visibleRectDoc=$visibleRectDoc"
+                                    "skip page pageSpec.index=${pageSpec.index} paperRectDocument=$paperRectDocument visibleRect=$visibleRect"
                                 )
                                 return@pageLoop
                             }
@@ -104,10 +99,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                 }
                                 val bounds = stroke.bounds
                                 if (visibleRect != null && bounds != null) {
-                                    // Transform bounds to screen space for visibility check
-                                    val boundsScreen = RectF(bounds)
-                                    documentToScreenMatrix.mapRect(boundsScreen)
-                                    if (!intersects(boundsScreen, visibleRect)) {
+                                    if (!intersects(bounds, visibleRect)) {
                                         skippedViewportStrokeCount += 1
                                         return@strokeLoop
                                     }
@@ -139,9 +131,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                             }
                             val bounds = stroke.bounds
                             if (visibleRect != null && bounds != null) {
-                                val boundsScreen = RectF(bounds)
-                                documentToScreenMatrix.mapRect(boundsScreen)
-                                if (!intersects(boundsScreen, visibleRect)) {
+                                if (!intersects(bounds, visibleRect)) {
                                     skippedViewportStrokeCount += 1
                                     return@strokeLoop
                                 }
