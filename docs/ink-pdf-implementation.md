@@ -37,6 +37,8 @@
 4. 再做 palm rejection、套索/橡皮等工具分支。
 5. 最后才进入真正的写字状态机：`AndroidxInkBackend` 先把事件归一化，再把采样同时送入 `StrokeManager` 和 `InProgressStrokesView`，`ACTION_DOWN` 创建 stroke，`ACTION_MOVE` 持续加点，`ACTION_UP` 或 `ACTION_CANCEL` 收束并提交。
 
+实时层现在会先做页内起笔判定：只有第一笔落点在当前页矩形内时，`InProgressStrokesView` 才会开始收笔；开始后则继续采样，页外部分由一个全屏裁剪宿主按当前 viewport 的屏幕坐标裁掉，不会因为碰到边界而中断书写。
+
 大致可以理解成下面这条管线：
 
 ```text
@@ -115,6 +117,8 @@ raw MotionEvent
 - 缩放进行中会冻结历史层的渲染桶，并把它限制在一个较低的预览上限，这样缩小时能用更少的 tile 覆盖更大的文档区域；缩放结束后才切回当前 scale 并重绘高清历史位图。
 - 缩放结束后会在后台预热当前 scale 附近的几个 bucket，减少下一次放大或缩小时的 tile cache miss。
 - 历史层的输出和当前写字层共用同一套 Ink stroke 数据，因此不同设备的视觉结果更一致。
+
+屏幕旋转或其他尺寸变化时，画布不会回到初始居中位置，而是以当前可见区域中心对应的文档点作为锚点重新计算 offset，这样屏幕上的内容会尽量保持原地。
 
 这样做的好处是历史层可以在所有设备上统一使用 AndroidX Ink 的渲染路径，并让宿主层只负责硬件合成和视口变换，减少历史层自身的状态分叉。
 

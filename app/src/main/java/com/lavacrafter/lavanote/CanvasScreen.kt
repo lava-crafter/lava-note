@@ -1,6 +1,7 @@
 package com.lavacrafter.lavanote
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.PixelFormat
@@ -118,13 +119,81 @@ private fun previewHistoryScaleBucket(scale: Float): Float {
     return scale.coerceAtLeast(0.001f).coerceAtMost(HISTORY_TRANSFORM_PREVIEW_SCALE_CAP)
 }
 
-private fun RectF.toClipBounds(): Rect {
-    return Rect(
-        floor(left).toInt(),
-        floor(top).toInt(),
-        ceil(right).toInt(),
-        ceil(bottom).toInt()
+private fun viewportCenterDocumentPoint(
+    offsetX: Float,
+    offsetY: Float,
+    scale: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    topAnchorY: Float
+): Offset {
+    val safeScale = scale.coerceAtLeast(0.001f)
+    val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
+    val centerScreenX = viewportWidth / 2f
+    val centerScreenY = topAnchorY + visibleHeightPx / 2f
+    return Offset(
+        (centerScreenX - offsetX) / safeScale,
+        (centerScreenY - offsetY) / safeScale
     )
+}
+
+private fun RectF.toScreenClipBounds(viewportTransform: CanvasViewportTransform): Rect {
+    val topLeft = viewportTransform.documentToScreen(Offset(left, top))
+    val topRight = viewportTransform.documentToScreen(Offset(right, top))
+    val bottomLeft = viewportTransform.documentToScreen(Offset(left, bottom))
+    val bottomRight = viewportTransform.documentToScreen(Offset(right, bottom))
+    val minX = minOf(topLeft.x, topRight.x, bottomLeft.x, bottomRight.x)
+    val minY = minOf(topLeft.y, topRight.y, bottomLeft.y, bottomRight.y)
+    val maxX = maxOf(topLeft.x, topRight.x, bottomLeft.x, bottomRight.x)
+    val maxY = maxOf(topLeft.y, topRight.y, bottomLeft.y, bottomRight.y)
+    return Rect(
+        floor(minX).toInt(),
+        floor(minY).toInt(),
+        ceil(maxX).toInt(),
+        ceil(maxY).toInt()
+    )
+}
+
+private class ClippedInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context) {
+    private val clipRect = Rect()
+    private var hasClipRect = false
+
+    val inProgressView: InProgressStrokesView = InProgressStrokesView(context).apply {
+        setBackgroundColor(Color.TRANSPARENT)
+        isClickable = false
+        isFocusable = false
+        isFocusableInTouchMode = false
+        importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    init {
+        clipChildren = false
+        clipToPadding = false
+        addView(
+            inProgressView,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        )
+    }
+
+    fun setClipRect(value: Rect?) {
+        hasClipRect = value != null
+        if (value != null) {
+            clipRect.set(value)
+        }
+        invalidate()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val saveCount = canvas.save()
+        try {
+            if (hasClipRect) {
+                canvas.clipRect(clipRect)
+            }
+            super.dispatchDraw(canvas)
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
+    }
 }
 
 private fun addUndoAction(drawingData: DrawingData, action: HistoryAction) {
@@ -241,16 +310,7 @@ private fun resolvePageSpecForPoint(
     val layout = pageLayout
     val heightPx = documentHeightPx
     if (layout != null && heightPx != null) {
-        val pageCount = layout.pageCountForDocumentHeight(heightPx)
-        if (pageCount <= 0) {
-            return null
-        }
-        val pageIndex = layout.pageIndexForCanvasY(documentPoint.y, pageCount)
-        return PageSpec(
-            index = pageIndex,
-            topPx = layout.pageTop(pageIndex),
-            bottomPx = minOf(layout.pageBottom(pageIndex), heightPx)
-        )
+        return layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y, heightPx)
     }
 
     val pageWidthPx = fallbackPageWidthPx ?: return null
@@ -1929,19 +1989,63 @@ fun CanvasScreen(
             offsetY = normalizedOffsets.y
         }
         
-        var initialViewportSet by remember { mutableStateOf(false) }
+        var initialViewportSet by remember(noteId) { mutableStateOf(false) }
+        var lastViewportSize by remember(noteId) { mutableStateOf<android.util.Size?>(null) }
 
-        LaunchedEffect(canvasDimensions, maxWidth) {
-            if (!initialViewportSet && canvasDimensions != null && maxWidth > 0f) {
+        LaunchedEffect(canvasDimensions, maxWidth, maxHeight) {
+            val currentViewportWidth = maxWidth.roundToInt()
+            val currentViewportHeight = maxHeight.roundToInt()
+            if (currentViewportWidth <= 0 || currentViewportHeight <= 0) {
+                return@LaunchedEffect
+            }
+
+            val currentViewportSize = android.util.Size(currentViewportWidth, currentViewportHeight)
+
+            if (!initialViewportSet && canvasDimensions != null) {
                 scale = minCanvasScale
                 offsetX = (maxWidth - canvasDimensions.width * scale) / 2f
                 offsetY = topAnchorY
                 initialViewportSet = true
-            } else if (scale < 0f && canvasDimensions == null) {
+                lastViewportSize = currentViewportSize
+                return@LaunchedEffect
+            }
+
+            if (scale < 0f && canvasDimensions == null) {
                 scale = 1f
                 offsetX = 0f
                 offsetY = topAnchorY
+                lastViewportSize = currentViewportSize
+                return@LaunchedEffect
             }
+
+            val previousViewportSize = lastViewportSize
+            if (initialViewportSet && previousViewportSize != null && previousViewportSize != currentViewportSize) {
+                cancelViewportFling()
+                val currentScale = currentCanvasScale()
+                val anchorDocumentPoint = viewportCenterDocumentPoint(
+                    offsetX = offsetX,
+                    offsetY = offsetY,
+                    scale = currentScale,
+                    viewportWidth = previousViewportSize.width.toFloat(),
+                    viewportHeight = previousViewportSize.height.toFloat(),
+                    topAnchorY = topAnchorY
+                )
+                val targetVisibleHeightPx = (currentViewportHeight.toFloat() - topAnchorY).coerceAtLeast(1f)
+                val targetCenterX = currentViewportWidth / 2f
+                val targetCenterY = topAnchorY + targetVisibleHeightPx / 2f
+                val proposedOffsetX = targetCenterX - anchorDocumentPoint.x * currentScale
+                val proposedOffsetY = targetCenterY - anchorDocumentPoint.y * currentScale
+                val normalizedOffsets = normalizedViewportOffsets(
+                    proposedOffsetX = proposedOffsetX,
+                    proposedOffsetY = proposedOffsetY,
+                    currentScale = currentScale,
+                    viewportWidth = currentViewportWidth.toFloat(),
+                    viewportHeight = currentViewportHeight.toFloat()
+                )
+                offsetX = normalizedOffsets.x
+                offsetY = normalizedOffsets.y
+            }
+            lastViewportSize = currentViewportSize
         }
         
         val viewportRect = remember(scale, offsetX, offsetY, maxWidth, maxHeight) {
@@ -2122,22 +2226,23 @@ fun CanvasScreen(
                     AndroidView(
                         modifier = drawingSurfaceModifier,
                         factory = { ctx ->
-                            InProgressStrokesView(ctx).apply {
-                                inkBackend.prepareInProgressView(this, displayPredictionProfile.handoffDebounceMs)
+                            ClippedInProgressStrokesHost(ctx).apply {
+                                val inkView = inProgressView
+                                inkBackend.prepareInProgressView(inkView, displayPredictionProfile.handoffDebounceMs)
 
-                                addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
+                                inkView.addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
                                     override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
                                         android.util.Log.d("CanvasScreen", "onStrokesFinished: count=${strokes.size}")
                                         if (strokes.isNotEmpty()) {
-                                            commitAndDrainFinishedSdkStrokes(this@apply, strokes)
+                                            commitAndDrainFinishedSdkStrokes(inkView, strokes)
                                         }
                                     }
                                 })
 
                                 // Removed requestUnbufferedDispatch: It bypasses Compose pointer transformations, causing desync with graphicsLayer panning bounds. Compose fully handles scaling mapped hits now.
-                                inProgressViewRef.value = this
+                                inProgressViewRef.value = inkView
 
-                                setOnTouchListener { _, rawEvent ->
+                                inkView.setOnTouchListener { _, rawEvent ->
                                     val event = rawEvent
 
                                     val actionIndex = event.actionIndex
@@ -2159,13 +2264,13 @@ fun CanvasScreen(
                                         )
                                         // We are bypassing this event and future events for this gesture.
                                         // Ensure we clean up any active stroke that was started by the first finger.
-                                        val canceledInkId = inProgressInkId
+                                            val canceledInkId = inProgressInkId
                                         if (canceledInkId != null && activePointerId != -1) {
                                             android.util.Log.d("CanvasScreen", "Synthesizing CANCEL due to multi-touch bypass")
                                             val cancelEvent = MotionEvent.obtain(event)
                                             cancelEvent.action = MotionEvent.ACTION_CANCEL
                                             try {
-                                                inkBackend.cancelInkStroke(this@apply, canceledInkId, cancelEvent)
+                                                    inkBackend.cancelInkStroke(inkView, canceledInkId, cancelEvent)
                                                 inProgressStrokeId?.let { inkBackend.cancelStroke(it) }
                                                 inProgressOverlayVisible = false
                                             } catch (t: Throwable) {
@@ -2197,7 +2302,7 @@ fun CanvasScreen(
 
                                     if (mathModeEnabledState.value && toolType == MotionEvent.TOOL_TYPE_FINGER && !isStylusSource) {
                                         android.util.Log.d("CanvasScreen", "touch math-route finger $touchSummary")
-                                        val mathHandled = mathTouchRouter.onTouchEvent(documentEvent)
+                                            val mathHandled = mathTouchRouter.onTouchEvent(documentEvent)
                                         if (mathHandled) {
                                             documentEvent.recycle()
                                             return@setOnTouchListener true
@@ -2330,7 +2435,7 @@ fun CanvasScreen(
                                         android.util.Log.w("CanvasScreen", "touch actionDown clearing stale in-progress state before new stroke $touchSummary")
                                         try {
                                             inProgressInkId?.let { staleInkId ->
-                                                    inkBackend.cancelInkStroke(this@apply, staleInkId, event)
+                                                    inkBackend.cancelInkStroke(inkView, staleInkId, event)
                                             }
                                         } catch (t: Throwable) {
                                             android.util.Log.w("CanvasScreen", "touch actionDown cancelStroke failed", t)
@@ -2402,7 +2507,7 @@ fun CanvasScreen(
                                                     }
                                                     historyCanvasViewRef.value?.rebuildHistory()
                                                 } else {
-                                                    commitAndDrainFinishedSdkStrokes(this)
+                                                    commitAndDrainFinishedSdkStrokes(inkView)
                                                     if (event.findPointerIndex(pointerId) == -1) {
                                                         android.util.Log.w("CanvasScreen", "ACTION_DOWN invalid pointerId=$pointerId")
                                                         documentEvent.recycle(); return@setOnTouchListener false
@@ -2439,7 +2544,7 @@ fun CanvasScreen(
                                                     val inkBrush = inkBackend.createInkBrush(activeBrush)
                                                     val inkInputTransform = viewportTransformState.value.inkInputTransform()
                                                     inProgressInkId = inkBackend.startInkStroke(
-                                                        this@apply,
+                                                        inkView,
                                                         event,
                                                         pointerId,
                                                         inkBrush,
@@ -2478,9 +2583,9 @@ fun CanvasScreen(
                                                         val predictionEvent = activePredictionSession?.record(event)
                                                         inProgressInkId?.let { inkId ->
                                                             if (predictionEvent != null) {
-                                                                inkBackend.addToInkStroke(this@apply, event, activePointerId, inkId, predictionEvent)
+                                                                inkBackend.addToInkStroke(inkView, event, activePointerId, inkId, predictionEvent)
                                                             } else {
-                                                                inkBackend.addToInkStroke(this@apply, event, activePointerId, inkId)
+                                                                inkBackend.addToInkStroke(inkView, event, activePointerId, inkId)
                                                             }
                                                         }
                                                         inProgressStrokeId?.let { id ->
@@ -2508,8 +2613,8 @@ fun CanvasScreen(
                                                             pendingStrokesByInkId[inkId] = finishedStroke
                                                         }
                                                         activePredictionSession?.record(event)
-                                                        inkBackend.finishInkStroke(this@apply, event, activePointerId, inkId)
-                                                        val committedCount = commitAndDrainFinishedSdkStrokes(this)
+                                                        inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
+                                                        val committedCount = commitAndDrainFinishedSdkStrokes(inkView)
                                                         if (committedCount == 0 && finishedStroke != null) {
                                                             android.util.Log.d(
                                                                 "CanvasScreen",
@@ -2546,8 +2651,8 @@ fun CanvasScreen(
                                             if (canceledInkId != null && canceledStroke != null) {
                                                 pendingStrokesByInkId[canceledInkId] = canceledStroke
                                                 try {
-                                                    inkBackend.finishInkStroke(this@apply, event, activePointerId, canceledInkId)
-                                                    commitAndDrainFinishedSdkStrokes(this)
+                                                    inkBackend.finishInkStroke(inkView, event, activePointerId, canceledInkId)
+                                                    commitAndDrainFinishedSdkStrokes(inkView)
                                                 } catch (t: Throwable) {
                                                     android.util.Log.w("CanvasScreen", "ACTION_CANCEL finish/commit failed, fallback commit", t)
                                                     commitFinishedStroke(canceledStroke)
@@ -2555,7 +2660,7 @@ fun CanvasScreen(
                                             } else if (canceledStroke != null) {
                                                 commitFinishedStroke(canceledStroke)
                                             } else {
-                                                canceledInkId?.let { inkBackend.cancelInkStroke(this@apply, it, event) }
+                                                canceledInkId?.let { inkBackend.cancelInkStroke(inkView, it, event) }
                                                 canceledStrokeId?.let { inkBackend.cancelStroke(it) }
                                             }
 
@@ -2584,7 +2689,8 @@ fun CanvasScreen(
                                 }
                             }
                         },
-                        update = { inProgressView ->
+                        update = { host ->
+                            val inProgressView = host.inProgressView
                             inProgressView.scaleX = 1f
                             inProgressView.scaleY = 1f
                             inProgressView.translationX = 0f
@@ -2593,11 +2699,12 @@ fun CanvasScreen(
                             inProgressView.pivotY = 0f
 
                             drainFinishedInkCleanupQueue(inProgressView)
-                            inProgressView.clipBounds = inProgressStrokeClipBounds?.toClipBounds()
-                            
+                            host.setClipRect(inProgressStrokeClipBounds?.toScreenClipBounds(viewportTransform))
+
                             val shouldBeVisible = inProgressOverlayVisible && !isTransforming
+                            host.visibility = android.view.View.VISIBLE
+                            host.alpha = if (shouldBeVisible) 1f else 0f
                             inProgressView.visibility = android.view.View.VISIBLE
-                            inProgressView.alpha = if (shouldBeVisible) 1f else 0f
                         }
                     )
                 }
