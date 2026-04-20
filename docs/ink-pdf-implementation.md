@@ -108,10 +108,12 @@ raw MotionEvent
 
 ## 7. 历史渲染
 
-`HistoryCanvasView` 不会直接重放触摸事件，而是从 `drawingData.strokes` 重建历史层。当前实现直接通过 AndroidX Ink 的 `CanvasStrokeRenderer` 画出每一条已提交 stroke：
+`HistoryCanvasView` 不会直接重放触摸事件，而是从 `drawingData.strokes` 重建历史层。当前实现通过 `TiledInkHistoryRenderer` 按缩放级别生成并缓存位图 tile，再由 AndroidX Ink 的 `CanvasStrokeRenderer` 绘制每个 tile 内的已提交 stroke：
 
 - `rebuildHistory()` 只触发重绘，不再维护 RenderNode 树。
-- 每条 stroke 都在文档坐标系内直接绘制，屏幕平移和缩放交给 Compose 的 `graphicsLayer` 处理。
+- tile 以文档坐标为基准，根据 `viewportTransform.safeScale` 选择 scale bucket，所以放大后会重建更高精度的历史位图。
+- 缩放进行中会冻结历史层的渲染桶，并把它限制在一个较低的预览上限，这样缩小时能用更少的 tile 覆盖更大的文档区域；缩放结束后才切回当前 scale 并重绘高清历史位图。
+- 缩放结束后会在后台预热当前 scale 附近的几个 bucket，减少下一次放大或缩小时的 tile cache miss。
 - 历史层的输出和当前写字层共用同一套 Ink stroke 数据，因此不同设备的视觉结果更一致。
 
 这样做的好处是历史层可以在所有设备上统一使用 AndroidX Ink 的渲染路径，并让宿主层只负责硬件合成和视口变换，减少历史层自身的状态分叉。

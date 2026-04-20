@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.view.GestureDetector
@@ -87,14 +88,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 
 private const val MAX_UNDO_STEPS = 50
+private const val HISTORY_TRANSFORM_PREVIEW_SCALE_CAP = 2.5f
 
 private fun colorBrightness(color: ComposeColor): Float {
     val hsv = FloatArray(3)
@@ -107,6 +112,19 @@ private fun applyBrightness(color: ComposeColor, brightness: Float): ComposeColo
     Color.colorToHSV(color.toArgb(), hsv)
     hsv[2] = brightness.coerceIn(0f, 1f)
     return ComposeColor(Color.HSVToColor(hsv))
+}
+
+private fun previewHistoryScaleBucket(scale: Float): Float {
+    return scale.coerceAtLeast(0.001f).coerceAtMost(HISTORY_TRANSFORM_PREVIEW_SCALE_CAP)
+}
+
+private fun RectF.toClipBounds(): Rect {
+    return Rect(
+        floor(left).toInt(),
+        floor(top).toInt(),
+        ceil(right).toInt(),
+        ceil(bottom).toInt()
+    )
 }
 
 private fun addUndoAction(drawingData: DrawingData, action: HistoryAction) {
@@ -465,6 +483,7 @@ fun CanvasScreen(
     var activePointerId by remember { mutableStateOf(-1) }
     var activeStrokePageIndex by remember { mutableStateOf<Int?>(null) }
     var activeStrokePageBounds by remember { mutableStateOf<RectF?>(null) }
+    var inProgressStrokeClipBounds by remember { mutableStateOf<RectF?>(null) }
     var activeStrokeEventToDocumentMatrix by remember { mutableStateOf<Matrix?>(null) }
     var activeLassoPageIndex by remember { mutableStateOf<Int?>(null) }
     var inProgressOverlayVisible by remember { mutableStateOf(false) }
@@ -481,6 +500,8 @@ fun CanvasScreen(
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
     var savedCanvasPageHeight by remember(noteId) { mutableStateOf<Float?>(null) }
     var viewportFlingJob by remember(noteId) { mutableStateOf<Job?>(null) }
+    var historyTransformPreviewScaleBucket by remember(noteId) { mutableStateOf<Float?>(null) }
+    val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val canvasConfig = defaultCanvasConfig
     val toolbarHeightDp = 60.dp
@@ -609,6 +630,58 @@ fun CanvasScreen(
 
     fun refreshInProgressOverlayVisibility() {
         inProgressOverlayVisible = inProgressStrokeId != null || pendingStrokesByInkId.isNotEmpty() || pendingFinishedInkIds.isNotEmpty()
+        if (!inProgressOverlayVisible) {
+            inProgressStrokeClipBounds = null
+        }
+    }
+
+    fun cancelHistoryPrefetch() {
+        historyPrefetchJobRef.getAndSet(null)?.cancel()
+    }
+
+    fun historyPrefetchBuckets(scale: Float): List<Float> {
+        val normalizedScale = scale.coerceAtLeast(0.125f)
+        val buckets = when {
+            normalizedScale >= 6f -> listOf(
+                normalizedScale - 0.125f,
+                normalizedScale,
+                normalizedScale + 0.125f
+            )
+
+            normalizedScale >= 3f -> listOf(
+                normalizedScale * 0.75f,
+                normalizedScale,
+                normalizedScale + 0.125f
+            )
+
+            else -> listOf(
+                normalizedScale * 0.5f,
+                normalizedScale - 0.125f,
+                normalizedScale,
+                normalizedScale + 0.125f,
+                normalizedScale * 2f
+            )
+        }
+        return buckets.map { it.coerceIn(0.125f, 10f) }.distinct()
+    }
+
+    fun scheduleHistoryPrefetch() {
+        val historyView = historyCanvasViewRef.value ?: return
+        val prefetchState = historyView.snapshotRenderState() ?: return
+        val prefetchBuckets = historyPrefetchBuckets(prefetchState.viewportTransform.safeScale)
+        cancelHistoryPrefetch()
+        historyPrefetchJobRef.set(
+            scope.launch(Dispatchers.Default) {
+                try {
+                    delay(120)
+                    historyView.prefetchHistoryCache(prefetchState, prefetchBuckets)
+                } catch (_: Throwable) {
+                    // Prefetch is best-effort only.
+                } finally {
+                    historyPrefetchJobRef.set(null)
+                }
+            }
+        )
     }
 
     fun queueFinishedInkCleanup(renderedStrokeIds: Set<Int>) {
@@ -695,6 +768,7 @@ fun CanvasScreen(
             activePointerId = -1
             activeStrokeEventToDocumentMatrix = null
             inProgressOverlayVisible = false
+            refreshInProgressOverlayVisibility()
 
             unfinishedStroke?.let { stroke ->
                 synchronized(drawingData.lock) {
@@ -976,6 +1050,8 @@ fun CanvasScreen(
                 }
             } finally {
                 isTransforming = false
+                historyCanvasViewRef.value?.rebuildHistory()
+                scheduleHistoryPrefetch()
                 viewportFlingJob = null
             }
         }
@@ -1920,6 +1996,8 @@ fun CanvasScreen(
                                 if (!canvasTransformActive) {
                                     canvasTransformActive = true
                                     isTransforming = true
+                                    historyTransformPreviewScaleBucket = previewHistoryScaleBucket(scale)
+                                    cancelHistoryPrefetch()
                                 }
                                 if (isMultiTouch) {
                                     gestureHadMultiTouch = true
@@ -1949,6 +2027,9 @@ fun CanvasScreen(
                         } while (event.changes.any { it.pressed })
                         if (canvasTransformActive) {
                             isTransforming = false
+                            historyTransformPreviewScaleBucket = null
+                            historyCanvasViewRef.value?.rebuildHistory()
+                            scheduleHistoryPrefetch()
                             if (!gestureHadMultiTouch && canvasDimensions != null && currentPageHeightPx() != null) {
                                 val velocity = velocityTracker.calculateVelocity()
                                 startViewportFling(velocity.x, velocity.y, maxWidth, maxHeight)
@@ -2016,14 +2097,13 @@ fun CanvasScreen(
                         view.pivotX = 0f
                         view.pivotY = 0f
                         view.setViewportTransform(viewportTransform)
+                        view.setRenderScaleBucket(historyTransformPreviewScaleBucket ?: viewportTransform.safeScale)
 
                         view.canvasConfig = canvasConfig
                         view.viewportRect = viewportRect
                         view.pageSize = canvasPageSize
                         view.documentHeightPx = currentDocumentHeightPx()
                         view.pageGapPx = canvasPageGapPx
-                        
-                        view.canvasConfig = canvasConfig
 
                         if (appliedLoadVersion != loadVersion) {
                             appliedLoadVersion = loadVersion
@@ -2100,6 +2180,7 @@ fun CanvasScreen(
                                         activeStrokePageBounds = null
                                         activePointerId = -1
                                         activeStrokeEventToDocumentMatrix = null
+                                        refreshInProgressOverlayVisibility()
                                         return@setOnTouchListener false
                                     }
 
@@ -2344,12 +2425,14 @@ fun CanvasScreen(
                                                     }
                                                     activePredictionSession?.record(event)
                                                     activeStrokePageIndex = resolvedPageSpec.index
-                                                    activeStrokePageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: Float.MAX_VALUE, resolvedPageSpec.bottomPx)
+                                                    val pageBounds = RectF(0f, resolvedPageSpec.topPx, pageWidthPx ?: Float.MAX_VALUE, resolvedPageSpec.bottomPx)
+                                                    activeStrokePageBounds = pageBounds
+                                                    inProgressStrokeClipBounds = RectF(pageBounds)
                                                     inProgressStrokeId = inkBackend.startStroke(
                                                         documentEvent,
                                                         activeBrush,
                                                         resolvedPageSpec.index,
-                                                        activeStrokePageBounds!!,
+                                                        pageBounds,
                                                         currentStrokeUnitLengthCm()
                                                     )
                                                     val inkBrush = inkBackend.createInkBrush(activeBrush)
@@ -2509,6 +2592,7 @@ fun CanvasScreen(
                             inProgressView.pivotY = 0f
 
                             drainFinishedInkCleanupQueue(inProgressView)
+                            inProgressView.clipBounds = inProgressStrokeClipBounds?.toClipBounds()
                             
                             val shouldBeVisible = inProgressOverlayVisible && !isTransforming
                             inProgressView.visibility = android.view.View.VISIBLE

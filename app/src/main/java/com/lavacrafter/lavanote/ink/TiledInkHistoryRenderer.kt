@@ -10,7 +10,6 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 class TiledInkHistoryRenderer(
     private val delegate: InkHistoryRenderer,
@@ -73,7 +72,7 @@ class TiledInkHistoryRenderer(
             return
         }
 
-        val scaleBucket = bucketScale(state.viewportTransform.safeScale)
+        val scaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
         val tileDocumentSize = tileSizePx / scaleBucket
         val startTileX = floor(clippedVisibleDocumentRect.left / tileDocumentSize).toInt()
         val endTileX = floor((clippedVisibleDocumentRect.right - 0.0001f) / tileDocumentSize).toInt()
@@ -116,7 +115,7 @@ class TiledInkHistoryRenderer(
         }
     }
 
-    fun prefetch(state: InkHistoryRenderState) {
+    override fun prefetch(state: InkHistoryRenderState) {
         val visibleDocumentRect = state.viewportRect ?: return
         val documentBounds = resolveDocumentBounds(state) ?: return
 
@@ -125,7 +124,7 @@ class TiledInkHistoryRenderer(
             return
         }
 
-        val scaleBucket = bucketScale(state.viewportTransform.safeScale)
+        val scaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
         val tileDocumentSize = tileSizePx / scaleBucket
         val startTileX = floor(clippedVisibleDocumentRect.left / tileDocumentSize).toInt()
         val endTileX = floor((clippedVisibleDocumentRect.right - 0.0001f) / tileDocumentSize).toInt()
@@ -244,7 +243,7 @@ class TiledInkHistoryRenderer(
     }
 
     private fun bucketScale(scale: Float): Float {
-        val stepped = (scale / scaleBucketStep).roundToInt().coerceAtLeast(1) * scaleBucketStep
+        val stepped = ceil(scale / scaleBucketStep).toInt().coerceAtLeast(1) * scaleBucketStep
         return stepped.coerceAtLeast(scaleBucketStep)
     }
 

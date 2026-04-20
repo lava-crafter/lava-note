@@ -21,6 +21,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
+    private var renderScaleBucket: Float = 1f
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
 
     var hiddenStrokeIds: Set<Int> = emptySet()
@@ -34,6 +35,9 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     var canvasConfig: CanvasConfig = CanvasConfig()
         set(value) {
+            if (field == value) {
+                return
+            }
             field = value
             postInvalidate()
         }
@@ -90,9 +94,50 @@ class HistoryCanvasView @JvmOverloads constructor(
         this.viewportTransform = viewportTransform
     }
 
+    fun setRenderScaleBucket(scaleBucket: Float) {
+        val normalizedScale = scaleBucket.coerceAtLeast(0.001f)
+        if (renderScaleBucket == normalizedScale) {
+            return
+        }
+        renderScaleBucket = normalizedScale
+        postInvalidate()
+    }
+
     @Deprecated("Use setViewportTransform")
     fun setTransform(matrix: Matrix) {
         viewportTransform = matrix.toCanvasViewportTransform(viewportTransform)
+    }
+
+    fun snapshotRenderState(renderScaleBucket: Float? = null): InkHistoryRenderState? {
+        val currentDrawingData = drawingData ?: return null
+        return InkHistoryRenderState(
+            drawingData = currentDrawingData,
+            hiddenStrokeIds = hiddenStrokeIds.toSet(),
+            canvasConfig = canvasConfig,
+            pageSize = pageSize,
+            documentHeightPx = documentHeightPx,
+            pageGapPx = pageGapPx,
+            viewportTransform = viewportTransform,
+            renderScaleBucket = renderScaleBucket,
+            viewportRect = viewportRect?.let { RectF(it) },
+            contentRevision = currentDrawingData.contentRevision
+        )
+    }
+
+    fun prefetchHistoryCache(renderScaleBuckets: Collection<Float>) {
+        snapshotRenderState()?.let { state ->
+            prefetchHistoryCache(state, renderScaleBuckets)
+        }
+    }
+
+    fun prefetchHistoryCache(state: InkHistoryRenderState, renderScaleBuckets: Collection<Float>) {
+        val normalizedBuckets = renderScaleBuckets.map { it.coerceAtLeast(0.001f) }.distinct()
+        if (normalizedBuckets.isEmpty()) {
+            return
+        }
+        normalizedBuckets.forEach { scaleBucket ->
+            historyRenderer.prefetch(state.copy(renderScaleBucket = scaleBucket))
+        }
     }
 
     fun addStroke(stroke: com.lavacrafter.notes.manager.Stroke) {
@@ -133,6 +178,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 documentHeightPx = documentHeightPx,
                 pageGapPx = pageGapPx,
                 viewportTransform = viewportTransform,
+                renderScaleBucket = renderScaleBucket,
                 viewportRect = this.viewportRect,
                 contentRevision = currentRevision
             )

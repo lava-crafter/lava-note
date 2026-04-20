@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.ink
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
@@ -202,11 +203,23 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
 }
 
 object InkBackendFactory {
+    private const val HISTORY_TILE_SIZE_PX = 512
+    private const val HISTORY_CACHE_MIN_KB = 16 * 1024
+    private const val HISTORY_CACHE_MAX_KB = 64 * 1024
+    private const val HISTORY_CACHE_FRACTION = 8
+
     fun createInputBackend(strokeManager: StrokeManager): InkInputBackend {
         return AndroidxInkBackend(strokeManager)
     }
 
     fun createHistoryRenderer(context: Context): InkHistoryRenderer {
-        return AndroidxInkHistoryRenderer()
+        val activityManager = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memoryClassKb = (activityManager?.memoryClass ?: 256) * 1024
+        val cacheSizeKb = (memoryClassKb / HISTORY_CACHE_FRACTION).coerceIn(HISTORY_CACHE_MIN_KB, HISTORY_CACHE_MAX_KB)
+        return TiledInkHistoryRenderer(
+            delegate = AndroidxInkHistoryRenderer(),
+            tileSizePx = HISTORY_TILE_SIZE_PX,
+            maxCacheSizeKb = cacheSizeKb
+        )
     }
 }

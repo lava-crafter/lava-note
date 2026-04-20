@@ -22,6 +22,7 @@ data class InkHistoryRenderState(
     val documentHeightPx: Float?,
     val pageGapPx: Float,
     val viewportTransform: CanvasViewportTransform,
+    val renderScaleBucket: Float? = null,
     val viewportRect: RectF?,
     val contentRevision: Long,
     val pageBackgroundRenderer: PageBackgroundRenderer = PaperPageBackgroundRenderer
@@ -33,6 +34,9 @@ interface InkHistoryRenderer {
         state: InkHistoryRenderState,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)? = null
     )
+
+    fun prefetch(state: InkHistoryRenderState) {
+    }
 }
 
 @OptIn(ExperimentalInkCustomBrushApi::class)
@@ -88,29 +92,35 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                             }
                         }
 
-                        drawPaper(canvas, paperRectDocument)
-                        
-                        val pageStrokes = drawingData.strokesInPage(pageSpec.index)
-                        if (pageStrokes.isNotEmpty()) {
-                            pageStrokes.forEach strokeLoop@{ stroke ->
-                                if (stroke.id in state.hiddenStrokeIds) {
-                                    skippedHiddenStrokeCount += 1
-                                    return@strokeLoop
-                                }
-                                val bounds = stroke.bounds
-                                if (visibleRect != null && bounds != null) {
-                                    if (!intersects(bounds, visibleRect)) {
-                                        skippedViewportStrokeCount += 1
+                        val pageSaveCount = canvas.save()
+                        try {
+                            canvas.clipRect(paperRectDocument)
+                            drawPaper(canvas, paperRectDocument)
+
+                            val pageStrokes = drawingData.strokesInPage(pageSpec.index)
+                            if (pageStrokes.isNotEmpty()) {
+                                pageStrokes.forEach strokeLoop@{ stroke ->
+                                    if (stroke.id in state.hiddenStrokeIds) {
+                                        skippedHiddenStrokeCount += 1
                                         return@strokeLoop
                                     }
+                                    val bounds = stroke.bounds
+                                    if (visibleRect != null && bounds != null) {
+                                        if (!intersects(bounds, visibleRect)) {
+                                            skippedViewportStrokeCount += 1
+                                            return@strokeLoop
+                                        }
+                                    }
+                                    if (strokeDrawer != null) {
+                                        strokeDrawer.invoke(stroke.inkStroke)
+                                    } else {
+                                        drawStroke(canvas, stroke)
+                                    }
+                                    renderedStrokeCount += 1
                                 }
-                                if (strokeDrawer != null) {
-                                    strokeDrawer.invoke(stroke.inkStroke)
-                                } else {
-                                    drawStroke(canvas, stroke)
-                                }
-                                renderedStrokeCount += 1
                             }
+                        } finally {
+                            canvas.restoreToCount(pageSaveCount)
                         }
                     }
                 }
@@ -118,31 +128,37 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 val dimensions = state.canvasConfig.dimensions
                 if (dimensions != null) {
                     val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
-                    drawPaper(canvas, paperRect)
-                }
+                    val pageSaveCount = canvas.save()
+                    try {
+                        canvas.clipRect(paperRect)
+                        drawPaper(canvas, paperRect)
 
-                synchronized(drawingData.lock) {
-                    val pageStrokes = drawingData.strokesInPage(0)
-                    if (pageStrokes.isNotEmpty()) {
-                        pageStrokes.forEach strokeLoop@{ stroke ->
-                            if (stroke.id in state.hiddenStrokeIds) {
-                                skippedHiddenStrokeCount += 1
-                                return@strokeLoop
-                            }
-                            val bounds = stroke.bounds
-                            if (visibleRect != null && bounds != null) {
-                                if (!intersects(bounds, visibleRect)) {
-                                    skippedViewportStrokeCount += 1
-                                    return@strokeLoop
+                        synchronized(drawingData.lock) {
+                            val pageStrokes = drawingData.strokesInPage(0)
+                            if (pageStrokes.isNotEmpty()) {
+                                pageStrokes.forEach strokeLoop@{ stroke ->
+                                    if (stroke.id in state.hiddenStrokeIds) {
+                                        skippedHiddenStrokeCount += 1
+                                        return@strokeLoop
+                                    }
+                                    val bounds = stroke.bounds
+                                    if (visibleRect != null && bounds != null) {
+                                        if (!intersects(bounds, visibleRect)) {
+                                            skippedViewportStrokeCount += 1
+                                            return@strokeLoop
+                                        }
+                                    }
+                                    if (strokeDrawer != null) {
+                                        strokeDrawer.invoke(stroke.inkStroke)
+                                    } else {
+                                        drawStroke(canvas, stroke)
+                                    }
+                                    renderedStrokeCount += 1
                                 }
                             }
-                            if (strokeDrawer != null) {
-                                strokeDrawer.invoke(stroke.inkStroke)
-                            } else {
-                                drawStroke(canvas, stroke)
-                            }
-                            renderedStrokeCount += 1
                         }
+                    } finally {
+                        canvas.restoreToCount(pageSaveCount)
                     }
                 }
             }
