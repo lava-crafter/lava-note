@@ -2353,14 +2353,14 @@ fun CanvasScreen(
                                                         currentStrokeUnitLengthCm()
                                                     )
                                                     val inkBrush = inkBackend.createInkBrush(activeBrush)
-                                                    val strokeToViewMatrix = viewportTransformState.value.documentToScreenMatrix()
+                                                    val inkInputTransform = viewportTransformState.value.inkInputTransform()
                                                     inProgressInkId = inkBackend.startInkStroke(
                                                         this@apply,
                                                         event,
                                                         pointerId,
                                                         inkBrush,
                                                         strokeEventToDocumentMatrix,
-                                                        strokeToViewMatrix
+                                                        inkInputTransform.strokeToWorldMatrix
                                                     )
                                                     inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
                                                     inProgressOverlayVisible = true
