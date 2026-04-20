@@ -1990,7 +1990,8 @@ fun CanvasScreen(
                             val validChanges = event.changes.filter { !it.isConsumed }
                             val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
                             val isMultiTouch = validChanges.size >= 2
-                            val isViewportGesture = validChanges.isNotEmpty() && isMultiTouch && !hasStylus
+                            val isSingleFingerTouch = validChanges.size == 1 && validChanges.firstOrNull()?.type == androidx.compose.ui.input.pointer.PointerType.Touch
+                            val isViewportGesture = validChanges.isNotEmpty() && !hasStylus && (isMultiTouch || (palmRejectionEnabledState.value && isSingleFingerTouch))
                             
                             if (isViewportGesture) {
                                 if (!canvasTransformActive) {
