@@ -6,6 +6,7 @@ import android.graphics.RectF
 import android.util.Size
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import com.lavacrafter.notes.StrokePreviewRenderer
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
@@ -176,6 +177,15 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
     }
 
     private fun drawStroke(canvas: Canvas, stroke: Stroke) {
+        if (shouldUsePreviewRenderer(stroke)) {
+            android.util.Log.d(
+                "AndroidxInkHistoryRenderer",
+                "drawStroke: strokeId=${stroke.id} using preview fallback due to incomplete geometry"
+            )
+            StrokePreviewRenderer.drawStroke(canvas, stroke)
+            return
+        }
+
         try {
             val bounds = stroke.bounds
             val inkStroke = stroke.inkStroke
@@ -189,9 +199,25 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         } catch (e: RuntimeException) {
             android.util.Log.w(
                 "AndroidxInkHistoryRenderer",
-                "CanvasStrokeRenderer failed for strokeId=${stroke.id}; skipping stroke",
+                "CanvasStrokeRenderer failed for strokeId=${stroke.id}; falling back to preview drawing",
                 e
             )
+            try {
+                StrokePreviewRenderer.drawStroke(canvas, stroke)
+            } catch (fallbackError: Throwable) {
+                android.util.Log.w(
+                    "AndroidxInkHistoryRenderer",
+                    "Preview fallback failed for strokeId=${stroke.id}; skipping stroke",
+                    fallbackError
+                )
+            }
         }
+    }
+
+    private fun shouldUsePreviewRenderer(stroke: Stroke): Boolean {
+        if (stroke.bounds == null) {
+            return true
+        }
+        return stroke.geomData.isNullOrEmpty()
     }
 }
