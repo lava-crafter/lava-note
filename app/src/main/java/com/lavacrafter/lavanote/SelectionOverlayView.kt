@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.content.Context
 import android.graphics.Canvas
@@ -10,8 +10,8 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.lavanote.manager.Stroke
-import com.lavacrafter.lavanote.model.CanvasViewportTransform
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.model.CanvasViewportTransform
 
 class SelectionOverlayView @JvmOverloads constructor(
     context: Context,

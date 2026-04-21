@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -16,9 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.lavacrafter.lavanote.model.CanvasConfig
-import com.lavacrafter.lavanote.model.CanvasFormat
-import com.lavacrafter.lavanote.model.CanvasOrientation
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasFormat
+import com.lavacrafter.notes.model.CanvasOrientation
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -241,7 +241,7 @@ fun SettingsCanvasDropdownItem(
                     readOnly = true,
                     singleLine = true,
                     modifier = Modifier
-                        .menuAnchor()
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                         .fillMaxWidth(),
                     trailingIcon = {
                         ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)

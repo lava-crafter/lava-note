@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import android.graphics.Color
 import android.graphics.Matrix

@@ -1,9 +1,18 @@
+# Workspace / debug artifacts
 debug_log.txt
+build_log.txt
+canvas_diff.txt
+diff.txt
+main_CanvasScreen.kt
+logcat_filtered.txt
+.tmp_*.txt
+logs/
+prompts/
+
 .gradle/
 **/build/
 *.log
 *_log.txt
-build_log.txt
 .navigation/
 tmp_ink/
 tmp_ink_ext/
@@ -15,8 +24,6 @@ tmp_ink.zip
 temp_aar_extract/
 META-INF/
 androidx/
-kapt-debug.log
-logcat_filtered.txt
 
 # Android
 local.properties
@@ -61,8 +68,3 @@ secrets.properties
 # Build
 bin/
 gen/
-# Temporary debug files
-logcat_filtered.txt
-temp_aar_extract/
-
-prompts/

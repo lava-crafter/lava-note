@@ -1,6 +1,7 @@
-package com.lavacrafter.lavanote.data
+package com.lavacrafter.notes.data
 
-import com.lavacrafter.lavanote.model.PenMode
+import androidx.ink.strokes.StrokeInput
+import com.lavacrafter.notes.model.PenMode
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -8,7 +9,9 @@ data class PointData(
     val x: Float,
     val y: Float,
     val p: Float,
-    val t: Long
+    val t: Long,
+    val tiltRadians: Float = StrokeInput.NO_TILT,
+    val orientationRadians: Float = StrokeInput.NO_ORIENTATION
 )
 
 @Serializable
@@ -19,6 +22,8 @@ data class StrokeData(
     val width: Float,
     val toolType: Int,
     val penMode: Int = PenMode.FOUNTAIN_PEN.storageValue,
+    val epsilon: Float = 0.1f,
+    val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
     val pageIndex: Int
 )
 
@@ -38,7 +43,7 @@ enum class OpType {
 
 @Serializable
 data class NoteSnapshot(
-    val version: Int = 2,
+    val version: Int = 4,
     val strokes: List<StrokeData>,
     val viewportX: Float = 0f,
     val viewportY: Float = 0f,
@@ -46,7 +51,7 @@ data class NoteSnapshot(
 )
 
 data class NoteLoadResult(
-    val strokes: List<com.lavacrafter.lavanote.manager.Stroke>,
-    val mathWidgets: List<com.lavacrafter.lavanote.math.MathWidget> = emptyList(),
+    val strokes: List<com.lavacrafter.notes.manager.Stroke>,
+    val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val pendingOperationCount: Int
 )

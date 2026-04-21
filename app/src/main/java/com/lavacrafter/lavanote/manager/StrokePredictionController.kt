@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.manager
+package com.lavacrafter.notes.manager
 
 import android.view.MotionEvent
 import android.view.InputDevice

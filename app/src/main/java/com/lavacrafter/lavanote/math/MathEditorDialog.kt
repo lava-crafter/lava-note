@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,6 +38,7 @@ fun MathEditorDialog(
     visible: Boolean,
     request: MathEditorRequest,
     widgets: List<MathWidget>,
+    pageIndex: Int = 0,
     onDismiss: () -> Unit,
     onRequestChange: (MathEditorRequest) -> Unit,
     onCreateWidgets: (List<MathWidget>) -> Unit,
@@ -145,7 +146,7 @@ fun MathEditorDialog(
 
     val currentRequest = buildRequest()
     val selectionHint = remember(currentRequest, widgets) { currentRequest.selectionHint(widgets) }
-    val previewWidgets = remember(currentRequest, widgets) { buildMathWidgetsFromRequest(currentRequest, widgets) }
+    val previewWidgets = remember(currentRequest, widgets, pageIndex) { buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex) }
     val canPreview = previewWidgets.isNotEmpty()
 
     LaunchedEffect(request) {

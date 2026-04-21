@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.graphics.Color
 import android.graphics.RectF
@@ -58,36 +58,36 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.lavacrafter.lavanote.data.NoteContentRepository
-import com.lavacrafter.lavanote.math.GeoObject
-import com.lavacrafter.lavanote.math.MathCircleDefinitionMode
-import com.lavacrafter.lavanote.math.GraphOrientation
-import com.lavacrafter.lavanote.math.MathEditorDialog
-import com.lavacrafter.lavanote.math.MathEditorOperation
-import com.lavacrafter.lavanote.math.MathEditorRequest
-import com.lavacrafter.lavanote.math.MathOverlayView
-import com.lavacrafter.lavanote.math.MathTouchRouter
-import com.lavacrafter.lavanote.math.MathPointDefinitionMode
-import com.lavacrafter.lavanote.math.MathWidgetPickTarget
-import com.lavacrafter.lavanote.math.MathWidget
-import com.lavacrafter.lavanote.math.applyCanvasSelection
-import com.lavacrafter.lavanote.math.asPreview
-import com.lavacrafter.lavanote.math.defaultMathEditorRequest
-import com.lavacrafter.lavanote.math.buildMathWidgetsFromDependency
-import com.lavacrafter.lavanote.math.buildMathWidgetsFromRequest
-import com.lavacrafter.lavanote.math.createMathCircleWidget
-import com.lavacrafter.lavanote.math.createMathLineWidget
-import com.lavacrafter.lavanote.math.createMathPageWidget
-import com.lavacrafter.lavanote.math.createMathPointWidget
-import com.lavacrafter.lavanote.math.createMathFunctionWidget
-import com.lavacrafter.lavanote.math.requiresCanvasSelection
-import com.lavacrafter.lavanote.math.selectionChangedComparedTo
-import com.lavacrafter.lavanote.math.chooseAdaptiveGridSpacing
-import com.lavacrafter.lavanote.math.distance
-import com.lavacrafter.lavanote.math.snapIntegerPointForStylus
-import com.lavacrafter.lavanote.math.widgetIndexOrNull
-import com.lavacrafter.lavanote.math.toMathEditorRequest
-import com.lavacrafter.lavanote.model.CanvasViewportTransform
+import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.MathCircleDefinitionMode
+import com.lavacrafter.notes.math.GraphOrientation
+import com.lavacrafter.notes.math.MathEditorDialog
+import com.lavacrafter.notes.math.MathEditorOperation
+import com.lavacrafter.notes.math.MathEditorRequest
+import com.lavacrafter.notes.math.MathOverlayView
+import com.lavacrafter.notes.math.MathTouchRouter
+import com.lavacrafter.notes.math.MathPointDefinitionMode
+import com.lavacrafter.notes.math.MathWidgetPickTarget
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.applyCanvasSelection
+import com.lavacrafter.notes.math.asPreview
+import com.lavacrafter.notes.math.defaultMathEditorRequest
+import com.lavacrafter.notes.math.buildMathWidgetsFromDependency
+import com.lavacrafter.notes.math.buildMathWidgetsFromRequest
+import com.lavacrafter.notes.math.createMathCircleWidget
+import com.lavacrafter.notes.math.createMathLineWidget
+import com.lavacrafter.notes.math.createMathPageWidget
+import com.lavacrafter.notes.math.createMathPointWidget
+import com.lavacrafter.notes.math.createMathFunctionWidget
+import com.lavacrafter.notes.math.requiresCanvasSelection
+import com.lavacrafter.notes.math.selectionChangedComparedTo
+import com.lavacrafter.notes.math.chooseAdaptiveGridSpacing
+import com.lavacrafter.notes.math.distance
+import com.lavacrafter.notes.math.snapIntegerPointForStylus
+import com.lavacrafter.notes.math.widgetIndexOrNull
+import com.lavacrafter.notes.math.toMathEditorRequest
+import com.lavacrafter.notes.model.CanvasViewportTransform
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -150,7 +150,8 @@ private fun rebuildDependentMathWidgets(
                     normalizeMathWorkspaceWidget(
                         widget.copy(
                             id = oldWidgets[index].id,
-                            measurementDisplayMode = oldWidgets[index].measurementDisplayMode
+                            measurementDisplayMode = oldWidgets[index].measurementDisplayMode,
+                            pageIndex = oldWidgets[index].pageIndex
                         )
                     )
                 } else {
@@ -192,7 +193,7 @@ private val mathAxisScaleOptions = listOf(
 @Composable
 fun MathPageScreen(
     noteId: Long,
-    contentRepository: NoteContentRepository,
+    contentRepository: DocumentSource,
     onNavigateBack: () -> Unit,
     onPreviewPathUpdated: (String?) -> Unit
 ) {
@@ -203,6 +204,7 @@ fun MathPageScreen(
     val toolbarHeight = 72.dp
     val toolbarHeightPx = with(density) { toolbarHeight.toPx() }
     val mathHitRadiusPx = with(density) { 40.dp.toPx() }
+    val mathPageIndex = 0
     val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
     var selectedWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
@@ -237,7 +239,7 @@ fun MathPageScreen(
         val widgetsSnapshot = mathWidgets.toList()
         persistenceScope.launch {
             try {
-                val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
+                val previewPath = contentRepository.saveMathWidgets(noteId, mathPageIndex, widgetsSnapshot)
                 onPreviewPathUpdated(previewPath)
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
@@ -318,16 +320,26 @@ fun MathPageScreen(
 
     val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
         MathTouchRouter(
-            widgets = mathWidgets,
+            widgetsProvider = { mathWidgets.filter { it.pageIndex == mathPageIndex } },
+            updateWidget = { pageLocalIndex, updater ->
+                val pageIndices = mathWidgets.indices.filter { mathWidgets[it].pageIndex == mathPageIndex }
+                val targetIndex = pageIndices.getOrNull(pageLocalIndex)
+                if (targetIndex != null) {
+                    mathWidgets[targetIndex] = updater(mathWidgets[targetIndex]).copy(pageIndex = mathPageIndex)
+                }
+            },
             screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
             hitRadiusPx = mathHitRadiusPx,
             displayScaleProvider = { viewportTransformState.value.safeScale },
             onWidgetsChanged = { changedWidgetIds ->
-                rebuildDependentMathWidgets(mathWidgets, changedWidgetIds)
+                val didRebuild = rebuildDependentMathWidgets(mathWidgets, changedWidgetIds)
                 changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
-                    selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId }.takeIf { it >= 0 }
+                    selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId && it.pageIndex == mathPageIndex }.takeIf { it >= 0 }
                 }
                 refreshOverlay()
+                if (didRebuild) {
+                    persistMathWidgets()
+                }
             },
             onDragFinished = {
                 refreshOverlay()
@@ -357,17 +369,17 @@ fun MathPageScreen(
 
     LaunchedEffect(noteId) {
         val result = try {
-            contentRepository.loadNote(noteId)
+            contentRepository.loadPage(noteId, mathPageIndex)
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
             }
             android.util.Log.e("MathPageScreen", "loadNote failed noteId=$noteId", t)
-            com.lavacrafter.lavanote.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
+            com.lavacrafter.notes.data.DocumentPageSnapshot(pageIndex = mathPageIndex, strokes = emptyList(), mathWidgets = emptyList())
         }
 
         mathWidgets.clear()
-        mathWidgets.addAll(result.mathWidgets.map { normalizeMathWorkspaceWidget(it) })
+        mathWidgets.addAll(result.mathWidgets.map { normalizeMathWorkspaceWidget(it).copy(pageIndex = mathPageIndex) })
         selectedWidgetIndex = result.mathWidgets.lastIndex.takeIf { result.mathWidgets.isNotEmpty() }
         refreshOverlay()
         persistMathWidgets()
@@ -474,9 +486,9 @@ fun MathPageScreen(
                                 GraphOrientation.X_OF_Y -> selectionPoint.y
                             }
                             when (mathEditorRequest.searchSelectionMode) {
-                                com.lavacrafter.lavanote.math.MathSearchSelectionMode.START_BOUNDARY -> mathEditorRequest.copy(searchStartValue = hoverAxisValue)
-                                com.lavacrafter.lavanote.math.MathSearchSelectionMode.END_BOUNDARY -> mathEditorRequest.copy(searchEndValue = hoverAxisValue)
-                                com.lavacrafter.lavanote.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(guess = selectionPoint)
+                                com.lavacrafter.notes.math.MathSearchSelectionMode.START_BOUNDARY -> mathEditorRequest.copy(searchStartValue = hoverAxisValue)
+                                com.lavacrafter.notes.math.MathSearchSelectionMode.END_BOUNDARY -> mathEditorRequest.copy(searchEndValue = hoverAxisValue)
+                                com.lavacrafter.notes.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(guess = selectionPoint)
                             }
                         }
 
@@ -758,6 +770,7 @@ fun MathPageScreen(
                 visible = showMathEditor,
                 request = mathEditorRequest,
                 widgets = mathWidgets.toList(),
+                pageIndex = mathPageIndex,
                 onDismiss = {
                     showMathEditor = false
                     stylusPointPreviewPinned = false

@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.data
+package com.lavacrafter.notes.data
 
 import android.content.Context
 import android.util.Base64
@@ -8,9 +8,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.lavacrafter.lavanote.model.CanvasConfig
-import com.lavacrafter.lavanote.model.canvasConfigFromPreference
-import com.lavacrafter.lavanote.model.toPreferenceValue
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.canvasConfigFromPreference
+import com.lavacrafter.notes.model.toPreferenceValue
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.ExperimentalSerializationApi

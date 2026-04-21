@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.data
+package com.lavacrafter.notes.data
 
 import android.graphics.Color
 import kotlinx.serialization.Serializable

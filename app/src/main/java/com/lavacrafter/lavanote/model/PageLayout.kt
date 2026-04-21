@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.model
+package com.lavacrafter.notes.model
 
 data class PageLayout(
     val pageWidthPx: Float,

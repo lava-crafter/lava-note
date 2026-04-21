@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import android.graphics.Color
 import android.graphics.Matrix
@@ -451,7 +451,8 @@ data class MathWidget(
     val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
     val showMeasurements: Boolean = true,
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
-    val dependency: MathWidgetDependencySpec? = null
+    val dependency: MathWidgetDependencySpec? = null,
+    val pageIndex: Int = 0
 ) {
     fun contentViewportOrDefault(): RectF {
         val viewport = contentViewport
@@ -752,10 +753,11 @@ fun calculateMathWidgetBounds(objects: List<GeoObject>): RectF? {
     var mergedBounds: RectF? = null
     objects.forEach { geoObject ->
         val objectBounds = geoObject.boundsOrNull() ?: return@forEach
-        mergedBounds = if (mergedBounds == null) {
+        val currentBounds = mergedBounds
+        mergedBounds = if (currentBounds == null) {
             RectF(objectBounds)
         } else {
-            mergedBounds!!.apply { union(objectBounds) }
+            currentBounds.apply { union(objectBounds) }
         }
     }
     return mergedBounds

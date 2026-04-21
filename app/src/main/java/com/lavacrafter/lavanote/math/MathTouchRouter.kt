@@ -1,15 +1,16 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.lavanote.interaction.moveMathWidgetAnchor
-import com.lavacrafter.lavanote.interaction.moveMathWidgetBy
-import com.lavacrafter.lavanote.interaction.rotateMathWidgetContent
-import com.lavacrafter.lavanote.interaction.resizeMathWidgetFrame
+import com.lavacrafter.notes.interaction.moveMathWidgetAnchor
+import com.lavacrafter.notes.interaction.moveMathWidgetBy
+import com.lavacrafter.notes.interaction.rotateMathWidgetContent
+import com.lavacrafter.notes.interaction.resizeMathWidgetFrame
 import kotlin.math.abs
 
 class MathTouchRouter(
-    private val widgets: MutableList<MathWidget>,
+    private val widgetsProvider: () -> List<MathWidget>,
+    private val updateWidget: (Int, (MathWidget) -> MathWidget) -> Unit,
     private val screenToDocument: (Float, Float) -> Offset,
     private val hitRadiusPx: Float = 40f,
     private val displayScaleProvider: () -> Float = { 1f },
@@ -60,6 +61,7 @@ class MathTouchRouter(
     }
 
     private fun handleDown(event: MotionEvent): Boolean {
+        val widgets = widgetsProvider()
         if (event.pointerCount > 1) {
             clearGestureState()
             return false
@@ -87,6 +89,7 @@ class MathTouchRouter(
     }
 
     fun pickTargetAt(point: Offset): MathWidgetPickTarget? {
+        val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
@@ -104,6 +107,7 @@ class MathTouchRouter(
     }
 
     private fun handleMove(event: MotionEvent): Boolean {
+        val widgets = widgetsProvider()
         val activeWidgetIndex = widgets.indexOfFirst { it.id == activeWidgetId }
         if (activeWidgetIndex !in widgets.indices) {
             return false
@@ -159,14 +163,15 @@ class MathTouchRouter(
         }
 
         if (updatedWidget != widget) {
-            widgets[activeWidgetIndex] = updatedWidget
+            updateWidget(activeWidgetIndex) { updatedWidget }
             onWidgetsChanged(setOf(updatedWidget.id))
-            onFocusedWidgetChanged(widgets.indexOfFirst { it.id == activeWidgetId }.takeIf { it >= 0 })
+            onFocusedWidgetChanged(widgetsProvider().indexOfFirst { it.id == activeWidgetId }.takeIf { it >= 0 })
         }
         return true
     }
 
     private fun handleUp(cancelled: Boolean): Boolean {
+        val widgets = widgetsProvider()
         val currentIndex = widgets.indexOfFirst { it.id == activeWidgetId }
         val consumed = currentIndex in widgets.indices
         val tappedWidgetIndex = if (!cancelled && consumed && !hasMoved) currentIndex else null
@@ -186,6 +191,7 @@ class MathTouchRouter(
     }
 
     private fun findHit(documentPoint: Offset): Pair<Int, Pair<MathWidgetFrameHandle, MathWidgetAnchorHit?>>? {
+        val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
         val rotationHandleOffset = currentRotationHandleOffsetPx()
         for (widgetIndex in widgets.indices.reversed()) {
@@ -198,7 +204,7 @@ class MathTouchRouter(
             val anchorHit = widget.hitTestKeyPoint(documentPoint, effectiveHitRadius)
             if (anchorHit != null) {
                 val obj = widget.geoObjects.getOrNull(anchorHit.objectIndex)
-                if (obj is com.lavacrafter.lavanote.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
+                if (obj is com.lavacrafter.notes.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
                     return widgetIndex to (MathWidgetFrameHandle.NONE to anchorHit)
                 }
             }
@@ -216,7 +222,7 @@ class MathTouchRouter(
                     }
                     is MathWidgetPickTarget.Anchor -> {
                         val obj = widget.geoObjects.getOrNull(geometryTarget.anchorHit.objectIndex)
-                        if (obj is com.lavacrafter.lavanote.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
+                        if (obj is com.lavacrafter.notes.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
                             MathWidgetFrameHandle.NONE to geometryTarget.anchorHit
                         } else {
                             MathWidgetFrameHandle.NONE to null // Disable anchor drag for non-coordinate points/other geometry

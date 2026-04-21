@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.math
+package com.lavacrafter.notes.math
 
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
@@ -30,6 +30,7 @@ fun createMathPageWidget(
     center: Offset,
     frameWidthPx: Float = 640f,
     frameHeightPx: Float = 420f,
+    pageIndex: Int = 0,
     label: String? = null,
     gridVisible: Boolean = true,
     axisVisible: Boolean = true,
@@ -57,7 +58,8 @@ fun createMathPageWidget(
         axisVisible = axisVisible,
         label = label,
         interactionMode = interactionMode,
-        dependency = dependency
+        dependency = dependency,
+        pageIndex = pageIndex
     )
 }
 
@@ -65,6 +67,7 @@ fun createMathPointWidget(
     center: Offset,
     label: String? = null,
     radius: Float = 12f,
+    pageIndex: Int = 0,
     constraintLineWidgetId: Long? = null,
     constraintLineIndex: Int? = null,
     constraintLineStart: Offset? = null,
@@ -76,6 +79,7 @@ fun createMathPointWidget(
         center = center,
         frameWidthPx = 240f,
         frameHeightPx = 180f,
+        pageIndex = pageIndex,
         label = label,
         interactionMode = interactionMode,
         dependency = dependency
@@ -99,6 +103,7 @@ fun createMathPointWidgetAt(
     point: Offset,
     label: String? = null,
     radius: Float = 12f,
+    pageIndex: Int = 0,
     constraintLineWidgetId: Long? = null,
     constraintLineIndex: Int? = null,
     constraintLineStart: Offset? = null,
@@ -122,6 +127,7 @@ fun createMathPointWidgetAt(
             )
         ),
         label = label,
+        pageIndex = pageIndex,
         interactionMode = interactionMode,
         dependency = dependency
     )
@@ -131,6 +137,7 @@ fun createMathLineWidget(
     center: Offset,
     label: String? = null,
     halfLength: Float = 120f,
+    pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -138,6 +145,7 @@ fun createMathLineWidget(
         center = center,
         frameWidthPx = 420f,
         frameHeightPx = 180f,
+        pageIndex = pageIndex,
         label = label,
         interactionMode = interactionMode,
         dependency = dependency
@@ -160,6 +168,7 @@ fun createMathLineWidgetBetween(
     label: String? = null,
     strokeWidth: Float = 4f,
     representation: LineRepresentation = LineRepresentation.SEGMENT,
+    pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -176,6 +185,7 @@ fun createMathLineWidgetBetween(
             )
         ),
         label = label,
+        pageIndex = pageIndex,
         interactionMode = interactionMode,
         dependency = dependency
     )
@@ -185,6 +195,7 @@ fun createMathCircleWidget(
     center: Offset,
     label: String? = null,
     radius: Float = 90f,
+    pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -192,6 +203,7 @@ fun createMathCircleWidget(
         center = center,
         frameWidthPx = 320f,
         frameHeightPx = 320f,
+        pageIndex = pageIndex,
         label = label,
         interactionMode = interactionMode,
         dependency = dependency
@@ -210,6 +222,7 @@ fun createMathCircleWidgetAt(
     center: Offset,
     radius: Float,
     label: String? = null,
+    pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -224,6 +237,7 @@ fun createMathCircleWidgetAt(
             )
         ),
         label = label,
+        pageIndex = pageIndex,
         interactionMode = interactionMode,
         dependency = dependency
     )
@@ -236,6 +250,7 @@ fun createMathFunctionWidget(
     label: String? = null,
     frameWidthPx: Float = FUNCTION_PLANE_SIZE_PX,
     frameHeightPx: Float = FUNCTION_PLANE_SIZE_PX,
+    pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.FUNCTION,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -244,6 +259,7 @@ fun createMathFunctionWidget(
         center = center,
         frameWidthPx = frameWidthPx,
         frameHeightPx = frameHeightPx,
+        pageIndex = pageIndex,
         label = label,
         interactionMode = interactionMode,
         dependency = dependency
@@ -269,9 +285,10 @@ fun createFunctionPageWidget(
     center: Offset = Offset.Zero,
     expression: String,
     variableName: String = "x",
-    label: String? = null
+    label: String? = null,
+    pageIndex: Int = 0
 ): MathWidget {
-    return createMathFunctionWidget(center = center, input = expression, variableName = variableName, label = label)
+    return createMathFunctionWidget(center = center, input = expression, variableName = variableName, label = label, pageIndex = pageIndex)
 }
 
 fun addObjectToWidget(widget: MathWidget, geoObject: GeoObject, autoExpandViewport: Boolean = true): MathWidget {
@@ -282,6 +299,7 @@ fun createWidgetFromPoints(
     center: Offset,
     points: List<Offset>,
     label: String? = null,
+    pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.LOCKED,
     dependency: MathWidgetDependencySpec? = null
 ): MathWidget {
@@ -291,6 +309,7 @@ fun createWidgetFromPoints(
         center = center,
         frameWidthPx = frameWidth,
         frameHeightPx = frameHeight,
+        pageIndex = pageIndex,
         label = label,
         interactionMode = interactionMode,
         dependency = dependency
@@ -304,6 +323,7 @@ fun createWidgetFromPoints(
 fun createMathWidgetFromGeoObjects(
     geoObjects: List<GeoObject>,
     label: String? = null,
+    pageIndex: Int = 0,
     gridVisible: Boolean = true,
     axisVisible: Boolean = true,
     backgroundColor: Int = android.graphics.Color.WHITE,
@@ -323,6 +343,7 @@ fun createMathWidgetFromGeoObjects(
         label = label,
         measurementDisplayMode = measurementDisplayMode,
         interactionMode = interactionMode,
-        dependency = dependency
+        dependency = dependency,
+        pageIndex = pageIndex
     )
 }

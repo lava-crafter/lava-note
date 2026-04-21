@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote.model
+package com.lavacrafter.notes.model
 
 import android.util.Size
 
