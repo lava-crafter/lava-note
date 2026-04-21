@@ -51,9 +51,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val config = prefs.defaultCanvasConfig.first()
         val width = config.dimensions?.width?.toFloat()
         val height = config.dimensions?.height?.toFloat()
-
+        
         val id = dao.insertNote(NoteEntity(
-            title = title,
+            title = title, 
             folderId = folderId,
             canvasWidth = width,
             canvasHeight = height,
@@ -65,8 +65,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun deleteNote(note: NoteEntity) {
         viewModelScope.launch {
             if (note.deletedAt == null) {
+                // Move to trash
                 dao.updateNote(note.copy(deletedAt = System.currentTimeMillis()))
             } else {
+                // Permanent delete
                 dao.deleteNote(note)
                 contentFileStore.deleteNoteFiles(note.id)
             }
