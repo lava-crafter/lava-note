@@ -46,29 +46,35 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun fallbackCanvasSize(): Pair<Float, Float> {
+        val displayMetrics = getApplication<Application>().resources.displayMetrics
+        return displayMetrics.widthPixels.coerceAtLeast(1).toFloat() to displayMetrics.heightPixels.coerceAtLeast(1).toFloat()
+    }
+
     fun createNote(title: String, folderId: Long?): Flow<Long> = flow {
         val prefs = com.lavacrafter.notes.data.AppPreferences(getApplication())
         val config = prefs.defaultCanvasConfig.first()
-        val width = config.dimensions?.width?.toFloat()
-        val height = config.dimensions?.height?.toFloat()
-        
-        val id = dao.insertNote(NoteEntity(
-            title = title, 
-            folderId = folderId,
-            canvasWidth = width,
-            canvasHeight = height,
-            canvasPageHeight = height
-        ))
+        val (fallbackWidth, fallbackHeight) = fallbackCanvasSize()
+        val width = config.dimensions?.width?.toFloat() ?: fallbackWidth
+        val height = config.dimensions?.height?.toFloat() ?: fallbackHeight
+
+        val id = dao.insertNote(
+            NoteEntity(
+                title = title,
+                folderId = folderId,
+                canvasWidth = width,
+                canvasHeight = height,
+                canvasPageHeight = height
+            )
+        )
         emit(id)
     }
 
     fun deleteNote(note: NoteEntity) {
         viewModelScope.launch {
             if (note.deletedAt == null) {
-                // Move to trash
                 dao.updateNote(note.copy(deletedAt = System.currentTimeMillis()))
             } else {
-                // Permanent delete
                 dao.deleteNote(note)
                 contentFileStore.deleteNoteFiles(note.id)
             }
@@ -83,15 +89,18 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun duplicateNote(note: NoteEntity) {
         viewModelScope.launch {
+            val (fallbackWidth, fallbackHeight) = fallbackCanvasSize()
+            val resolvedWidth = note.canvasWidth ?: fallbackWidth
+            val resolvedHeight = note.canvasHeight ?: fallbackHeight
             val draftNote = note.copy(
                 id = 0,
                 title = "${note.title} (Copy)",
                 createdAt = System.currentTimeMillis(),
                 deletedAt = null,
                 previewPath = null,
-                canvasWidth = note.canvasWidth,
-                canvasHeight = note.canvasHeight,
-                canvasPageHeight = note.canvasPageHeight ?: note.canvasHeight
+                canvasWidth = resolvedWidth,
+                canvasHeight = resolvedHeight,
+                canvasPageHeight = note.canvasPageHeight ?: resolvedHeight
             )
             val newId = dao.insertNote(draftNote)
             contentFileStore.copyNoteFiles(note.id, newId)
@@ -110,15 +119,18 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
         viewModelScope.launch {
+            val (fallbackWidth, fallbackHeight) = fallbackCanvasSize()
+            val resolvedWidth = note.canvasWidth ?: fallbackWidth
+            val resolvedHeight = note.canvasHeight ?: fallbackHeight
             val draftNote = note.copy(
                 id = 0,
                 folderId = targetFolderId,
                 createdAt = System.currentTimeMillis(),
                 deletedAt = null,
                 previewPath = null,
-                canvasWidth = note.canvasWidth,
-                canvasHeight = note.canvasHeight,
-                canvasPageHeight = note.canvasPageHeight ?: note.canvasHeight
+                canvasWidth = resolvedWidth,
+                canvasHeight = resolvedHeight,
+                canvasPageHeight = note.canvasPageHeight ?: resolvedHeight
             )
             val newId = dao.insertNote(draftNote)
             contentFileStore.copyNoteFiles(note.id, newId)
