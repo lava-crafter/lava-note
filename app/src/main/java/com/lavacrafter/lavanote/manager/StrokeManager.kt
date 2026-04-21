@@ -344,6 +344,7 @@ class StrokeManager {
 
         inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
         inProgressStroke.finishInput()
+    inProgressStroke.updateShape()
         val inkStroke = inProgressStroke.toImmutable()
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = if (box != null) RectF(box.xMin, box.yMin, box.xMax, box.yMax) else null
@@ -377,6 +378,7 @@ class StrokeManager {
         
         // 标记完成
         data.inProgressStroke.finishInput()
+        data.inProgressStroke.updateShape()
         
         // 转换为不可变的 InkStroke
         val inkStroke = data.inProgressStroke.toImmutable()

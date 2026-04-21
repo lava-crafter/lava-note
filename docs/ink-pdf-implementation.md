@@ -122,6 +122,12 @@ raw MotionEvent
 
 这样做的好处是历史层可以在所有设备上统一使用 AndroidX Ink 的渲染路径，并让宿主层只负责硬件合成和视口变换，减少历史层自身的状态分叉。
 
+### 重建 stroke 时的 shape 刷新
+
+历史层在重建已保存的笔迹时，不能只把采样点重新喂给 `InProgressStroke` 然后直接 `toImmutable()`。这样得到的 stroke 可能只有输入批次，没有完成 shape 计算，最后会表现成“仓库里有笔迹，但画布是空白的”。
+
+当前实现里，`StrokeManager.buildStrokeFromPoints(...)` 和 `StrokeManager.finishStroke(...)` 都会在 `finishInput()` 之后显式调用 `updateShape()`，再转成 immutable stroke。这样 `HistoryCanvasView` 和 `CanvasStrokeRenderer` 才能拿到可渲染的 mesh 数据。
+
 ## 8. 交互层的特殊处理
 
 `SelectionOverlayView` 和 `MathOverlayView` 现在都被改成了非交互视图：
