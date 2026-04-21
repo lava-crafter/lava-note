@@ -584,7 +584,7 @@ fun CanvasScreen(
     var activeMathPageIndex by remember(noteId) { mutableStateOf(0) }
     var selectedMathWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
-    var savedCanvasPageHeight by remember(noteId) { mutableStateOf<Float?>(null) }
+    var savedCanvasPageHeight by remember(noteId) { mutableStateOf(defaultCanvasConfig.dimensions?.height?.toFloat()) }
     var viewportFlingJob by remember(noteId) { mutableStateOf<Job?>(null) }
     var historyTransformPreviewScaleBucket by remember(noteId) { mutableStateOf<Float?>(null) }
     val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
@@ -1955,8 +1955,9 @@ fun CanvasScreen(
         canvasConfig.dimensions
     }
 
-    val canvasPageSize = if (savedCanvasWidth != null && currentPageHeightPx() != null) {
-        android.util.Size(savedCanvasWidth!!.toInt(), currentPageHeightPx()!!.toInt())
+    val pageHeight = currentPageHeightPx()
+    val canvasPageSize = if (savedCanvasWidth != null && pageHeight != null) {
+        android.util.Size(savedCanvasWidth!!.toInt(), pageHeight.toInt())
     } else {
         canvasConfig.dimensions
     }

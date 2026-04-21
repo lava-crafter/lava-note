@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.manager
 
 import android.graphics.RectF
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.ink.brush.BrushBehavior
@@ -27,6 +28,10 @@ import kotlin.math.round
 
 @OptIn(ExperimentalInkCustomBrushApi::class)
 class StrokeManager {
+    private companion object {
+        const val TAG = "StrokeManager"
+    }
+
     private val nextId = AtomicInteger(1)
     
     // 修改 1: 公开 activeStrokes 给 Renderer 使用
@@ -105,6 +110,10 @@ class StrokeManager {
         translationX: Float = 0f,
         translationY: Float = 0f
     ): Stroke? {
+        Log.d(
+            TAG,
+            "buildStrokeFromData input strokeId=$strokeId points=${strokeData.points.size} pageIndex=${strokeData.pageIndex} width=${strokeData.width} toolType=${strokeData.toolType} translationX=$translationX translationY=$translationY"
+        )
         val toolType = when (strokeData.toolType) {
             0 -> ToolType.PEN
             1 -> ToolType.HIGHLIGHTER
@@ -133,13 +142,22 @@ class StrokeManager {
             penMode = penMode,
             epsilon = strokeData.epsilon
         )
-        return buildStrokeFromPoints(
+        val rebuiltStroke = buildStrokeFromPoints(
             strokeId = strokeId,
             brush = brush,
             points = points,
             pageIndex = strokeData.pageIndex,
             strokeUnitLengthCm = strokeData.strokeUnitLengthCm
         )
+        if (rebuiltStroke == null) {
+            Log.w(TAG, "buildStrokeFromData dropped strokeId=$strokeId points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
+        } else {
+            Log.d(
+                TAG,
+                "buildStrokeFromData output strokeId=$strokeId points=${rebuiltStroke.points.size} bounds=${rebuiltStroke.bounds} hasGeom=${rebuiltStroke.geomData != null} geomCount=${rebuiltStroke.geomData?.size ?: 0}"
+            )
+        }
+        return rebuiltStroke
     }
 
     fun allocateStrokeId(): Int {
@@ -294,6 +312,7 @@ class StrokeManager {
         strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
     ): Stroke? {
         if (points.isEmpty()) {
+            Log.w(TAG, "buildStrokeFromPoints empty strokeId=$strokeId pageIndex=$pageIndex")
             return null
         }
         val inProgressStroke = InProgressStroke()
@@ -328,13 +347,18 @@ class StrokeManager {
         val inkStroke = inProgressStroke.toImmutable()
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = if (box != null) RectF(box.xMin, box.yMin, box.xMax, box.yMax) else null
+        val geomData = extractMeshFromInkStroke(inkStroke)
+        Log.d(
+            TAG,
+            "buildStrokeFromPoints output strokeId=$strokeId inputPoints=${points.size} bounds=$bounds box=$box geomCount=${geomData?.size ?: 0}"
+        )
 
         ensureNextIdAtLeast(strokeId + 1)
         return Stroke(
             id = strokeId,
             brush = brush,
             inkStroke = inkStroke,
-            geomData = extractMeshFromInkStroke(inkStroke),
+            geomData = geomData,
             bounds = bounds,
             points = points,
             pageIndex = pageIndex,

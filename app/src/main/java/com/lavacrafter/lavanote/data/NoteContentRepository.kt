@@ -48,6 +48,10 @@ class NoteContentRepository(
     private val context: Context,
     private val strokeManager: StrokeManager
 ) : DocumentSource {
+    private companion object {
+        const val TAG = "NoteContentRepository"
+    }
+
     // 2 MB upper bound to avoid OOM/crash when operation log is partially written after process kill.
     private val maxOperationPayloadSize = 2 * 1024 * 1024
     private val proto = ProtoBuf
@@ -59,12 +63,70 @@ class NoteContentRepository(
         appendMutexByNote.getOrPut(noteId) { Mutex() }
     }
 
+    private fun operationSummary(operations: List<NoteOperation>): String {
+        var addCount = 0
+        var removeManyCount = 0
+        var clearCount = 0
+        var removedIdCount = 0
+        operations.forEach { operation ->
+            when (operation.type) {
+                OpType.ADD -> addCount += 1
+                OpType.REMOVE_MANY -> {
+                    removeManyCount += 1
+                    removedIdCount += operation.targetIds.size
+                }
+                OpType.CLEAR -> clearCount += 1
+            }
+        }
+        return "add=$addCount removeMany=$removeManyCount clear=$clearCount removeIds=$removedIdCount"
+    }
+
+    private fun strokeDataPageSummary(strokes: Collection<StrokeData>): String {
+        if (strokes.isEmpty()) {
+            return "[]"
+        }
+        return strokes
+            .groupingBy { it.pageIndex }
+            .eachCount()
+            .toSortedMap()
+            .entries
+            .joinToString(prefix = "[", postfix = "]") { entry -> "p${entry.key}:${entry.value}" }
+    }
+
+    private fun strokePageSummary(strokes: List<Stroke>): String {
+        if (strokes.isEmpty()) {
+            return "[]"
+        }
+        return strokes
+            .groupingBy { it.pageIndex }
+            .eachCount()
+            .toSortedMap()
+            .entries
+            .joinToString(prefix = "[", postfix = "]") { entry -> "p${entry.key}:${entry.value}" }
+    }
+
     override suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
+            val snapshotFile = fileStore.snapshotFile(noteId)
+            val operationFile = fileStore.operationFile(noteId)
+            val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
+            android.util.Log.d(
+                TAG,
+                "loadNote start noteId=$noteId snapshotExists=${snapshotFile.exists()} snapshotBytes=${snapshotFile.length()} opsExists=${operationFile.exists()} opsBytes=${operationFile.length()} mathExists=${mathSnapshotFile.exists()} mathBytes=${mathSnapshotFile.length()}"
+            )
             val rebuilt = readMergedStrokes(noteId)
             val operations = readOperations(noteId)
             val mathWidgets = readMathWidgets(noteId)
-            android.util.Log.d("NoteContentRepository", "loadNote noteId=$noteId strokes=${rebuilt.size} math=${mathWidgets.size} ops=${operations.size}")
+            android.util.Log.d(
+                TAG,
+                "loadNote done noteId=$noteId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} ops=${operations.size} (${operationSummary(operations)})"
+            )
+            if (rebuilt.isEmpty() && (snapshotFile.exists() || operationFile.exists())) {
+                android.util.Log.w(
+                    TAG,
+                    "loadNote empty result noteId=$noteId despite persisted files snapshotBytes=${snapshotFile.length()} opsBytes=${operationFile.length()}"
+                )
+            }
             val maxStrokeId = rebuilt.maxOfOrNull { it.id } ?: 0
             strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
             NoteLoadResult(strokes = rebuilt, mathWidgets = mathWidgets, pendingOperationCount = operations.size)
@@ -73,11 +135,16 @@ class NoteContentRepository(
 
     override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot = withContext(Dispatchers.IO) {
         val result = loadNote(noteId)
-        DocumentPageSnapshot(
+        val pageSnapshot = DocumentPageSnapshot(
             pageIndex = pageIndex,
             strokes = result.strokes.filter { it.pageIndex == pageIndex },
             mathWidgets = result.mathWidgets.filter { it.pageIndex == pageIndex }
         )
+        android.util.Log.d(
+            TAG,
+            "loadPage noteId=$noteId pageIndex=$pageIndex strokes=${pageSnapshot.strokes.size} math=${pageSnapshot.mathWidgets.size}"
+        )
+        pageSnapshot
     }
 
     override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? {
@@ -97,13 +164,17 @@ class NoteContentRepository(
             val snapshot = MathSnapshot(widgets = mergedWidgets.map { it.toSnapshot() })
             writeMathSnapshotAtomically(mathSnapshotFile, snapshot)
             val strokes = readMergedStrokes(noteId)
+            android.util.Log.d(
+                TAG,
+                "saveMathWidgets noteId=$noteId pageIndex=$pageIndex incoming=${widgets.size} merged=${mergedWidgets.size} strokesForPreview=${strokes.size}"
+            )
             return@withLock try {
                 generatePreview(noteId, strokes, mergedWidgets)
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
                 }
-                android.util.Log.w("NoteContentRepository", "generatePreview for math failed noteId=$noteId", t)
+                android.util.Log.w(TAG, "generatePreview for math failed noteId=$noteId", t)
                 null
             }
         }
@@ -112,11 +183,11 @@ class NoteContentRepository(
     override suspend fun appendAdd(noteId: Long, stroke: Stroke) {
         val strokeData = strokeManager.toStrokeData(stroke)
         if (strokeData.points.isEmpty()) {
-            android.util.Log.w("NoteContentRepository", "appendAdd skipped empty points noteId=$noteId strokeId=${stroke.id}")
+            android.util.Log.w(TAG, "appendAdd skipped empty points noteId=$noteId strokeId=${stroke.id}")
             return
         }
         appendOperation(noteId, NoteOperation(type = OpType.ADD, stroke = strokeData))
-        android.util.Log.d("NoteContentRepository", "appendAdd noteId=$noteId strokeId=${stroke.id} points=${strokeData.points.size}")
+        android.util.Log.d(TAG, "appendAdd noteId=$noteId strokeId=${stroke.id} points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
     }
 
     override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
@@ -124,12 +195,12 @@ class NoteContentRepository(
             return
         }
         appendOperation(noteId, NoteOperation(type = OpType.REMOVE_MANY, targetIds = targetIds))
-        android.util.Log.d("NoteContentRepository", "appendRemoveMany noteId=$noteId ids=${targetIds.size}")
+        android.util.Log.d(TAG, "appendRemoveMany noteId=$noteId ids=${targetIds.size}")
     }
 
     override suspend fun appendClear(noteId: Long) {
         appendOperation(noteId, NoteOperation(type = OpType.CLEAR))
-        android.util.Log.d("NoteContentRepository", "appendClear noteId=$noteId")
+        android.util.Log.d(TAG, "appendClear noteId=$noteId")
     }
 
     override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
@@ -149,7 +220,10 @@ class NoteContentRepository(
             val snapshot = NoteSnapshot(version = 4, strokes = mergedStrokes)
 
             writeSnapshotAtomically(snapshotFile, operationFile, snapshot)
-            android.util.Log.d("NoteContentRepository", "compact noteId=$noteId snapshotStrokes=${mergedStrokes.size}")
+            android.util.Log.d(
+                TAG,
+                "compact noteId=$noteId snapshotStrokes=${mergedStrokes.size} pages=${strokeDataPageSummary(mergedStrokes)}"
+            )
             return@withLock try {
                 val previewStrokes = mergedStrokes.mapNotNull { strokeData ->
                     strokeManager.buildStrokeFromData(strokeData)
@@ -159,7 +233,7 @@ class NoteContentRepository(
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
                 }
-                android.util.Log.w("NoteContentRepository", "generatePreview failed noteId=$noteId", t)
+                android.util.Log.w(TAG, "generatePreview failed noteId=$noteId", t)
                 null
             }
         }
@@ -178,11 +252,17 @@ class NoteContentRepository(
             mutexFor(noteId).withLock {
                 fileStore.ensureNoteDir(noteId)
                 val operationFile = fileStore.operationFile(noteId)
+                var payloadSize = 0
                 DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
                     val payload = proto.encodeToByteArray(NoteOperation.serializer(), operation)
+                    payloadSize = payload.size
                     output.writeInt(payload.size)
                     output.write(payload)
                 }
+                android.util.Log.d(
+                    TAG,
+                    "appendOperation noteId=$noteId type=${operation.type} payloadBytes=$payloadSize opsBytesAfter=${operationFile.length()}"
+                )
             }
         }
     }
@@ -190,15 +270,25 @@ class NoteContentRepository(
     private fun readSnapshot(noteId: Long): NoteSnapshot? {
         val snapshotFile = fileStore.snapshotFile(noteId)
         if (!snapshotFile.exists()) {
+            android.util.Log.d(TAG, "readSnapshot missing noteId=$noteId path=${snapshotFile.absolutePath}")
             return null
         }
         return try {
             GZIPInputStream(BufferedInputStream(FileInputStream(snapshotFile))).use { inputStream ->
                 val bytes = inputStream.readBytes()
-                proto.decodeFromByteArray(NoteSnapshot.serializer(), bytes)
+                val snapshot = proto.decodeFromByteArray(NoteSnapshot.serializer(), bytes)
+                android.util.Log.d(
+                    TAG,
+                    "readSnapshot ok noteId=$noteId fileBytes=${snapshotFile.length()} decodedBytes=${bytes.size} version=${snapshot.version} strokes=${snapshot.strokes.size} pages=${strokeDataPageSummary(snapshot.strokes)}"
+                )
+                snapshot
             }
         } catch (exception: Exception) {
-            android.util.Log.w("NoteContentRepository", "readSnapshot failed noteId=$noteId", exception)
+            android.util.Log.w(
+                TAG,
+                "readSnapshot failed noteId=$noteId fileBytes=${snapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
+                exception
+            )
             null
         }
     }
@@ -206,15 +296,25 @@ class NoteContentRepository(
     private fun readMathSnapshot(noteId: Long): MathSnapshot? {
         val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
         if (!mathSnapshotFile.exists()) {
+            android.util.Log.d(TAG, "readMathSnapshot missing noteId=$noteId path=${mathSnapshotFile.absolutePath}")
             return null
         }
         return try {
             GZIPInputStream(BufferedInputStream(FileInputStream(mathSnapshotFile))).use { inputStream ->
                 val bytes = inputStream.readBytes()
-                proto.decodeFromByteArray(MathSnapshot.serializer(), bytes)
+                val snapshot = proto.decodeFromByteArray(MathSnapshot.serializer(), bytes)
+                android.util.Log.d(
+                    TAG,
+                    "readMathSnapshot ok noteId=$noteId fileBytes=${mathSnapshotFile.length()} decodedBytes=${bytes.size} widgets=${snapshot.widgets.size}"
+                )
+                snapshot
             }
         } catch (exception: Exception) {
-            android.util.Log.w("NoteContentRepository", "readMathSnapshot failed noteId=$noteId", exception)
+            android.util.Log.w(
+                TAG,
+                "readMathSnapshot failed noteId=$noteId fileBytes=${mathSnapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
+                exception
+            )
             null
         }
     }
@@ -222,6 +322,7 @@ class NoteContentRepository(
     private fun readMathWidgets(noteId: Long): List<MathWidget> {
         val loadedWidgets = readMathSnapshot(noteId)?.widgets?.map { it.toMathWidget() } ?: emptyList()
         if (loadedWidgets.isEmpty()) {
+            android.util.Log.d(TAG, "readMathWidgets noteId=$noteId empty")
             return emptyList()
         }
 
@@ -245,6 +346,11 @@ class NoteContentRepository(
         val maxDependencyGroupId = normalizedWidgets.mapNotNull { widget -> widget.dependency?.groupId }.maxOrNull() ?: 0L
         ensureNextMathDependencyGroupIdAtLeast(maxDependencyGroupId + 1L)
 
+        android.util.Log.d(
+            TAG,
+            "readMathWidgets noteId=$noteId loaded=${loadedWidgets.size} normalized=${normalizedWidgets.size} maxId=$maxNormalizedId maxDependencyGroupId=$maxDependencyGroupId"
+        )
+
         return normalizedWidgets
     }
 
@@ -257,53 +363,93 @@ class NoteContentRepository(
         operations.forEach { operation ->
             applyOperation(strokeMap, operation)
         }
+
+        android.util.Log.d(
+            TAG,
+            "readMergedStrokeData noteId=$noteId snapshotStrokes=${snapshot?.strokes?.size ?: 0} ops=${operations.size} (${operationSummary(operations)}) merged=${strokeMap.size} pages=${strokeDataPageSummary(strokeMap.values)}"
+        )
         return strokeMap
     }
 
     private fun readMergedStrokes(noteId: Long): List<Stroke> {
         val strokeMap = readMergedStrokeData(noteId)
-        return strokeMap.values.mapNotNull { strokeData ->
-            strokeManager.buildStrokeFromData(strokeData)
+        val rebuilt = ArrayList<Stroke>(strokeMap.size)
+        var droppedCount = 0
+        strokeMap.values.forEach { strokeData ->
+            val rebuiltStroke = strokeManager.buildStrokeFromData(strokeData)
+            if (rebuiltStroke != null) {
+                rebuilt += rebuiltStroke
+            } else {
+                droppedCount += 1
+                if (droppedCount <= 3) {
+                    android.util.Log.w(
+                        TAG,
+                        "readMergedStrokes dropped noteId=$noteId strokeId=${strokeData.id} points=${strokeData.points.size} width=${strokeData.width} pageIndex=${strokeData.pageIndex}"
+                    )
+                }
+            }
         }
+        if (droppedCount > 3) {
+            android.util.Log.w(TAG, "readMergedStrokes noteId=$noteId droppedAdditional=${droppedCount - 3}")
+        }
+        android.util.Log.d(
+            TAG,
+            "readMergedStrokes noteId=$noteId mergedData=${strokeMap.size} rebuilt=${rebuilt.size} dropped=$droppedCount pages=${strokePageSummary(rebuilt)}"
+        )
+        if (rebuilt.isEmpty() && strokeMap.isNotEmpty()) {
+            android.util.Log.w(TAG, "readMergedStrokes rebuilt empty noteId=$noteId while mergedData=${strokeMap.size}")
+        }
+        return rebuilt
     }
 
     private fun readOperations(noteId: Long): List<NoteOperation> {
         val operationFile = fileStore.operationFile(noteId)
         if (!operationFile.exists()) {
+            android.util.Log.d(TAG, "readOperations missing noteId=$noteId path=${operationFile.absolutePath}")
             return emptyList()
         }
         val operations = mutableListOf<NoteOperation>()
+        var breakReason = "eof"
         val inputStream = DataInputStream(BufferedInputStream(FileInputStream(operationFile)))
         inputStream.use { input ->
             while (true) {
                 val size = try {
                     input.readInt()
                 } catch (endOfFile: EOFException) {
+                    breakReason = "eof"
                     break
                 }
                 if (size <= 0) {
+                    breakReason = "invalid-size:$size"
                     break
                 }
                 if (size > maxOperationPayloadSize) {
-                    android.util.Log.w("NoteContentRepository", "readOperations invalid payload size=$size noteId=$noteId")
+                    breakReason = "oversize:$size"
+                    android.util.Log.w(TAG, "readOperations invalid payload size=$size noteId=$noteId")
                     break
                 }
                 val payload = ByteArray(size)
                 try {
                     input.readFully(payload)
                 } catch (endOfFile: EOFException) {
-                    android.util.Log.w("NoteContentRepository", "readOperations truncated payload noteId=$noteId size=$size")
+                    breakReason = "truncated:$size"
+                    android.util.Log.w(TAG, "readOperations truncated payload noteId=$noteId size=$size")
                     break
                 }
                 try {
                     val operation = proto.decodeFromByteArray(NoteOperation.serializer(), payload)
                     operations.add(operation)
                 } catch (exception: Exception) {
-                    android.util.Log.w("NoteContentRepository", "readOperations decode failure noteId=$noteId", exception)
+                    breakReason = "decode-failure:${exception::class.java.simpleName}"
+                    android.util.Log.w(TAG, "readOperations decode failure noteId=$noteId", exception)
                     break
                 }
             }
         }
+        android.util.Log.d(
+            TAG,
+            "readOperations noteId=$noteId fileBytes=${operationFile.length()} ops=${operations.size} (${operationSummary(operations)}) stop=$breakReason"
+        )
         return operations
     }
 
@@ -337,6 +483,10 @@ class NoteContentRepository(
             outputStream.write(proto.encodeToByteArray(NoteSnapshot.serializer(), snapshot))
             outputStream.flush()
         }
+        android.util.Log.d(
+            TAG,
+            "writeSnapshotAtomically prepared path=${snapshotFile.absolutePath} tempBytes=${tempFile.length()} strokes=${snapshot.strokes.size}"
+        )
 
         var replacedSnapshot = false
         try {
@@ -349,10 +499,19 @@ class NoteContentRepository(
             replacedSnapshot = true
 
             FileOutputStream(operationFile, false).use { }
+            android.util.Log.d(
+                TAG,
+                "writeSnapshotAtomically success path=${snapshotFile.absolutePath} snapshotBytes=${snapshotFile.length()} opsBytes=${operationFile.length()} strokes=${snapshot.strokes.size}"
+            )
         } catch (exception: Exception) {
             if (exception is java.util.concurrent.CancellationException) {
                 throw exception
             }
+            android.util.Log.e(
+                TAG,
+                "writeSnapshotAtomically failed path=${snapshotFile.absolutePath} strokes=${snapshot.strokes.size}",
+                exception
+            )
             if (replacedSnapshot) {
                 snapshotFile.delete()
                 if (backupFile.exists()) {
@@ -383,6 +542,10 @@ class NoteContentRepository(
             outputStream.write(proto.encodeToByteArray(MathSnapshot.serializer(), snapshot))
             outputStream.flush()
         }
+        android.util.Log.d(
+            TAG,
+            "writeMathSnapshotAtomically prepared path=${mathSnapshotFile.absolutePath} tempBytes=${tempFile.length()} widgets=${snapshot.widgets.size}"
+        )
 
         var replacedSnapshot = false
         try {
@@ -393,10 +556,19 @@ class NoteContentRepository(
                 throw IOException("Unable to replace math snapshot")
             }
             replacedSnapshot = true
+            android.util.Log.d(
+                TAG,
+                "writeMathSnapshotAtomically success path=${mathSnapshotFile.absolutePath} bytes=${mathSnapshotFile.length()} widgets=${snapshot.widgets.size}"
+            )
         } catch (exception: Exception) {
             if (exception is java.util.concurrent.CancellationException) {
                 throw exception
             }
+            android.util.Log.e(
+                TAG,
+                "writeMathSnapshotAtomically failed path=${mathSnapshotFile.absolutePath} widgets=${snapshot.widgets.size}",
+                exception
+            )
             if (replacedSnapshot) {
                 mathSnapshotFile.delete()
                 if (backupFile.exists()) {
@@ -416,6 +588,7 @@ class NoteContentRepository(
 
     private fun generatePreview(noteId: Long, strokes: List<Stroke>, mathWidgets: List<MathWidget> = emptyList()): String? {
         if (strokes.isEmpty() && mathWidgets.isEmpty()) {
+            android.util.Log.d(TAG, "generatePreview skipped noteId=$noteId no strokes/math")
             return null
         }
 
@@ -463,6 +636,10 @@ class NoteContentRepository(
         }
 
         if (!hasBounds || bounds.width() <= 0f || bounds.height() <= 0f) {
+            android.util.Log.w(
+                TAG,
+                "generatePreview skipped noteId=$noteId invalid bounds strokes=${strokes.size} math=${mathWidgets.size} bounds=$bounds"
+            )
             return null
         }
 
@@ -495,6 +672,10 @@ class NoteContentRepository(
         FileOutputStream(previewFile).use { outputStream ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
         }
+        android.util.Log.d(
+            TAG,
+            "generatePreview success noteId=$noteId path=${previewFile.absolutePath} bytes=${previewFile.length()} strokes=${strokes.size} math=${mathWidgets.size} bounds=$bounds"
+        )
         bitmap.recycle()
         return previewFile.absolutePath
     }
