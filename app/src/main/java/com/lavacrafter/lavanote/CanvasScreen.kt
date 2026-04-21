@@ -549,9 +549,9 @@ fun CanvasScreen(
     val selectionOverlayViewRef = remember { mutableStateOf<SelectionOverlayView?>(null) }
     var selectionMenuVisible by remember { mutableStateOf(false) }
     var selectionMenuAnchor by remember { mutableStateOf<Offset?>(null) }
-    var scale by remember { mutableStateOf(-1f) }
-    var offsetX by remember { mutableStateOf(0f) }
-    var offsetY by remember { mutableStateOf(0f) }
+    var scale by remember(noteId) { mutableStateOf(-1f) }
+    var offsetX by remember(noteId) { mutableStateOf(0f) }
+    var offsetY by remember(noteId) { mutableStateOf(0f) }
     var isTransforming by remember { mutableStateOf(false) }
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
     var shapesModeEnabled by remember { mutableStateOf(false) }
@@ -562,6 +562,11 @@ fun CanvasScreen(
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val useAndroidxInkBackend = true
     val noteDao = remember(context.applicationContext) { com.lavacrafter.notes.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
+    val fallbackCanvasSize = remember(context) {
+        val displayMetrics = context.resources.displayMetrics
+        android.util.Size(displayMetrics.widthPixels.coerceAtLeast(1), displayMetrics.heightPixels.coerceAtLeast(1))
+    }
+    val storageDisabledForStrokeTesting = true
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
     var inProgressStrokeId by remember { mutableStateOf<Int?>(null) }
     var inProgressInkId by remember { mutableStateOf<InProgressStrokeId?>(null) }
@@ -606,14 +611,20 @@ fun CanvasScreen(
     }
     var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
 
-    fun persistChanges(label: String, block: suspend () -> Unit): Job = persistenceScope.launch {
-        try {
-            block()
-        } catch (t: Throwable) {
-            if (t is java.util.concurrent.CancellationException) {
-                throw t
+    fun persistChanges(label: String, block: suspend () -> Unit): Job {
+        return if (storageDisabledForStrokeTesting) {
+            persistenceScope.launch { }
+        } else {
+            persistenceScope.launch {
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    if (t is java.util.concurrent.CancellationException) {
+                        throw t
+                    }
+                    android.util.Log.e("CanvasScreen", "$label failed", t)
+                }
             }
-            android.util.Log.e("CanvasScreen", "$label failed", t)
         }
     }
 
@@ -824,8 +835,9 @@ fun CanvasScreen(
 
     fun onHistoryStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
         queueFinishedInkCleanup(renderedStrokeIds)
-        inProgressViewRef.value?.post {
-            inProgressViewRef.value?.let { drainFinishedInkCleanupQueue(it) }
+        val inProgressView = inProgressViewRef.value ?: return
+        inProgressView.post {
+            drainFinishedInkCleanupQueue(inProgressView)
         }
     }
 
@@ -894,10 +906,41 @@ fun CanvasScreen(
     var savedCanvasHeight by remember(noteId) { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(noteId) {
+        if (storageDisabledForStrokeTesting) {
+            val resolvedWidth = fallbackCanvasSize.width.toFloat()
+            val resolvedHeight = fallbackCanvasSize.height.toFloat()
+
+            savedCanvasWidth = resolvedWidth
+            savedCanvasHeight = resolvedHeight
+            savedCanvasPageHeight = resolvedHeight
+
+            synchronized(drawingData.lock) {
+                drawingData.strokes.clear()
+                drawingData.undoStack.clear()
+                drawingData.redoStack.clear()
+            }
+            mathWidgets.clear()
+            selectionController.clearSelection()
+            selectionMenuVisible = false
+            selectionMenuAnchor = null
+            historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+            selectionOverlayViewRef.value?.clearSelection()
+            selectedMathWidgetIndex = null
+            pendingOperationCount.set(0)
+            loadVersion += 1
+            historyCanvasViewRef.value?.rebuildHistory()
+            syncMathOverlay()
+            return@LaunchedEffect
+        }
+
         val noteEntity = noteDao.getNoteById(noteId)
-        savedCanvasWidth = noteEntity?.canvasWidth
-        savedCanvasHeight = noteEntity?.canvasHeight
-        savedCanvasPageHeight = noteEntity?.canvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
+        val resolvedWidth = noteEntity?.canvasWidth ?: fallbackCanvasSize.width.toFloat()
+        val resolvedHeight = noteEntity?.canvasHeight ?: fallbackCanvasSize.height.toFloat()
+        val resolvedPageHeight = noteEntity?.canvasPageHeight ?: resolvedHeight
+
+        savedCanvasWidth = resolvedWidth
+        savedCanvasHeight = resolvedHeight
+        savedCanvasPageHeight = resolvedPageHeight
 
         val result = try {
             contentRepository.loadNote(noteId)
@@ -924,9 +967,14 @@ fun CanvasScreen(
         pendingOperationCount.set(result.pendingOperationCount)
         loadVersion += 1
         historyCanvasViewRef.value?.rebuildHistory()
+        scheduleHistoryPrefetch()
         syncMathOverlay()
     }
-    
+
+    LaunchedEffect(noteId, loadVersion, historyCanvasViewRef.value) {
+        historyCanvasViewRef.value?.rebuildHistory()
+    }
+
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
 
@@ -1041,11 +1089,15 @@ fun CanvasScreen(
     }
 
     fun currentDocumentHeightPx(): Float? {
-        return savedCanvasHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
+        return savedCanvasHeight
+            ?: savedCanvasPageHeight
+            ?: fallbackCanvasSize.height.toFloat()
     }
 
     fun currentPageHeightPx(): Float? {
-        return savedCanvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
+        return savedCanvasPageHeight
+            ?: savedCanvasHeight
+            ?: fallbackCanvasSize.height.toFloat()
     }
 
     fun normalizedViewportOffsets(
@@ -1055,8 +1107,7 @@ fun CanvasScreen(
         viewportWidth: Float,
         viewportHeight: Float
     ): Offset {
-        val pageWidthPx = savedCanvasWidth ?: defaultCanvasConfig.dimensions?.width?.toFloat()
-            ?: return Offset(proposedOffsetX, proposedOffsetY)
+        val pageWidthPx = savedCanvasWidth ?: fallbackCanvasSize.width.toFloat()
         val pageHeightPx = currentPageHeightPx() ?: return Offset(proposedOffsetX, proposedOffsetY)
         val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(pageHeightPx) ?: pageHeightPx
         val contentWidthPx = pageWidthPx * currentScale
@@ -1081,7 +1132,7 @@ fun CanvasScreen(
     }
 
     fun startViewportFling(velocityX: Float, velocityY: Float, viewportWidth: Float, viewportHeight: Float) {
-        val pageWidthPx = savedCanvasWidth ?: defaultCanvasConfig.dimensions?.width?.toFloat() ?: return
+        val pageWidthPx = savedCanvasWidth ?: fallbackCanvasSize.width.toFloat()
         val pageHeightPx = currentPageHeightPx() ?: return
         val currentScale = if (scale < 0f) 1f else scale
         val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(pageHeightPx) ?: pageHeightPx
@@ -1287,8 +1338,8 @@ fun CanvasScreen(
     }
 
     fun currentPageLayout(): PageLayout? {
-        val pageWidthPx = savedCanvasWidth ?: canvasConfig.dimensions?.width?.toFloat() ?: return null
-        val pageHeightPx = currentPageHeightPx() ?: canvasConfig.dimensions?.height?.toFloat() ?: return null
+        val pageWidthPx = savedCanvasWidth ?: canvasConfig.dimensions?.width?.toFloat() ?: fallbackCanvasSize.width.toFloat()
+        val pageHeightPx = currentPageHeightPx() ?: canvasConfig.dimensions?.height?.toFloat() ?: fallbackCanvasSize.height.toFloat()
         return PageLayout(
             pageWidthPx = pageWidthPx,
             pageHeightPx = pageHeightPx,
@@ -1415,8 +1466,8 @@ fun CanvasScreen(
             pageLayout = layout,
             documentHeightPx = currentDocumentHeightPx(),
             documentPoint = anchorDocument,
-            fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
-            fallbackPageHeightPx = currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat()
+            fallbackPageWidthPx = fallbackCanvasSize.width.toFloat(),
+            fallbackPageHeightPx = currentDocumentHeightPx() ?: fallbackCanvasSize.height.toFloat()
         ) ?: return false
         val sourceBounds = selectionBoundsFromStrokeData(clipboardStrokeData) ?: return false
         val translationX = anchorDocument.x - sourceBounds.centerX
@@ -1617,8 +1668,8 @@ fun CanvasScreen(
             pageLayout = layout,
             documentHeightPx = currentDocumentHeight,
             documentPoint = currentPoint,
-            fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
-            fallbackPageHeightPx = currentDocumentHeight ?: canvasConfig.dimensions?.height?.toFloat()
+            fallbackPageWidthPx = fallbackCanvasSize.width.toFloat(),
+            fallbackPageHeightPx = currentDocumentHeight ?: fallbackCanvasSize.height.toFloat()
         )
 
         when (event.actionMasked) {
@@ -1952,13 +2003,13 @@ fun CanvasScreen(
     val canvasDimensions = if (savedCanvasWidth != null && savedCanvasHeight != null) {
         android.util.Size(savedCanvasWidth!!.toInt(), savedCanvasHeight!!.toInt())
     } else {
-        canvasConfig.dimensions
+        canvasConfig.dimensions ?: fallbackCanvasSize
     }
 
     val canvasPageSize = if (savedCanvasWidth != null && currentPageHeightPx() != null) {
         android.util.Size(savedCanvasWidth!!.toInt(), currentPageHeightPx()!!.toInt())
     } else {
-        canvasConfig.dimensions
+        canvasConfig.dimensions ?: fallbackCanvasSize
     }
 
     val pageLayout = canvasPageSize?.let { pageSize ->
@@ -2017,8 +2068,9 @@ fun CanvasScreen(
         
         var initialViewportSet by remember(noteId) { mutableStateOf(false) }
         var lastViewportSize by remember(noteId) { mutableStateOf<android.util.Size?>(null) }
+        var lastViewportCanvasDimensions by remember(noteId) { mutableStateOf<android.util.Size?>(null) }
 
-        LaunchedEffect(canvasDimensions, maxWidth, maxHeight) {
+        LaunchedEffect(noteId, canvasDimensions, maxWidth, maxHeight) {
             val currentViewportWidth = maxWidth.roundToInt()
             val currentViewportHeight = maxHeight.roundToInt()
             if (currentViewportWidth <= 0 || currentViewportHeight <= 0) {
@@ -2026,12 +2078,14 @@ fun CanvasScreen(
             }
 
             val currentViewportSize = android.util.Size(currentViewportWidth, currentViewportHeight)
+            val shouldResetForCanvasChange = canvasDimensions != null && lastViewportCanvasDimensions != canvasDimensions
 
-            if (!initialViewportSet && canvasDimensions != null) {
+            if ((!initialViewportSet || shouldResetForCanvasChange) && canvasDimensions != null) {
                 scale = minCanvasScale
                 offsetX = (maxWidth - canvasDimensions.width * scale) / 2f
                 offsetY = topAnchorY
                 initialViewportSet = true
+                lastViewportCanvasDimensions = canvasDimensions
                 lastViewportSize = currentViewportSize
                 return@LaunchedEffect
             }
@@ -2040,6 +2094,7 @@ fun CanvasScreen(
                 scale = 1f
                 offsetX = 0f
                 offsetY = topAnchorY
+                lastViewportCanvasDimensions = null
                 lastViewportSize = currentViewportSize
                 return@LaunchedEffect
             }
@@ -2448,10 +2503,10 @@ fun CanvasScreen(
                                         pageLayout = layout,
                                         documentHeightPx = documentHeightPx,
                                         documentPoint = documentPoint,
-                                        fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
-                                        fallbackPageHeightPx = documentHeightPx ?: canvasConfig.dimensions?.height?.toFloat()
+                                        fallbackPageWidthPx = fallbackCanvasSize.width.toFloat(),
+                                        fallbackPageHeightPx = documentHeightPx ?: fallbackCanvasSize.height.toFloat()
                                     )
-                                    val pageWidthPx = layout?.pageWidthPx ?: canvasConfig.dimensions?.width?.toFloat()
+                                    val pageWidthPx = layout?.pageWidthPx ?: fallbackCanvasSize.width.toFloat()
 
                                     if (isLassoTool) {
                                         android.util.Log.d("CanvasScreen", "touch lasso-reject $touchSummary")

@@ -5,10 +5,14 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.util.Log
 import android.view.MotionEvent
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
+import androidx.ink.authoring.ExperimentalCustomShapeWorkflowApi
+import androidx.ink.authoring.InkShapeWorkflow
 import androidx.ink.brush.Brush as InkBrush
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.Stroke
@@ -88,6 +92,42 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
     override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) {
         view.setBackgroundColor(Color.TRANSPARENT)
         view.handoffDebounceTimeMs = handoffDebounceTimeMs
+        installForcePathWorkflow(view)
+    }
+
+    @OptIn(ExperimentalCustomShapeWorkflowApi::class)
+    private fun installForcePathWorkflow(view: InProgressStrokesView) {
+        val inProgressShapesView =
+            runCatching {
+                val field = view.javaClass.getDeclaredField("inProgressShapesView")
+                field.isAccessible = true
+                field.get(view)
+            }.getOrElse { throwable ->
+                Log.w(
+                    "InkPipeline",
+                    "Unable to access InProgressStrokesView internals; using the default Ink workflow",
+                    throwable,
+                )
+                return
+            } ?: return
+
+        val safeWorkflow = InkShapeWorkflow {
+            CanvasStrokeRenderer.create(forcePathRendering = true)
+        }
+
+        runCatching {
+            val setter =
+                inProgressShapesView.javaClass.methods.firstOrNull {
+                    it.name == "setCustomShapeWorkflow" && it.parameterTypes.size == 1
+                } ?: throw NoSuchMethodException("setCustomShapeWorkflow")
+            setter.invoke(inProgressShapesView, safeWorkflow)
+        }.onFailure { throwable ->
+            Log.w(
+                "InkPipeline",
+                "Unable to install the force-path Ink workflow; using the default Ink workflow",
+                throwable,
+            )
+        }
     }
 
     override fun createInkBrush(brush: Brush): InkBrush {
