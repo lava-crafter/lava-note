@@ -38,8 +38,6 @@ import java.io.EOFException
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.util.LinkedHashMap
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -54,8 +52,6 @@ class NoteContentRepository(
     private val maxOperationPayloadSize = 2 * 1024 * 1024
     private val proto = ProtoBuf
     private val fileStore = NoteContentFileStore(context)
-    private val noteDao by lazy { AppDatabase.getDatabase(context.applicationContext).noteDao() }
-    private val versionDao by lazy { AppDatabase.getDatabase(context.applicationContext).versionDao() }
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
     private val mathWidgetRenderer = MathWidgetRenderer()
 
@@ -68,16 +64,10 @@ class NoteContentRepository(
             val rebuilt = readMergedStrokes(noteId)
             val operations = readOperations(noteId)
             val mathWidgets = readMathWidgets(noteId)
-            val contentRevision = calculateContentRevision(rebuilt.map { strokeManager.toStrokeData(it) }, mathWidgets)
             android.util.Log.d("NoteContentRepository", "loadNote noteId=$noteId strokes=${rebuilt.size} math=${mathWidgets.size} ops=${operations.size}")
             val maxStrokeId = rebuilt.maxOfOrNull { it.id } ?: 0
             strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
-            NoteLoadResult(
-                strokes = rebuilt,
-                mathWidgets = mathWidgets,
-                pendingOperationCount = operations.size,
-                contentRevision = contentRevision
-            )
+            NoteLoadResult(strokes = rebuilt, mathWidgets = mathWidgets, pendingOperationCount = operations.size)
         }
     }
 
@@ -172,121 +162,6 @@ class NoteContentRepository(
                 android.util.Log.w("NoteContentRepository", "generatePreview failed noteId=$noteId", t)
                 null
             }
-        }
-    }
-
-    override suspend fun createVersionSnapshot(noteId: Long, triggerType: VersionTriggerType, message: String?): VersionEntity? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            fileStore.ensureNoteDir(noteId)
-            val mergedStrokeData = readMergedStrokeData(noteId)
-            val mathWidgets = readMathWidgets(noteId)
-            if (mergedStrokeData.isEmpty() && mathWidgets.isEmpty()) {
-                return@withLock null
-            }
-
-            val sourceRevision = calculateContentRevision(mergedStrokeData.values.toList(), mathWidgets)
-            val latestVersion = versionDao.getLatestVersion(noteId)
-            if (latestVersion?.sourceRevision == sourceRevision) {
-                return@withLock latestVersion
-            }
-
-            val compactedStrokes = mergedStrokeData.values.mapNotNull { strokeManager.buildStrokeFromData(it) }
-            val compactedSnapshot = NoteSnapshot(version = 4, strokes = mergedStrokeData.values.toList())
-            writeSnapshotAtomically(fileStore.snapshotFile(noteId), fileStore.operationFile(noteId), compactedSnapshot)
-            try {
-                generatePreview(noteId, compactedStrokes, mathWidgets)
-            } catch (t: Throwable) {
-                if (t is java.util.concurrent.CancellationException) {
-                    throw t
-                }
-                android.util.Log.w("NoteContentRepository", "generatePreview failed for version snapshot noteId=$noteId", t)
-            }
-
-            val versionId = versionDao.insertVersion(
-                VersionEntity(
-                    noteId = noteId,
-                    createdAt = System.currentTimeMillis(),
-                    triggerType = triggerType,
-                    message = message,
-                    snapshotDir = "",
-                    sourceRevision = sourceRevision
-                )
-            )
-
-            try {
-                val versionDirectory = fileStore.copyCurrentNoteToVersion(noteId, versionId)
-                val savedVersion = VersionEntity(
-                    id = versionId,
-                    noteId = noteId,
-                    createdAt = System.currentTimeMillis(),
-                    triggerType = triggerType,
-                    message = message,
-                    snapshotDir = versionDirectory.absolutePath,
-                    sourceRevision = sourceRevision
-                )
-                versionDao.updateVersion(savedVersion)
-                pruneOldVersions(noteId)
-                return@withLock savedVersion
-            } catch (t: Throwable) {
-                if (t is java.util.concurrent.CancellationException) {
-                    throw t
-                }
-                versionDao.getVersion(noteId, versionId)?.let { versionDao.deleteVersion(it) }
-                fileStore.versionDir(noteId, versionId).deleteRecursively()
-                throw t
-            }
-        }
-    }
-
-    override suspend fun listVersions(noteId: Long): List<VersionEntity> = withContext(Dispatchers.IO) {
-        versionDao.getVersionsForNote(noteId)
-    }
-
-    override suspend fun restoreVersionToCurrent(noteId: Long, versionId: Long): String? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            versionDao.getVersion(noteId, versionId) ?: return@withLock null
-            fileStore.restoreVersionToNote(noteId, versionId)
-            fileStore.previewFile(noteId).takeIf { it.exists() }?.absolutePath
-        }
-    }
-
-    override suspend fun restoreVersionToNewNote(noteId: Long, versionId: Long): Long? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            val sourceNote = noteDao.getNoteById(noteId) ?: return@withLock null
-            versionDao.getVersion(noteId, versionId) ?: return@withLock null
-            val newNoteId = noteDao.insertNote(
-                sourceNote.copy(
-                    id = 0,
-                    title = "${sourceNote.title} (Copy)",
-                    createdAt = System.currentTimeMillis(),
-                    deletedAt = null,
-                    previewPath = null
-                )
-            )
-
-            try {
-                fileStore.copyVersionToNewNote(noteId, versionId, newNoteId)
-                val previewPath = fileStore.previewFile(newNoteId).takeIf { it.exists() }?.absolutePath
-                noteDao.getNoteById(newNoteId)?.let { insertedNote ->
-                    noteDao.updateNote(insertedNote.copy(previewPath = previewPath))
-                }
-                return@withLock newNoteId
-            } catch (t: Throwable) {
-                if (t is java.util.concurrent.CancellationException) {
-                    throw t
-                }
-                noteDao.getNoteById(newNoteId)?.let { noteDao.deleteNote(it) }
-                fileStore.deleteNoteFiles(newNoteId)
-                throw t
-            }
-        }
-    }
-
-    override suspend fun deleteVersion(noteId: Long, versionId: Long) = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            versionDao.getVersion(noteId, versionId)?.let { versionDao.deleteVersion(it) }
-            fileStore.versionDir(noteId, versionId).deleteRecursively()
-            Unit
         }
     }
 
@@ -390,34 +265,6 @@ class NoteContentRepository(
         return strokeMap.values.mapNotNull { strokeData ->
             strokeManager.buildStrokeFromData(strokeData)
         }
-    }
-
-    private fun calculateContentRevision(strokes: List<StrokeData>, mathWidgets: List<MathWidget>): Long {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val noteSnapshot = NoteSnapshot(version = 4, strokes = strokes.sortedBy { it.id })
-        val mathSnapshot = MathSnapshot(widgets = mathWidgets.sortedBy { it.id }.map { it.toSnapshot() })
-        digest.update(proto.encodeToByteArray(NoteSnapshot.serializer(), noteSnapshot))
-        digest.update(proto.encodeToByteArray(MathSnapshot.serializer(), mathSnapshot))
-        return digest.digest().toLongPrefix()
-    }
-
-    private fun ByteArray.toLongPrefix(): Long {
-        val normalized = if (size >= Long.SIZE_BYTES) this else copyOf(Long.SIZE_BYTES)
-        return ByteBuffer.wrap(normalized, 0, Long.SIZE_BYTES).long
-    }
-
-    private suspend fun pruneOldVersions(noteId: Long) {
-        val versions = versionDao.getVersionsForNote(noteId)
-        if (versions.size <= 50) {
-            return
-        }
-        versions
-            .sortedWith(compareBy<VersionEntity> { it.createdAt }.thenBy { it.id })
-            .take(versions.size - 50)
-            .forEach { version ->
-                versionDao.deleteVersion(version)
-                fileStore.versionDir(noteId, version.id).deleteRecursively()
-            }
     }
 
     private fun readOperations(noteId: Long): List<NoteOperation> {

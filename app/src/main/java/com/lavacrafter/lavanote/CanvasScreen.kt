@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Functions
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -92,7 +91,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -534,9 +532,7 @@ fun CanvasScreen(
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
     onPreviewPathUpdated: (String?) -> Unit,
-    reloadToken: Long = 0L,
     onNavigateToMathPage: () -> Unit = {},
-    onNavigateToVersionHistory: () -> Unit = {},
     onNavigateBack: () -> Unit = {}
 ) {
     val drawingData = remember(noteId) { DrawingData() }
@@ -547,8 +543,6 @@ fun CanvasScreen(
     val compactInFlight = remember(noteId) { AtomicBoolean(false) }
     val compactJobRef = remember(noteId) { AtomicReference<Job?>(null) }
     val exitNavigationInProgress = remember(noteId) { AtomicBoolean(false) }
-    val versionSnapshotInProgress = remember(noteId) { AtomicBoolean(false) }
-    val exitVersionSnapshotCreated = remember(noteId) { AtomicBoolean(false) }
     var loadVersion by remember(noteId) { mutableStateOf(0) }
     var appliedLoadVersion by remember(noteId) { mutableStateOf(-1) }
     val selectionController = remember(noteId) { SelectionController() }
@@ -561,10 +555,6 @@ fun CanvasScreen(
     var isTransforming by remember { mutableStateOf(false) }
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
     var shapesModeEnabled by remember { mutableStateOf(false) }
-    var hasVersionableChanges by remember(noteId) { mutableStateOf(false) }
-    var showVersionMenu by remember { mutableStateOf(false) }
-    var showVersionCreateDialog by remember { mutableStateOf(false) }
-    var versionMessageDraft by remember(noteId) { mutableStateOf("") }
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
@@ -658,7 +648,6 @@ fun CanvasScreen(
     }
 
     fun persistMathWidgets() {
-        hasVersionableChanges = true
         val widgetsSnapshot = currentMathPageWidgets()
         persistChanges("saveMathWidgets noteId=$noteId") {
             val previewPath = contentRepository.saveMathWidgets(noteId, activeMathPageIndex, widgetsSnapshot)
@@ -723,7 +712,6 @@ fun CanvasScreen(
 
     fun recordPendingOperation() {
         pendingOperationCount.incrementAndGet()
-        hasVersionableChanges = true
     }
 
     fun refreshInProgressOverlayVisibility() {
@@ -902,38 +890,10 @@ fun CanvasScreen(
         return job
     }
 
-    suspend fun performVersionSnapshot(triggerType: VersionTriggerType, message: String? = null): VersionEntity? {
-        if (!versionSnapshotInProgress.compareAndSet(false, true)) {
-            return null
-        }
-        return try {
-            compactNow()?.join()
-            val version = contentRepository.createVersionSnapshot(noteId, triggerType, message)
-            hasVersionableChanges = false
-            version
-        } finally {
-            versionSnapshotInProgress.set(false)
-        }
-    }
-
-    fun requestExitVersionSnapshot(onAfter: () -> Unit = {}) {
-        if (!exitVersionSnapshotCreated.compareAndSet(false, true)) {
-            onAfter()
-            return
-        }
-        persistenceScope.launch {
-            try {
-                performVersionSnapshot(VersionTriggerType.EXIT_AUTO)
-            } finally {
-                onAfter()
-            }
-        }
-    }
-
     var savedCanvasWidth by remember(noteId) { mutableStateOf<Float?>(null) }
     var savedCanvasHeight by remember(noteId) { mutableStateOf<Float?>(null) }
 
-    LaunchedEffect(noteId, reloadToken) {
+    LaunchedEffect(noteId) {
         val noteEntity = noteDao.getNoteById(noteId)
         savedCanvasWidth = noteEntity?.canvasWidth
         savedCanvasHeight = noteEntity?.canvasHeight
@@ -962,23 +922,9 @@ fun CanvasScreen(
         selectionOverlayViewRef.value?.clearSelection()
         selectedMathWidgetIndex = null
         pendingOperationCount.set(result.pendingOperationCount)
-        hasVersionableChanges = result.pendingOperationCount > 0
         loadVersion += 1
         historyCanvasViewRef.value?.rebuildHistory()
         syncMathOverlay()
-    }
-
-    LaunchedEffect(noteId, hasVersionableChanges) {
-        if (!hasVersionableChanges) {
-            return@LaunchedEffect
-        }
-        while (isActive && hasVersionableChanges) {
-            delay(15 * 60 * 1000L)
-            if (!isActive || !hasVersionableChanges) {
-                break
-            }
-            performVersionSnapshot(VersionTriggerType.TIMER_AUTO)
-        }
     }
     
     var selectedToolType by remember { mutableStateOf(ToolType.PEN) }
@@ -1201,7 +1147,13 @@ fun CanvasScreen(
         if (!exitNavigationInProgress.compareAndSet(false, true)) {
             return@BackHandler
         }
-        requestExitVersionSnapshot(onNavigateBack)
+        persistenceScope.launch {
+            try {
+                compactNow()?.join()
+            } finally {
+                onNavigateBack()
+            }
+        }
     }
 
     fun brushPresetState(id: BrushPresetId): BrushPresetState {
@@ -1984,17 +1936,16 @@ fun CanvasScreen(
 
     DisposableEffect(lifecycleOwner, noteId) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                exitVersionSnapshotCreated.set(false)
-            }
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                requestExitVersionSnapshot()
+                compactNow()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            requestExitVersionSnapshot()
+            if (!exitNavigationInProgress.get()) {
+                compactNow()
+            }
         }
     }
 
@@ -2962,31 +2913,6 @@ fun CanvasScreen(
                     IconButton(onClick = { openMathEditor(MathEditorOperation.FUNCTION) }) {
                         Icon(imageVector = Icons.Default.Calculate, contentDescription = "数学编辑", tint = ComposeColor.White)
                     }
-                    ToolButtonWithMenu(
-                        icon = Icons.Default.History,
-                        isSelected = showVersionMenu,
-                        onClick = {
-                            showVersionMenu = !showVersionMenu
-                        },
-                        showMenu = showVersionMenu,
-                        onDismissMenu = { showVersionMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Create Version") },
-                            onClick = {
-                                showVersionMenu = false
-                                versionMessageDraft = ""
-                                showVersionCreateDialog = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Version History") },
-                            onClick = {
-                                showVersionMenu = false
-                                onNavigateToVersionHistory()
-                            }
-                        )
-                    }
                     IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
                         Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
                     }
@@ -3034,42 +2960,6 @@ fun CanvasScreen(
                     updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
                 },
                 modifier = Modifier.align(Alignment.TopStart)
-            )
-        }
-
-        if (showVersionCreateDialog) {
-            AlertDialog(
-                onDismissRequest = { showVersionCreateDialog = false },
-                title = { Text("Create Version") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Optional note for this snapshot.")
-                        OutlinedTextField(
-                            value = versionMessageDraft,
-                            onValueChange = { versionMessageDraft = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = false,
-                            minLines = 2,
-                            label = { Text("Message") }
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val versionMessage = versionMessageDraft.trim().takeIf { it.isNotBlank() }
-                        showVersionCreateDialog = false
-                        persistenceScope.launch {
-                            performVersionSnapshot(VersionTriggerType.MANUAL, versionMessage)
-                        }
-                    }) {
-                        Text("Create")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showVersionCreateDialog = false }) {
-                        Text("Cancel")
-                    }
-                }
             )
         }
     }

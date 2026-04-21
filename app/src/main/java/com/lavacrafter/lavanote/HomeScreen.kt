@@ -34,7 +34,6 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     onNavigateToCanvas: (Long) -> Unit,
     onNavigateToSettings: () -> Unit,
-    onNavigateToVersionHistory: (Long) -> Unit = {},
     viewModel: LibraryViewModel = viewModel()
 ) {
     val folders by viewModel.folders.collectAsState()
@@ -158,10 +157,6 @@ fun HomeScreen(
                             viewModel.restoreNote(noteForOptions!!)
                             noteForOptions = null
                         },
-                        onVersionHistory = {
-                            onNavigateToVersionHistory(noteForOptions!!.id)
-                            noteForOptions = null
-                        },
                         onMove = {
                             folderPickerMode = PickerMode.Move
                             showFolderPicker = true
@@ -256,7 +251,6 @@ fun NoteOptionsDialog(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onRestore: () -> Unit,
-    onVersionHistory: () -> Unit,
     onMove: () -> Unit,
     onCopy: () -> Unit
 ) {
@@ -269,10 +263,6 @@ fun NoteOptionsDialog(
                     ListItem(
                         headlineContent = { Text("Duplicate") },
                         modifier = Modifier.clickable { onDuplicate() }
-                    )
-                    ListItem(
-                        headlineContent = { Text("Version History") },
-                        modifier = Modifier.clickable { onVersionHistory() }
                     )
                     ListItem(
                         headlineContent = { Text("Move") },

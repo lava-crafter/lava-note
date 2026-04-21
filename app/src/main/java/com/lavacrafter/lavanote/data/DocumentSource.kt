@@ -36,16 +36,6 @@ interface DocumentSource {
 
     suspend fun compact(noteId: Long, strokes: List<Stroke>): String?
 
-    suspend fun createVersionSnapshot(noteId: Long, triggerType: VersionTriggerType, message: String? = null): VersionEntity?
-
-    suspend fun listVersions(noteId: Long): List<VersionEntity>
-
-    suspend fun restoreVersionToCurrent(noteId: Long, versionId: Long): String?
-
-    suspend fun restoreVersionToNewNote(noteId: Long, versionId: Long): Long?
-
-    suspend fun deleteVersion(noteId: Long, versionId: Long)
-
     fun deleteNoteFiles(noteId: Long)
 
     fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long)

@@ -53,6 +53,5 @@ data class NoteSnapshot(
 data class NoteLoadResult(
     val strokes: List<com.lavacrafter.notes.manager.Stroke>,
     val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
-    val pendingOperationCount: Int,
-    val contentRevision: Long = 0L
+    val pendingOperationCount: Int
 )
