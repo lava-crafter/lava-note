@@ -13,6 +13,8 @@ interface PageBackgroundRenderer {
         get() = 0L
 
     fun render(canvas: Canvas, pageLayout: PageLayout?, state: InkHistoryRenderState)
+    
+    fun close() {}
 }
 
 object BlankPageBackgroundRenderer : PageBackgroundRenderer {

@@ -15,7 +15,17 @@ class NoteContentFileStore(private val context: Context) {
 
     fun mathSnapshotFile(noteId: Long): File = File(noteDir(noteId), "math.bin")
 
+    fun pageContentFile(noteId: Long): File = File(noteDir(noteId), "page_content.bin")
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
+
+    fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")
+
+    fun ensurePdfAssetsDir(noteId: Long): File {
+        val directory = pdfAssetsDir(noteId)
+        directory.mkdirs()
+        return directory
+    }
 
     fun ensureNoteDir(noteId: Long): File {
         val directory = noteDir(noteId)
@@ -34,8 +44,11 @@ class NoteContentFileStore(private val context: Context) {
         }
         val targetDir = ensureNoteDir(targetNoteId)
         sourceDir.listFiles()?.forEach { file ->
-            if (file.isFile) {
-                file.copyTo(File(targetDir, file.name), overwrite = true)
+            val target = File(targetDir, file.name)
+            if (file.isDirectory) {
+                file.copyRecursively(target = target, overwrite = true)
+            } else if (file.isFile) {
+                file.copyTo(target, overwrite = true)
             }
         }
     }

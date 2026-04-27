@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.data
 
+import android.net.Uri
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
 
@@ -27,6 +28,17 @@ interface DocumentSource {
     }
 
     suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String?
+
+    suspend fun loadPageContents(noteId: Long): List<PageContentData> {
+        return emptyList()
+    }
+
+    suspend fun savePageContents(noteId: Long, pageContents: List<PageContentData>) {
+    }
+
+    suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int? = null): PdfImportResult? {
+        return null
+    }
 
     suspend fun appendAdd(noteId: Long, stroke: Stroke)
 
