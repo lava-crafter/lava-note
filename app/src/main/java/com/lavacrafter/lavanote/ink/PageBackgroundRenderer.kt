@@ -25,7 +25,6 @@ class PageBackgroundRenderer(context: Context) {
     companion object {
         private const val TAG: String = "PageBackgroundRenderer"
         private const val VISIBILITY_MARGIN_FRACTION: Float = 0.75f
-        private const val TILE_SIZE_PX: Int = 512
     }
 
     @Volatile
@@ -87,7 +86,7 @@ class PageBackgroundRenderer(context: Context) {
             return
         }
 
-        drawTiledPdf(
+        drawPdfPage(
             canvas = canvas,
             pageRect = pageRect,
             coordinator = coordinator,
@@ -100,7 +99,7 @@ class PageBackgroundRenderer(context: Context) {
         )
     }
 
-    private fun drawTiledPdf(
+    private fun drawPdfPage(
         canvas: Canvas,
         pageRect: RectF,
         coordinator: PdfRenderCoordinator,
@@ -119,65 +118,22 @@ class PageBackgroundRenderer(context: Context) {
             PdfRenderQuality.LOW
         }
 
-        val cols = (widthPx + TILE_SIZE_PX - 1) / TILE_SIZE_PX
-        val rows = (heightPx + TILE_SIZE_PX - 1) / TILE_SIZE_PX
-
-        for (row in 0 until rows) {
-            for (col in 0 until cols) {
-                val tileLeft = col * TILE_SIZE_PX
-                val tileTop = row * TILE_SIZE_PX
-                val tileRight = min(tileLeft + TILE_SIZE_PX, widthPx)
-                val tileBottom = min(tileTop + TILE_SIZE_PX, heightPx)
-                val tileRect = RectF(tileLeft.toFloat(), tileTop.toFloat(), tileRight.toFloat(), tileBottom.toFloat())
-                val tilePageRect = RectF(
-                    pageRect.left + tileRect.left,
-                    pageRect.top + tileRect.top,
-                    pageRect.left + tileRect.right,
-                    pageRect.top + tileRect.bottom
-                )
-
-                if (viewportRect != null && !viewportRect.intersectsWith(tilePageRect)) {
-                    continue
-                }
-
-                val request = PdfRenderRequest(
-                    identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
-                    sourceFile = sourceFile,
-                    widthPx = tileRight - tileLeft,
-                    heightPx = tileBottom - tileTop,
-                    quality = quality,
-                    visible = true,
-                    nearVisible = true,
-                    tileX = col,
-                    tileY = row,
-                )
-
-                val snapshot = coordinator.requestSnapshot(request)
-                drawTileBitmap(canvas, pageRect, coordinator, request, snapshot, tileRect)
-            }
-        }
-    }
-
-    private fun drawTileBitmap(
-        canvas: Canvas,
-        pageRect: RectF,
-        coordinator: PdfRenderCoordinator,
-        request: PdfRenderRequest,
-        snapshot: PdfBitmapSnapshot?,
-        tileRect: RectF,
-    ) {
+        val request = PdfRenderRequest(
+            identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
+            sourceFile = sourceFile,
+            widthPx = widthPx,
+            heightPx = heightPx,
+            quality = quality,
+            visible = true,
+            nearVisible = true,
+        )
+        val snapshot = coordinator.requestSnapshot(request)
         val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
         val bitmap = resolvedSnapshot?.bitmap ?: return
         registerRenderedSnapshot(resolvedSnapshot.cacheKey)
 
-        val dstRect = RectF(
-            pageRect.left + tileRect.left,
-            pageRect.top + tileRect.top,
-            pageRect.left + tileRect.right,
-            pageRect.top + tileRect.bottom,
-        )
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        canvas.drawBitmap(bitmap, null, dstRect, paint)
+        canvas.drawBitmap(bitmap, null, pageRect, paint)
     }
 
     private fun buildRenderRequest(
