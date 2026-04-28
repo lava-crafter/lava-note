@@ -66,6 +66,25 @@ internal object PdfReflection {
         return null
     }
 
+    fun extractBoolean(pageContent: Any?, vararg propertyNames: String): Boolean? {
+        val value: Any? = readProperty(pageContent, *propertyNames)
+        return when (value) {
+            is Boolean -> value
+            is String -> value.toBooleanStrictOrNull()
+            else -> null
+        }
+    }
+
+    fun extractBooleanFromArgs(args: Array<out Any?>, vararg propertyNames: String): Boolean? {
+        for (candidate in args) {
+            val value: Boolean? = extractBoolean(candidate, *propertyNames)
+            if (value != null) {
+                return value
+            }
+        }
+        return null
+    }
+
     fun extractString(pageContent: Any?, vararg propertyNames: String): String? {
         val value: Any? = readProperty(pageContent, *propertyNames)
         return when (value) {

@@ -107,6 +107,7 @@ class PageBackgroundRenderer(vararg args: Any?) {
         }
 
         val renderRequest: PdfRenderRequest? = buildRenderRequest(
+            args = args,
             noteId = noteId,
             sourcePath = sourcePath,
             sourceFile = sourceFile,
@@ -142,6 +143,7 @@ class PageBackgroundRenderer(vararg args: Any?) {
     }
 
     private fun buildRenderRequest(
+        args: Array<out Any?>,
         noteId: Long,
         sourcePath: String,
         sourceFile: File,
@@ -161,7 +163,7 @@ class PageBackgroundRenderer(vararg args: Any?) {
         } else {
             viewportRect.expandedBy(max(pageRect.width(), pageRect.height()) * VISIBILITY_MARGIN_FRACTION).intersectsWith(pageRect)
         }
-        val isInteracting: Boolean = PdfReflection.extractBoolean(args, "isInteracting") ?: false
+        val isInteracting: Boolean = PdfReflection.extractBooleanFromArgs(args, "isInteracting") ?: false
         val quality: PdfRenderQuality = if (visible && !isInteracting) {
             PdfRenderQuality.HIGH
         } else {

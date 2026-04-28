@@ -23,6 +23,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var renderScaleBucket: Float = 1f
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
+    private var isInteracting: Boolean = false
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
