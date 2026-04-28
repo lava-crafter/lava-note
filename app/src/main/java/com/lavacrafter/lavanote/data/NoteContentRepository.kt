@@ -22,6 +22,7 @@ import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.PenMode
 import com.lavacrafter.notes.model.ToolType
 import kotlinx.coroutines.Dispatchers
@@ -178,15 +179,10 @@ class NoteContentRepository(
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
                 fileStore.ensureNoteDir(noteId)
-                val normalized = pageContents
-                    .sortedBy { it.pageIndex }
-                    .map { entry ->
-                        if (entry.type == PageContentType.PDF) {
-                            entry.copy(pageIndex = entry.pageIndex.coerceAtLeast(0))
-                        } else {
-                            PageContentData(pageIndex = entry.pageIndex.coerceAtLeast(0), type = PageContentType.STANDARD)
-                        }
-                    }
+                val normalized = PageLayout.canonicalPageContents(
+                    pageContents = pageContents,
+                    minimumPageCount = pageContents.maxOfOrNull { it.pageIndex + 1 } ?: 0
+                )
                 writePageContentSnapshotAtomically(
                     pageContentFile = fileStore.pageContentFile(noteId),
                     snapshot = PageContentSnapshot(entries = normalized)
@@ -246,14 +242,18 @@ class NoteContentRepository(
             }
 
             val existingContents = readPageContents(noteId)
-            val currentMaxPageIndex = existingContents.maxOfOrNull { it.pageIndex } ?: -1
-            val insertedPageStart = (currentMaxPageIndex + 1).coerceAtLeast(0)
-            
-            // In a real implementation, we'd handle insertAtPageIndex by shifting existing pages.
-            // For now, we follow the "append-only" behavior for stability.
-            if (insertAtPageIndex != null && insertAtPageIndex != insertedPageStart) {
-                android.util.Log.w(TAG, "importPdf insertAtPageIndex=$insertAtPageIndex not supported yet, fallback to appendStart=$insertedPageStart")
-            }
+            val mergedStrokeData = readMergedStrokeData(noteId).values.toList()
+            val mathWidgets = readMathWidgets(noteId)
+            val highestKnownPageIndex = maxOf(
+                existingContents.maxOfOrNull { it.pageIndex } ?: -1,
+                mergedStrokeData.maxOfOrNull { it.pageIndex } ?: -1,
+                mathWidgets.maxOfOrNull { it.pageIndex } ?: -1
+            )
+            val explicitExistingContents = PageLayout.canonicalPageContents(
+                pageContents = existingContents,
+                minimumPageCount = highestKnownPageIndex + 1
+            )
+            val insertedPageStart = (insertAtPageIndex ?: explicitExistingContents.size).coerceIn(0, explicitExistingContents.size)
 
             val relativePath = "pdf/$targetFileName"
             val importedEntries = ArrayList<PageContentData>(pageCount)
@@ -291,11 +291,47 @@ class NoteContentRepository(
                 }
             }
 
-            val mergedEntries = (existingContents.filterNot { it.pageIndex in insertedPageStart until (insertedPageStart + pageCount) } + importedEntries)
-                .sortedBy { it.pageIndex }
+            val shiftedPageContents = explicitExistingContents.map { entry ->
+                if (entry.pageIndex >= insertedPageStart) {
+                    entry.copy(pageIndex = entry.pageIndex + pageCount)
+                } else {
+                    entry
+                }
+            }
+            val updatedPageContents = (shiftedPageContents + importedEntries).sortedBy { it.pageIndex }
+            val shiftedStrokeSnapshot = NoteSnapshot(
+                version = 4,
+                strokes = mergedStrokeData.map { strokeData ->
+                    if (strokeData.pageIndex >= insertedPageStart) {
+                        strokeData.copy(pageIndex = strokeData.pageIndex + pageCount)
+                    } else {
+                        strokeData
+                    }
+                }
+            )
+            val shiftedMathSnapshot = MathSnapshot(
+                widgets = mathWidgets.map { widget ->
+                    if (widget.pageIndex >= insertedPageStart) {
+                        widget.copy(pageIndex = widget.pageIndex + pageCount)
+                    } else {
+                        widget
+                    }.toSnapshot()
+                }
+            )
+
+            fileStore.ensureNoteDir(noteId)
+            writeSnapshotAtomically(
+                snapshotFile = fileStore.snapshotFile(noteId),
+                operationFile = fileStore.operationFile(noteId),
+                snapshot = shiftedStrokeSnapshot
+            )
+            writeMathSnapshotAtomically(
+                mathSnapshotFile = fileStore.mathSnapshotFile(noteId),
+                snapshot = shiftedMathSnapshot
+            )
             writePageContentSnapshotAtomically(
                 pageContentFile = fileStore.pageContentFile(noteId),
-                snapshot = PageContentSnapshot(entries = mergedEntries)
+                snapshot = PageContentSnapshot(entries = updatedPageContents)
             )
 
             handle.close()

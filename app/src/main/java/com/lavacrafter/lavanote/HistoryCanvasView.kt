@@ -15,6 +15,7 @@ import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
 
 class HistoryCanvasView @JvmOverloads constructor(
     context: Context,
@@ -59,16 +60,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             postInvalidate()
         }
 
-    var pageSize: Size? = null
-        set(value) {
-            if (field == value) {
-                return
-            }
-            field = value
-            postInvalidate()
-        }
-
-    var documentHeightPx: Float? = null
+    var pageLayout: PageLayout? = null
         set(value) {
             if (field == value) {
                 return
@@ -138,8 +130,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
             canvasConfig = canvasConfig,
             canvasDimensions = canvasDimensions,
-            pageSize = pageSize,
-            documentHeightPx = documentHeightPx,
+            pageLayout = pageLayout,
             pageGapPx = pageGapPx,
             viewportTransform = viewportTransform,
             renderScaleBucket = renderScaleBucket,
@@ -193,7 +184,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         if (currentRevision != lastLoggedContentRevision) {
             android.util.Log.d(
                 "HistoryCanvasView",
-                "onDraw: revision=$currentRevision strokes=${currentDrawingData?.strokes?.size ?: 0} layerType=$layerType canvasHw=${canvas.isHardwareAccelerated} viewportRect=$viewportRect pageSize=$pageSize"
+                "onDraw: revision=$currentRevision strokes=${currentDrawingData?.strokes?.size ?: 0} layerType=$layerType canvasHw=${canvas.isHardwareAccelerated} viewportRect=$viewportRect pageLayoutPages=${pageLayout?.pageCount}"
             )
             lastLoggedContentRevision = currentRevision
         }
@@ -204,8 +195,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 hiddenStrokeIds = hiddenStrokeIds,
                 canvasConfig = canvasConfig,
                 canvasDimensions = canvasDimensions,
-                pageSize = pageSize,
-                documentHeightPx = documentHeightPx,
+                pageLayout = pageLayout,
                 pageGapPx = pageGapPx,
                 viewportTransform = viewportTransform,
                 renderScaleBucket = renderScaleBucket,

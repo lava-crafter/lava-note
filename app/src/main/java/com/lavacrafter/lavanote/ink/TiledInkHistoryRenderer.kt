@@ -33,8 +33,7 @@ class TiledInkHistoryRenderer(
         val documentWidthBits: Int,
         val documentHeightBits: Int,
         val pageGapBits: Int,
-        val pageSizeWidthBits: Int,
-        val pageSizeHeightBits: Int,
+        val pageLayoutHash: Int,
         val invertYAxis: Boolean
     )
 
@@ -222,14 +221,13 @@ class TiledInkHistoryRenderer(
         tileX: Int,
         tileY: Int
     ): TileKey {
-        val pageSize = state.pageSize
+        val pageLayout = state.pageLayout
         val canvasDimensions = state.canvasDimensions
-        val documentWidthPx = pageSize?.width?.toFloat()
+        val documentWidthPx = pageLayout?.documentWidthPx
             ?: canvasDimensions?.width?.toFloat()
             ?: state.canvasConfig.dimensions?.width?.toFloat()
             ?: renderDocumentRect.right
-        val documentHeightPx = state.documentHeightPx
-            ?: pageSize?.height?.toFloat()
+        val documentHeightPx = pageLayout?.documentHeightPx
             ?: canvasDimensions?.height?.toFloat()
             ?: state.canvasConfig.dimensions?.height?.toFloat()
             ?: renderDocumentRect.bottom
@@ -250,8 +248,7 @@ class TiledInkHistoryRenderer(
             documentWidthBits = documentWidthPx.toBits(),
             documentHeightBits = documentHeightPx.toBits(),
             pageGapBits = state.pageGapPx.toBits(),
-            pageSizeWidthBits = pageSize?.width?.toFloat()?.toBits() ?: 0,
-            pageSizeHeightBits = pageSize?.height?.toFloat()?.toBits() ?: 0,
+            pageLayoutHash = pageLayout.hashCode(),
             invertYAxis = state.viewportTransform.invertYAxis
         )
     }
@@ -262,10 +259,9 @@ class TiledInkHistoryRenderer(
     }
 
     private fun resolveDocumentBounds(state: InkHistoryRenderState): RectF? {
-        val pageSize = state.pageSize
-        if (pageSize != null) {
-            val heightPx = (state.documentHeightPx ?: pageSize.height.toFloat()).coerceAtLeast(pageSize.height.toFloat())
-            return RectF(0f, 0f, pageSize.width.toFloat(), heightPx)
+        val pageLayout = state.pageLayout
+        if (pageLayout != null) {
+            return RectF(0f, 0f, pageLayout.documentWidthPx, pageLayout.documentHeightPx)
         }
 
         val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions ?: return null

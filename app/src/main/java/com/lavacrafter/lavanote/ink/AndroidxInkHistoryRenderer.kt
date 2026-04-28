@@ -19,8 +19,7 @@ data class InkHistoryRenderState(
     val hiddenStrokeIds: Set<Int>,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size? = null,
-    val pageSize: Size?,
-    val documentHeightPx: Float?,
+    val pageLayout: PageLayout?,
     val pageGapPx: Float,
     val viewportTransform: CanvasViewportTransform,
     val renderScaleBucket: Float? = null,
@@ -55,7 +54,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ) {
         val drawingData = state.drawingData ?: return
-        val pageSize = state.pageSize
+        val pageLayout = state.pageLayout
         val visibleRect = state.viewportRect
         var renderedStrokeCount = 0
         var skippedHiddenStrokeCount = 0
@@ -71,14 +70,10 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
             canvas.concat(documentToScreenMatrix)
 
-            if (pageSize != null) {
-                val pageLayout = PageLayout(pageSize.width.toFloat(), pageSize.height.toFloat(), state.pageGapPx)
-                val effectiveDocumentHeight = (state.documentHeightPx ?: pageSize.height.toFloat()).coerceAtLeast(pageSize.height.toFloat())
-                val pageSpecs = pageLayout.pageSpecs(effectiveDocumentHeight)
-
+            if (pageLayout != null) {
                 synchronized(drawingData.lock) {
-                    pageSpecs.forEach pageLoop@{ pageSpec ->
-                        val paperRectDocument = RectF(0f, pageSpec.topPx, pageLayout.pageWidthPx, pageSpec.bottomPx)
+                    pageLayout.orderedPageSpecs().forEach pageLoop@{ pageSpec ->
+                        val paperRectDocument = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
 
                         // viewportRect is already in document space.
                         if (visibleRect != null) {
