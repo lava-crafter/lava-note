@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement

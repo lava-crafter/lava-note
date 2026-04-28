@@ -17,11 +17,11 @@ val releaseSigningProperties = Properties().apply {
 val releaseKeystoreFile = File(System.getProperty("user.home"), ".android/my-release-key.jks")
 
 extensions.configure<ApplicationExtension> {
-    namespace = "com.lavacrafter.lavanote"
+    namespace = "com.lavacrafter.notes"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.lavacrafter.lavanote"
+        applicationId = "com.lavacrafter.notes"
         minSdk = 24
         targetSdk = 36
         versionCode = 1

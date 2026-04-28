@@ -112,6 +112,12 @@ class HistoryCanvasView @JvmOverloads constructor(
         postInvalidate()
     }
 
+    fun setInteracting(interacting: Boolean) {
+        if (this.isInteracting == interacting) return
+        this.isInteracting = interacting
+        postInvalidate()
+    }
+
     @Deprecated("Use setViewportTransform")
     fun setTransform(matrix: Matrix) {
         viewportTransform = matrix.toCanvasViewportTransform(viewportTransform)
@@ -130,6 +136,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             viewportTransform = viewportTransform,
             renderScaleBucket = renderScaleBucket,
             viewportRect = viewportRect?.let { RectF(it) },
+            isInteracting = isInteracting,
             contentRevision = currentDrawingData.contentRevision
         )
     }
@@ -191,6 +198,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 viewportTransform = viewportTransform,
                 renderScaleBucket = renderScaleBucket,
                 viewportRect = this.viewportRect,
+                isInteracting = isInteracting,
                 contentRevision = currentRevision
             )
             )

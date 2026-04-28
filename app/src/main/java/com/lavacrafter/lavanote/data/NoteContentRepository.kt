@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.graphics.pdf.PdfRenderer
 import com.lavacrafter.notes.StrokePreviewRenderer
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
@@ -28,6 +29,8 @@ import com.lavacrafter.notes.model.ToolType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.lavacrafter.notes.ink.pdf.PdfiumBackend
+import com.lavacrafter.notes.ink.pdf.PdfiumDocumentHandle
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -214,30 +217,23 @@ class NoteContentRepository(
                 return@withLock null
             }
 
-            val descriptor = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            val pdfiumCore = PdfiumCore(context)
-            val pdfDocument = try {
-                pdfiumCore.newDocument(descriptor)
+            val pdfiumBackend = PdfiumBackend(context)
+            val handle = try {
+                pdfiumBackend.openDocument(targetFile)
             } catch (t: Throwable) {
-                descriptor.close()
-                targetFile.delete()
                 android.util.Log.e(TAG, "importPdf failed: cannot open pdf document noteId=$noteId", t)
+                targetFile.delete()
+                return@withLock null
+            } ?: run {
+                android.util.Log.e(TAG, "importPdf failed: cannot open pdf document noteId=$noteId")
+                targetFile.delete()
                 return@withLock null
             }
 
-            val pageCount = try {
-                pdfiumCore.getPageCount(pdfDocument)
-            } catch (t: Throwable) {
-                pdfiumCore.closeDocument(pdfDocument)
-                descriptor.close()
-                targetFile.delete()
-                android.util.Log.e(TAG, "importPdf failed: cannot read page count noteId=$noteId", t)
-                return@withLock null
-            }
+            val pageCount = handle.pageCount
 
             if (pageCount <= 0) {
-                pdfiumCore.closeDocument(pdfDocument)
-                descriptor.close()
+                handle.close()
                 targetFile.delete()
                 android.util.Log.w(TAG, "importPdf skipped: zero-page PDF noteId=$noteId")
                 return@withLock null
@@ -255,11 +251,26 @@ class NoteContentRepository(
 
             val relativePath = "pdf/$targetFileName"
             val importedEntries = ArrayList<PageContentData>(pageCount)
+            
+            // Use native PdfRenderer temporarily to extract page dimensions.
+            val dimensions = try {
+                ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
+                        (0 until renderer.pageCount).map { idx ->
+                            renderer.openPage(idx).use { page ->
+                                page.width.toFloat() to page.height.toFloat()
+                            }
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                android.util.Log.w(TAG, "importPdf failed to extract dimensions noteId=$noteId, using fallback", t)
+                null
+            }
+
             for (sourcePageIndex in 0 until pageCount) {
                 try {
-                    pdfiumCore.openPage(pdfDocument, sourcePageIndex)
-                    val width = pdfiumCore.getPageWidthPoint(pdfDocument, sourcePageIndex).toFloat()
-                    val height = pdfiumCore.getPageHeightPoint(pdfDocument, sourcePageIndex).toFloat()
+                    val (width, height) = dimensions?.getOrNull(sourcePageIndex) ?: (0f to 0f)
                     importedEntries += PageContentData(
                         pageIndex = insertedPageStart + sourcePageIndex,
                         type = PageContentType.PDF,
@@ -286,8 +297,7 @@ class NoteContentRepository(
                 snapshot = PageContentSnapshot(entries = mergedEntries)
             )
 
-            pdfiumCore.closeDocument(pdfDocument)
-            descriptor.close()
+            handle.close()
 
             android.util.Log.d(TAG, "importPdf success noteId=$noteId path=$relativePath insertedStart=$insertedPageStart insertedCount=$pageCount")
             PdfImportResult(

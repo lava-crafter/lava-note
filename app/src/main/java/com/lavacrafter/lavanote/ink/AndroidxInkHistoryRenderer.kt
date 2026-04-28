@@ -23,8 +23,9 @@ data class InkHistoryRenderState(
     val viewportTransform: CanvasViewportTransform,
     val renderScaleBucket: Float? = null,
     val viewportRect: RectF?,
+    val isInteracting: Boolean = false,
     val contentRevision: Long,
-    val pageBackgroundRenderer: PageBackgroundRenderer = CanvasPageBackgroundRenderer
+    val pageBackgroundRenderer: PageBackgroundRenderer = PageBackgroundRenderer()
 )
 
 interface InkHistoryRenderer {

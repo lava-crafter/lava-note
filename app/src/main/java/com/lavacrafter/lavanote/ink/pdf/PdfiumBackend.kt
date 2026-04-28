@@ -8,6 +8,7 @@ import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 
@@ -23,6 +24,8 @@ internal class PdfiumBackend(
     private val core: Any by lazy(LazyThreadSafetyMode.NONE) {
         createCore(context.applicationContext)
     }
+
+    private val methodCache = ConcurrentHashMap<String, Method>()
 
     fun openDocument(file: File): PdfiumDocumentHandle? {
         if (!file.exists() || !file.isFile) {
@@ -250,6 +253,15 @@ internal class PdfiumBackend(
         methodNames: List<String>,
         argumentVariants: List<List<Any?>>,
     ): Any? {
+        val cacheKey = "val:${methodNames.joinToString(",")}:${argumentVariants.hashCode()}"
+        methodCache[cacheKey]?.let { method ->
+            return try {
+                method.invoke(receiver, *argumentVariants.first().toTypedArray())
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
         val methods: List<Method> = receiver.javaClass.methods.filter { candidate ->
             candidate.name in methodNames
         }
@@ -259,7 +271,9 @@ internal class PdfiumBackend(
                     continue
                 }
                 try {
-                    return method.invoke(receiver, *arguments.toTypedArray())
+                    val result = method.invoke(receiver, *arguments.toTypedArray())
+                    methodCache[cacheKey] = method
+                    return result
                 } catch (_: InvocationTargetException) {
                     continue
                 } catch (_: IllegalAccessException) {
@@ -277,6 +291,16 @@ internal class PdfiumBackend(
         methodNames: List<String>,
         argumentVariants: List<List<Any?>>,
     ): Boolean {
+        val cacheKey = "void:${methodNames.joinToString(",")}:${argumentVariants.hashCode()}"
+        methodCache[cacheKey]?.let { method ->
+            return try {
+                method.invoke(receiver, *argumentVariants.first().toTypedArray())
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
         val methods: List<Method> = receiver.javaClass.methods.filter { candidate ->
             candidate.name in methodNames
         }
@@ -287,6 +311,7 @@ internal class PdfiumBackend(
                 }
                 try {
                     method.invoke(receiver, *arguments.toTypedArray())
+                    methodCache[cacheKey] = method
                     return true
                 } catch (_: InvocationTargetException) {
                     continue

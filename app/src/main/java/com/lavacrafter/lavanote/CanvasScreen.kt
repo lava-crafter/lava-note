@@ -1,4 +1,4 @@
-package com.lavacrafter.lavanote
+package com.lavacrafter.notes
 
 import android.content.Context
 import android.graphics.Canvas
@@ -646,8 +646,8 @@ fun CanvasScreen(
                     )
                 }
                 pdfImportRefreshToken += 1
-                val successMessage = if (result.insertedPageCount > 0) {
-                    "Imported ${result.insertedPageCount} PDF page(s) starting at page ${result.insertedPageStart + 1}."
+                val successMessage = if (result?.insertedPageCount ?: 0 > 0) {
+                    "Imported ${result?.insertedPageCount ?: 0} PDF page(s) starting at page ${result?.insertedPageStart ?: 0 + 1}."
                 } else {
                     "PDF import completed."
                 }
@@ -2186,6 +2186,7 @@ fun CanvasScreen(
                                 if (!canvasTransformActive) {
                                     canvasTransformActive = true
                                     isTransforming = true
+                                    historyCanvasViewRef.value?.setInteracting(true)
                                     historyTransformPreviewScaleBucket = previewHistoryScaleBucket(scale)
                                     cancelHistoryPrefetch()
                                 }
@@ -2220,6 +2221,10 @@ fun CanvasScreen(
                             historyTransformPreviewScaleBucket = null
                             historyCanvasViewRef.value?.rebuildHistory()
                             scheduleHistoryPrefetch()
+                            scope.launch {
+                                delay(200)
+                                historyCanvasViewRef.value?.setInteracting(false)
+                            }
                             if (!gestureHadMultiTouch && canvasDimensions != null && currentPageHeightPx() != null) {
                                 val velocity = velocityTracker.calculateVelocity()
                                 startViewportFling(velocity.x, velocity.y, maxWidth, maxHeight)

@@ -7,9 +7,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Log
-import com.lavacrafter.lavanote.BuildConfig
-import com.lavacrafter.lavanote.ink.pdf.PdfBitmapCacheKey
-import com.lavacrafter.lavanote.ink.pdf.PdfBitmapSnapshot
+import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey
+import com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
@@ -161,7 +161,8 @@ class PageBackgroundRenderer(vararg args: Any?) {
         } else {
             viewportRect.expandedBy(max(pageRect.width(), pageRect.height()) * VISIBILITY_MARGIN_FRACTION).intersectsWith(pageRect)
         }
-        val quality: PdfRenderQuality = if (visible) {
+        val isInteracting: Boolean = PdfReflection.extractBoolean(args, "isInteracting") ?: false
+        val quality: PdfRenderQuality = if (visible && !isInteracting) {
             PdfRenderQuality.HIGH
         } else {
             PdfRenderQuality.LOW

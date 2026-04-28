@@ -10,7 +10,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.lavacrafter.lavanote.CanvasScreen
+import com.lavacrafter.notes.CanvasScreen
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.manager.StrokeManager
