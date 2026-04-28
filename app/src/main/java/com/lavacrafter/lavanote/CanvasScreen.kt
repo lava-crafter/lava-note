@@ -588,6 +588,8 @@ fun CanvasScreen(
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
     val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
+    val pageContents = remember(noteId) { mutableStateListOf<PageContentData>() }
+    val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
     var activeMathPageIndex by remember(noteId) { mutableStateOf(0) }
     var selectedMathWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
@@ -964,7 +966,7 @@ fun CanvasScreen(
                 throw t
             }
             android.util.Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
-            NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
+            NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pageContents = emptyList(), pendingOperationCount = 0)
         }
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(result.strokes)
@@ -973,6 +975,8 @@ fun CanvasScreen(
         }
         mathWidgets.clear()
         mathWidgets.addAll(result.mathWidgets)
+        pageContents.clear()
+        pageContents.addAll(result.pageContents)
         selectionController.clearSelection()
         selectionMenuVisible = false
         selectionMenuAnchor = null
@@ -2282,6 +2286,9 @@ fun CanvasScreen(
                             this.pageSize = canvasPageSize
                             this.documentHeightPx = currentDocumentHeightPx()
                             this.pageGapPx = canvasPageGapPx
+                            this.noteId = noteId
+                            this.pageContents = pageContents.toList()
+                            this.noteContentFileStore = noteContentFileStore
                             historyCanvasViewRef.value = this
                         }
                     },
@@ -2301,6 +2308,9 @@ fun CanvasScreen(
                         view.pageSize = canvasPageSize
                         view.documentHeightPx = currentDocumentHeightPx()
                         view.pageGapPx = canvasPageGapPx
+                        view.noteId = noteId
+                        view.pageContents = pageContents.toList()
+                        view.noteContentFileStore = noteContentFileStore
 
                         if (appliedLoadVersion != loadVersion) {
                             appliedLoadVersion = loadVersion

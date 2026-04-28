@@ -1,29 +1,31 @@
 package com.lavacrafter.notes.ink
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Log
 import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey
 import com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
-import com.lavacrafter.notes.ink.pdf.PdfReflection
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-class PageBackgroundRenderer(vararg args: Any?) {
+class PageBackgroundRenderer(context: Context) {
     companion object {
         private const val TAG: String = "PageBackgroundRenderer"
         private const val VISIBILITY_MARGIN_FRACTION: Float = 0.75f
+        private const val TILE_SIZE_PX: Int = 512
     }
 
     @Volatile
@@ -32,143 +34,171 @@ class PageBackgroundRenderer(vararg args: Any?) {
     @Volatile
     private var lastRenderedSnapshotKey: PdfBitmapCacheKey? = null
 
-    private val initialContext: Context? = PdfReflection.extractContext(args)
+    private val applicationContext: Context = context.applicationContext
 
     init {
-        if (initialContext != null) {
-            PdfRenderCoordinator.shared(initialContext)
+        PdfRenderCoordinator.shared(applicationContext)
+    }
+
+    val cacheRevision: Long
+        get() = cacheRevisionValue
+
+    fun renderPage(
+        canvas: Canvas,
+        pageIndex: Int,
+        pageRect: RectF,
+        viewportRect: RectF?,
+        state: InkHistoryRenderState,
+    ) {
+        val pageContent = state.pageContents.firstOrNull { it.pageIndex == pageIndex }
+        val coordinator = PdfRenderCoordinator.shared(applicationContext)
+
+        drawPaperBackground(canvas, pageRect)
+
+        if (pageContent?.type != PageContentType.PDF) {
+            return
         }
-    }
 
-    fun draw(vararg args: Any?) {
-        drawInternal(args)
-    }
-
-    fun render(vararg args: Any?) {
-        drawInternal(args)
-    }
-
-    fun drawBackground(vararg args: Any?) {
-        drawInternal(args)
-    }
-
-    fun renderBackground(vararg args: Any?) {
-        drawInternal(args)
-    }
-
-    fun drawPageBackground(vararg args: Any?) {
-        drawInternal(args)
-    }
-
-    fun renderPageBackground(vararg args: Any?) {
-        drawInternal(args)
-    }
-
-    fun paintPageBackground(vararg args: Any?) {
-        drawInternal(args)
-    }
-
-    private fun drawInternal(args: Array<out Any?>) {
-        val canvas: Canvas = args.firstOrNull { candidate -> candidate is Canvas } as? Canvas ?: return
-        val coordinator: PdfRenderCoordinator? = PdfRenderCoordinator.shared(PdfReflection.extractContext(args) ?: initialContext)
-        val pageContent: Any? = PdfReflection.extractFirstOfType(args, "PageContentData")
-        val pageIndex: Int = extractPageIndex(args, pageContent)
-        val pageLayout: Any? = PdfReflection.extractFirstOfType(args, "PageLayout")
-        val viewportTransform: Any? = PdfReflection.extractFirstOfType(args, "CanvasViewportTransform")
-        val pageRect: RectF? = resolvePageRect(args, pageLayout, pageIndex)
-        val viewportRect: RectF? = resolveViewportRect(args, viewportTransform, pageRect)
-        val noteId: Long? = PdfReflection.extractLong(pageContent, "noteId", "documentId", "bookId")
-            ?: PdfReflection.extractLongFromArgs(args, "noteId", "documentId", "bookId")
-        val sourcePath: String? = PdfReflection.extractString(pageContent, "sourcePath", "pdfSourcePath", "filePath", "relativePath")
-            ?: PdfReflection.extractStringFromArgs(args, "sourcePath", "pdfSourcePath", "filePath", "relativePath")
-        val sourcePageIndex: Int = PdfReflection.extractInt(pageContent, "sourcePageIndex", "pageIndex", "pdfPageIndex") ?: pageIndex
-
-        val isPdfPage: Boolean = PdfReflection.isPdfPageContent(pageContent)
+        val noteId = state.noteId
+        val sourcePath = pageContent.sourcePath
         if (!BuildConfig.ENABLE_PDF_BACKEND || coordinator == null || noteId == null || sourcePath.isNullOrBlank()) {
-            if (pageRect != null) {
-                drawPaperBackground(canvas, pageRect)
-            }
-            if (isPdfPage && coordinator == null) {
-                Log.d(TAG, "PDF backend disabled or unavailable; falling back to paper background")
-            }
-            return
-        }
-        if (!isPdfPage) {
-            if (pageRect != null) {
-                drawPaperBackground(canvas, pageRect)
+            if (coordinator == null) {
+                Log.d(TAG, "PDF backend unavailable for pageIndex=$pageIndex; using paper background")
             }
             return
         }
 
-        val sourceFile: File? = resolveSourceFile(args, noteId, sourcePath)
+        val sourceFile = resolveSourceFile(state.noteContentFileStore, noteId, sourcePath)
         if (sourceFile == null || !sourceFile.exists()) {
             Log.w(TAG, "Unable to resolve PDF source for noteId=$noteId sourcePath=$sourcePath")
             return
         }
 
-        val renderRequest: PdfRenderRequest? = buildRenderRequest(
-            args = args,
+        val renderRequest = buildRenderRequest(
             noteId = noteId,
             sourcePath = sourcePath,
             sourceFile = sourceFile,
-            sourcePageIndex = sourcePageIndex,
+            sourcePageIndex = pageContent.sourcePageIndex,
             pageRect = pageRect,
             viewportRect = viewportRect,
-        )
-        if (renderRequest == null || (!renderRequest.visible && !renderRequest.nearVisible)) {
+            isInteracting = state.isInteracting,
+        ) ?: return
+        if (!renderRequest.visible && !renderRequest.nearVisible) {
             return
         }
 
-        if (pageRect != null) {
-            drawPaperBackground(canvas, pageRect)
-        }
-
-        val snapshot: PdfBitmapSnapshot? = coordinator.requestSnapshot(renderRequest)
-        drawCachedBitmap(canvas, pageRect, coordinator, renderRequest, snapshot)
+        drawTiledPdf(
+            canvas = canvas,
+            pageRect = pageRect,
+            coordinator = coordinator,
+            noteId = noteId,
+            sourcePath = sourcePath,
+            sourceFile = sourceFile,
+            sourcePageIndex = pageContent.sourcePageIndex,
+            viewportRect = viewportRect,
+            isInteracting = state.isInteracting,
+        )
     }
 
-    private fun drawCachedBitmap(
+    private fun drawTiledPdf(
         canvas: Canvas,
-        pageRect: RectF?,
+        pageRect: RectF,
         coordinator: PdfRenderCoordinator,
-        request: PdfRenderRequest,
-        snapshot: PdfBitmapSnapshot?,
-    ) {
-        val resolvedSnapshot: PdfBitmapSnapshot? = snapshot ?: coordinator.peekSnapshot(request)
-        val bitmap: Bitmap = resolvedSnapshot?.bitmap ?: return
-        registerRenderedSnapshot(resolvedSnapshot.cacheKey)
-        val targetRect: RectF = pageRect ?: return
-        val paint: Paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        canvas.drawBitmap(bitmap, null, targetRect, paint)
-    }
-
-    private fun buildRenderRequest(
-        args: Array<out Any?>,
         noteId: Long,
         sourcePath: String,
         sourceFile: File,
         sourcePageIndex: Int,
-        pageRect: RectF?,
         viewportRect: RectF?,
-    ): PdfRenderRequest? {
-        if (pageRect == null) {
-            return null
+        isInteracting: Boolean,
+    ) {
+        val widthPx = max(1, pageRect.width().roundToInt())
+        val heightPx = max(1, pageRect.height().roundToInt())
+        val quality = if (viewportRect == null || viewportRect.intersectsWith(pageRect)) {
+            if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
+        } else {
+            PdfRenderQuality.LOW
         }
-        val targetRect: RectF = pageRect
-        val widthPx: Int = max(1, targetRect.width().roundToInt())
-        val heightPx: Int = max(1, targetRect.height().roundToInt())
-        val visible: Boolean = viewportRect == null || pageRect == null || viewportRect.intersectsWith(pageRect)
-        val nearVisible: Boolean = if (viewportRect == null || pageRect == null) {
+
+        val cols = (widthPx + TILE_SIZE_PX - 1) / TILE_SIZE_PX
+        val rows = (heightPx + TILE_SIZE_PX - 1) / TILE_SIZE_PX
+
+        for (row in 0 until rows) {
+            for (col in 0 until cols) {
+                val tileLeft = col * TILE_SIZE_PX
+                val tileTop = row * TILE_SIZE_PX
+                val tileRight = min(tileLeft + TILE_SIZE_PX, widthPx)
+                val tileBottom = min(tileTop + TILE_SIZE_PX, heightPx)
+                val tileRect = RectF(tileLeft.toFloat(), tileTop.toFloat(), tileRight.toFloat(), tileBottom.toFloat())
+                val tilePageRect = RectF(
+                    pageRect.left + tileRect.left,
+                    pageRect.top + tileRect.top,
+                    pageRect.left + tileRect.right,
+                    pageRect.top + tileRect.bottom
+                )
+
+                if (viewportRect != null && !viewportRect.intersectsWith(tilePageRect)) {
+                    continue
+                }
+
+                val request = PdfRenderRequest(
+                    identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
+                    sourceFile = sourceFile,
+                    widthPx = tileRight - tileLeft,
+                    heightPx = tileBottom - tileTop,
+                    quality = quality,
+                    visible = true,
+                    nearVisible = true,
+                    tileX = col,
+                    tileY = row,
+                )
+
+                val snapshot = coordinator.requestSnapshot(request)
+                drawTileBitmap(canvas, pageRect, coordinator, request, snapshot, tileRect)
+            }
+        }
+    }
+
+    private fun drawTileBitmap(
+        canvas: Canvas,
+        pageRect: RectF,
+        coordinator: PdfRenderCoordinator,
+        request: PdfRenderRequest,
+        snapshot: PdfBitmapSnapshot?,
+        tileRect: RectF,
+    ) {
+        val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
+        val bitmap = resolvedSnapshot?.bitmap ?: return
+        registerRenderedSnapshot(resolvedSnapshot.cacheKey)
+
+        val dstRect = RectF(
+            pageRect.left + tileRect.left,
+            pageRect.top + tileRect.top,
+            pageRect.left + tileRect.right,
+            pageRect.top + tileRect.bottom,
+        )
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        canvas.drawBitmap(bitmap, null, dstRect, paint)
+    }
+
+    private fun buildRenderRequest(
+        noteId: Long,
+        sourcePath: String,
+        sourceFile: File,
+        sourcePageIndex: Int,
+        pageRect: RectF,
+        viewportRect: RectF?,
+        isInteracting: Boolean,
+    ): PdfRenderRequest? {
+        val widthPx = max(1, pageRect.width().roundToInt())
+        val heightPx = max(1, pageRect.height().roundToInt())
+        val visible = viewportRect == null || viewportRect.intersectsWith(pageRect)
+        val nearVisible = if (viewportRect == null) {
             visible
         } else {
             viewportRect.expandedBy(max(pageRect.width(), pageRect.height()) * VISIBILITY_MARGIN_FRACTION).intersectsWith(pageRect)
         }
-        val isInteracting: Boolean = PdfReflection.extractBooleanFromArgs(args, "isInteracting") ?: false
-        val quality: PdfRenderQuality = if (visible && !isInteracting) {
-            PdfRenderQuality.HIGH
-        } else {
-            PdfRenderQuality.LOW
-        }
+        val quality = if (visible && !isInteracting) PdfRenderQuality.HIGH else PdfRenderQuality.LOW
+
         return PdfRenderRequest(
             identity = PdfPageIdentity(
                 noteId = noteId,
@@ -184,96 +214,34 @@ class PageBackgroundRenderer(vararg args: Any?) {
         )
     }
 
-    private fun extractPageIndex(args: Array<out Any?>, pageContent: Any?): Int {
-        val fromPageContent: Int? = PdfReflection.extractInt(pageContent, "sourcePageIndex", "pageIndex", "pdfPageIndex")
-        if (fromPageContent != null) {
-            return fromPageContent
-        }
-        val fromArgs: Int? = PdfReflection.extractIntFromArgs(args, "sourcePageIndex", "pageIndex", "pdfPageIndex")
-        if (fromArgs != null) {
-            return fromArgs
-        }
-        return 0
-    }
-
-    private fun resolvePageRect(args: Array<out Any?>, pageLayout: Any?, pageIndex: Int): RectF? {
-        val rectCandidates: List<RectF> = args.filterIsInstance<RectF>()
-        if (rectCandidates.isNotEmpty()) {
-            return rectCandidates.first()
-        }
-        if (pageLayout == null) {
-            return null
-        }
-        val methodNames: List<String> = listOf("pageRectForPage", "pageBoundsForPage", "getPageRect", "getPageBounds", "pageRect", "pageBounds")
-        for (methodName in methodNames) {
-            val value: Any? = invokeWithInt(pageLayout, methodName, pageIndex)
-            when (value) {
-                is RectF -> return value
-                is android.graphics.Rect -> return RectF(value)
-            }
-        }
-        val widthPx: Int? = PdfReflection.extractInt(pageLayout, "pageWidthPx", "pageWidth", "widthPx", "contentWidthPx")
-        val heightPx: Int? = PdfReflection.extractInt(pageLayout, "pageHeightPx", "pageHeight", "heightPx", "contentHeightPx")
-        val gapPx: Int = PdfReflection.extractInt(pageLayout, "pageGapPx", "pageSpacingPx", "gapPx", "spacingPx") ?: 0
-        val paddingLeft: Int = PdfReflection.extractInt(pageLayout, "paddingLeftPx", "leftPaddingPx", "horizontalPaddingPx") ?: 0
-        val paddingTop: Int = PdfReflection.extractInt(pageLayout, "paddingTopPx", "topPaddingPx", "verticalPaddingPx") ?: 0
-        if (widthPx != null && heightPx != null) {
-            val top: Float = paddingTop.toFloat() + pageIndex.toFloat() * (heightPx + gapPx).toFloat()
-            return RectF(
-                paddingLeft.toFloat(),
-                top,
-                (paddingLeft + widthPx).toFloat(),
-                top + heightPx.toFloat(),
-            )
-        }
-        return null
-    }
-
-    private fun resolveViewportRect(args: Array<out Any?>, viewportTransform: Any?, pageRect: RectF?): RectF? {
-        val rectCandidates: List<RectF> = args.filterIsInstance<RectF>()
-        if (rectCandidates.size >= 2) {
-            return rectCandidates[1]
-        }
-        if (rectCandidates.size == 1 && pageRect != null && rectCandidates.first() != pageRect) {
-            return rectCandidates.first()
-        }
-        if (viewportTransform == null) {
-            return null
-        }
-        val methodNames: List<String> = listOf("viewportRect", "visibleRect", "getViewportRect", "getVisibleRect", "contentRect")
-        for (methodName in methodNames) {
-            val value: Any? = invokeNoArgs(viewportTransform, methodName)
-            when (value) {
-                is RectF -> return value
-                is android.graphics.Rect -> return RectF(value)
-            }
-        }
-        return null
-    }
-
-    private fun resolveSourceFile(args: Array<out Any?>, noteId: Long, sourcePath: String): File? {
-        val fileStore: Any? = PdfReflection.extractFileStore(args)
+    private fun resolveSourceFile(
+        fileStore: NoteContentFileStore?,
+        noteId: Long,
+        sourcePath: String,
+    ): File? {
+        val normalizedPath = sourcePath.removePrefix("./")
         if (fileStore != null) {
-            val pdfDir: File? = PdfReflection.resolvePdfAssetsDir(fileStore, noteId)
-            if (pdfDir != null) {
-                return File(pdfDir, sourcePath)
+            val noteRelative = File(fileStore.noteDir(noteId), normalizedPath)
+            if (noteRelative.exists()) {
+                return noteRelative
             }
-            val noteDirValue: Any? = PdfReflection.readProperty(fileStore, "noteDir", "noteDirectory", "baseDir")
-            if (noteDirValue is File) {
-                return File(File(noteDirValue, "pdf"), sourcePath)
+
+            val pdfRelativePath = normalizedPath.removePrefix("pdf/")
+            val pdfAsset = File(fileStore.pdfAssetsDir(noteId), pdfRelativePath)
+            if (pdfAsset.exists()) {
+                return pdfAsset
             }
+
+            return if (normalizedPath.startsWith("/")) File(normalizedPath) else noteRelative
         }
 
-        val fileCandidate: File? = args.firstOrNull { candidate -> candidate is File } as? File
-        if (fileCandidate != null) {
-            if (fileCandidate.isDirectory && fileCandidate.name == "pdf") {
-                return File(fileCandidate, sourcePath)
-            }
-            if (fileCandidate.absolutePath.endsWith("/pdf")) {
-                return File(fileCandidate, sourcePath)
-            }
+        val direct = File(normalizedPath)
+        if (direct.exists()) {
+            return direct
         }
-        return null
+        val pdfRelativePath = normalizedPath.removePrefix("pdf/")
+        val fallback = File(File(noteId.toString(), "pdf"), pdfRelativePath)
+        return fallback.takeIf { it.exists() }
     }
 
     private fun registerRenderedSnapshot(cacheKey: PdfBitmapCacheKey) {
@@ -285,11 +253,8 @@ class PageBackgroundRenderer(vararg args: Any?) {
         }
     }
 
-    val cacheRevision: Long
-        get() = cacheRevisionValue
-
     private fun drawPaperBackground(canvas: Canvas, pageRect: RectF) {
-        val paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = Color.WHITE
         }
@@ -306,30 +271,5 @@ class PageBackgroundRenderer(vararg args: Any?) {
 
     private fun RectF.expandedBy(padding: Float): RectF {
         return RectF(left - padding, top - padding, right + padding, bottom + padding)
-    }
-
-    private fun invokeNoArgs(receiver: Any, methodName: String): Any? {
-        return try {
-            val method = receiver.javaClass.methods.firstOrNull { candidate ->
-                candidate.name == methodName && candidate.parameterTypes.isEmpty()
-            } ?: return null
-            method.invoke(receiver)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun invokeWithInt(receiver: Any, methodName: String, value: Int): Any? {
-        val methods = receiver.javaClass.methods.filter { candidate ->
-            candidate.name == methodName && candidate.parameterTypes.size == 1
-        }
-        for (method in methods) {
-            try {
-                return method.invoke(receiver, value)
-            } catch (_: Exception) {
-                continue
-            }
-        }
-        return null
     }
 }

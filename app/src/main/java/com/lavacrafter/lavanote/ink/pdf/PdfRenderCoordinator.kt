@@ -285,6 +285,8 @@ internal class PdfRenderCoordinator private constructor(
                 widthPx = widthPx,
                 heightPx = heightPx,
                 highQuality = request.quality == PdfRenderQuality.HIGH,
+                offsetX = request.tileX * widthPx,
+                offsetY = request.tileY * heightPx,
             )
             if (bitmap != null) {
                 if (!isCurrent(request.identity, version)) {

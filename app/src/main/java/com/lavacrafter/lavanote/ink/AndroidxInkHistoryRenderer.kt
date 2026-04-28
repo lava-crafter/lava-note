@@ -6,6 +6,8 @@ import android.graphics.RectF
 import android.util.Size
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
@@ -25,7 +27,10 @@ data class InkHistoryRenderState(
     val viewportRect: RectF?,
     val isInteracting: Boolean = false,
     val contentRevision: Long,
-    val pageBackgroundRenderer: PageBackgroundRenderer = PageBackgroundRenderer()
+    val noteId: Long? = null,
+    val pageContents: List<PageContentData> = emptyList(),
+    val noteContentFileStore: NoteContentFileStore? = null,
+    val pageBackgroundRenderer: PageBackgroundRenderer
 )
 
 interface InkHistoryRenderer {
@@ -63,16 +68,13 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 "AndroidxInkHistoryRenderer",
                 "render: documentToScreenMatrix=$documentToScreenMatrix"
             )
-            
+
+            canvas.concat(documentToScreenMatrix)
+
             if (pageSize != null) {
                 val pageLayout = PageLayout(pageSize.width.toFloat(), pageSize.height.toFloat(), state.pageGapPx)
                 val effectiveDocumentHeight = (state.documentHeightPx ?: pageSize.height.toFloat()).coerceAtLeast(pageSize.height.toFloat())
                 val pageSpecs = pageLayout.pageSpecs(effectiveDocumentHeight)
-
-                state.pageBackgroundRenderer.render(canvas, pageLayout, state)
-
-                // Apply the global transform at canvas level - all coordinates should be in document space.
-                canvas.concat(documentToScreenMatrix)
 
                 synchronized(drawingData.lock) {
                     pageSpecs.forEach pageLoop@{ pageSpec ->
@@ -80,7 +82,13 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
                         // viewportRect is already in document space.
                         if (visibleRect != null) {
-                            if (!intersects(paperRectDocument, visibleRect)) {
+                            val expandedVisibleRect = RectF(visibleRect).apply {
+                                left -= 10f
+                                top -= 10f
+                                right += 10f
+                                bottom += 10f
+                            }
+                            if (!intersects(paperRectDocument, expandedVisibleRect)) {
                                 android.util.Log.d(
                                     "AndroidxInkHistoryRenderer",
                                     "skip page pageSpec.index=${pageSpec.index} paperRectDocument=$paperRectDocument visibleRect=$visibleRect"
@@ -91,6 +99,13 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
                         val pageSaveCount = canvas.save()
                         try {
+                            state.pageBackgroundRenderer.renderPage(
+                                canvas = canvas,
+                                pageIndex = pageSpec.index,
+                                pageRect = paperRectDocument,
+                                viewportRect = visibleRect,
+                                state = state
+                            )
                             canvas.clipRect(paperRectDocument)
 
                             val pageStrokes = drawingData.strokesInPage(pageSpec.index)
@@ -125,13 +140,15 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 if (dimensions != null) {
                     val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
 
-                    state.pageBackgroundRenderer.render(canvas, null, state)
-
-                    // Apply the global transform at canvas level - all coordinates should be in document space.
-                    canvas.concat(documentToScreenMatrix)
-
                     val pageSaveCount = canvas.save()
                     try {
+                        state.pageBackgroundRenderer.renderPage(
+                            canvas = canvas,
+                            pageIndex = 0,
+                            pageRect = paperRect,
+                            viewportRect = visibleRect,
+                            state = state
+                        )
                         canvas.clipRect(paperRect)
 
                         synchronized(drawingData.lock) {

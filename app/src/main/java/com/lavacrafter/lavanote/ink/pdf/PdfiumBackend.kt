@@ -15,6 +15,11 @@ import kotlin.math.min
 internal class PdfiumBackend(
     context: Context,
 ) {
+    data class PdfPageDimensions(
+        val width: Int,
+        val height: Int,
+    )
+
     companion object {
         private const val TAG: String = "PdfiumBackend"
         private const val PDFIUM_CORE_CLASS: String = "io.legere.pdfiumandroid.PdfiumCore"
@@ -57,10 +62,18 @@ internal class PdfiumBackend(
         }
 
         val pageCount: Int = readIntValue(
+            receiver = document,
+            methodNames = listOf("getPageCount", "pageCount"),
+            argumentVariants = listOf(emptyList()),
+        ) ?: readIntValue(
             receiver = core,
             methodNames = listOf("getPageCount", "pageCount"),
             argumentVariants = listOf(listOf(document)),
         ) ?: 0
+
+        if (pageCount <= 0) {
+            Log.w(TAG, "Pdfium returned non-positive page count for ${file.absolutePath}")
+        }
 
         return PdfiumDocumentHandle(
             backend = this,
@@ -77,6 +90,8 @@ internal class PdfiumBackend(
         widthPx: Int,
         heightPx: Int,
         highQuality: Boolean,
+        offsetX: Int = 0,
+        offsetY: Int = 0,
     ): Bitmap? {
         val targetWidth: Int = clampDimension(widthPx)
         val targetHeight: Int = clampDimension(heightPx)
@@ -109,6 +124,8 @@ internal class PdfiumBackend(
                             widthPx = bitmap.width,
                             heightPx = bitmap.height,
                             highQuality = highQuality,
+                            offsetX = offsetX,
+                            offsetY = offsetY,
                         )
                     ) {
                         throw IllegalStateException("Unable to render PDF page $pageIndex")
@@ -136,6 +153,48 @@ internal class PdfiumBackend(
         }
 
         return immutableCopy(bitmap)
+    }
+
+    fun getPageDimensions(handle: PdfiumDocumentHandle, pageIndex: Int): PdfPageDimensions? {
+        return try {
+            handle.withLockedDocument {
+                if (!openPage(handle.document, pageIndex)) {
+                    throw IllegalStateException("Unable to open PDF page $pageIndex for size query")
+                }
+                try {
+                    val directSize = readSizeValue(
+                        receiver = core,
+                        methodNames = listOf("getPageSize"),
+                        argumentVariants = listOf(listOf(handle.document, pageIndex)),
+                    )
+                    if (directSize != null) {
+                        return@withLockedDocument directSize
+                    }
+
+                    val width = readIntValue(
+                        receiver = core,
+                        methodNames = listOf("getPageWidthPoint", "getPageWidth"),
+                        argumentVariants = listOf(listOf(handle.document, pageIndex)),
+                    )
+                    val height = readIntValue(
+                        receiver = core,
+                        methodNames = listOf("getPageHeightPoint", "getPageHeight"),
+                        argumentVariants = listOf(listOf(handle.document, pageIndex)),
+                    )
+                    if (width != null && height != null && width > 0 && height > 0) {
+                        return@withLockedDocument PdfPageDimensions(width = width, height = height)
+                    }
+                    null
+                } finally {
+                    if (!closePage(handle.document, pageIndex)) {
+                        Log.w(TAG, "closePage failed after size query page=$pageIndex")
+                    }
+                }
+            }
+        } catch (throwable: Throwable) {
+            Log.w(TAG, "Unable to read Pdfium page size for page=$pageIndex", throwable)
+            null
+        }
     }
 
     fun closeDocument(handle: PdfiumDocumentHandle) {
@@ -200,17 +259,19 @@ internal class PdfiumBackend(
         widthPx: Int,
         heightPx: Int,
         highQuality: Boolean,
+        offsetX: Int = 0,
+        offsetY: Int = 0,
     ): Boolean {
         val variants: List<List<Any?>> = buildList {
-            add(listOf(bitmap, document, pageIndex, 0, 0, widthPx, heightPx, true, highQuality))
-            add(listOf(bitmap, document, pageIndex, 0, 0, widthPx, heightPx, true))
-            add(listOf(bitmap, document, pageIndex, 0, 0, widthPx, heightPx, highQuality))
-            add(listOf(bitmap, document, pageIndex, 0, 0, widthPx, heightPx))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx))
             add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
-            add(listOf(document, bitmap, pageIndex, 0, 0, widthPx, heightPx, true, highQuality))
-            add(listOf(document, bitmap, pageIndex, 0, 0, widthPx, heightPx, true))
-            add(listOf(document, bitmap, pageIndex, 0, 0, widthPx, heightPx, highQuality))
-            add(listOf(document, bitmap, pageIndex, 0, 0, widthPx, heightPx))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx))
         }
         return invokeVoidBestEffort(
             receiver = core,
@@ -246,6 +307,45 @@ internal class PdfiumBackend(
             is Short -> value.toInt()
             else -> null
         }
+    }
+
+    private fun readSizeValue(
+        receiver: Any,
+        methodNames: List<String>,
+        argumentVariants: List<List<Any?>>,
+    ): PdfPageDimensions? {
+        val value = invokeValueBestEffort(
+            receiver = receiver,
+            methodNames = methodNames,
+            argumentVariants = argumentVariants,
+        ) ?: return null
+
+        val width = readIntProperty(value, "width")
+        val height = readIntProperty(value, "height")
+        if (width > 0 && height > 0) {
+            return PdfPageDimensions(width = width, height = height)
+        }
+        return null
+    }
+
+    private fun readIntProperty(target: Any, propertyName: String): Int {
+        val accessorNames = listOf(
+            propertyName,
+            "get" + propertyName.replaceFirstChar { it.titlecase() }
+        )
+        accessorNames.forEach { methodName ->
+            val value = runCatching {
+                target.javaClass.methods.firstOrNull { candidate ->
+                    candidate.name == methodName && candidate.parameterTypes.isEmpty()
+                }?.invoke(target)
+            }.getOrNull()
+            when (value) {
+                is Int -> return value
+                is Long -> return value.toInt()
+                is Short -> return value.toInt()
+            }
+        }
+        return 0
     }
 
     private fun invokeValueBestEffort(

@@ -7,9 +7,12 @@ import android.util.AttributeSet
 import android.util.Size
 import android.view.View
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
+import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
@@ -19,11 +22,15 @@ class HistoryCanvasView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
+    private val pageBackgroundRenderer = PageBackgroundRenderer(context)
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var renderScaleBucket: Float = 1f
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
     private var isInteracting: Boolean = false
+    var noteId: Long? = null
+    var pageContents: List<PageContentData> = emptyList()
+    var noteContentFileStore: NoteContentFileStore? = null
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
@@ -138,7 +145,11 @@ class HistoryCanvasView @JvmOverloads constructor(
             renderScaleBucket = renderScaleBucket,
             viewportRect = viewportRect?.let { RectF(it) },
             isInteracting = isInteracting,
-            contentRevision = currentDrawingData.contentRevision
+            contentRevision = currentDrawingData.contentRevision,
+            noteId = noteId,
+            pageContents = pageContents,
+            noteContentFileStore = noteContentFileStore,
+            pageBackgroundRenderer = pageBackgroundRenderer
         )
     }
 
@@ -200,7 +211,11 @@ class HistoryCanvasView @JvmOverloads constructor(
                 renderScaleBucket = renderScaleBucket,
                 viewportRect = this.viewportRect,
                 isInteracting = isInteracting,
-                contentRevision = currentRevision
+                contentRevision = currentRevision,
+                noteId = noteId,
+                pageContents = pageContents,
+                noteContentFileStore = noteContentFileStore,
+                pageBackgroundRenderer = pageBackgroundRenderer
             )
             )
         val renderedStrokeIds = currentDrawingData?.strokes?.mapTo(hashSetOf()) { it.id }.orEmpty()

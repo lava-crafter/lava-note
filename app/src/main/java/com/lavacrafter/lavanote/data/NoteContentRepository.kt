@@ -7,8 +7,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.net.Uri
-import android.os.ParcelFileDescriptor
-import android.graphics.pdf.PdfRenderer
 import com.lavacrafter.notes.StrokePreviewRenderer
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
@@ -124,9 +122,10 @@ class NoteContentRepository(
             val rebuilt = readMergedStrokes(noteId)
             val operations = readOperations(noteId)
             val mathWidgets = readMathWidgets(noteId)
+            val pageContents = readPageContents(noteId)
             android.util.Log.d(
                 TAG,
-                "loadNote done noteId=$noteId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} ops=${operations.size} (${operationSummary(operations)})"
+                "loadNote done noteId=$noteId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} ops=${operations.size} (${operationSummary(operations)})"
             )
             if (rebuilt.isEmpty() && (snapshotFile.exists() || operationFile.exists())) {
                 android.util.Log.w(
@@ -136,7 +135,12 @@ class NoteContentRepository(
             }
             val maxStrokeId = rebuilt.maxOfOrNull { it.id } ?: 0
             strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
-            NoteLoadResult(strokes = rebuilt, mathWidgets = mathWidgets, pendingOperationCount = operations.size)
+            NoteLoadResult(
+                strokes = rebuilt,
+                mathWidgets = mathWidgets,
+                pageContents = pageContents,
+                pendingOperationCount = operations.size
+            )
         }
     }
 
@@ -161,6 +165,8 @@ class NoteContentRepository(
         }
         return previewPath
     }
+
+    override fun noteContentFileStore(): NoteContentFileStore = fileStore
 
     override suspend fun loadPageContents(noteId: Long): List<PageContentData> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
@@ -252,19 +258,14 @@ class NoteContentRepository(
             val relativePath = "pdf/$targetFileName"
             val importedEntries = ArrayList<PageContentData>(pageCount)
             
-            // Use native PdfRenderer temporarily to extract page dimensions.
             val dimensions = try {
-                ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
-                        (0 until renderer.pageCount).map { idx ->
-                            renderer.openPage(idx).use { page ->
-                                page.width.toFloat() to page.height.toFloat()
-                            }
-                        }
-                    }
+                (0 until pageCount).map { idx ->
+                    pdfiumBackend.getPageDimensions(handle, idx)?.let { size ->
+                        size.width.toFloat() to size.height.toFloat()
+                    } ?: (0f to 0f)
                 }
             } catch (t: Throwable) {
-                android.util.Log.w(TAG, "importPdf failed to extract dimensions noteId=$noteId, using fallback", t)
+                android.util.Log.w(TAG, "importPdf failed to extract dimensions from Pdfium noteId=$noteId, using fallback", t)
                 null
             }
 
@@ -915,4 +916,3 @@ private fun StrokeData.isRebuildable(): Boolean {
         point.x.isFinite() && point.y.isFinite() && point.p.isFinite() && point.t >= 0L
     }
 }
-

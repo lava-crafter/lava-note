@@ -51,4 +51,8 @@ interface DocumentSource {
     fun deleteNoteFiles(noteId: Long)
 
     fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long)
+
+    fun noteContentFileStore(): NoteContentFileStore? {
+        return null
+    }
 }
