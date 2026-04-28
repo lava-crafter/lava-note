@@ -1,0 +1,431 @@
+package com.lavacrafter.notes.ink.pdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.util.Log
+import android.util.LruCache
+import com.lavacrafter.notes.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.LinkedHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+import kotlin.math.min
+
+internal class PdfRenderCoordinator private constructor(
+    private val applicationContext: Context,
+) {
+    companion object {
+        private const val TAG: String = "PdfRenderCoordinator"
+        private const val CACHE_BUDGET_DIVISOR: Int = 8
+        private const val MAX_CACHE_MB: Long = 96L
+        private const val MIN_CACHE_MB: Long = 24L
+        private const val FAILURE_COOLDOWN_MS: Long = 12_000L
+        private const val DOCUMENT_HOLD_LIMIT: Int = 4
+        private const val PAGE_BUCKET_PX: Int = 128
+
+        @Volatile
+        private var instance: PdfRenderCoordinator? = null
+
+        fun shared(context: Context? = null): PdfRenderCoordinator? {
+            if (!BuildConfig.ENABLE_PDF_BACKEND) {
+                return null
+            }
+            val existing: PdfRenderCoordinator? = instance
+            if (existing != null) {
+                return existing
+            }
+            if (context == null) {
+                return null
+            }
+            synchronized(this) {
+                val current: PdfRenderCoordinator? = instance
+                if (current != null) {
+                    return current
+                }
+                val created = PdfRenderCoordinator(context.applicationContext)
+                instance = created
+                return created
+            }
+        }
+
+        fun clearShared() {
+            synchronized(this) {
+                instance?.shutdown()
+                instance = null
+            }
+        }
+    }
+
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backend: PdfiumBackend = PdfiumBackend(applicationContext)
+    private val documentHandles: LinkedHashMap<String, PdfiumDocumentHandle> = LinkedHashMap(16, 0.75f, true)
+    private val requestVersions: ConcurrentHashMap<PdfPageIdentity, AtomicLong> = ConcurrentHashMap()
+    private val inFlightRequests: ConcurrentHashMap<PdfBitmapCacheKey, Deferred<PdfBitmapSnapshot?>> = ConcurrentHashMap()
+    private val failureCooldowns: ConcurrentHashMap<PdfBitmapCacheKey, Long> = ConcurrentHashMap()
+
+    private val lowQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
+    private val highQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
+
+    init {
+        val activityManager = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val memoryClassMb: Int = activityManager?.memoryClass ?: 128
+        val cacheBudgetBytes: Long = max(
+            MIN_CACHE_MB * 1024L * 1024L,
+            min(
+                MAX_CACHE_MB * 1024L * 1024L,
+                (memoryClassMb.toLong() * 1024L * 1024L) / CACHE_BUDGET_DIVISOR,
+            ),
+        )
+        val lowBudget: Int = max(8L * 1024L * 1024L, cacheBudgetBytes / 3L).toInt()
+        val highBudget: Int = max(8L * 1024L * 1024L, cacheBudgetBytes - lowBudget.toLong()).toInt()
+        lowQualityCache = buildCache(lowBudget)
+        highQualityCache = buildCache(highBudget)
+    }
+
+    fun peekSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
+        val exactKey: PdfBitmapCacheKey = request.cacheKey()
+        cacheFor(request.quality).let { cache ->
+            synchronized(cache) {
+                cache.get(exactKey)?.let { snapshot ->
+                    return snapshot
+                }
+            }
+        }
+        val fallbackKey: PdfBitmapCacheKey = if (request.quality == PdfRenderQuality.HIGH) {
+            exactKey.copy(quality = PdfRenderQuality.LOW)
+        } else {
+            exactKey.copy(quality = PdfRenderQuality.HIGH)
+        }
+        cacheFor(fallbackKey.quality).let { cache ->
+            synchronized(cache) {
+                return cache.get(fallbackKey)
+            }
+        }
+    }
+
+    fun requestSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
+        if (!BuildConfig.ENABLE_PDF_BACKEND) {
+            return null
+        }
+        if (!request.sourceFile.exists()) {
+            return null
+        }
+
+        val normalizedRequest: PdfRenderRequest = request.normalize()
+        val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
+        val exactSnapshot: PdfBitmapSnapshot? = synchronized(cacheFor(normalizedRequest.quality)) {
+            cacheFor(normalizedRequest.quality).get(exactKey)
+        }
+
+        if (exactSnapshot == null) {
+            schedule(normalizedRequest)
+        }
+        return peekSnapshot(normalizedRequest)
+    }
+
+    fun prefetch(request: PdfRenderRequest) {
+        if (!BuildConfig.ENABLE_PDF_BACKEND) {
+            return
+        }
+        if (!request.sourceFile.exists()) {
+            return
+        }
+        schedule(request.normalize())
+    }
+
+    fun clear(noteId: Long? = null) {
+        clearCache(lowQualityCache, noteId)
+        clearCache(highQualityCache, noteId)
+
+        if (noteId == null) {
+            failureCooldowns.clear()
+            inFlightRequests.values.forEach { deferred -> deferred.cancel() }
+            inFlightRequests.clear()
+            requestVersions.clear()
+            synchronized(documentHandles) {
+                documentHandles.values.forEach { handle -> handle.close() }
+                documentHandles.clear()
+            }
+            return
+        }
+
+        inFlightRequests.entries.removeIf { (key, deferred) ->
+            val shouldRemove: Boolean = key.identity.noteId == noteId
+            if (shouldRemove) {
+                deferred.cancel()
+            }
+            shouldRemove
+        }
+        requestVersions.keys.removeIf { identity -> identity.noteId == noteId }
+        failureCooldowns.keys.removeIf { key -> key.identity.noteId == noteId }
+        synchronized(documentHandles) {
+            val iterator = documentHandles.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (belongsToNote(entry.key, noteId)) {
+                    entry.value.close()
+                    iterator.remove()
+                }
+            }
+        }
+    }
+
+    fun shutdown() {
+        scope.cancel()
+        clear()
+    }
+
+    private fun schedule(request: PdfRenderRequest) {
+        val cacheKey: PdfBitmapCacheKey = request.cacheKey()
+        val cache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> = cacheFor(request.quality)
+        synchronized(cache) {
+            if (cache.get(cacheKey) != null) {
+                return
+            }
+        }
+
+        val failureAt: Long? = failureCooldowns[cacheKey]
+        if (failureAt != null && SystemClock.elapsedRealtime() - failureAt < FAILURE_COOLDOWN_MS) {
+            return
+        }
+
+        if (inFlightRequests[cacheKey] != null) {
+            return
+        }
+
+        cancelStaleWork(request)
+
+        val version: Long = requestVersions.computeIfAbsent(request.identity) { AtomicLong(0L) }.incrementAndGet()
+        val deferred: Deferred<PdfBitmapSnapshot?> = scope.async {
+            renderSnapshot(request, version)
+        }
+        val previous: Deferred<PdfBitmapSnapshot?>? = inFlightRequests.putIfAbsent(cacheKey, deferred)
+        if (previous != null) {
+            deferred.cancel()
+            return
+        }
+        deferred.invokeOnCompletion {
+            inFlightRequests.remove(cacheKey, deferred)
+        }
+    }
+
+    private fun cancelStaleWork(request: PdfRenderRequest) {
+        inFlightRequests.entries.forEach { entry ->
+            val key: PdfBitmapCacheKey = entry.key
+            if (key.identity != request.identity) {
+                return@forEach
+            }
+            val lowerPriorityRequested: Boolean = request.quality == PdfRenderQuality.HIGH && key.quality == PdfRenderQuality.LOW
+            val smallerSameQualityRequested: Boolean = key.quality == request.quality &&
+                (key.widthPx < request.widthPx || key.heightPx < request.heightPx)
+            if (lowerPriorityRequested || smallerSameQualityRequested) {
+                entry.value.cancel()
+            }
+        }
+    }
+
+    private suspend fun renderSnapshot(
+        request: PdfRenderRequest,
+        version: Long,
+    ): PdfBitmapSnapshot? {
+        if (!isCurrent(request.identity, version)) {
+            return null
+        }
+
+        val handle: PdfiumDocumentHandle? = obtainDocument(request.sourceFile)
+        if (handle == null) {
+            recordFailure(request.cacheKey())
+            return null
+        }
+
+        try {
+            if (!isCurrent(request.identity, version)) {
+                return null
+            }
+            if (handle.pageCount > 0 && request.identity.pageIndex !in 0 until handle.pageCount) {
+                Log.w(TAG, "Skipping out-of-range pageIndex=${request.identity.pageIndex} pageCount=${handle.pageCount}")
+                recordFailure(request.cacheKey())
+                return null
+            }
+            val snapshot: PdfBitmapSnapshot? = renderSnapshotForQuality(handle, request, version)
+            if (snapshot != null) {
+                putSnapshot(snapshot)
+                return snapshot
+            }
+            recordFailure(request.cacheKey())
+            return null
+        } finally {
+            trimDocumentCache()
+        }
+    }
+
+    private suspend fun renderSnapshotForQuality(
+        handle: PdfiumDocumentHandle,
+        request: PdfRenderRequest,
+        version: Long,
+    ): PdfBitmapSnapshot? {
+        val widthPx: Int = max(1, request.widthPx)
+        val heightPx: Int = max(1, request.heightPx)
+        return withContext(Dispatchers.IO) {
+            if (!isCurrent(request.identity, version)) {
+                return@withContext null
+            }
+            val bitmap: Bitmap? = backend.renderPage(
+                handle = handle,
+                pageIndex = request.identity.pageIndex,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                highQuality = request.quality == PdfRenderQuality.HIGH,
+            )
+            if (bitmap != null) {
+                if (!isCurrent(request.identity, version)) {
+                    return@withContext null
+                }
+                return@withContext PdfBitmapSnapshot(
+                    cacheKey = request.cacheKey(),
+                    bitmap = bitmap,
+                    renderWidthPx = bitmap.width,
+                    renderHeightPx = bitmap.height,
+                    createdAtUptimeMs = SystemClock.elapsedRealtime(),
+                )
+            }
+
+            if (request.quality == PdfRenderQuality.HIGH) {
+                val fallbackRequest: PdfRenderRequest = request.copy(quality = PdfRenderQuality.LOW)
+                if (!isCurrent(request.identity, version)) {
+                    return@withContext null
+                }
+                val fallbackBitmap: Bitmap? = backend.renderPage(
+                    handle = handle,
+                    pageIndex = fallbackRequest.identity.pageIndex,
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    highQuality = false,
+                )
+                if (fallbackBitmap != null && isCurrent(request.identity, version)) {
+                    val snapshot = PdfBitmapSnapshot(
+                        cacheKey = fallbackRequest.cacheKey(),
+                        bitmap = fallbackBitmap,
+                        renderWidthPx = fallbackBitmap.width,
+                        renderHeightPx = fallbackBitmap.height,
+                        createdAtUptimeMs = SystemClock.elapsedRealtime(),
+                    )
+                    putSnapshot(snapshot)
+                    return@withContext snapshot
+                }
+                recordFailure(fallbackRequest.cacheKey())
+            }
+            return@withContext null
+        }
+    }
+
+    private fun putSnapshot(snapshot: PdfBitmapSnapshot) {
+        val cache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> = cacheFor(snapshot.cacheKey.quality)
+        synchronized(cache) {
+            cache.put(snapshot.cacheKey, snapshot)
+        }
+    }
+
+    private fun clearCache(
+        cache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>,
+        noteId: Long?,
+    ) {
+        synchronized(cache) {
+            if (noteId == null) {
+                cache.evictAll()
+                return
+            }
+            val keys: List<PdfBitmapCacheKey> = cache.snapshot().keys.filter { key ->
+                key.identity.noteId == noteId
+            }
+            keys.forEach { key ->
+                cache.remove(key)
+            }
+        }
+    }
+
+    private fun recordFailure(cacheKey: PdfBitmapCacheKey) {
+        failureCooldowns[cacheKey] = SystemClock.elapsedRealtime()
+    }
+
+    private fun isCurrent(identity: PdfPageIdentity, version: Long): Boolean {
+        return requestVersions[identity]?.get() == version
+    }
+
+    private fun cacheFor(quality: PdfRenderQuality): LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> {
+        return if (quality == PdfRenderQuality.HIGH) {
+            highQualityCache
+        } else {
+            lowQualityCache
+        }
+    }
+
+    private fun buildCache(maxSizeBytes: Int): LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> {
+        return object : LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>(maxSizeBytes) {
+            override fun sizeOf(key: PdfBitmapCacheKey, value: PdfBitmapSnapshot): Int {
+                return value.bitmap.byteCount
+            }
+        }
+    }
+
+    private fun PdfRenderRequest.normalize(): PdfRenderRequest {
+        return copy(
+            widthPx = quantize(widthPx),
+            heightPx = quantize(heightPx),
+        )
+    }
+
+    private fun quantize(sizePx: Int): Int {
+        val positiveSize: Int = max(1, sizePx)
+        val bucketCount: Int = (positiveSize + PAGE_BUCKET_PX - 1) / PAGE_BUCKET_PX
+        return max(PAGE_BUCKET_PX, bucketCount * PAGE_BUCKET_PX)
+    }
+
+    private fun obtainDocument(file: File): PdfiumDocumentHandle? {
+        val canonicalPath: String = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        synchronized(documentHandles) {
+            val existing: PdfiumDocumentHandle? = documentHandles[canonicalPath]
+            if (existing != null) {
+                return existing
+            }
+            val opened: PdfiumDocumentHandle? = backend.openDocument(file)
+            if (opened == null) {
+                return null
+            }
+            documentHandles[canonicalPath] = opened
+            trimDocumentsLocked()
+            return opened
+        }
+    }
+
+    private fun trimDocumentCache() {
+        synchronized(documentHandles) {
+            trimDocumentsLocked()
+        }
+    }
+
+    private fun trimDocumentsLocked() {
+        while (documentHandles.size > DOCUMENT_HOLD_LIMIT) {
+            val eldestEntry = documentHandles.entries.iterator().next()
+            eldestEntry.value.close()
+            documentHandles.remove(eldestEntry.key)
+        }
+    }
+
+    private fun belongsToNote(canonicalPath: String, noteId: Long): Boolean {
+        val token: String = File.separator + noteId.toString() + File.separator
+        if (canonicalPath.contains(token)) {
+            return true
+        }
+        return canonicalPath.endsWith(File.separator + noteId.toString()) || canonicalPath.contains("/$noteId/")
+    }
+}

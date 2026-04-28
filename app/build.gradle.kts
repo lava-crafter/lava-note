@@ -29,7 +29,7 @@ extensions.configure<ApplicationExtension> {
 
         ndk {
             // Keep APK size under control when adding Pdfium native libs.
-            abiFilters += setOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
@@ -40,6 +40,7 @@ extensions.configure<ApplicationExtension> {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -58,9 +59,13 @@ extensions.configure<ApplicationExtension> {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
+            buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
         }
     }
 }

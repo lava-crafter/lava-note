@@ -1,61 +1,61 @@
-# Storage Contract
+# Storage and PDF lifecycle
 
-This document reflects the current note storage schema used by the app.
+This app keeps note data in a private note directory owned by `NoteContentFileStore` (`noteDir(noteId)` and `pdfAssetsDir(noteId)`). The key rule is that `page_content.bin` is the source of truth for per-page document metadata; renderers and import code should not infer page ownership from preview files or PDF cache state.
 
-## Files
+## File layout
 
-- `snapshot.bin`: compressed protobuf snapshot of the note state.
-- `ops.bin`: append-only protobuf operation log.
-- `preview.png`: generated preview image.
+| Path | Role |
+| --- | --- |
+| `page_content.bin` | Canonical per-page metadata for the note. Stores `PageContentData` / `PageContentSnapshot` entries, including document type (`PDF` or `STANDARD`) and the reference needed to resolve each page's content. |
+| `noteDir/pdf/` | Default home for imported PDF assets. Files here are sandbox-local copies owned by the note. |
+| Snapshot / operation / math / preview files | Derived note sidecars managed by `NoteContentFileStore`. They are not the source of truth for document binding. |
 
-## Current Schema
+## PDF import flow
 
-The persisted stroke contract is additive and versioned.
+`DocumentSource.importPdf(noteId, sourceUri, insertAtPageIndex)` is the entry point for PDF ingestion.
 
-```kotlin
-@Serializable
-data class PointData(
-    val x: Float,
-    val y: Float,
-    val p: Float,
-    val t: Long,
-    val tiltRadians: Float = StrokeInput.NO_TILT,
-    val orientationRadians: Float = StrokeInput.NO_ORIENTATION
-)
+Default behavior:
+1. Read the source PDF from `sourceUri`.
+2. Copy the file into `noteDir/pdf/`.
+3. Create the corresponding `PageContentData` / `PageContentSnapshot` entries in `page_content.bin`.
+4. Return `PdfImportResult` with `insertedPageStart`, `insertedPageCount`, and `sourcePath`.
 
-@Serializable
-data class StrokeData(
-    val id: Int,
-    val points: List<PointData>,
-    val color: Int,
-    val width: Float,
-    val toolType: Int,
-    val penMode: Int = PenMode.FOUNTAIN_PEN.storageValue,
-    val epsilon: Float = 0.1f,
-    val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
-    val pageIndex: Int
-)
+The default strategy is a sandbox copy so the imported PDF remains available even if the original URI changes, is revoked, or lives outside the app's lifetime.
 
-@Serializable
-data class NoteSnapshot(
-    val version: Int = 4,
-    val strokes: List<StrokeData>,
-    val viewportX: Float = 0f,
-    val viewportY: Float = 0f,
-    val zoom: Float = 1f
-)
-```
+## Alternative source strategy
 
-## Compatibility Rules
+A URI-reference strategy can be used as a non-default option when the caller intentionally wants to reference external content instead of copying it into `noteDir/pdf/`.
 
-- Older snapshots continue to decode because every new field has a default value.
-- Stylus-only dynamics stay optional through `NO_TILT` and `NO_ORIENTATION` sentinels.
-- The note repository keeps using protobuf + GZIP for snapshots and append-only protobuf for operations.
-- `epsilon` is stored with each stroke so AndroidX Ink can rebuild the same brush behavior on reload.
-- `strokeUnitLengthCm` is stored with each stroke so stroke thickness and pressure replay with the same physical scale as the live Ink surface.
+Use this only when:
+- the URI permission is guaranteed to remain valid,
+- the source document is expected to stay reachable,
+- the app can tolerate the file disappearing or becoming unavailable later.
 
-## Design Notes
+The default remains the sandbox-copy strategy because it gives predictable lifetime, deletion, and backup behavior.
 
-- Keep geometry compact; do not store full meshes or rasterized stroke bitmaps in note files.
-- Persist only the inputs needed to reconstruct the same Ink stroke on replay.
-- Finger strokes pay no extra per-point cost for stylus texture fields unless those values are actually present.
+## Copy, delete, and orphan cleanup
+
+`NoteContentFileStore` owns note copying and deletion behavior.
+
+- **Copying a note** copies `page_content.bin` and any referenced PDF assets into the destination note directory.
+- **Deleting a note** removes the note directory and its owned `pdf/` assets.
+- **Deleting pages** must also clear any now-unreferenced PDF assets.
+- **Orphan cleanup** should remove copied PDF files that are no longer referenced by any page metadata in `page_content.bin`.
+
+The important guarantee is that the on-disk PDF payload follows page metadata, not the other way around.
+
+## Runtime expectations
+
+- PDF decode and render work must stay off the main thread.
+- Large PDFs should be loaded lazily, with rendering limited to the visible window plus a small prefetch margin.
+- Bitmap/decoder lifetime should be bounded to avoid holding the entire document in memory.
+- Coordinate alignment must come from the canonical viewport transform, not from ad hoc per-renderer scaling.
+
+## Regression checklist
+
+Any PDF storage or lifecycle change should preserve these baseline behaviors:
+
+- predictable import performance,
+- bounded memory use for large documents,
+- deletion cleanup with no orphaned note-local assets,
+- stable Ink/PDF alignment across zoom, pan, and render scale changes.

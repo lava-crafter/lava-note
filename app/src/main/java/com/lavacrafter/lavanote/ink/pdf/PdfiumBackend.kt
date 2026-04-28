@@ -1,0 +1,369 @@
+package com.lavacrafter.notes.ink.pdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.math.max
+import kotlin.math.min
+
+internal class PdfiumBackend(
+    context: Context,
+) {
+    companion object {
+        private const val TAG: String = "PdfiumBackend"
+        private const val PDFIUM_CORE_CLASS: String = "io.legere.pdfiumandroid.PdfiumCore"
+        private const val MAX_RENDER_DIMENSION: Int = 4096
+    }
+
+    private val core: Any by lazy(LazyThreadSafetyMode.NONE) {
+        createCore(context.applicationContext)
+    }
+
+    fun openDocument(file: File): PdfiumDocumentHandle? {
+        if (!file.exists() || !file.isFile) {
+            Log.w(TAG, "Skipping missing PDF file: ${file.absolutePath}")
+            return null
+        }
+
+        val descriptor: ParcelFileDescriptor = try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        } catch (throwable: Throwable) {
+            Log.w(TAG, "Unable to open descriptor for ${file.absolutePath}", throwable)
+            return null
+        }
+
+        val document: Any? = invokeValueBestEffort(
+            receiver = core,
+            methodNames = listOf("newDocument", "openDocument"),
+            argumentVariants = listOf(listOf(descriptor)),
+        )
+
+        if (document == null) {
+            try {
+                descriptor.close()
+            } catch (_: Throwable) {
+                // Ignore close failures.
+            }
+            Log.w(TAG, "Unable to open PDF document: ${file.absolutePath}")
+            return null
+        }
+
+        val pageCount: Int = readIntValue(
+            receiver = core,
+            methodNames = listOf("getPageCount", "pageCount"),
+            argumentVariants = listOf(listOf(document)),
+        ) ?: 0
+
+        return PdfiumDocumentHandle(
+            backend = this,
+            parcelFileDescriptor = descriptor,
+            document = document,
+            pageCount = pageCount,
+            sourceFile = file,
+        )
+    }
+
+    fun renderPage(
+        handle: PdfiumDocumentHandle,
+        pageIndex: Int,
+        widthPx: Int,
+        heightPx: Int,
+        highQuality: Boolean,
+    ): Bitmap? {
+        val targetWidth: Int = clampDimension(widthPx)
+        val targetHeight: Int = clampDimension(heightPx)
+        val config: Bitmap.Config = if (highQuality) {
+            Bitmap.Config.ARGB_8888
+        } else {
+            Bitmap.Config.RGB_565
+        }
+
+        val bitmap: Bitmap = try {
+            Bitmap.createBitmap(targetWidth, targetHeight, config)
+        } catch (oom: OutOfMemoryError) {
+            Log.w(TAG, "Bitmap allocation failed for page=$pageIndex highQuality=$highQuality", oom)
+            if (highQuality) {
+                return renderPage(handle, pageIndex, widthPx, heightPx, false)
+            }
+            return null
+        }
+
+        val rendered: Boolean = try {
+            handle.withLockedDocument {
+                if (!openPage(handle.document, pageIndex)) {
+                    throw IllegalStateException("Unable to open PDF page $pageIndex")
+                }
+                try {
+                    if (!renderBitmap(
+                            document = handle.document,
+                            bitmap = bitmap,
+                            pageIndex = pageIndex,
+                            widthPx = bitmap.width,
+                            heightPx = bitmap.height,
+                            highQuality = highQuality,
+                        )
+                    ) {
+                        throw IllegalStateException("Unable to render PDF page $pageIndex")
+                    }
+                } finally {
+                    if (!closePage(handle.document, pageIndex)) {
+                        Log.w(TAG, "closePage failed for page=$pageIndex")
+                    }
+                }
+                true
+            }
+        } catch (oom: OutOfMemoryError) {
+            Log.w(TAG, "Rendering OOM for page=$pageIndex highQuality=$highQuality", oom)
+            false
+        } catch (throwable: Throwable) {
+            Log.w(TAG, "Rendering failed for page=$pageIndex highQuality=$highQuality", throwable)
+            false
+        }
+
+        if (!rendered) {
+            if (highQuality) {
+                return renderPage(handle, pageIndex, widthPx, heightPx, false)
+            }
+            return null
+        }
+
+        return immutableCopy(bitmap)
+    }
+
+    fun closeDocument(handle: PdfiumDocumentHandle) {
+        try {
+            if (!invokeVoidBestEffort(
+                    receiver = core,
+                    methodNames = listOf("closeDocument"),
+                    argumentVariants = listOf(listOf(handle.document)),
+                )
+            ) {
+                Log.w(TAG, "closeDocument had no matching method for ${handle.sourceFile.absolutePath}")
+            }
+        } catch (throwable: Throwable) {
+            Log.w(TAG, "Failed to close PDF document for ${handle.sourceFile.absolutePath}", throwable)
+        } finally {
+            try {
+                handle.parcelFileDescriptor.close()
+            } catch (_: Throwable) {
+                // Ignore close failures.
+            }
+        }
+    }
+
+    private fun createCore(context: Context): Any {
+        val coreClass: Class<*> = Class.forName(PDFIUM_CORE_CLASS)
+        val constructor = coreClass.constructors.firstOrNull { candidate ->
+            candidate.parameterTypes.size == 1 && Context::class.java.isAssignableFrom(candidate.parameterTypes[0])
+        } ?: coreClass.constructors.first()
+        return if (constructor.parameterTypes.isEmpty()) {
+            constructor.newInstance()
+        } else {
+            constructor.newInstance(context)
+        }
+    }
+
+    private fun openPage(document: Any, pageIndex: Int): Boolean {
+        return invokeVoidBestEffort(
+            receiver = core,
+            methodNames = listOf("openPage"),
+            argumentVariants = listOf(
+                listOf(document, pageIndex),
+                listOf(pageIndex, document),
+            ),
+        )
+    }
+
+    private fun closePage(document: Any, pageIndex: Int): Boolean {
+        return invokeVoidBestEffort(
+            receiver = core,
+            methodNames = listOf("closePage"),
+            argumentVariants = listOf(
+                listOf(document, pageIndex),
+                listOf(pageIndex, document),
+            ),
+        )
+    }
+
+    private fun renderBitmap(
+        document: Any,
+        bitmap: Bitmap,
+        pageIndex: Int,
+        widthPx: Int,
+        heightPx: Int,
+        highQuality: Boolean,
+    ): Boolean {
+        val variants: List<List<Any?>> = buildList {
+            add(listOf(bitmap, document, pageIndex, 0, 0, widthPx, heightPx, true, highQuality))
+            add(listOf(bitmap, document, pageIndex, 0, 0, widthPx, heightPx, true))
+            add(listOf(bitmap, document, pageIndex, 0, 0, widthPx, heightPx, highQuality))
+            add(listOf(bitmap, document, pageIndex, 0, 0, widthPx, heightPx))
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
+            add(listOf(document, bitmap, pageIndex, 0, 0, widthPx, heightPx, true, highQuality))
+            add(listOf(document, bitmap, pageIndex, 0, 0, widthPx, heightPx, true))
+            add(listOf(document, bitmap, pageIndex, 0, 0, widthPx, heightPx, highQuality))
+            add(listOf(document, bitmap, pageIndex, 0, 0, widthPx, heightPx))
+        }
+        return invokeVoidBestEffort(
+            receiver = core,
+            methodNames = listOf("renderPageBitmap"),
+            argumentVariants = variants,
+        )
+    }
+
+    private fun immutableCopy(bitmap: Bitmap): Bitmap {
+        val config: Bitmap.Config = bitmap.config ?: Bitmap.Config.ARGB_8888
+        return try {
+            bitmap.copy(config, false)
+        } catch (_: OutOfMemoryError) {
+            bitmap
+        } catch (_: Throwable) {
+            bitmap
+        }
+    }
+
+    private fun readIntValue(
+        receiver: Any,
+        methodNames: List<String>,
+        argumentVariants: List<List<Any?>>,
+    ): Int? {
+        val value: Any? = invokeValueBestEffort(
+            receiver = receiver,
+            methodNames = methodNames,
+            argumentVariants = argumentVariants,
+        )
+        return when (value) {
+            is Int -> value
+            is Long -> value.toInt()
+            is Short -> value.toInt()
+            else -> null
+        }
+    }
+
+    private fun invokeValueBestEffort(
+        receiver: Any,
+        methodNames: List<String>,
+        argumentVariants: List<List<Any?>>,
+    ): Any? {
+        val methods: List<Method> = receiver.javaClass.methods.filter { candidate ->
+            candidate.name in methodNames
+        }
+        for (method in methods) {
+            for (arguments in argumentVariants) {
+                if (!isCompatible(method.parameterTypes, arguments)) {
+                    continue
+                }
+                try {
+                    return method.invoke(receiver, *arguments.toTypedArray())
+                } catch (_: InvocationTargetException) {
+                    continue
+                } catch (_: IllegalAccessException) {
+                    continue
+                } catch (_: Throwable) {
+                    continue
+                }
+            }
+        }
+        return null
+    }
+
+    private fun invokeVoidBestEffort(
+        receiver: Any,
+        methodNames: List<String>,
+        argumentVariants: List<List<Any?>>,
+    ): Boolean {
+        val methods: List<Method> = receiver.javaClass.methods.filter { candidate ->
+            candidate.name in methodNames
+        }
+        for (method in methods) {
+            for (arguments in argumentVariants) {
+                if (!isCompatible(method.parameterTypes, arguments)) {
+                    continue
+                }
+                try {
+                    method.invoke(receiver, *arguments.toTypedArray())
+                    return true
+                } catch (_: InvocationTargetException) {
+                    continue
+                } catch (_: IllegalAccessException) {
+                    continue
+                } catch (_: Throwable) {
+                    continue
+                }
+            }
+        }
+        return false
+    }
+
+    private fun isCompatible(parameterTypes: Array<Class<*>>, arguments: List<Any?>): Boolean {
+        if (parameterTypes.size != arguments.size) {
+            return false
+        }
+        for (index in parameterTypes.indices) {
+            val parameterType: Class<*> = parameterTypes[index]
+            val argument: Any? = arguments[index]
+            if (argument == null) {
+                if (parameterType.isPrimitive) {
+                    return false
+                }
+                continue
+            }
+            if (parameterType.isPrimitive) {
+                if (!isPrimitiveWrapperCompatible(parameterType, argument)) {
+                    return false
+                }
+                continue
+            }
+            if (!parameterType.isAssignableFrom(argument.javaClass)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun isPrimitiveWrapperCompatible(parameterType: Class<*>, argument: Any): Boolean {
+        return when (parameterType.name) {
+            "int" -> argument is Int || argument is Short || argument is Byte
+            "long" -> argument is Long || argument is Int || argument is Short || argument is Byte
+            "boolean" -> argument is Boolean
+            "float" -> argument is Float || argument is Double || argument is Int || argument is Long
+            "double" -> argument is Double || argument is Float || argument is Int || argument is Long
+            "short" -> argument is Short || argument is Byte || argument is Int
+            "byte" -> argument is Byte
+            "char" -> argument is Char
+            else -> false
+        }
+    }
+
+    private fun clampDimension(value: Int): Int {
+        return max(1, min(value, MAX_RENDER_DIMENSION))
+    }
+}
+
+internal class PdfiumDocumentHandle(
+    private val backend: PdfiumBackend,
+    val parcelFileDescriptor: ParcelFileDescriptor,
+    val document: Any,
+    val pageCount: Int,
+    val sourceFile: File,
+) {
+    private val documentLock: ReentrantLock = ReentrantLock()
+
+    fun <T> withLockedDocument(block: () -> T): T {
+        documentLock.lock()
+        return try {
+            block()
+        } finally {
+            documentLock.unlock()
+        }
+    }
+
+    fun close() {
+        backend.closeDocument(this)
+    }
+}

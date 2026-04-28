@@ -13,7 +13,11 @@ import android.view.GestureDetector
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.SurfaceView
+import android.net.Uri
 import android.widget.OverScroller
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,11 +36,13 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -91,6 +97,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -605,6 +612,57 @@ fun CanvasScreen(
         mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, selectedMathWidgetIndex, mathWidgets.filter { it.pageIndex == activeMathPageIndex }))
     }
     var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var showPdfImportDialog by rememberSaveable { mutableStateOf(false) }
+    var pdfImportInsertionPoint by rememberSaveable {
+        mutableStateOf(PdfImportInsertionPoint.AFTER_CURRENT_PAGE)
+    }
+    var pdfImportErrorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var pdfImportInFlight by rememberSaveable { mutableStateOf(false) }
+    var pdfImportRefreshToken by rememberSaveable { mutableIntStateOf(0) }
+    var pdfImportAnchorPageIndex by rememberSaveable { mutableIntStateOf(0) }
+    var pdfImportAnchorPageCount by rememberSaveable { mutableIntStateOf(0) }
+    val pdfImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) {
+            return@rememberLauncherForActivityResult
+        }
+
+        val insertionPageIndex = resolvePdfImportInsertAtPageIndex(
+            insertionPoint = pdfImportInsertionPoint,
+            currentPageIndex = pdfImportAnchorPageIndex,
+            pageCount = pdfImportAnchorPageCount,
+        )
+
+        scope.launch {
+            pdfImportInFlight = true
+            pdfImportErrorMessage = null
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    contentRepository.importPdf(
+                        noteId = noteId,
+                        sourceUri = uri,
+                        insertAtPageIndex = insertionPageIndex,
+                    )
+                }
+                pdfImportRefreshToken += 1
+                val successMessage = if (result.insertedPageCount > 0) {
+                    "Imported ${result.insertedPageCount} PDF page(s) starting at page ${result.insertedPageStart + 1}."
+                } else {
+                    "PDF import completed."
+                }
+                Toast.makeText(context, successMessage, Toast.LENGTH_SHORT).show()
+            } catch (throwable: Throwable) {
+                if (throwable is java.util.concurrent.CancellationException) {
+                    throw throwable
+                }
+                pdfImportErrorMessage = throwable.message?.takeIf { it.isNotBlank() }
+                    ?: "Unable to import PDF."
+            } finally {
+                pdfImportInFlight = false
+            }
+        }
+    }
 
     fun persistChanges(label: String, block: suspend () -> Unit): Job = persistenceScope.launch {
         try {
@@ -893,7 +951,7 @@ fun CanvasScreen(
     var savedCanvasWidth by remember(noteId) { mutableStateOf<Float?>(null) }
     var savedCanvasHeight by remember(noteId) { mutableStateOf<Float?>(null) }
 
-    LaunchedEffect(noteId) {
+    LaunchedEffect(noteId, pdfImportRefreshToken) {
         val noteEntity = noteDao.getNoteById(noteId)
         savedCanvasWidth = noteEntity?.canvasWidth
         savedCanvasHeight = noteEntity?.canvasHeight
@@ -2905,6 +2963,26 @@ fun CanvasScreen(
                             Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
                         }
                     }
+                    if (pdfImportInFlight) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp,
+                            color = ComposeColor.White,
+                        )
+                    } else {
+                        IconButton(onClick = {
+                            pdfImportAnchorPageIndex = currentPageIndex
+                            pdfImportAnchorPageCount = pageCount
+                            pdfImportInsertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
+                            showPdfImportDialog = true
+                        }) {
+                            Icon(
+                                imageVector = Icons.Filled.PictureAsPdf,
+                                contentDescription = "Import PDF",
+                                tint = ComposeColor.White,
+                            )
+                        }
+                    }
                     IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
                         Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                     }
@@ -2921,6 +2999,36 @@ fun CanvasScreen(
                     IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
                 }
             }
+        }
+
+        if (showPdfImportDialog) {
+            PdfImportDialog(
+                currentPageIndex = pdfImportAnchorPageIndex,
+                pageCount = pdfImportAnchorPageCount,
+                selectedInsertionPoint = pdfImportInsertionPoint,
+                onSelectedInsertionPointChange = { pdfImportInsertionPoint = it },
+                onDismissRequest = { showPdfImportDialog = false },
+                onChoosePdf = {
+                    showPdfImportDialog = false
+                    pdfImportErrorMessage = null
+                    pdfImportLauncher.launch(arrayOf("application/pdf"))
+                },
+            )
+        }
+
+        if (pdfImportErrorMessage != null) {
+            AlertDialog(
+                onDismissRequest = { pdfImportErrorMessage = null },
+                title = { Text(text = "PDF import failed") },
+                text = {
+                    Text(text = pdfImportErrorMessage ?: "Unable to import PDF.")
+                },
+                confirmButton = {
+                    TextButton(onClick = { pdfImportErrorMessage = null }) {
+                        Text(text = "OK")
+                    }
+                },
+            )
         }
 
         if (showMathEditor) {
