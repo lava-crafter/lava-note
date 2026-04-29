@@ -141,8 +141,8 @@ class PageBackgroundRenderer(context: Context) {
                     continue
                 }
 
-                val offsetX = (tx * tileSize * (fullWidthPx / pageRect.width())).roundToInt().coerceAtLeast(0)
-                val offsetY = (ty * tileSize * (fullHeightPx / pageRect.height())).roundToInt().coerceAtLeast(0)
+                val offsetX = (tx * tileSize * (pageRect.width() / fullWidthPx)).roundToInt().coerceAtLeast(0)
+                val offsetY = (ty * tileSize * (pageRect.height() / fullHeightPx)).roundToInt().coerceAtLeast(0)
                 Log.d(TAG, "Requesting tile tx=$tx ty=$ty offsetX=$offsetX offsetY=$offsetY fullWidthPx=$fullWidthPx fullHeightPx=$fullHeightPx")
 
                 val request = PdfRenderRequest(

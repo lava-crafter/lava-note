@@ -41,6 +41,10 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -3199,6 +3203,93 @@ fun CanvasScreen(
                     }
                 }
             }
+        }
+
+        var showMoreMenu by remember { mutableStateOf(false) }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+        ) {
+            FloatingActionButton(
+                onClick = { showMoreMenu = true },
+                shape = CircleShape,
+                containerColor = ComposeColor(0xD9303030),
+                contentColor = ComposeColor.White,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(Icons.Default.MoreVert, contentDescription = "More options")
+            }
+
+            DropdownMenu(
+                expanded = showMoreMenu,
+                onDismissRequest = { showMoreMenu = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Add page") },
+                    onClick = {
+                        addNextPage()
+                        showMoreMenu = false
+                    },
+                    leadingIcon = { Icon(Icons.Default.Add, null) }
+                )
+                DropdownMenuItem(
+                    text = { Text("Import PDF") },
+                    onClick = {
+                        pdfImportAnchorPageIndex = currentPageIndex
+                        pdfImportAnchorPageCount = pageCount
+                        pdfImportInsertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
+                        showPdfImportDialog = true
+                        showMoreMenu = false
+                    },
+                    leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) }
+                )
+                DropdownMenuItem(
+                    text = { Text("Math page") },
+                    onClick = {
+                        onNavigateToMathPage()
+                        showMoreMenu = false
+                    },
+                    leadingIcon = { Icon(Icons.Default.Functions, null) }
+                )
+                DropdownMenuItem(
+                    text = { Text("Math editor") },
+                    onClick = {
+                        openMathEditor(MathEditorOperation.FUNCTION)
+                        showMoreMenu = false
+                    },
+                    leadingIcon = { Icon(Icons.Default.Calculate, null) }
+                )
+                DropdownMenuItem(
+                    text = { Text("Undo") },
+                    onClick = {
+                        performUndo()
+                        showMoreMenu = false
+                    },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Undo, null) }
+                )
+                DropdownMenuItem(
+                    text = { Text("Redo") },
+                    onClick = {
+                        performRedo()
+                        showMoreMenu = false
+                    },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Redo, null) }
+                )
+            }
+        }
+
+        FloatingActionButton(
+            onClick = { /* TODO: Open thumbnail navigation */ },
+            shape = CircleShape,
+            containerColor = ComposeColor(0xD9303030),
+            contentColor = ComposeColor.White,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(16.dp)
+                .size(48.dp)
+        ) {
+            Icon(Icons.Default.GridView, contentDescription = "Thumbnail navigation")
         }
 
         if (showPdfImportDialog) {

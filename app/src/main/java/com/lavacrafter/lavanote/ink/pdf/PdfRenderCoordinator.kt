@@ -293,11 +293,11 @@ internal class PdfRenderCoordinator private constructor(
             val bitmap: Bitmap? = backend.renderPage(
                 handle = handle,
                 pageIndex = request.identity.pageIndex,
-                widthPx = request.fullWidthPx,
-                heightPx = request.fullHeightPx,
+                widthPx = request.widthPx,
+                heightPx = request.heightPx,
                 highQuality = request.quality == PdfRenderQuality.HIGH,
-                offsetX = request.offsetX,
-                offsetY = request.offsetY,
+                offsetX = -request.offsetX,
+                offsetY = -request.offsetY,
                 drawSizeX = request.fullWidthPx,
                 drawSizeY = request.fullHeightPx,
             )
@@ -322,11 +322,11 @@ internal class PdfRenderCoordinator private constructor(
                 val fallbackBitmap: Bitmap? = backend.renderPage(
                     handle = handle,
                     pageIndex = fallbackRequest.identity.pageIndex,
-                    widthPx = request.fullWidthPx,
-                    heightPx = request.fullHeightPx,
+                    widthPx = request.widthPx,
+                    heightPx = request.heightPx,
                     highQuality = false,
-                    offsetX = request.offsetX,
-                    offsetY = request.offsetY,
+                    offsetX = -request.offsetX,
+                    offsetY = -request.offsetY,
                     drawSizeX = request.fullWidthPx,
                     drawSizeY = request.fullHeightPx,
                 )
