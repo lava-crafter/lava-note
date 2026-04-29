@@ -1,4 +1,4 @@
-package com.lavacrafter.notes.ink.pdf
+package com.lavacrafter.notes.ink.pdf.internal
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -92,6 +92,8 @@ internal class PdfiumBackend(
         highQuality: Boolean,
         offsetX: Int = 0,
         offsetY: Int = 0,
+        drawSizeX: Int = widthPx,
+        drawSizeY: Int = heightPx,
     ): Bitmap? {
         val targetWidth: Int = clampDimension(widthPx)
         val targetHeight: Int = clampDimension(heightPx)
@@ -121,8 +123,8 @@ internal class PdfiumBackend(
                             document = handle.document,
                             bitmap = bitmap,
                             pageIndex = pageIndex,
-                            widthPx = bitmap.width,
-                            heightPx = bitmap.height,
+                            widthPx = drawSizeX,
+                            heightPx = drawSizeY,
                             highQuality = highQuality,
                             offsetX = offsetX,
                             offsetY = offsetY,

@@ -1,4 +1,4 @@
-package com.lavacrafter.notes.ink.pdf
+package com.lavacrafter.notes.ink.pdf.internal
 
 import android.content.Context
 import android.graphics.RectF

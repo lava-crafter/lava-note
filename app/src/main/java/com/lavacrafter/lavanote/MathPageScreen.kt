@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -88,6 +89,7 @@ import com.lavacrafter.notes.math.snapIntegerPointForStylus
 import com.lavacrafter.notes.math.widgetIndexOrNull
 import com.lavacrafter.notes.math.toMathEditorRequest
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.ui.system.WindowExperienceController
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -199,6 +201,7 @@ fun MathPageScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val activity = context as? ComponentActivity
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     val density = LocalDensity.current
     val toolbarHeight = 72.dp
@@ -224,6 +227,17 @@ fun MathPageScreen(
     var lastPanPoint by remember(noteId) { mutableStateOf(Offset.Zero) }
     var lastTransformCentroid by remember(noteId) { mutableStateOf(Offset.Zero) }
     var lastTransformSpan by remember(noteId) { mutableStateOf(0f) }
+
+    DisposableEffect(activity) {
+        if (activity == null) {
+            onDispose { }
+        } else {
+            val immersiveSession = WindowExperienceController.enterImmersive(activity)
+            onDispose {
+                immersiveSession.restore()
+            }
+        }
+    }
 
     val viewportTransform = remember(scale, offsetX, offsetY) {
         CanvasViewportTransform(

@@ -68,10 +68,9 @@ secrets.properties
 # Build
 bin/
 gen/
-.aider.chat.history.md
-.aider.tags.cache.v4/cache.db
-.aider.input.history
-.aider.tags.cache.v4/8a/9c/16ec4b4b770309b44879e5e5387f.val
-.aider.tags.cache.v4/1f/6e/ea8ee54a6a0a67ecc33cb5646f30.val
-gradle/gradle-daemon-jvm.properties
+.aider*
 .codex
+fix_coordinator.patch
+fix_pdfium.patch
+update_renderer.patch
+update.patch

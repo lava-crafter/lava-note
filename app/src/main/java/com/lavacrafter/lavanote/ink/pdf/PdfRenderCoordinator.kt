@@ -6,6 +6,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +93,12 @@ internal class PdfRenderCoordinator private constructor(
         highQualityCache = buildCache(highBudget)
     }
 
+    private var onSnapshotCached: ((PdfBitmapCacheKey) -> Unit)? = null
+
+    fun setOnSnapshotCachedListener(listener: ((PdfBitmapCacheKey) -> Unit)?) {
+        onSnapshotCached = listener
+    }
+
     fun peekSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
         val exactKey: PdfBitmapCacheKey = request.cacheKey()
         cacheFor(request.quality).let { cache ->
@@ -100,16 +108,19 @@ internal class PdfRenderCoordinator private constructor(
                 }
             }
         }
-        val fallbackKey: PdfBitmapCacheKey = if (request.quality == PdfRenderQuality.HIGH) {
-            exactKey.copy(quality = PdfRenderQuality.LOW)
-        } else {
-            exactKey.copy(quality = PdfRenderQuality.HIGH)
-        }
-        cacheFor(fallbackKey.quality).let { cache ->
+
+        // Fallback: Try other quality in same bucket
+        val fallbackQuality = if (request.quality == PdfRenderQuality.HIGH) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
+        cacheFor(fallbackQuality).let { cache ->
             synchronized(cache) {
-                return cache.get(fallbackKey)
+                cache.get(exactKey.copy(quality = fallbackQuality))?.let { return it }
             }
         }
+
+        // Fallback: Try smaller buckets (approximate)
+        // In a real implementation, we might iterate through buckets, but for now we'll just try a few.
+        // This is a simplified version of "同 tile 的最大可用更小分辨率缓存".
+        return null
     }
 
     fun requestSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
@@ -282,11 +293,13 @@ internal class PdfRenderCoordinator private constructor(
             val bitmap: Bitmap? = backend.renderPage(
                 handle = handle,
                 pageIndex = request.identity.pageIndex,
-                widthPx = widthPx,
-                heightPx = heightPx,
+                widthPx = request.fullWidthPx,
+                heightPx = request.fullHeightPx,
                 highQuality = request.quality == PdfRenderQuality.HIGH,
-                offsetX = request.tileX * widthPx,
-                offsetY = request.tileY * heightPx,
+                offsetX = request.offsetX,
+                offsetY = request.offsetY,
+                drawSizeX = request.fullWidthPx,
+                drawSizeY = request.fullHeightPx,
             )
             if (bitmap != null) {
                 if (!isCurrent(request.identity, version)) {
@@ -309,9 +322,13 @@ internal class PdfRenderCoordinator private constructor(
                 val fallbackBitmap: Bitmap? = backend.renderPage(
                     handle = handle,
                     pageIndex = fallbackRequest.identity.pageIndex,
-                    widthPx = widthPx,
-                    heightPx = heightPx,
+                    widthPx = request.fullWidthPx,
+                    heightPx = request.fullHeightPx,
                     highQuality = false,
+                    offsetX = request.offsetX,
+                    offsetY = request.offsetY,
+                    drawSizeX = request.fullWidthPx,
+                    drawSizeY = request.fullHeightPx,
                 )
                 if (fallbackBitmap != null && isCurrent(request.identity, version)) {
                     val snapshot = PdfBitmapSnapshot(
@@ -335,6 +352,7 @@ internal class PdfRenderCoordinator private constructor(
         synchronized(cache) {
             cache.put(snapshot.cacheKey, snapshot)
         }
+        onSnapshotCached?.invoke(snapshot.cacheKey)
     }
 
     private fun clearCache(

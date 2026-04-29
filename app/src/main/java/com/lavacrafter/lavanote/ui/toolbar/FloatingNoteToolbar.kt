@@ -1,0 +1,109 @@
+package com.lavacrafter.notes.ui.toolbar
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+
+@Composable
+fun FloatingNoteToolbar(
+    config: ToolbarLayoutConfig,
+    onPositionChanged: (ToolbarPosition) -> Unit,
+    onBoundsChanged: (Rect) -> Unit = {},
+    content: @Composable (ToolbarAction) -> Unit,
+) {
+    var position by remember(config.position) { mutableStateOf(config.position.clamped()) }
+    var toolbarWidthPx by remember { mutableStateOf(0) }
+    var toolbarHeightPx by remember { mutableStateOf(0) }
+
+    BoxWithConstraints {
+        val viewportWidthPx = constraints.maxWidth.coerceAtLeast(1)
+        val viewportHeightPx = constraints.maxHeight.coerceAtLeast(1)
+        val maxX = (viewportWidthPx - toolbarWidthPx).coerceAtLeast(0)
+        val maxY = (viewportHeightPx - toolbarHeightPx).coerceAtLeast(0)
+        val offsetXPx = (position.x * maxX).roundToInt().coerceIn(0, maxX)
+        val offsetYPx = (position.y * maxY).roundToInt().coerceIn(0, maxY)
+
+        Surface(
+            modifier = Modifier
+                .offset { IntOffset(offsetXPx, offsetYPx) }
+                .onSizeChanged { size ->
+                    toolbarWidthPx = size.width
+                    toolbarHeightPx = size.height
+                    onBoundsChanged(
+                        Rect(
+                            left = offsetXPx.toFloat(),
+                            top = offsetYPx.toFloat(),
+                            right = (offsetXPx + size.width).toFloat(),
+                            bottom = (offsetYPx + size.height).toFloat(),
+                        )
+                    )
+                }
+                .pointerInput(
+                    config.orientation,
+                    viewportWidthPx,
+                    viewportHeightPx,
+                    toolbarWidthPx,
+                    toolbarHeightPx,
+                ) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        val dragMaxX = (viewportWidthPx - toolbarWidthPx).coerceAtLeast(1)
+                        val dragMaxY = (viewportHeightPx - toolbarHeightPx).coerceAtLeast(1)
+                        val nextX = (offsetXPx + dragAmount.x).coerceIn(0f, dragMaxX.toFloat())
+                        val nextY = (offsetYPx + dragAmount.y).coerceIn(0f, dragMaxY.toFloat())
+                        val nextPosition = ToolbarPosition(
+                            x = if (dragMaxX <= 0) 0f else (nextX / dragMaxX),
+                            y = if (dragMaxY <= 0) 0f else (nextY / dragMaxY),
+                        ).clamped()
+                        position = nextPosition
+                        onPositionChanged(nextPosition)
+                    }
+                }
+                .background(Color(0xD9303030), RoundedCornerShape(28.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            color = Color.Transparent,
+            contentColor = Color.White,
+        ) {
+            if (config.orientation == ToolbarOrientation.HORIZONTAL) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    config.visibleActions.forEach { action ->
+                        content(action)
+                    }
+                }
+            } else {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    config.visibleActions.forEach { action ->
+                        content(action)
+                    }
+                }
+            }
+        }
+    }
+}

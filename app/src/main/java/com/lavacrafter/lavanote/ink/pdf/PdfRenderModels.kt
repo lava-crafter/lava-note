@@ -19,8 +19,9 @@ internal data class PdfBitmapCacheKey(
     val widthPx: Int,
     val heightPx: Int,
     val quality: PdfRenderQuality,
-    val tileX: Int = 0,
-    val tileY: Int = 0,
+    val scaleBucket: Float,
+    val offsetX: Int = 0,
+    val offsetY: Int = 0,
 )
 
 internal data class PdfRenderRequest(
@@ -29,10 +30,13 @@ internal data class PdfRenderRequest(
     val widthPx: Int,
     val heightPx: Int,
     val quality: PdfRenderQuality,
+    val scaleBucket: Float,
     val visible: Boolean,
     val nearVisible: Boolean,
-    val tileX: Int = 0,
-    val tileY: Int = 0,
+    val offsetX: Int = 0,
+    val offsetY: Int = 0,
+    val fullWidthPx: Int = widthPx,
+    val fullHeightPx: Int = heightPx,
 ) {
     fun cacheKey(): PdfBitmapCacheKey {
         return PdfBitmapCacheKey(
@@ -40,8 +44,9 @@ internal data class PdfRenderRequest(
             widthPx = widthPx,
             heightPx = heightPx,
             quality = quality,
-            tileX = tileX,
-            tileY = tileY,
+            scaleBucket = scaleBucket,
+            offsetX = offsetX,
+            offsetY = offsetY,
         )
     }
 }

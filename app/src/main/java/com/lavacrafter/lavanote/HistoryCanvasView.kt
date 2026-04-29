@@ -92,6 +92,9 @@ class HistoryCanvasView @JvmOverloads constructor(
     init {
         setWillNotDraw(false)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
+            postInvalidateOnAnimation()
+        }
     }
 
     fun initData(data: DrawingData) {

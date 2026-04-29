@@ -28,8 +28,8 @@ import com.lavacrafter.notes.model.ToolType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import com.lavacrafter.notes.ink.pdf.PdfiumBackend
-import com.lavacrafter.notes.ink.pdf.PdfiumDocumentHandle
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf

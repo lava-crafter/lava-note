@@ -9,6 +9,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
+import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -52,6 +53,7 @@ import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -87,10 +89,15 @@ import com.lavacrafter.notes.ink.*
 import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.model.*
+import com.lavacrafter.notes.ui.system.WindowExperienceController
+import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
+import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
+import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import android.view.Surface
 import android.view.SurfaceHolder
-import androidx.activity.compose.BackHandler
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -548,6 +555,7 @@ fun CanvasScreen(
     val drawingData = remember(noteId) { DrawingData() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val activity = context as? ComponentActivity
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     val pendingOperationCount = remember(noteId) { AtomicInteger(0) }
     val compactInFlight = remember(noteId) { AtomicBoolean(false) }
@@ -569,6 +577,7 @@ fun CanvasScreen(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
+    val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val useAndroidxInkBackend = true
     val noteDao = remember(context.applicationContext) { com.lavacrafter.notes.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
@@ -626,6 +635,30 @@ fun CanvasScreen(
     var pdfImportRefreshToken by rememberSaveable { mutableIntStateOf(0) }
     var pdfImportAnchorPageIndex by rememberSaveable { mutableIntStateOf(0) }
     var pdfImportAnchorPageCount by rememberSaveable { mutableIntStateOf(0) }
+    var toolbarBoundsPx by remember(noteId) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+
+    fun canvasTopInsetPx(): Float {
+        val bounds = toolbarBoundsPx ?: return toolbarHeightPx + canvasTopGapPx
+        val toolbarTouchesTop = bounds.top <= canvasTopGapPx * 2f
+        return if (toolbarTouchesTop) {
+            (bounds.bottom + canvasTopGapPx).coerceAtLeast(canvasTopGapPx)
+        } else {
+            canvasTopGapPx
+        }
+    }
+
+    DisposableEffect(activity) {
+        if (activity == null) {
+            onDispose { }
+        } else {
+            val immersiveSession = WindowExperienceController.enterImmersive(activity)
+            val refreshSession = WindowExperienceController.enterHighestRefreshRate(activity)
+            onDispose {
+                refreshSession.restore()
+                immersiveSession.restore()
+            }
+        }
+    }
     val pdfImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
@@ -1146,7 +1179,7 @@ fun CanvasScreen(
         val documentHeightPx = layout?.documentHeightPx ?: currentDocumentHeightPx() ?: return Offset(proposedOffsetX, proposedOffsetY)
         val contentWidthPx = pageWidthPx * currentScale
         val contentHeightPx = documentHeightPx * currentScale
-        val topAnchorY = toolbarHeightPx + canvasTopGapPx
+        val topAnchorY = canvasTopInsetPx()
         val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
 
         val clampedX = if (contentWidthPx <= viewportWidth) {
@@ -1170,7 +1203,7 @@ fun CanvasScreen(
         val pageWidthPx = layout?.documentWidthPx ?: savedCanvasWidth ?: defaultCanvasConfig.dimensions?.width?.toFloat() ?: return
         val currentScale = if (scale < 0f) 1f else scale
         val documentHeightPx = layout?.documentHeightPx ?: currentDocumentHeightPx() ?: return
-        val topAnchorY = toolbarHeightPx + canvasTopGapPx
+        val topAnchorY = canvasTopInsetPx()
         val contentWidthPx = pageWidthPx * currentScale
         val contentHeightPx = documentHeightPx * currentScale
         val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
@@ -2040,7 +2073,7 @@ fun CanvasScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE6E6E6))) {
         val maxWidth = constraints.maxWidth.toFloat()
         val maxHeight = constraints.maxHeight.toFloat()
-        val topAnchorY = toolbarHeightPx + canvasTopGapPx
+        val topAnchorY = canvasTopInsetPx()
         val minCanvasScale = pageLayout?.minScaleToFit(maxWidth, maxHeight, topAnchorY)?.coerceAtLeast(0.1f) ?: 1f
         val pageCount = pageLayout?.pageCount ?: 0
         val currentPageIndex = pageLayout?.pageIndexForViewport(
@@ -2049,6 +2082,39 @@ fun CanvasScreen(
             viewportHeightPx = maxHeight,
             topInsetPx = topAnchorY
         ) ?: 0
+
+        var fastScrollVisible by remember { mutableStateOf(false) }
+        var fastScrollVisibleUntilMs by remember { mutableStateOf(0L) }
+        var lastScrollSampleTimeMs by remember { mutableStateOf(0L) }
+        var lastScrollSampleOffsetY by remember { mutableStateOf(offsetY) }
+        var fastScrollDragging by remember { mutableStateOf(false) }
+
+        val currentScale = currentCanvasScale()
+        val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(0f) ?: 0f
+        val contentHeightPx = documentHeightPx * currentScale
+        val visibleHeightPx = (maxHeight - topAnchorY).coerceAtLeast(1f)
+        val scrollRangePx = (contentHeightPx - visibleHeightPx).coerceAtLeast(0f)
+        val scrollProgress = if (scrollRangePx <= 0f) {
+            0f
+        } else {
+            ((topAnchorY - offsetY) / scrollRangePx).coerceIn(0f, 1f)
+        }
+
+        LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null) {
+            val now = SystemClock.uptimeMillis()
+            val dt = (now - lastScrollSampleTimeMs).coerceAtLeast(1L)
+            val dy = kotlin.math.abs(offsetY - lastScrollSampleOffsetY)
+            val velocityPxPerSec = dy * 1000f / dt
+            val flingActive = viewportFlingJob != null
+            if (velocityPxPerSec >= 1400f || flingActive) {
+                fastScrollVisible = true
+                fastScrollVisibleUntilMs = now + 700L
+            } else if (now > fastScrollVisibleUntilMs && !isTransforming) {
+                fastScrollVisible = false
+            }
+            lastScrollSampleTimeMs = now
+            lastScrollSampleOffsetY = offsetY
+        }
 
         LaunchedEffect(currentPageIndex) {
             activeMathPageIndex = currentPageIndex
@@ -2194,7 +2260,7 @@ fun CanvasScreen(
                             val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
                             val isMultiTouch = validChanges.size >= 2
                             val isSingleFingerTouch = validChanges.size == 1 && validChanges.firstOrNull()?.type == androidx.compose.ui.input.pointer.PointerType.Touch
-                            val isViewportGesture = validChanges.isNotEmpty() && !hasStylus && (isMultiTouch || (palmRejectionEnabledState.value && isSingleFingerTouch))
+                            val isViewportGesture = !fastScrollDragging && validChanges.isNotEmpty() && !hasStylus && (isMultiTouch || (palmRejectionEnabledState.value && isSingleFingerTouch))
                             
                             if (isViewportGesture) {
                                 if (!canvasTransformActive) {
@@ -2239,7 +2305,7 @@ fun CanvasScreen(
                                 delay(200)
                                 historyCanvasViewRef.value?.setInteracting(false)
                             }
-                            if (!gestureHadMultiTouch && canvasDimensions != null && pageLayout != null) {
+                            if (!gestureHadMultiTouch && !fastScrollDragging && canvasDimensions != null && pageLayout != null) {
                                 val velocity = velocityTracker.calculateVelocity()
                                 startViewportFling(velocity.x, velocity.y, maxWidth, maxHeight)
                             }
@@ -2879,6 +2945,34 @@ fun CanvasScreen(
             }
         }
 
+        if (pageLayout != null && pageCount > 0) {
+            ComposeCanvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = viewportScale,
+                        scaleY = viewportScale,
+                        translationX = offsetX,
+                        translationY = offsetY,
+                        transformOrigin = TransformOrigin(0f, 0f)
+                    )
+            ) {
+                val textPaint = android.graphics.Paint().apply {
+                    isAntiAlias = true
+                    color = android.graphics.Color.argb(210, 50, 50, 50)
+                    textAlign = android.graphics.Paint.Align.RIGHT
+                    textSize = (15f / viewportScale).coerceAtLeast(8f)
+                }
+                val totalPages = pageCount.coerceAtLeast(1)
+                pageLayout.pageSpecs.forEach { spec ->
+                    val label = "${spec.index + 1}/$totalPages"
+                    val x = spec.widthPx - (14f / viewportScale)
+                    val y = spec.bottomPx - (12f / viewportScale)
+                    drawContext.canvas.nativeCanvas.drawText(label, x, y, textPaint)
+                }
+            }
+        }
+
         if (isEraserActive && cursorPosition != null) {
             ComposeCanvas(modifier = Modifier.fillMaxSize().graphicsLayer(
                 scaleX = viewportScale,
@@ -2931,10 +3025,60 @@ fun CanvasScreen(
             }
         }
 
-        Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(60.dp).background(ComposeColor(0xFF333333)).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ToolButtonWithMenu(icon = Icons.Default.Draw, isSelected = selectedToolType == ToolType.PEN, onClick = { if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN; selectedToolType = ToolType.PEN }, showMenu = activeMenuTool == ToolType.PEN, onDismissMenu = { activeMenuTool = null }) {
+        RightFastScrollIndicator(
+            visible = fastScrollVisible,
+            progress = scrollProgress,
+            onDragStateChange = { dragging ->
+                fastScrollDragging = dragging
+                if (dragging) {
+                    cancelViewportFling()
+                }
+            },
+            onProgressChange = { progress ->
+                if (scrollRangePx <= 0f) {
+                    return@RightFastScrollIndicator
+                }
+                val targetOffsetY = topAnchorY - (progress.coerceIn(0f, 1f) * scrollRangePx)
+                val normalizedOffsets = normalizedViewportOffsets(
+                    proposedOffsetX = offsetX,
+                    proposedOffsetY = targetOffsetY,
+                    currentScale = currentScale,
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight
+                )
+                offsetY = normalizedOffsets.y
+                fastScrollVisible = true
+                fastScrollVisibleUntilMs = SystemClock.uptimeMillis() + 900L
+            },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
+        )
+
+        FloatingNoteToolbar(
+            config = toolbarConfig,
+            onPositionChanged = { newPos ->
+                scope.launch {
+                    appPreferences.setToolbarConfig(toolbarConfig.copy(position = newPos))
+                }
+            },
+            onBoundsChanged = { bounds ->
+                toolbarBoundsPx = bounds
+            }
+        ) { action ->
+            when (action) {
+                ToolbarAction.PEN -> {
+                    ToolButtonWithMenu(
+                        icon = Icons.Default.Draw,
+                        isSelected = selectedToolType == ToolType.PEN,
+                        onClick = {
+                            if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN
+                            selectedToolType = ToolType.PEN
+                        },
+                        showMenu = activeMenuTool == ToolType.PEN,
+                        onDismissMenu = { activeMenuTool = null }
+                    ) {
                         BrushSettingsPanel(
                             toolType = ToolType.PEN,
                             selectedPenPresetId = selectedPenPresetId,
@@ -2949,7 +3093,18 @@ fun CanvasScreen(
                             onClose = { activeMenuTool = null }
                         )
                     }
-                    ToolButtonWithMenu(icon = Icons.Default.Brush, isSelected = selectedToolType == ToolType.HIGHLIGHTER, onClick = { if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER; selectedToolType = ToolType.HIGHLIGHTER }, showMenu = activeMenuTool == ToolType.HIGHLIGHTER, onDismissMenu = { activeMenuTool = null }) {
+                }
+                ToolbarAction.HIGHLIGHTER -> {
+                    ToolButtonWithMenu(
+                        icon = Icons.Default.Brush,
+                        isSelected = selectedToolType == ToolType.HIGHLIGHTER,
+                        onClick = {
+                            if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER
+                            selectedToolType = ToolType.HIGHLIGHTER
+                        },
+                        showMenu = activeMenuTool == ToolType.HIGHLIGHTER,
+                        onDismissMenu = { activeMenuTool = null }
+                    ) {
                         BrushSettingsPanel(
                             toolType = ToolType.HIGHLIGHTER,
                             selectedPenPresetId = selectedPenPresetId,
@@ -2964,7 +3119,18 @@ fun CanvasScreen(
                             onClose = { activeMenuTool = null }
                         )
                     }
-                    ToolButtonWithMenu(icon = Icons.Default.CleaningServices, isSelected = selectedToolType == ToolType.ERASER, onClick = { if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER; selectedToolType = ToolType.ERASER }, showMenu = activeMenuTool == ToolType.ERASER, onDismissMenu = { activeMenuTool = null }) {
+                }
+                ToolbarAction.ERASER -> {
+                    ToolButtonWithMenu(
+                        icon = Icons.Default.CleaningServices,
+                        isSelected = selectedToolType == ToolType.ERASER,
+                        onClick = {
+                            if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER
+                            selectedToolType = ToolType.ERASER
+                        },
+                        showMenu = activeMenuTool == ToolType.ERASER,
+                        onDismissMenu = { activeMenuTool = null }
+                    ) {
                         Column(modifier = Modifier.width(240.dp).padding(16.dp)) {
                             Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
@@ -2973,18 +3139,12 @@ fun CanvasScreen(
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (pageLayout != null) {
-                        Text(
-                            text = "页 ${currentPageIndex + 1} / $pageCount",
-                            color = ComposeColor.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.align(Alignment.CenterVertically)
-                        )
-                        IconButton(onClick = { addNextPage() }) {
-                            Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
-                        }
+                ToolbarAction.ADD_PAGE -> {
+                    IconButton(onClick = { addNextPage() }) {
+                        Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
                     }
+                }
+                ToolbarAction.PDF_IMPORT -> {
                     if (pdfImportInFlight) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(24.dp),
@@ -2992,12 +3152,14 @@ fun CanvasScreen(
                             color = ComposeColor.White,
                         )
                     } else {
-                        IconButton(onClick = {
-                            pdfImportAnchorPageIndex = currentPageIndex
-                            pdfImportAnchorPageCount = pageCount
-                            pdfImportInsertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
-                            showPdfImportDialog = true
-                        }) {
+                        IconButton(
+                            onClick = {
+                                pdfImportAnchorPageIndex = currentPageIndex
+                                pdfImportAnchorPageCount = pageCount
+                                pdfImportInsertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
+                                showPdfImportDialog = true
+                            }
+                        ) {
                             Icon(
                                 imageVector = Icons.Filled.PictureAsPdf,
                                 contentDescription = "Import PDF",
@@ -3005,20 +3167,36 @@ fun CanvasScreen(
                             )
                         }
                     }
+                }
+                ToolbarAction.LASSO -> {
                     IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
                         Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                     }
+                }
+                ToolbarAction.MATH_PAGE -> {
                     IconButton(onClick = onNavigateToMathPage) {
                         Icon(imageVector = Icons.Default.Functions, contentDescription = "数学页", tint = ComposeColor.White)
                     }
+                }
+                ToolbarAction.MATH_EDITOR -> {
                     IconButton(onClick = { openMathEditor(MathEditorOperation.FUNCTION) }) {
                         Icon(imageVector = Icons.Default.Calculate, contentDescription = "数学编辑", tint = ComposeColor.White)
                     }
+                }
+                ToolbarAction.SHAPES -> {
                     IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
                         Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
                     }
-                    IconButton(onClick = { performUndo() }) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White) }
-                    IconButton(onClick = { performRedo() }) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White) }
+                }
+                ToolbarAction.UNDO -> {
+                    IconButton(onClick = { performUndo() }) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
+                    }
+                }
+                ToolbarAction.REDO -> {
+                    IconButton(onClick = { performRedo() }) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
+                    }
                 }
             }
         }
