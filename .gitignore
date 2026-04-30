@@ -1,3 +1,5 @@
+.github/
+.opencode/
 # Workspace / debug artifacts
 debug_log.txt
 build_log.txt
