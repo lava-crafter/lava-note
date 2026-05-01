@@ -55,10 +55,10 @@ fun resolveStrokePredictionProfile(
     }
 
     val handoffDebounceMs = when (bucket) {
-        60 -> 10L
-        90 -> 8L
-        120 -> 6L
-        else -> 4L
+        60 -> 5L // Reduced for more aggressive response (was 10L)
+        90 -> 4L  // Reduced for more aggressive response (was 8L)
+        120 -> 3L // Reduced for more aggressive response (was 6L)
+        else -> 2L // Reduced for more aggressive response (was 4L)
     }
 
     return StrokePredictionProfile(

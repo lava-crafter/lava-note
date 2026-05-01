@@ -204,8 +204,9 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
 
 object InkBackendFactory {
     private const val HISTORY_TILE_SIZE_PX = 512
-    private const val HISTORY_CACHE_MIN_KB = 16 * 1024
-    private const val HISTORY_CACHE_MAX_KB = 64 * 1024
+    private const val HISTORY_CACHE_MIN_KB = 32 * 1024 // Increased for more aggressive caching (was 16)
+    private const val HISTORY_CACHE_MAX_KB = 128 * 1024 // Increased for more aggressive caching (was 64)
+
     private const val HISTORY_CACHE_FRACTION = 8
 
     fun createInputBackend(strokeManager: StrokeManager): InkInputBackend {

@@ -293,13 +293,13 @@ internal class PdfRenderCoordinator private constructor(
             val bitmap: Bitmap? = backend.renderPage(
                 handle = handle,
                 pageIndex = request.identity.pageIndex,
-                widthPx = request.fullWidthPx,
-                heightPx = request.fullHeightPx,
-                highQuality = request.quality == PdfRenderQuality.HIGH,
-                offsetX = request.offsetX,
-                offsetY = request.offsetY,
-                drawSizeX = request.fullWidthPx,
-                drawSizeY = request.fullHeightPx,
+                    widthPx = request.widthPx,
+                    heightPx = request.heightPx,
+                    highQuality = request.quality == PdfRenderQuality.HIGH,
+                    offsetX = request.offsetX,
+                    offsetY = request.offsetY,
+                    drawSizeX = request.widthPx,
+                    drawSizeY = request.heightPx,
             )
             if (bitmap != null) {
                 if (!isCurrent(request.identity, version)) {
@@ -322,13 +322,13 @@ internal class PdfRenderCoordinator private constructor(
                 val fallbackBitmap: Bitmap? = backend.renderPage(
                     handle = handle,
                     pageIndex = fallbackRequest.identity.pageIndex,
-                    widthPx = request.fullWidthPx,
-                    heightPx = request.fullHeightPx,
+                    widthPx = request.widthPx,
+                    heightPx = request.heightPx,
                     highQuality = false,
                     offsetX = request.offsetX,
                     offsetY = request.offsetY,
-                    drawSizeX = request.fullWidthPx,
-                    drawSizeY = request.fullHeightPx,
+                    drawSizeX = request.widthPx,
+                    drawSizeY = request.heightPx,
                 )
                 if (fallbackBitmap != null && isCurrent(request.identity, version)) {
                     val snapshot = PdfBitmapSnapshot(
