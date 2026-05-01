@@ -15,6 +15,7 @@ enum class ToolbarAction {
     SHAPES,
     UNDO,
     REDO,
+    SIDEBAR,
 }
 
 @Serializable
@@ -55,6 +56,7 @@ data class ToolbarLayoutConfig(
             ToolbarAction.SHAPES,
             ToolbarAction.UNDO,
             ToolbarAction.REDO,
+            ToolbarAction.SIDEBAR,
         )
 
         val essentialActions = setOf(

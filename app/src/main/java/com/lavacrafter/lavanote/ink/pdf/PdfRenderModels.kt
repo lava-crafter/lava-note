@@ -35,6 +35,8 @@ internal data class PdfRenderRequest(
     val nearVisible: Boolean,
     val offsetX: Int = 0,
     val offsetY: Int = 0,
+    val nativeWidthPoints: Int = 0,
+    val nativeHeightPoints: Int = 0,
     val fullWidthPx: Int = widthPx,
     val fullHeightPx: Int = heightPx,
 ) {

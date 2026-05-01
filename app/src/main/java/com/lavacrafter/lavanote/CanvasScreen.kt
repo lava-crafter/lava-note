@@ -2178,85 +2178,6 @@ fun CanvasScreen(
     var initialViewportSet by remember(noteId) { mutableStateOf(false) }
     var lastViewportSize by remember(noteId) { mutableStateOf<android.util.Size?>(null) }
     
-    IconButton(
-        onClick = { sidebarVisible = !sidebarVisible },
-        modifier = Modifier
-            .align(Alignment.TopStart)
-            .padding(start = 12.dp, top = 12.dp)
-            .background(ComposeColor(0xD9303030), CircleShape)
-    ) {
-        Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
-    }
- 
-    AnimatedVisibility(
-        visible = sidebarVisible,
-        enter = slideInHorizontally(initialOffsetX = { -it }),
-        exit = slideOutHorizontally(targetOffsetX = { -it }),
-        modifier = Modifier.align(Alignment.CenterStart)
-    ) {
-        Surface(
-            modifier = Modifier
-                .width(240.dp)
-                .fillMaxHeight(),
-            color = ComposeColor(0xFF2B2B2B),
-            tonalElevation = 8.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    "文档",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = ComposeColor.White,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    IconButton(onClick = { addNextPage(); sidebarVisible = false }) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Page", tint = ComposeColor.White)
-                    }
-                    IconButton(onClick = { 
-                        pdfImportAnchorPageIndex = currentPageIndex
-                        pdfImportAnchorPageCount = pageCount
-                        pdfImportInsertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
-                        showPdfImportDialog = true
-                        sidebarVisible = false 
-                    }) {
-                        Icon(Icons.Filled.PictureAsPdf, contentDescription = "Import PDF", tint = ComposeColor.White)
-                    }
-                    IconButton(onClick = { onNavigateToMathPage(); sidebarVisible = false }) {
-                        Icon(Icons.Default.Functions, contentDescription = "Math Page", tint = ComposeColor.White)
-                    }
-                    IconButton(onClick = { openMathEditor(MathEditorOperation.FUNCTION); sidebarVisible = false }) {
-                        Icon(Icons.Default.Calculate, contentDescription = "Math Editor", tint = ComposeColor.White)
-                    }
-                }
-                HorizontalDivider(color = ComposeColor.Gray, modifier = Modifier.padding(vertical = 8.dp))
-                
-                PageThumbnailList(
-                    pageLayout = currentPageLayout(),
-                    onPageSelected = { index ->
-                        val layout = currentPageLayout() ?: return@PageThumbnailList
-                        val targetOffsetY = canvasTopInsetPx() - layout.pageTop(index) * scale.coerceAtLeast(0.001f)
-                        val normalizedOffsets = normalizedViewportOffsets(
-                            proposedOffsetX = offsetX,
-                            proposedOffsetY = targetOffsetY,
-                            currentScale = scale.coerceAtLeast(0.001f),
-                            viewportWidth = maxWidth,
-                            viewportHeight = maxHeight
-                        )
-                        offsetX = normalizedOffsets.x
-                        offsetY = normalizedOffsets.y
-                        sidebarVisible = false
-                    }
-                )
-            }
-        }
-    }
- 
     LaunchedEffect(canvasDimensions, maxWidth, maxHeight) {
             val currentViewportWidth = maxWidth.roundToInt()
             val currentViewportHeight = maxHeight.roundToInt()
@@ -3156,6 +3077,53 @@ fun CanvasScreen(
                 .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
         )
 
+        AnimatedVisibility(
+            visible = sidebarVisible,
+            enter = slideInHorizontally(initialOffsetX = { -it }),
+            exit = slideOutHorizontally(targetOffsetX = { -it })
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(280.dp),
+                color = ComposeColor(0xFF303030)
+            ) {
+                PageThumbnailList(
+                    pageLayout = pageLayout,
+                    drawingData = drawingData,
+                    canvasConfig = canvasConfig,
+                    canvasPageGapPx = canvasPageGapPx,
+                    noteId = noteId,
+                    pageContents = pageContents,
+                    noteContentFileStore = noteContentFileStore,
+                    onPageSelected = { index ->
+                        val layout = pageLayout ?: return@PageThumbnailList
+                        val targetOffsetY = topAnchorY - layout.pageTop(index) * currentScale
+                        val normalizedOffsets = normalizedViewportOffsets(
+                            proposedOffsetX = offsetX,
+                            proposedOffsetY = targetOffsetY,
+                            currentScale = currentScale,
+                            viewportWidth = maxWidth,
+                            viewportHeight = maxHeight
+                        )
+                        offsetX = normalizedOffsets.x
+                        offsetY = normalizedOffsets.y
+                        sidebarVisible = false
+                    }
+                )
+            }
+        }
+
+        IconButton(
+            onClick = { sidebarVisible = !sidebarVisible },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = 12.dp, start = 12.dp)
+                .background(ComposeColor(0xFF303030).copy(alpha = 0.6f), CircleShape)
+        ) {
+            Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
+        }
+
         FloatingNoteToolbar(
             config = toolbarConfig,
             onPositionChanged = { newPos ->
@@ -3287,19 +3255,24 @@ fun CanvasScreen(
                     IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
                         Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
                     }
-                }
-                ToolbarAction.UNDO -> {
-                    IconButton(onClick = { performUndo() }) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
                     }
-                }
-                ToolbarAction.REDO -> {
-                    IconButton(onClick = { performRedo() }) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
+                    ToolbarAction.UNDO -> {
+                        IconButton(onClick = { performUndo() }) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
+                        }
+                    }
+                    ToolbarAction.REDO -> {
+                        IconButton(onClick = { performRedo() }) {
+                            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
+                        }
+                    }
+                    ToolbarAction.SIDEBAR -> {
+                        IconButton(onClick = { sidebarVisible = !sidebarVisible }) {
+                            Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
+                        }
                     }
                 }
             }
-        }
 
         if (showPdfImportDialog) {
             PdfImportDialog(
@@ -3652,17 +3625,33 @@ private fun ColorWheel(selectedColor: ComposeColor, onColorPick: (ComposeColor) 
 @Composable
 private fun PageThumbnailList(
     pageLayout: PageLayout?,
+    drawingData: DrawingData,
+    canvasConfig: CanvasConfig,
+    canvasPageGapPx: Float,
+    noteId: Long,
+    pageContents: List<PageContentData>,
+    noteContentFileStore: NoteContentFileStore?,
     onPageSelected: (Int) -> Unit
 ) {
     if (pageLayout == null) return
-
+    
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(vertical = 8.dp)
     ) {
         items(pageLayout.pageSpecs) { spec ->
-            PageThumbnailItem(spec, onPageSelected)
+            PageThumbnailItem(
+                spec = spec,
+                pageLayout = pageLayout,
+                drawingData = drawingData,
+                canvasConfig = canvasConfig,
+                canvasPageGapPx = canvasPageGapPx,
+                noteId = noteId,
+                pageContents = pageContents,
+                noteContentFileStore = noteContentFileStore,
+                onPageSelected = onPageSelected
+            )
         }
     }
 }
@@ -3670,6 +3659,13 @@ private fun PageThumbnailList(
 @Composable
 private fun PageThumbnailItem(
     spec: PageSpec,
+    pageLayout: PageLayout?,
+    drawingData: DrawingData,
+    canvasConfig: CanvasConfig,
+    canvasPageGapPx: Float,
+    noteId: Long,
+    pageContents: List<PageContentData>,
+    noteContentFileStore: NoteContentFileStore?,
     onPageSelected: (Int) -> Unit
 ) {
     val context = LocalContext.current
@@ -3687,10 +3683,53 @@ private fun PageThumbnailItem(
                 visible = true,
                 nearVisible = true
             )
-            value = coordinator?.requestSnapshot(request)?.bitmap
+            value = coordinator?.awaitSnapshot(request)?.bitmap
+        } else {
+            withContext(Dispatchers.Default) {
+                val layout = pageLayout
+                val pageWidth = layout?.documentWidthPx ?: 800f
+                val pageSpec = layout?.pageSpecs?.getOrNull(spec.index)
+                val pageHeight = pageSpec?.bottomPx ?: 1200f
+                val pageTop = pageSpec?.topPx ?: 0f
+                
+                val thumbWidth = 120
+                val thumbHeight = (120 * (pageHeight / pageWidth)).toInt().coerceAtLeast(1)
+                
+                val bitmap = android.graphics.Bitmap.createBitmap(thumbWidth, thumbHeight, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bitmap)
+                canvas.drawColor(ComposeColor(0xFFF0F0F0).toArgb())
+                
+                val scale = thumbWidth / pageWidth
+                val transform = CanvasViewportTransform(
+                    scale = scale,
+                    offsetX = 0f,
+                    offsetY = -pageTop * scale
+                )
+                
+                val renderer = com.lavacrafter.notes.ink.InkBackendFactory.createHistoryRenderer(context)
+                renderer.render(
+                    canvas,
+                    InkHistoryRenderState(
+                        drawingData = drawingData,
+                        hiddenStrokeIds = emptySet(),
+                        canvasConfig = canvasConfig,
+                        canvasDimensions = android.util.Size(pageWidth.toInt(), pageHeight.toInt()),
+                        pageLayout = layout,
+                        pageGapPx = canvasPageGapPx,
+                        viewportTransform = transform,
+                        viewportRect = RectF(0f, pageTop, pageWidth, pageHeight),
+                        contentRevision = drawingData.contentRevision,
+                        noteId = noteId,
+                        pageContents = pageContents,
+                        noteContentFileStore = noteContentFileStore,
+                        pageBackgroundRenderer = PageBackgroundRenderer(context)
+                    )
+                )
+                value = bitmap
+            }
         }
     }
-
+    
     Column(
         modifier = Modifier
             .fillMaxWidth()

@@ -92,23 +92,20 @@ internal class PdfiumBackend(
         highQuality: Boolean,
         offsetX: Int = 0,
         offsetY: Int = 0,
-        drawSizeX: Int = widthPx,
-        drawSizeY: Int = heightPx,
+        nativeWidthPoints: Int = 0,
+        nativeHeightPoints: Int = 0,
     ): Bitmap? {
+        Log.d(TAG, "renderPage: page=$pageIndex widthPx=$widthPx heightPx=$heightPx offsetX=$offsetX offsetY=$offsetY nativeWPoints=$nativeWidthPoints nativeHPoints=$nativeHeightPoints highQuality=$highQuality")
         val targetWidth: Int = clampDimension(widthPx)
         val targetHeight: Int = clampDimension(heightPx)
-        val config: Bitmap.Config = if (highQuality) {
-            Bitmap.Config.ARGB_8888
-        } else {
-            Bitmap.Config.RGB_565
-        }
+        val config: Bitmap.Config = Bitmap.Config.ARGB_8888
 
         val bitmap: Bitmap = try {
             Bitmap.createBitmap(targetWidth, targetHeight, config)
         } catch (oom: OutOfMemoryError) {
             Log.w(TAG, "Bitmap allocation failed for page=$pageIndex highQuality=$highQuality", oom)
             if (highQuality) {
-                return renderPage(handle, pageIndex, widthPx, heightPx, false)
+                return renderPage(handle, pageIndex, widthPx, heightPx, false, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
             }
             return null
         }
@@ -123,8 +120,8 @@ internal class PdfiumBackend(
                             document = handle.document,
                             bitmap = bitmap,
                             pageIndex = pageIndex,
-                            widthPx = drawSizeX,
-                            heightPx = drawSizeY,
+                            widthPx = nativeWidthPoints,
+                            heightPx = nativeHeightPoints,
                             highQuality = highQuality,
                             offsetX = offsetX,
                             offsetY = offsetY,
@@ -149,7 +146,7 @@ internal class PdfiumBackend(
 
         if (!rendered) {
             if (highQuality) {
-                return renderPage(handle, pageIndex, widthPx, heightPx, false)
+                return renderPage(handle, pageIndex, widthPx, heightPx, false, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
             }
             return null
         }
@@ -222,6 +219,9 @@ internal class PdfiumBackend(
 
     private fun createCore(context: Context): Any {
         val coreClass: Class<*> = Class.forName(PDFIUM_CORE_CLASS)
+        coreClass.methods.forEach { 
+            Log.d(TAG, "PdfiumCore method: ${it.name} params=${it.parameterTypes.joinToString { p -> p.name }}") 
+        }
         val constructor = coreClass.constructors.firstOrNull { candidate ->
             candidate.parameterTypes.size == 1 && Context::class.java.isAssignableFrom(candidate.parameterTypes[0])
         } ?: coreClass.constructors.first()
@@ -265,19 +265,25 @@ internal class PdfiumBackend(
         offsetY: Int = 0,
     ): Boolean {
         val variants: List<List<Any?>> = buildList {
+            // Try a wide variety of signatures for cropping
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx))
-            add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
+            
+            // Try with document first
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx))
+            
+            // Try without offset/size (full page) as last resort
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
+            add(listOf(document, bitmap, pageIndex, widthPx, heightPx))
         }
         return invokeVoidBestEffort(
             receiver = core,
-            methodNames = listOf("renderPageBitmap"),
+            methodNames = listOf("renderPageBitmap", "renderPage"),
             argumentVariants = variants,
         )
     }

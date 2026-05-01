@@ -15,7 +15,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -32,7 +34,14 @@ fun FloatingNoteToolbar(
     onBoundsChanged: (Rect) -> Unit = {},
     content: @Composable (ToolbarAction) -> Unit,
 ) {
-    var position by remember(config.position) { mutableStateOf(config.position.clamped()) }
+    var position by remember { mutableStateOf(config.position.clamped()) }
+    var isDragging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(config.position) {
+        if (!isDragging) {
+            position = config.position.clamped()
+        }
+    }
     var toolbarWidthPx by remember { mutableStateOf(0) }
     var toolbarHeightPx by remember { mutableStateOf(0) }
 
@@ -46,7 +55,10 @@ fun FloatingNoteToolbar(
 
         Surface(
             modifier = Modifier
-                .offset { IntOffset(offsetXPx, offsetYPx) }
+                .graphicsLayer {
+                    translationX = offsetXPx.toFloat()
+                    translationY = offsetYPx.toFloat()
+                }
                 .onSizeChanged { size ->
                     toolbarWidthPx = size.width
                     toolbarHeightPx = size.height
@@ -66,19 +78,30 @@ fun FloatingNoteToolbar(
                     toolbarWidthPx,
                     toolbarHeightPx,
                 ) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        val dragMaxX = (viewportWidthPx - toolbarWidthPx).coerceAtLeast(1)
-                        val dragMaxY = (viewportHeightPx - toolbarHeightPx).coerceAtLeast(1)
-                        val nextX = (offsetXPx + dragAmount.x).coerceIn(0f, dragMaxX.toFloat())
-                        val nextY = (offsetYPx + dragAmount.y).coerceIn(0f, dragMaxY.toFloat())
-                        val nextPosition = ToolbarPosition(
-                            x = if (dragMaxX <= 0) 0f else (nextX / dragMaxX),
-                            y = if (dragMaxY <= 0) 0f else (nextY / dragMaxY),
-                        ).clamped()
-                        position = nextPosition
-                        onPositionChanged(nextPosition)
-                    }
+                    detectDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            val dragMaxX = (viewportWidthPx - toolbarWidthPx).coerceAtLeast(1)
+                            val dragMaxY = (viewportHeightPx - toolbarHeightPx).coerceAtLeast(1)
+                            val nextX = (offsetXPx + dragAmount.x).coerceIn(0f, dragMaxX.toFloat())
+                            val nextY = (offsetYPx + dragAmount.y).coerceIn(0f, dragMaxY.toFloat())
+                            val nextPosition = ToolbarPosition(
+                                x = if (dragMaxX <= 0) 0f else (nextX / dragMaxX),
+                                y = if (dragMaxY <= 0) 0f else (nextY / dragMaxY),
+                            ).clamped()
+                            position = nextPosition
+                            onPositionChanged(nextPosition)
+                        }
+                    )
                 }
                 .background(Color(0xD9303030), RoundedCornerShape(28.dp))
                 .padding(horizontal = 8.dp, vertical = 4.dp),

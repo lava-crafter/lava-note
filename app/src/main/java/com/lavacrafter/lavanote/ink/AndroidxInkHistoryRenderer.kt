@@ -78,10 +78,10 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                         // viewportRect is already in document space.
                         if (visibleRect != null) {
                             val expandedVisibleRect = RectF(visibleRect).apply {
-                                left -= 10f
-                                top -= 10f
-                                right += 10f
-                                bottom += 10f
+                                left -= 500f
+                                top -= 500f
+                                right += 500f
+                                bottom += 500f
                             }
                             if (!intersects(paperRectDocument, expandedVisibleRect)) {
                                 android.util.Log.d(

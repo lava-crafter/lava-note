@@ -95,6 +95,7 @@ class PageBackgroundRenderer(context: Context) {
             sourcePath = sourcePath,
             sourceFile = sourceFile,
             sourcePageIndex = pageContent.sourcePageIndex,
+            pageContent = pageContent,
             viewportRect = viewportRect,
             isInteracting = state.isInteracting,
             scaleBucket = state.renderScaleBucket ?: 1f,
@@ -109,6 +110,7 @@ class PageBackgroundRenderer(context: Context) {
         sourcePath: String,
         sourceFile: File,
         sourcePageIndex: Int,
+        pageContent: PageContentData,
         viewportRect: RectF?,
         isInteracting: Boolean,
         scaleBucket: Float,
@@ -134,17 +136,32 @@ class PageBackgroundRenderer(context: Context) {
                 val tileRight = min((tx + 1) * tileSize.toFloat(), fullWidthPx.toFloat())
                 val tileBottom = min((ty + 1) * tileSize.toFloat(), fullHeightPx.toFloat())
                 val tileRect = RectF(tileLeft, tileTop, tileRight, tileBottom)
-
+ 
                 val offsetTileRect = RectF(tileRect)
                 offsetTileRect.offset(pageRect.left, pageRect.top)
-                if (viewportRect != null && !viewportRect.intersectsWith(offsetTileRect)) {
+                if (viewportRect != null && !viewportRect.expandedBy(500f).intersectsWith(offsetTileRect)) {
                     continue
                 }
-
-                val offsetX = -(tx * tileSize * (fullWidthPx / pageRect.width())).roundToInt()
-                val offsetY = -(ty * tileSize * (fullHeightPx / pageRect.height())).roundToInt()
-                Log.d(TAG, "Requesting tile tx=$tx ty=$ty offsetX=$offsetX offsetY=$offsetY fullWidthPx=$fullWidthPx fullHeightPx=$fullHeightPx")
-
+ 
+                val nativeWidth = pageContent.sourcePageWidth.coerceAtLeast(1f)
+                val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
+                val scaleX = pageRect.width() / nativeWidth
+                val scaleY = pageRect.height() / nativeHeight
+                
+                val rawOffsetX = (tileLeft / scaleX).roundToInt()
+                val rawOffsetY = (tileTop / scaleY).roundToInt()
+                
+                val offsetX = rawOffsetX.coerceIn(0, nativeWidth.roundToInt())
+                val offsetY = rawOffsetY.coerceIn(0, nativeHeight.roundToInt())
+                
+                val rawNativeWidthPoints = (tileRect.width() / scaleX).roundToInt()
+                val rawNativeHeightPoints = (tileRect.height() / scaleY).roundToInt()
+                
+                val nativeWidthPoints = rawNativeWidthPoints.coerceAtMost((nativeWidth - offsetX).roundToInt().coerceAtLeast(1))
+                val nativeHeightPoints = rawNativeHeightPoints.coerceAtMost((nativeHeight - offsetY).roundToInt().coerceAtLeast(1))
+                
+                Log.d(TAG, "Requesting tile tx=$tx ty=$ty offsetX=$offsetX offsetY=$offsetY nativeWPoints=$nativeWidthPoints nativeHPoints=$nativeHeightPoints nativeW=$nativeWidth nativeH=$nativeHeight scaleX=$scaleX scaleY=$scaleY")
+ 
                 val request = PdfRenderRequest(
                     identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
                     sourceFile = sourceFile,
@@ -156,6 +173,8 @@ class PageBackgroundRenderer(context: Context) {
                     nearVisible = true,
                     offsetX = offsetX,
                     offsetY = offsetY,
+                    nativeWidthPoints = nativeWidthPoints,
+                    nativeHeightPoints = nativeHeightPoints,
                     fullWidthPx = fullWidthPx,
                     fullHeightPx = fullHeightPx,
                 )
@@ -163,7 +182,7 @@ class PageBackgroundRenderer(context: Context) {
                 val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
                 val bitmap = resolvedSnapshot?.bitmap ?: continue
                 registerRenderedSnapshot(resolvedSnapshot.cacheKey)
-
+ 
                 val destRect = RectF(
                     pageRect.left + tileLeft,
                     pageRect.top + tileTop,

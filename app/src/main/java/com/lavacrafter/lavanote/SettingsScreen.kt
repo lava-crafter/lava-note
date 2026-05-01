@@ -402,5 +402,6 @@ private fun toolbarActionLabel(action: ToolbarAction): String {
         ToolbarAction.SHAPES -> "Shapes"
         ToolbarAction.UNDO -> "Undo"
         ToolbarAction.REDO -> "Redo"
+        ToolbarAction.SIDEBAR -> "Sidebar"
     }
 }

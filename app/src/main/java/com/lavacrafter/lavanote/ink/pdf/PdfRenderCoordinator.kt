@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal class PdfRenderCoordinator private constructor(
     private val applicationContext: Context,
@@ -28,11 +29,11 @@ internal class PdfRenderCoordinator private constructor(
     companion object {
         private const val TAG: String = "PdfRenderCoordinator"
         private const val CACHE_BUDGET_DIVISOR: Int = 8
-        private const val MAX_CACHE_MB: Long = 96L
+        private const val MAX_CACHE_MB: Long = 128L
         private const val MIN_CACHE_MB: Long = 24L
-        private const val FAILURE_COOLDOWN_MS: Long = 12_000L
+        private const val FAILURE_COOLDOWN_MS: Long = 2_000L
         private const val DOCUMENT_HOLD_LIMIT: Int = 4
-        private const val PAGE_BUCKET_PX: Int = 128
+        private const val PAGE_BUCKET_PX: Int = 64
 
         @Volatile
         private var instance: PdfRenderCoordinator? = null
@@ -130,18 +131,39 @@ internal class PdfRenderCoordinator private constructor(
         if (!request.sourceFile.exists()) {
             return null
         }
-
+        
         val normalizedRequest: PdfRenderRequest = request.normalize()
         val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
         val exactSnapshot: PdfBitmapSnapshot? = synchronized(cacheFor(normalizedRequest.quality)) {
             cacheFor(normalizedRequest.quality).get(exactKey)
         }
-
+        
         if (exactSnapshot == null) {
             schedule(normalizedRequest)
         }
         return peekSnapshot(normalizedRequest)
     }
+
+    suspend fun awaitSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
+        val normalizedRequest = request.normalize()
+        val cacheKey = normalizedRequest.cacheKey()
+        
+        val existing = peekSnapshot(normalizedRequest)
+        if (existing != null) return existing
+        
+        schedule(normalizedRequest)
+        
+        // Poll for the snapshot to appear in cache
+        val timeoutMs = 2000L
+        val startTime = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - startTime < timeoutMs) {
+            val snapshot = peekSnapshot(normalizedRequest)
+            if (snapshot != null) return snapshot
+            kotlinx.coroutines.delay(50)
+        }
+        return null
+    }
+
 
     fun prefetch(request: PdfRenderRequest) {
         if (!BuildConfig.ENABLE_PDF_BACKEND) {
@@ -293,13 +315,13 @@ internal class PdfRenderCoordinator private constructor(
             val bitmap: Bitmap? = backend.renderPage(
                 handle = handle,
                 pageIndex = request.identity.pageIndex,
-                    widthPx = request.widthPx,
-                    heightPx = request.heightPx,
-                    highQuality = request.quality == PdfRenderQuality.HIGH,
-                    offsetX = request.offsetX,
-                    offsetY = request.offsetY,
-                    drawSizeX = request.widthPx,
-                    drawSizeY = request.heightPx,
+                widthPx = request.widthPx,
+                heightPx = request.heightPx,
+                highQuality = request.quality == PdfRenderQuality.HIGH,
+                offsetX = request.offsetX,
+                offsetY = request.offsetY,
+                nativeWidthPoints = request.nativeWidthPoints,
+                nativeHeightPoints = request.nativeHeightPoints,
             )
             if (bitmap != null) {
                 if (!isCurrent(request.identity, version)) {
@@ -327,8 +349,8 @@ internal class PdfRenderCoordinator private constructor(
                     highQuality = false,
                     offsetX = request.offsetX,
                     offsetY = request.offsetY,
-                    drawSizeX = request.widthPx,
-                    drawSizeY = request.heightPx,
+                    nativeWidthPoints = request.nativeWidthPoints,
+                    nativeHeightPoints = request.nativeHeightPoints,
                 )
                 if (fallbackBitmap != null && isCurrent(request.identity, version)) {
                     val snapshot = PdfBitmapSnapshot(
@@ -398,9 +420,17 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     private fun PdfRenderRequest.normalize(): PdfRenderRequest {
+        val normalizedWidth = quantize(widthPx)
+        val normalizedHeight = quantize(heightPx)
+        
+        val scaleX = normalizedWidth.toFloat() / widthPx.coerceAtLeast(1)
+        val scaleY = normalizedHeight.toFloat() / heightPx.coerceAtLeast(1)
+        
         return copy(
-            widthPx = quantize(widthPx),
-            heightPx = quantize(heightPx),
+            widthPx = normalizedWidth,
+            heightPx = normalizedHeight,
+            nativeWidthPoints = (nativeWidthPoints * scaleX).roundToInt(),
+            nativeHeightPoints = (nativeHeightPoints * scaleY).roundToInt(),
         )
     }
 
