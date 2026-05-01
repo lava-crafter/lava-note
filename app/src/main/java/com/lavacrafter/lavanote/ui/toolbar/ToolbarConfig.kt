@@ -48,11 +48,7 @@ data class ToolbarLayoutConfig(
             ToolbarAction.PEN,
             ToolbarAction.HIGHLIGHTER,
             ToolbarAction.ERASER,
-            ToolbarAction.ADD_PAGE,
-            ToolbarAction.PDF_IMPORT,
             ToolbarAction.LASSO,
-            ToolbarAction.MATH_PAGE,
-            ToolbarAction.MATH_EDITOR,
             ToolbarAction.SHAPES,
             ToolbarAction.UNDO,
             ToolbarAction.REDO,
@@ -62,8 +58,6 @@ data class ToolbarLayoutConfig(
         val essentialActions = setOf(
             ToolbarAction.PEN,
             ToolbarAction.ERASER,
-            ToolbarAction.UNDO,
-            ToolbarAction.REDO,
         )
     }
 

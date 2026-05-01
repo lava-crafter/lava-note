@@ -142,26 +142,24 @@ class PageBackgroundRenderer(context: Context) {
                 if (viewportRect != null && !viewportRect.expandedBy(500f).intersectsWith(offsetTileRect)) {
                     continue
                 }
- 
                 val nativeWidth = pageContent.sourcePageWidth.coerceAtLeast(1f)
                 val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
                 val scaleX = pageRect.width() / nativeWidth
                 val scaleY = pageRect.height() / nativeHeight
-                
+
                 val rawOffsetX = (tileLeft / scaleX).roundToInt()
                 val rawOffsetY = (tileTop / scaleY).roundToInt()
-                
+
                 val offsetX = rawOffsetX.coerceIn(0, nativeWidth.roundToInt())
                 val offsetY = rawOffsetY.coerceIn(0, nativeHeight.roundToInt())
-                
+
                 val rawNativeWidthPoints = (tileRect.width() / scaleX).roundToInt()
                 val rawNativeHeightPoints = (tileRect.height() / scaleY).roundToInt()
-                
+
                 val nativeWidthPoints = rawNativeWidthPoints.coerceAtMost((nativeWidth - offsetX).roundToInt().coerceAtLeast(1))
                 val nativeHeightPoints = rawNativeHeightPoints.coerceAtMost((nativeHeight - offsetY).roundToInt().coerceAtLeast(1))
-                
+
                 Log.d(TAG, "Requesting tile tx=$tx ty=$ty offsetX=$offsetX offsetY=$offsetY nativeWPoints=$nativeWidthPoints nativeHPoints=$nativeHeightPoints nativeW=$nativeWidth nativeH=$nativeHeight scaleX=$scaleX scaleY=$scaleY")
- 
                 val request = PdfRenderRequest(
                     identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
                     sourceFile = sourceFile,

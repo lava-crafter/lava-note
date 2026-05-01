@@ -110,6 +110,8 @@ internal class PdfiumBackend(
             return null
         }
 
+        bitmap.eraseColor(android.graphics.Color.WHITE)
+
         val rendered: Boolean = try {
             handle.withLockedDocument {
                 if (!openPage(handle.document, pageIndex)) {

@@ -103,8 +103,8 @@ fun FloatingNoteToolbar(
                         }
                     )
                 }
-                .background(Color(0xD9303030), RoundedCornerShape(28.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .background(Color(0xD9303030), RoundedCornerShape(16.dp))
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             color = Color.Transparent,
             contentColor = Color.White,
         ) {
