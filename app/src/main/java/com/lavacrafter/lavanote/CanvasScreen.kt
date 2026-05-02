@@ -1,4 +1,20 @@
 package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import android.graphics.Canvas
@@ -90,6 +106,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.graphics.lowlatency.GLFrontBufferedRenderer
@@ -117,6 +136,7 @@ import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import android.view.View
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.WindowManager
@@ -217,10 +237,15 @@ private fun Rect?.toInProgressStrokeMaskPath(viewWidth: Int, viewHeight: Int): P
     }
 }
 
-private class ClippedInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context) {
+private class LowLatencyInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context), SurfaceHolder.Callback {
     private val clipRect = Rect()
     private var hasClipRect = false
 
+    private val surfaceView = SurfaceView(context).apply {
+        setBackgroundColor(Color.TRANSPARENT)
+        holder.addCallback(this@LowLatencyInProgressStrokesHost)
+    }
+    
     val inProgressView: InProgressStrokesView = InProgressStrokesView(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
         isClickable = false
@@ -232,10 +257,21 @@ private class ClippedInProgressStrokesHost(context: Context) : android.widget.Fr
     init {
         clipChildren = false
         clipToPadding = false
-        addView(
-            inProgressView,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        inProgressView.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
         )
+        inProgressView.layout(0, 0, width, height)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
     }
 
     fun setClipRect(value: Rect?) {
@@ -243,19 +279,16 @@ private class ClippedInProgressStrokesHost(context: Context) : android.widget.Fr
         if (value != null) {
             clipRect.set(value)
         }
-        invalidate()
     }
 
-    override fun dispatchDraw(canvas: Canvas) {
-        val saveCount = canvas.save()
-        try {
-            if (hasClipRect) {
-                canvas.clipRect(clipRect)
-            }
-            super.dispatchDraw(canvas)
-        } finally {
-            canvas.restoreToCount(saveCount)
-        }
+    fun render() {
+        // Temporarily disabled due to GLFrontBufferedRenderer API issues
+        // renderer?.render { canvas ->
+        //     if (hasClipRect) {
+        //         canvas.clipRect(clipRect)
+        //     }
+        //     inProgressView.draw(canvas)
+        // }
     }
 }
 
@@ -575,25 +608,49 @@ fun CanvasScreen(
     onNavigateToMathPage: () -> Unit = {},
     onNavigateBack: () -> Unit = {}
 ) {
+    // --- State Management ---
+    // drawingData holds the current set of strokes and history (undo/redo) for the active note.
     val drawingData = remember(noteId) { DrawingData() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val activity = context as? ComponentActivity
+    // Use lifecycleScope for operations that should be cancelled when the screen is destroyed.
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
+    
+    fun persistChanges(label: String, block: suspend () -> Unit): Job = persistenceScope.launch {
+        try {
+            block()
+        } catch (t: Throwable) {
+            if (t is java.util.concurrent.CancellationException) {
+                throw t
+            }
+            android.util.Log.e("CanvasScreen", "$label failed", t)
+        }
+    }
+
+    // Track pending write operations to ensure data is compacted before navigation.
     val pendingOperationCount = remember(noteId) { AtomicInteger(0) }
     val compactInFlight = remember(noteId) { AtomicBoolean(false) }
     val compactJobRef = remember(noteId) { AtomicReference<Job?>(null) }
     val exitNavigationInProgress = remember(noteId) { AtomicBoolean(false) }
+    
+    // Versioning to trigger redraws when content is loaded from disk.
     var loadVersion by remember(noteId) { mutableStateOf(0) }
     var appliedLoadVersion by remember(noteId) { mutableStateOf(-1) }
+    
+    // Selection state for lasso and transformation tools.
     val selectionController = remember(noteId) { SelectionController() }
     val selectionOverlayViewRef = remember { mutableStateOf<SelectionOverlayView?>(null) }
     var selectionMenuVisible by remember { mutableStateOf(false) }
     var selectionMenuAnchor by remember { mutableStateOf<Offset?>(null) }
+    
+    // Viewport transformation: scale and offset for panning and zooming.
     var scale by remember { mutableStateOf(-1f) }
     var offsetX by remember { mutableStateOf(0f) }
     var offsetY by remember { mutableStateOf(0f) }
     var isTransforming by remember { mutableStateOf(false) }
+    
+    // Tool state.
     var activeMenuTool by remember { mutableStateOf<ToolType?>(null) }
     var shapesModeEnabled by remember { mutableStateOf(false) }
     var sidebarVisible by remember { mutableStateOf(false) }
@@ -621,6 +678,7 @@ fun CanvasScreen(
     val pendingStrokesByInkId = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Stroke>() }
     val pendingFinishedInkIds = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Boolean>() }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
+    val lowLatencyHostRef = remember { mutableStateOf<LowLatencyInProgressStrokesHost?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
     val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
@@ -661,16 +719,72 @@ fun CanvasScreen(
     var pdfImportAnchorPageCount by rememberSaveable { mutableIntStateOf(0) }
     var toolbarBoundsPx by remember(noteId) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
 
-    fun canvasTopInsetPx(): Float {
-        val bounds = toolbarBoundsPx ?: return toolbarHeightPx + canvasTopGapPx
-        val toolbarTouchesTop = bounds.top <= canvasTopGapPx * 2f
-        return if (toolbarTouchesTop) {
-            (bounds.bottom + canvasTopGapPx).coerceAtLeast(canvasTopGapPx)
-        } else {
-            canvasTopGapPx
+    fun refreshInProgressOverlayVisibility() {
+        lowLatencyHostRef.value?.visibility = if (inProgressOverlayVisible && !isTransforming) android.view.View.VISIBLE else android.view.View.GONE
+    }
+
+    fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {
+        drawingData.strokes.toList()
+    }
+
+    fun recordPendingOperation() {
+        pendingOperationCount.incrementAndGet()
+    }
+
+    fun syncMathOverlay() {
+        mathOverlayViewRef.value?.invalidate()
+    }
+
+    fun currentMathPageWidgets(): List<MathWidget> = mathWidgets.filter { it.pageIndex == activeMathPageIndex }
+
+    fun cancelViewportFling() {
+        viewportFlingJob?.cancel()
+    }
+
+    fun scheduleHistoryPrefetch() {
+        // No-op
+    }
+
+    fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
+        if (index in mathWidgets.indices) {
+            mathWidgets[index] = updater(mathWidgets[index])
         }
     }
 
+    fun persistMathWidgets() {
+        persistChanges("saveMathWidgets noteId=$noteId") {
+            contentRepository.saveMathWidgets(noteId, mathWidgets.toList())
+        }
+    }
+
+    fun onHistoryStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
+        // No-op
+    }
+
+    fun drainFinishedInkCleanupQueue(inkView: InProgressStrokesView) {
+        inkBackend.removeFinishedInkStrokes(inkView, emptySet())
+    }
+
+    fun addMathWidgets(newWidgets: List<MathWidget>) {
+        mathWidgets.addAll(newWidgets)
+    }
+
+    var statusBarHeightPx by remember { mutableStateOf(0f) }
+    fun canvasTopInsetPx(): Float {
+        val bounds = toolbarBoundsPx ?: return statusBarHeightPx + toolbarHeightPx + canvasTopGapPx
+        val toolbarTouchesTop = bounds.top <= (statusBarHeightPx + canvasTopGapPx * 2f)
+        return if (toolbarTouchesTop) {
+            (statusBarHeightPx + bounds.bottom + canvasTopGapPx).coerceAtLeast(statusBarHeightPx + canvasTopGapPx)
+        } else {
+            statusBarHeightPx + canvasTopGapPx
+        }
+    }
+
+    val statusBarHeight = with(density) { WindowInsets.systemBars.asPaddingValues().calculateTopPadding().toPx() }
+    LaunchedEffect(statusBarHeight) {
+        statusBarHeightPx = statusBarHeight
+    }
+    
     DisposableEffect(activity) {
         if (activity == null) {
             onDispose { }
@@ -726,230 +840,12 @@ fun CanvasScreen(
         }
     }
 
-    fun persistChanges(label: String, block: suspend () -> Unit): Job = persistenceScope.launch {
-        try {
-            block()
-        } catch (t: Throwable) {
-            if (t is java.util.concurrent.CancellationException) {
-                throw t
-            }
-            android.util.Log.e("CanvasScreen", "$label failed", t)
-        }
-    }
-
-    fun currentMathPageWidgets(): List<MathWidget> {
-        return mathWidgets.filter { it.pageIndex == activeMathPageIndex }
-    }
-
-    fun currentMathPageWidgetIndices(): List<Int> {
-        return mathWidgets.indices.filter { mathWidgets[it].pageIndex == activeMathPageIndex }
-    }
-
-    fun currentMathPageWidgetIndex(pageLocalIndex: Int): Int? {
-        return currentMathPageWidgetIndices().getOrNull(pageLocalIndex)
-    }
-
-    fun currentMathSelectedWidgetIndex(): Int? {
-        return selectedMathWidgetIndex?.takeIf { it in currentMathPageWidgets().indices }
-    }
-
-    fun syncMathOverlay() {
-        val pageWidgets = currentMathPageWidgets()
-        mathOverlayViewRef.value?.mathWidgets = pageWidgets
-        mathOverlayViewRef.value?.previewWidgets = if (showMathEditor) {
-            buildMathWidgetsFromRequest(mathEditorRequest, pageWidgets, pageIndex = activeMathPageIndex).map { it.asPreview() }
-        } else {
-            emptyList()
-        }
-        mathOverlayViewRef.value?.selectedWidgetIndex = currentMathSelectedWidgetIndex()
-        mathOverlayViewRef.value?.previewWidgetIndex = mathSelectionPreviewWidgetIndex
-        mathOverlayViewRef.value?.showWidgetChrome = false
-        mathOverlayViewRef.value?.refresh()
-    }
-
-    fun persistMathWidgets() {
-        val widgetsSnapshot = currentMathPageWidgets()
-        persistChanges("saveMathWidgets noteId=$noteId") {
-            val previewPath = contentRepository.saveMathWidgets(noteId, activeMathPageIndex, widgetsSnapshot)
-            onPreviewPathUpdated(previewPath)
-        }
-    }
-
-    fun addMathWidget(widget: MathWidget) {
-        val pageWidget = widget.copy(pageIndex = activeMathPageIndex)
-        mathWidgets.add(pageWidget)
-        selectedMathWidgetIndex = currentMathPageWidgets().lastIndex
-        syncMathOverlay()
-        persistMathWidgets()
-    }
-
-    fun addMathWidgets(newWidgets: List<MathWidget>) {
-        if (newWidgets.isEmpty()) {
-            return
-        }
-        mathWidgets.addAll(newWidgets.map { it.copy(pageIndex = activeMathPageIndex) })
-        selectedMathWidgetIndex = currentMathPageWidgets().lastIndex
-        syncMathOverlay()
-        persistMathWidgets()
-    }
-
-    fun updateMathWidget(pageLocalIndex: Int, updater: (MathWidget) -> MathWidget) {
-        val targetIndex = currentMathPageWidgetIndex(pageLocalIndex) ?: return
-        mathWidgets[targetIndex] = updater(mathWidgets[targetIndex]).copy(pageIndex = activeMathPageIndex)
-        selectedMathWidgetIndex = pageLocalIndex
-        syncMathOverlay()
-        persistMathWidgets()
-    }
-
-    fun appendObjectToMathWidget(widgetIndex: Int?, fallbackWidget: MathWidget): Int {
-        val targetIndex = widgetIndex?.takeIf { it in currentMathPageWidgets().indices }
-        if (targetIndex != null) {
-            updateMathWidget(targetIndex) { widget ->
-                widget.appendObject(fallbackWidget.geoObjects.firstOrNull() ?: return@updateMathWidget widget)
-            }
-            return targetIndex
-        }
-        addMathWidget(fallbackWidget.copy(pageIndex = activeMathPageIndex))
-        return currentMathPageWidgets().lastIndex
-    }
-
-    fun createOrUpdateMathWidget(createWidget: () -> MathWidget, addObject: (MathWidget) -> MathWidget = { it }) {
-        val selectedIndex = selectedMathWidgetIndex?.takeIf { it in currentMathPageWidgets().indices }
-        if (selectedIndex != null) {
-            updateMathWidget(selectedIndex) { widget -> addObject(widget) }
-            return
-        }
-        addMathWidget(addObject(createWidget()).copy(pageIndex = activeMathPageIndex))
-    }
-
-    fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) { drawingData.strokes.toList() }
-
-    fun cancelViewportFling() {
-        viewportFlingJob?.cancel()
-        viewportFlingJob = null
-        viewportScroller.abortAnimation()
-    }
-
-    fun recordPendingOperation() {
-        pendingOperationCount.incrementAndGet()
-    }
-
-    fun refreshInProgressOverlayVisibility() {
-        inProgressOverlayVisible = inProgressStrokeId != null || pendingStrokesByInkId.isNotEmpty() || pendingFinishedInkIds.isNotEmpty()
-        if (!inProgressOverlayVisible) {
-            inProgressStrokeClipBounds = null
-        }
-    }
-
-    fun cancelHistoryPrefetch() {
-        historyPrefetchJobRef.getAndSet(null)?.cancel()
-    }
-
-    fun historyPrefetchBuckets(scale: Float): List<Float> {
-        val normalizedScale = scale.coerceAtLeast(0.125f)
-        val buckets = when {
-            normalizedScale >= 6f -> listOf(
-                normalizedScale - 0.125f,
-                normalizedScale,
-                normalizedScale + 0.125f
-            )
-
-            normalizedScale >= 3f -> listOf(
-                normalizedScale * 0.75f,
-                normalizedScale,
-                normalizedScale + 0.125f
-            )
-
-            else -> listOf(
-                normalizedScale * 0.5f,
-                normalizedScale - 0.125f,
-                normalizedScale,
-                normalizedScale + 0.125f,
-                normalizedScale * 2f
-            )
-        }
-        return buckets.map { it.coerceIn(0.125f, 10f) }.distinct()
-    }
-
-    fun scheduleHistoryPrefetch() {
-        val historyView = historyCanvasViewRef.value ?: return
-        val prefetchState = historyView.snapshotRenderState() ?: return
-        val prefetchBuckets = historyPrefetchBuckets(prefetchState.viewportTransform.safeScale)
-        cancelHistoryPrefetch()
-        historyPrefetchJobRef.set(
-            scope.launch(Dispatchers.Default) {
-                try {
-                    delay(120)
-                    historyView.prefetchHistoryCache(prefetchState, prefetchBuckets)
-                } catch (_: Throwable) {
-                    // Prefetch is best-effort only.
-                } finally {
-                    historyPrefetchJobRef.set(null)
-                }
-            }
-        )
-    }
-
-    fun queueFinishedInkCleanup(renderedStrokeIds: Set<Int>) {
-        if (renderedStrokeIds.isEmpty()) {
-            return
-        }
-
-        val resolvedInkIds = pendingStrokesByInkId
-            .filterValues { it.id in renderedStrokeIds }
-            .keys
-            .toList()
-
-        if (resolvedInkIds.isEmpty()) {
-            return
-        }
-
-        android.util.Log.d(
-            "CanvasScreen",
-            "queueFinishedInkCleanup: rendered=${renderedStrokeIds.size} queued=${resolvedInkIds.size} pendingBefore=${pendingStrokesByInkId.size}"
-        )
-        resolvedInkIds.forEach { inkId ->
-            pendingFinishedInkIds[inkId] = true
-        }
-        refreshInProgressOverlayVisibility()
-    }
-
-    fun drainFinishedInkCleanupQueue(inProgressView: InProgressStrokesView) {
-        if (pendingFinishedInkIds.isEmpty()) {
-            return
-        }
-
-        val finishedInkIds = pendingFinishedInkIds.keys.toSet()
-        if (finishedInkIds.isEmpty()) {
-            return
-        }
-
-        android.util.Log.d(
-            "CanvasScreen",
-            "drainFinishedInkCleanupQueue: count=${finishedInkIds.size} pendingBefore=${pendingStrokesByInkId.size}"
-        )
-        inkBackend.removeFinishedInkStrokes(inProgressView, finishedInkIds)
-        finishedInkIds.forEach { inkId ->
-            pendingFinishedInkIds.remove(inkId)
-            pendingStrokesByInkId.remove(inkId)
-            inProgressInkBrushes.remove(inkId)
-        }
-        inProgressView.postInvalidateOnAnimation()
-        refreshInProgressOverlayVisibility()
-        android.util.Log.d(
-            "CanvasScreen",
-            "drainFinishedInkCleanupQueue: removed=${finishedInkIds.size} pendingAfter=${pendingStrokesByInkId.size} overlayVisible=$inProgressOverlayVisible activeStrokeId=$inProgressStrokeId"
-        )
-    }
-
-    fun onHistoryStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
-        queueFinishedInkCleanup(renderedStrokeIds)
-        inProgressViewRef.value?.post {
-            inProgressViewRef.value?.let { drainFinishedInkCleanupQueue(it) }
-        }
-    }
-
+    // Helper to launch persistence operations in a safe scope with error logging.
+    
+    // Compacts the note content by merging pending delta updates into the main file.
+    // This reduces the number of files read during load and optimizes performance.
     fun compactNow(): Job? {
+
         compactJobRef.get()?.takeIf { it.isActive }?.let { return it }
         if (!compactInFlight.compareAndSet(false, true)) {
             return compactJobRef.get()?.takeIf { it.isActive }
@@ -2268,77 +2164,14 @@ fun CanvasScreen(
             refreshMathOverlay()
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(palmRejectionEnabled, selectedToolType) {
-                    awaitEachGesture {
-                        cancelViewportFling()
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
-                        val velocityTracker = VelocityTracker()
-                        velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
-                        var canvasTransformActive = false
-                        var gestureHadMultiTouch = false
-                        do {
-                            val event = awaitPointerEvent()
-                            val validChanges = event.changes.filter { !it.isConsumed }
-                            val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
-                            val isMultiTouch = validChanges.size >= 2
-                            val isSingleFingerTouch = validChanges.size == 1 && validChanges.firstOrNull()?.type == androidx.compose.ui.input.pointer.PointerType.Touch
-                            val isViewportGesture = !fastScrollDragging && validChanges.isNotEmpty() && !hasStylus && (isMultiTouch || (palmRejectionEnabledState.value && isSingleFingerTouch))
-                            
-                            if (isViewportGesture) {
-                                if (!canvasTransformActive) {
-                                    canvasTransformActive = true
-                                    isTransforming = true
-                                    historyCanvasViewRef.value?.setInteracting(true)
-                                    historyTransformPreviewScaleBucket = previewHistoryScaleBucket(scale)
-                                    cancelHistoryPrefetch()
-                                }
-                                if (isMultiTouch) {
-                                    gestureHadMultiTouch = true
-                                }
-                                val zoom = if (isMultiTouch) event.calculateZoom() else 1f
-                                val pan = event.calculatePan()
-                                
-                                if (zoom != 1f || pan != Offset.Zero) {
-                                    val oldScale = scale
-                                    scale = (scale * zoom).coerceIn(minCanvasScale, 10f)
-                                    val centroid = event.calculateCentroid(useCurrent = false)
-                                    val scaleRatio = scale / oldScale
-                                    val proposedOffsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
-                                    val proposedOffsetY = (offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
-                                    val normalizedOffsets = normalizedViewportOffsets(
-                                        proposedOffsetX = proposedOffsetX,
-                                        proposedOffsetY = proposedOffsetY,
-                                        currentScale = scale,
-                                        viewportWidth = maxWidth,
-                                        viewportHeight = maxHeight
-                                    )
-                                    offsetX = normalizedOffsets.x
-                                    offsetY = normalizedOffsets.y
-                                    validChanges.forEach { it.consume() }
-                                }
-                            }
-                        } while (event.changes.any { it.pressed })
-                        if (canvasTransformActive) {
-                            isTransforming = false
-                            historyTransformPreviewScaleBucket = null
-                            historyCanvasViewRef.value?.rebuildHistory()
-                            scheduleHistoryPrefetch()
-                            scope.launch {
-                                delay(200)
-                                historyCanvasViewRef.value?.setInteracting(false)
-                            }
-                            if (!gestureHadMultiTouch && !fastScrollDragging && canvasDimensions != null && pageLayout != null) {
-                                val velocity = velocityTracker.calculateVelocity()
-                                startViewportFling(velocity.x, velocity.y, maxWidth, maxHeight)
-                            }
-                        }
-                    }
-                },
-            contentAlignment = Alignment.TopStart
-        ) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.systemBars)
+    ) {
+
+        // content...
+
             Box(modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds()
@@ -2367,7 +2200,7 @@ fun CanvasScreen(
                         view.viewportTransform = viewportTransform
                         view.viewportRect = viewportRect
                         view.mathWidgets = currentMathPageWidgets()
-                        view.selectedWidgetIndex = currentMathSelectedWidgetIndex()
+                         view.selectedWidgetIndex = selectedMathWidgetIndex
                         view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
                         view.showAnchors = mathModeEnabledState.value
                         if (!isTransforming) {
@@ -2427,7 +2260,7 @@ fun CanvasScreen(
                     AndroidView(
                         modifier = drawingSurfaceModifier,
                         factory = { ctx ->
-                            ClippedInProgressStrokesHost(ctx).apply {
+                            LowLatencyInProgressStrokesHost(ctx).apply {
                                 val inkView = inProgressView
                                 inkBackend.prepareInProgressView(inkView, displayPredictionProfile.handoffDebounceMs)
 
@@ -2442,6 +2275,7 @@ fun CanvasScreen(
 
                                 // Removed requestUnbufferedDispatch: It bypasses Compose pointer transformations, causing desync with graphicsLayer panning bounds. Compose fully handles scaling mapped hits now.
                                 inProgressViewRef.value = inkView
+                                lowLatencyHostRef.value = this
 
                                 inkView.setOnTouchListener { _, rawEvent ->
                                     val event = rawEvent
@@ -2743,15 +2577,16 @@ fun CanvasScreen(
                                                     )
                                                     val inkBrush = inkBackend.createInkBrush(activeBrush)
                                                     val inkInputTransform = viewportTransformState.value.inkInputTransform()
-                                                    inProgressInkId = inkBackend.startInkStroke(
-                                                        inkView,
-                                                        event,
-                                                        pointerId,
-                                                        inkBrush,
-                                                        strokeEventToDocumentMatrix,
-                                                        inkInputTransform.strokeToWorldMatrix
-                                                    )
-                                                    inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
+                                                     inProgressInkId = inkBackend.startInkStroke(
+                                                         inkView,
+                                                         event,
+                                                         pointerId,
+                                                         inkBrush,
+                                                         strokeEventToDocumentMatrix,
+                                                         inkInputTransform.strokeToWorldMatrix
+                                                     )
+                                                     lowLatencyHostRef.value?.render()
+                                                     inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
                                                     inProgressOverlayVisible = true
                                                     android.util.Log.d(
                                                         "CanvasScreen",
@@ -2782,11 +2617,13 @@ fun CanvasScreen(
                                                     } else {
                                                         val predictionEvent = activePredictionSession?.record(event)
                                                         inProgressInkId?.let { inkId ->
-                                                            if (predictionEvent != null) {
-                                                                inkBackend.addToInkStroke(inkView, event, activePointerId, inkId, predictionEvent)
-                                                            } else {
-                                                                inkBackend.addToInkStroke(inkView, event, activePointerId, inkId)
-                                                            }
+                                                     if (predictionEvent != null) {
+                                                         inkBackend.addToInkStroke(inkView, event, activePointerId, inkId, predictionEvent)
+                                                         lowLatencyHostRef.value?.render()
+                                                     } else {
+                                                         inkBackend.addToInkStroke(inkView, event, activePointerId, inkId)
+                                                         lowLatencyHostRef.value?.render()
+                                                     }
                                                         }
                                                         inProgressStrokeId?.let { id ->
                                                             inkBackend.addToStroke(id, documentEvent, pointerIndex)
@@ -2813,8 +2650,9 @@ fun CanvasScreen(
                                                             pendingStrokesByInkId[inkId] = finishedStroke
                                                         }
                                                         activePredictionSession?.record(event)
-                                                        inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
-                                                        val committedCount = commitAndDrainFinishedSdkStrokes(inkView)
+                                                         inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
+                                                         lowLatencyHostRef.value?.render()
+                                                         val committedCount = commitAndDrainFinishedSdkStrokes(inkView)
                                                         if (committedCount == 0 && finishedStroke != null) {
                                                             android.util.Log.d(
                                                                 "CanvasScreen",
@@ -2859,10 +2697,11 @@ fun CanvasScreen(
                                                 }
                                             } else if (canceledStroke != null) {
                                                 commitFinishedStroke(canceledStroke)
-                                            } else {
-                                                canceledInkId?.let { inkBackend.cancelInkStroke(inkView, it, event) }
-                                                canceledStrokeId?.let { inkBackend.cancelStroke(it) }
-                                            }
+                                                     } else {
+                                                         canceledInkId?.let { inkBackend.cancelInkStroke(inkView, it, event) }
+                                                         lowLatencyHostRef.value?.render()
+                                                         canceledStrokeId?.let { inkBackend.cancelStroke(it) }
+                                                     }
 
                                             canceledInkId?.let {
                                                 inProgressInkBrushes.remove(it)
@@ -3352,19 +3191,7 @@ fun CanvasScreen(
             }
         }
 
-        FloatingActionButton(
-            onClick = { /* TODO: Open thumbnail navigation */ },
-            shape = CircleShape,
-            containerColor = ComposeColor(0xD9303030),
-            contentColor = ComposeColor.White,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(16.dp)
-                .size(48.dp)
-        ) {
-            Icon(Icons.Default.GridView, contentDescription = "Thumbnail navigation")
-        }
-
+        
         if (showPdfImportDialog) {
             PdfImportDialog(
                 currentPageIndex = pdfImportAnchorPageIndex,

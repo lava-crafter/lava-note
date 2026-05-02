@@ -1,4 +1,20 @@
 package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.graphics.Color
 import android.graphics.RectF
@@ -20,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Circle
@@ -49,6 +66,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -218,6 +236,7 @@ fun MathPageScreen(
     var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
     var showMathEditor by remember(noteId) { mutableStateOf(false) }
     var axisMenuExpanded by remember(noteId) { mutableStateOf(false) }
+    var moreMenuExpanded by remember(noteId) { mutableStateOf(false) }
     var stylusPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
     var mathEditorRequest by remember(noteId) {
         mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList()))
@@ -660,9 +679,9 @@ fun MathPageScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onNavigateBack) {
                         Icon(
@@ -702,12 +721,32 @@ fun MathPageScreen(
                             }
                         }
                     }
-                    mathToolbarAction("变换", Icons.Default.Transform) { openMathEditor(MathEditorOperation.ROTATE) }
-                    mathToolbarAction("清空", Icons.Default.DeleteSweep) {
-                        mathWidgets.clear()
-                        selectedWidgetIndex = null
-                        refreshOverlay()
-                        persistMathWidgets()
+                    Box {
+                        IconButton(onClick = { moreMenuExpanded = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More", tint = ComposeColor.White)
+                        }
+                        DropdownMenu(
+                            expanded = moreMenuExpanded,
+                            onDismissRequest = { moreMenuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("变换") },
+                                onClick = { 
+                                    openMathEditor(MathEditorOperation.ROTATE)
+                                    moreMenuExpanded = false 
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("清空") },
+                                onClick = {
+                                    mathWidgets.clear()
+                                    selectedWidgetIndex = null
+                                    refreshOverlay()
+                                    persistMathWidgets()
+                                    moreMenuExpanded = false
+                                }
+                            )
+                        }
                     }
                 }
             }

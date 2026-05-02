@@ -1,4 +1,20 @@
 package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
@@ -20,6 +36,7 @@ data class SettingsUiState(
     val gridType: String = "Graph",
     val defaultCanvasConfig: CanvasConfig = CanvasConfig(),
     val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
+    val accentColor: String = "#6200EE",
 )
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
@@ -31,13 +48,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         appPreferences.gridType,
         appPreferences.defaultCanvasConfig,
         appPreferences.toolbarConfig,
-    ) { stylus, darkTheme, grid, canvasConfig, toolbarConfig ->
+        appPreferences.accentColor,
+    ) { args ->
         SettingsUiState(
-            isStylusOnly = stylus,
-            isDarkMode = darkTheme,
-            gridType = grid,
-            defaultCanvasConfig = canvasConfig,
-            toolbarConfig = toolbarConfig,
+            isStylusOnly = args[0] as Boolean,
+            isDarkMode = args[1] as Boolean,
+            gridType = args[2] as String,
+            defaultCanvasConfig = args[3] as CanvasConfig,
+            toolbarConfig = args[4] as ToolbarLayoutConfig,
+            accentColor = args[5] as String,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -110,6 +129,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun resetToolbarConfig() {
         persistToolbarConfig(ToolbarLayoutConfig())
+    }
+
+    fun setAccentColor(color: String) {
+        viewModelScope.launch {
+            appPreferences.setAccentColor(color)
+        }
     }
 
     private fun persistToolbarConfig(config: ToolbarLayoutConfig) {

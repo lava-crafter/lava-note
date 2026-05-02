@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.data
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import android.util.Base64
@@ -28,6 +44,7 @@ class AppPreferences(private val context: Context) {
         val DEFAULT_CANVAS_CONFIG = stringPreferencesKey("default_canvas_config")
         val BRUSH_SETTINGS = stringPreferencesKey("brush_settings")
         val TOOLBAR_CONFIG = stringPreferencesKey("toolbar_config")
+        val ACCENT_COLOR = stringPreferencesKey("accent_color")
     }
 
     val isStylusOnly: Flow<Boolean> = context.dataStore.data
@@ -58,6 +75,11 @@ class AppPreferences(private val context: Context) {
     val toolbarConfig: Flow<ToolbarLayoutConfig> = context.dataStore.data
         .map { preferences ->
             decodeToolbarConfig(preferences[TOOLBAR_CONFIG])
+        }
+
+    val accentColor: Flow<String> = context.dataStore.data
+        .map { preferences ->
+            preferences[ACCENT_COLOR] ?: "#6200EE"
         }
 
     suspend fun setStylusOnly(enabled: Boolean) {
@@ -93,6 +115,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setToolbarConfig(config: ToolbarLayoutConfig) {
         context.dataStore.edit { preferences ->
             preferences[TOOLBAR_CONFIG] = encodeToolbarConfig(config)
+        }
+    }
+
+    suspend fun setAccentColor(color: String) {
+        context.dataStore.edit { preferences ->
+            preferences[ACCENT_COLOR] = color
         }
     }
 

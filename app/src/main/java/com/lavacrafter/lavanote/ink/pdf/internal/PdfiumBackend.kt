@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.ink.pdf.internal
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -122,11 +138,11 @@ internal class PdfiumBackend(
                             document = handle.document,
                             bitmap = bitmap,
                             pageIndex = pageIndex,
+                            offsetX = offsetX,
+                            offsetY = offsetY,
                             widthPx = nativeWidthPoints,
                             heightPx = nativeHeightPoints,
                             highQuality = highQuality,
-                            offsetX = offsetX,
-                            offsetY = offsetY,
                         )
                     ) {
                         throw IllegalStateException("Unable to render PDF page $pageIndex")
@@ -268,16 +284,16 @@ internal class PdfiumBackend(
     ): Boolean {
         val variants: List<List<Any?>> = buildList {
             // Try a wide variety of signatures for cropping
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx))
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, offsetX, offsetY, true, highQuality))
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, offsetX, offsetY, true))
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, offsetX, offsetY, highQuality))
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, offsetX, offsetY))
             
             // Try with document first
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx))
+            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, offsetX, offsetY, true, highQuality))
+            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, offsetX, offsetY, true))
+            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, offsetX, offsetY, highQuality))
+            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, offsetX, offsetY))
             
             // Try without offset/size (full page) as last resort
             add(listOf(bitmap, document, pageIndex, widthPx, heightPx))

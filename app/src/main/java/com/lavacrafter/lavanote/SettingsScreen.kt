@@ -1,5 +1,22 @@
 package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
 
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -8,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotTouch
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -34,6 +52,7 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var showPaperDialog by remember { mutableStateOf(false) }
+    var showColorPicker by remember { mutableStateOf(false) }
     var canvasDropdownExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -82,6 +101,13 @@ fun SettingsScreen(
                         onClick = { showPaperDialog = true }
                     )
 
+                    SettingsClickableItem(
+                        title = "Accent Color",
+                        description = "Current: ${uiState.accentColor}",
+                        icon = Icons.Default.Edit,
+                        onClick = { showColorPicker = true }
+                    )
+
                     SettingsCanvasDropdownItem(
                         title = "Default Canvas",
                         icon = Icons.Default.AspectRatio,
@@ -122,6 +148,17 @@ fun SettingsScreen(
             onSelect = {
                 viewModel.setGridType(it)
                 showPaperDialog = false
+            }
+        )
+    }
+
+    if (showColorPicker) {
+        AccentColorPickerDialog(
+            currentColor = uiState.accentColor,
+            onDismiss = { showColorPicker = false },
+            onSelect = {
+                viewModel.setAccentColor(it)
+                showColorPicker = false
             }
         )
     }
@@ -228,6 +265,59 @@ fun PaperStyleDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(text = type)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun AccentColorPickerDialog(
+    currentColor: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    val colors = listOf(
+        "#6200EE" to "Purple",
+        "#03DAC5" to "Teal",
+        "#FF0000" to "Red",
+        "#00FF00" to "Green",
+        "#0000FF" to "Blue",
+        "#FFA500" to "Orange",
+        "#FFFF00" to "Yellow"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Select Accent Color") },
+        text = {
+            Column {
+                colors.forEach { (hex, name) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(hex) }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                 .size(24.dp)
+                                 .background(androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(hex)))
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        RadioButton(
+                            selected = (hex == currentColor),
+                            onClick = { onSelect(hex) }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = name)
                     }
                 }
             }

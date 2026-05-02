@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.ink
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import android.graphics.Canvas
@@ -115,81 +131,49 @@ class PageBackgroundRenderer(context: Context) {
         isInteracting: Boolean,
         scaleBucket: Float,
     ) {
-        val fullWidthPx = max(1, pageRect.width().roundToInt())
-        val fullHeightPx = max(1, pageRect.height().roundToInt())
-        val quality = if (viewportRect == null || viewportRect.intersectsWith(pageRect)) {
-            if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
+        val nativeWidth = pageContent.sourcePageWidth.coerceAtLeast(1f)
+        val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
+
+        val visiblePageRect = if (viewportRect != null) {
+            val intersection = RectF(pageRect)
+            intersection.intersect(viewportRect)
+            intersection
         } else {
-            PdfRenderQuality.LOW
+            pageRect
         }
 
-        val tileSize = 512
-        val cols = (fullWidthPx + tileSize - 1) / tileSize
-        val rows = (fullHeightPx + tileSize - 1) / tileSize
+        if (visiblePageRect.width() <= 0f || visiblePageRect.height() <= 0f) return
 
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        val offsetX = (visiblePageRect.left - pageRect.left).coerceIn(0f, nativeWidth)
+        val offsetY = (visiblePageRect.top - pageRect.top).coerceIn(0f, nativeHeight)
+        val widthPoints = (visiblePageRect.width()).coerceAtMost(nativeWidth - offsetX)
+        val heightPoints = (visiblePageRect.height()).coerceAtMost(nativeHeight - offsetY)
 
-        for (tx in 0 until cols) {
-            for (ty in 0 until rows) {
-                val tileLeft = tx * tileSize.toFloat()
-                val tileTop = ty * tileSize.toFloat()
-                val tileRight = min((tx + 1) * tileSize.toFloat(), fullWidthPx.toFloat())
-                val tileBottom = min((ty + 1) * tileSize.toFloat(), fullHeightPx.toFloat())
-                val tileRect = RectF(tileLeft, tileTop, tileRight, tileBottom)
- 
-                val offsetTileRect = RectF(tileRect)
-                offsetTileRect.offset(pageRect.left, pageRect.top)
-                if (viewportRect != null && !viewportRect.expandedBy(500f).intersectsWith(offsetTileRect)) {
-                    continue
-                }
-                val nativeWidth = pageContent.sourcePageWidth.coerceAtLeast(1f)
-                val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
-                val scaleX = pageRect.width() / nativeWidth
-                val scaleY = pageRect.height() / nativeHeight
+        val quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
 
-                val rawOffsetX = (tileLeft / scaleX).roundToInt()
-                val rawOffsetY = (tileTop / scaleY).roundToInt()
+        val request = PdfRenderRequest(
+            identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
+            sourceFile = sourceFile,
+            widthPx = (widthPoints * scaleBucket).roundToInt().coerceAtLeast(1),
+            heightPx = (heightPoints * scaleBucket).roundToInt().coerceAtLeast(1),
+            quality = quality,
+            scaleBucket = scaleBucket,
+            visible = true,
+            nearVisible = true,
+            offsetX = offsetX.roundToInt(),
+            offsetY = offsetY.roundToInt(),
+            nativeWidthPoints = widthPoints.roundToInt(),
+            nativeHeightPoints = heightPoints.roundToInt(),
+            fullWidthPx = (nativeWidth * scaleBucket).roundToInt().coerceAtLeast(1),
+            fullHeightPx = (nativeHeight * scaleBucket).roundToInt().coerceAtLeast(1),
+        )
 
-                val offsetX = rawOffsetX.coerceIn(0, nativeWidth.roundToInt())
-                val offsetY = rawOffsetY.coerceIn(0, nativeHeight.roundToInt())
+        val snapshot = coordinator.requestSnapshot(request)
+        val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
+        val bitmap = resolvedSnapshot?.bitmap ?: return
 
-                val rawNativeWidthPoints = (tileRect.width() / scaleX).roundToInt()
-                val rawNativeHeightPoints = (tileRect.height() / scaleY).roundToInt()
-
-                val nativeWidthPoints = rawNativeWidthPoints.coerceAtMost((nativeWidth - offsetX).roundToInt().coerceAtLeast(1))
-                val nativeHeightPoints = rawNativeHeightPoints.coerceAtMost((nativeHeight - offsetY).roundToInt().coerceAtLeast(1))
-
-                Log.d(TAG, "Requesting tile tx=$tx ty=$ty offsetX=$offsetX offsetY=$offsetY nativeWPoints=$nativeWidthPoints nativeHPoints=$nativeHeightPoints nativeW=$nativeWidth nativeH=$nativeHeight scaleX=$scaleX scaleY=$scaleY")
-                val request = PdfRenderRequest(
-                    identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
-                    sourceFile = sourceFile,
-                    widthPx = tileRect.width().roundToInt(),
-                    heightPx = tileRect.height().roundToInt(),
-                    quality = quality,
-                    scaleBucket = scaleBucket,
-                    visible = true,
-                    nearVisible = true,
-                    offsetX = offsetX,
-                    offsetY = offsetY,
-                    nativeWidthPoints = nativeWidthPoints,
-                    nativeHeightPoints = nativeHeightPoints,
-                    fullWidthPx = fullWidthPx,
-                    fullHeightPx = fullHeightPx,
-                )
-                val snapshot = coordinator.requestSnapshot(request)
-                val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
-                val bitmap = resolvedSnapshot?.bitmap ?: continue
-                registerRenderedSnapshot(resolvedSnapshot.cacheKey)
- 
-                val destRect = RectF(
-                    pageRect.left + tileLeft,
-                    pageRect.top + tileTop,
-                    pageRect.left + tileRight,
-                    pageRect.top + tileBottom
-                )
-                canvas.drawBitmap(bitmap, null, destRect, paint)
-            }
-        }
+        val destRect = RectF(visiblePageRect)
+        canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
     }
 
     private fun buildRenderRequest(
@@ -256,15 +240,6 @@ class PageBackgroundRenderer(context: Context) {
         val pdfRelativePath = normalizedPath.removePrefix("pdf/")
         val fallback = File(File(noteId.toString(), "pdf"), pdfRelativePath)
         return fallback.takeIf { it.exists() }
-    }
-
-    private fun registerRenderedSnapshot(cacheKey: PdfBitmapCacheKey) {
-        synchronized(this) {
-            if (lastRenderedSnapshotKey != cacheKey) {
-                lastRenderedSnapshotKey = cacheKey
-                cacheRevisionValue += 1L
-            }
-        }
     }
 
     private fun drawPaperBackground(canvas: Canvas, pageRect: RectF) {

@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.data
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -54,6 +70,14 @@ class NoteContentRepository(
     private val context: Context,
     private val strokeManager: StrokeManager
 ) : DocumentSource {
+    /**
+     * The repository uses a hybrid persistence strategy:
+     * 1. Full Snapshot: Periodically saved as a compressed binary file (`snapshot.bin`).
+     * 2. Operation Log: Incremental changes (Add, RemoveMany, Clear) are appended to `operation.bin`.
+     * 
+     * On load: The snapshot is read first, and then all operations in the log are applied sequentially
+     * to rebuild the current state. This ensures fast saves and high reliability.
+     */
     private companion object {
         const val TAG = "NoteContentRepository"
     }
