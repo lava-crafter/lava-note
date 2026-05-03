@@ -134,46 +134,103 @@ class PageBackgroundRenderer(context: Context) {
         val nativeWidth = pageContent.sourcePageWidth.coerceAtLeast(1f)
         val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
 
-        val visiblePageRect = if (viewportRect != null) {
-            val intersection = RectF(pageRect)
-            intersection.intersect(viewportRect)
-            intersection
+        if (scaleBucket <= 1.0f) {
+            // Whole page rendering for zoom <= 1
+            val request = PdfRenderRequest(
+                identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
+                sourceFile = sourceFile,
+                widthPx = (nativeWidth * scaleBucket).roundToInt().coerceAtLeast(1),
+                heightPx = (nativeHeight * scaleBucket).roundToInt().coerceAtLeast(1),
+                quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH,
+                scaleBucket = scaleBucket,
+                visible = true,
+                nearVisible = true,
+                offsetX = 0,
+                offsetY = 0,
+                nativeWidthPoints = nativeWidth.roundToInt(),
+                nativeHeightPoints = nativeHeight.roundToInt(),
+                fullWidthPx = (nativeWidth * scaleBucket).roundToInt().coerceAtLeast(1),
+                fullHeightPx = (nativeHeight * scaleBucket).roundToInt().coerceAtLeast(1),
+            )
+
+            val snapshot = coordinator.requestSnapshot(request)
+            val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
+            val bitmap = resolvedSnapshot?.bitmap ?: return
+
+            // Use the fallback's actual coordinates if it's not the exact match
+            if (resolvedSnapshot.cacheKey.offsetX == 0 && resolvedSnapshot.cacheKey.offsetY == 0) {
+                canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            } else {
+                // This case is unlikely for whole-page request unless peekSnapshot returned something weird
+                val srcRect = android.graphics.Rect(
+                    resolvedSnapshot.cacheKey.offsetX,
+                    resolvedSnapshot.cacheKey.offsetY,
+                    resolvedSnapshot.cacheKey.offsetX + resolvedSnapshot.renderWidthPx,
+                    resolvedSnapshot.cacheKey.offsetY + resolvedSnapshot.renderHeightPx
+                )
+                canvas.drawBitmap(bitmap, srcRect, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            }
         } else {
-            pageRect
+            // Viewport rendering for zoom > 1
+            val visiblePageRect = if (viewportRect != null) {
+                val intersection = RectF(pageRect)
+                intersection.intersect(viewportRect)
+                intersection
+            } else {
+                pageRect
+            }
+
+            if (visiblePageRect.width() <= 0f || visiblePageRect.height() <= 0f) return
+
+            val offsetX = (visiblePageRect.left - pageRect.left).coerceIn(0f, nativeWidth)
+            val offsetY = (visiblePageRect.top - pageRect.top).coerceIn(0f, nativeHeight)
+            val widthPoints = (visiblePageRect.width()).coerceAtMost(nativeWidth - offsetX)
+            val heightPoints = (visiblePageRect.height()).coerceAtMost(nativeHeight - offsetY)
+
+            val quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
+
+            val request = PdfRenderRequest(
+                identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
+                sourceFile = sourceFile,
+                widthPx = (widthPoints * scaleBucket).roundToInt().coerceAtLeast(1),
+                heightPx = (heightPoints * scaleBucket).roundToInt().coerceAtLeast(1),
+                quality = quality,
+                scaleBucket = scaleBucket,
+                visible = true,
+                nearVisible = true,
+                offsetX = offsetX.roundToInt(),
+                offsetY = offsetY.roundToInt(),
+                nativeWidthPoints = widthPoints.roundToInt(),
+                nativeHeightPoints = heightPoints.roundToInt(),
+                fullWidthPx = (nativeWidth * scaleBucket).roundToInt().coerceAtLeast(1),
+                fullHeightPx = (nativeHeight * scaleBucket).roundToInt().coerceAtLeast(1),
+            )
+
+            val snapshot = coordinator.requestSnapshot(request)
+            val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
+            val bitmap = resolvedSnapshot?.bitmap ?: return
+
+            if (resolvedSnapshot.cacheKey.offsetX == 0 && resolvedSnapshot.cacheKey.offsetY == 0) {
+                // Fallback to whole-page snapshot: calculate src rect based on current viewport
+                val fallbackScale = resolvedSnapshot.cacheKey.scaleBucket
+                val srcLeft = (offsetX * fallbackScale).roundToInt()
+                val srcTop = (offsetY * fallbackScale).roundToInt()
+                val srcRight = ((offsetX + widthPoints) * fallbackScale).roundToInt()
+                val srcBottom = ((offsetY + heightPoints) * fallbackScale).roundToInt()
+                
+                val srcRect = android.graphics.Rect(
+                    srcLeft.coerceAtLeast(0),
+                    srcTop.coerceAtLeast(0),
+                    srcRight.coerceAtMost(bitmap.width),
+                    srcBottom.coerceAtMost(bitmap.height)
+                )
+                canvas.drawBitmap(bitmap, srcRect, RectF(visiblePageRect), Paint(Paint.FILTER_BITMAP_FLAG))
+            } else {
+                // Exact or approximate viewport snapshot
+                val destRect = RectF(visiblePageRect)
+                canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            }
         }
-
-        if (visiblePageRect.width() <= 0f || visiblePageRect.height() <= 0f) return
-
-        val offsetX = (visiblePageRect.left - pageRect.left).coerceIn(0f, nativeWidth)
-        val offsetY = (visiblePageRect.top - pageRect.top).coerceIn(0f, nativeHeight)
-        val widthPoints = (visiblePageRect.width()).coerceAtMost(nativeWidth - offsetX)
-        val heightPoints = (visiblePageRect.height()).coerceAtMost(nativeHeight - offsetY)
-
-        val quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
-
-        val request = PdfRenderRequest(
-            identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
-            sourceFile = sourceFile,
-            widthPx = (widthPoints * scaleBucket).roundToInt().coerceAtLeast(1),
-            heightPx = (heightPoints * scaleBucket).roundToInt().coerceAtLeast(1),
-            quality = quality,
-            scaleBucket = scaleBucket,
-            visible = true,
-            nearVisible = true,
-            offsetX = offsetX.roundToInt(),
-            offsetY = offsetY.roundToInt(),
-            nativeWidthPoints = widthPoints.roundToInt(),
-            nativeHeightPoints = heightPoints.roundToInt(),
-            fullWidthPx = (nativeWidth * scaleBucket).roundToInt().coerceAtLeast(1),
-            fullHeightPx = (nativeHeight * scaleBucket).roundToInt().coerceAtLeast(1),
-        )
-
-        val snapshot = coordinator.requestSnapshot(request)
-        val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
-        val bitmap = resolvedSnapshot?.bitmap ?: return
-
-        val destRect = RectF(visiblePageRect)
-        canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
     }
 
     private fun buildRenderRequest(

@@ -134,10 +134,23 @@ internal class PdfRenderCoordinator private constructor(
             }
         }
 
-        // Fallback: Try smaller buckets (approximate)
-        // In a real implementation, we might iterate through buckets, but for now we'll just try a few.
-        // This is a simplified version of "同 tile 的最大可用更小分辨率缓存".
-        return null
+        // Fallback: Try to find any available snapshot for this identity as a coarse base layer
+        // We look for a whole-page snapshot (offsetX=0, offsetY=0) at a lower or equal scale.
+        val identity = request.identity
+        val candidates = mutableListOf<PdfBitmapSnapshot>()
+        
+        listOf(lowQualityCache, highQualityCache).forEach { cache ->
+            synchronized(cache) {
+                cache.snapshot().forEach { (key, snapshot) ->
+                    if (key.identity == identity && key.offsetX == 0 && key.offsetY == 0) {
+                        candidates.add(snapshot)
+                    }
+                }
+            }
+        }
+        
+        // Return the one with the largest scale <= request.scaleBucket, or just any if none are <=
+        return candidates.maxByOrNull { it.cacheKey.scaleBucket }
     }
 
     fun requestSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {

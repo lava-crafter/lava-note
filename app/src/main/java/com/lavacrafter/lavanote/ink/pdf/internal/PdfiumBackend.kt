@@ -114,7 +114,7 @@ internal class PdfiumBackend(
         Log.d(TAG, "renderPage: page=$pageIndex widthPx=$widthPx heightPx=$heightPx offsetX=$offsetX offsetY=$offsetY nativeWPoints=$nativeWidthPoints nativeHPoints=$nativeHeightPoints highQuality=$highQuality")
         val targetWidth: Int = clampDimension(widthPx)
         val targetHeight: Int = clampDimension(heightPx)
-        val config: Bitmap.Config = Bitmap.Config.ARGB_8888
+            val config: Bitmap.Config = Bitmap.Config.RGB_565
 
         val bitmap: Bitmap = try {
             Bitmap.createBitmap(targetWidth, targetHeight, config)
