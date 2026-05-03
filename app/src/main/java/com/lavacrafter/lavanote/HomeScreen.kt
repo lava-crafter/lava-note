@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -39,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -73,7 +75,7 @@ fun HomeScreen(
             drawerContent = {
                 ModalDrawerSheet(
                     modifier = Modifier.width(300.dp),
-                    drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                    drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     AppSidebar(
                         folders = folders,
@@ -110,7 +112,7 @@ fun HomeScreen(
             drawerContent = {
                 PermanentDrawerSheet(
                     modifier = Modifier.width(if (isSidebarExpanded) 300.dp else 80.dp),
-                    drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                    drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     AppSidebar(
                         folders = folders,
@@ -161,15 +163,24 @@ fun HomeScreenContent(
 ) {
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(
-                title = { },
+            LargeTopAppBar(
+                title = {
+                    Text(
+                        text = when (selectedFolderId) {
+                            null -> "All Notes"
+                            -1L -> "Recent"
+                            -2L -> "Trash"
+                            else -> folders.find { it.id == selectedFolderId }?.name ?: "Folder"
+                        }
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onToggleSidebar) {
                         Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent
+                colors = TopAppBarDefaults.largeTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
                 )
             )
         },
@@ -187,17 +198,6 @@ fun HomeScreenContent(
     ) { padding ->
         Box(modifier = Modifier.padding(padding)) {
             Column(modifier = Modifier.fillMaxSize()) {
-                Text(
-                    text = when (selectedFolderId) {
-                        null -> "All Notes"
-                        -1L -> "Recent"
-                        -2L -> "Trash"
-                        else -> folders.find { it.id == selectedFolderId }?.name ?: "Folder"
-                    },
-                    style = MaterialTheme.typography.headlineLarge,
-                    modifier = Modifier.padding(16.dp)
-                )
-
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 160.dp),
                     contentPadding = PaddingValues(16.dp),
@@ -297,34 +297,22 @@ fun NoteCard(note: NoteEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
         }
     }
 
-    Card(
+    ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
-            .height(200.dp)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+        shape = MaterialTheme.shapes.medium
     ) {
-        Column(
-            modifier = Modifier
-                .padding(16.dp)
-                .fillMaxSize()
-        ) {
-            Text(
-                text = note.title,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Surface(
+        Column {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                color = Color.LightGray.copy(alpha = 0.2f),
-                shape = MaterialTheme.shapes.small
+                    .aspectRatio(1f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 if (previewBitmap != null) {
                     Image(
@@ -333,7 +321,27 @@ fun NoteCard(note: NoteEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
+                } else {
+                    Icon(
+                        Icons.Default.Folder, 
+                        contentDescription = null, 
+                        modifier = Modifier.align(Alignment.Center).size(48.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    )
                 }
+            }
+            Column(
+                modifier = Modifier
+                    .padding(12.dp)
+                    .fillMaxWidth()
+            ) {
+                Text(
+                    text = note.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }
