@@ -73,7 +73,7 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material.icons.filled.MoreVert
@@ -82,6 +82,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -1271,9 +1272,16 @@ fun CanvasScreen(
         )
     }
 
+    fun resetLassoState() {
+        activePointerId = -1
+        activeLassoPageIndex = null
+        selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
+    }
+
     LaunchedEffect(selectedToolType) {
         if (selectedToolType != ToolType.LASSO) {
             selectionMenuVisible = false
+            resetLassoState()
         }
     }
 
@@ -1323,9 +1331,12 @@ fun CanvasScreen(
         }
     }
 
-    fun refreshSelectionOverlay(previewVisible: Boolean = selectionController.mode == SelectionMode.TRANSFORMING) {
+    fun refreshSelectionOverlay(
+        previewVisible: Boolean = selectionController.mode == SelectionMode.TRANSFORMING,
+        isLassoTool: Boolean = false
+    ) {
         val overlayView = selectionOverlayViewRef.value ?: return
-        val selectionVisible = selectionController.selectionBounds != null || selectionController.lassoPoints.isNotEmpty() || previewVisible
+        val selectionVisible = selectionController.selectionBounds != null || selectionController.lassoPoints.isNotEmpty() || previewVisible || isLassoTool
         overlayView.visibility = if (selectionVisible) android.view.View.VISIBLE else android.view.View.GONE
         overlayView.updateSelection(
             bounds = selectionController.selectionBounds,
@@ -1356,8 +1367,9 @@ fun CanvasScreen(
     fun keepSelectionVisible() {
         selectionMenuVisible = false
         selectionMenuAnchor = null
-        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
+        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING, isLassoTool = selectedToolType == ToolType.LASSO)
     }
+
 
     fun rebuildSelectionFromCurrentStrokes(showMenu: Boolean = false) {
         val selectedIds = selectionController.selectedStrokeIds.toList()
@@ -1375,7 +1387,7 @@ fun CanvasScreen(
 
         selectionController.setSelection(selectedIds, bounds)
         historyCanvasViewRef.value?.hiddenStrokeIds = if (selectionController.mode == SelectionMode.TRANSFORMING) selectedIds.toSet() else emptySet()
-        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
+                        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING, isLassoTool = selectedToolTypeState.value == ToolType.LASSO)
 
         if (showMenu) {
             selectionMenuAnchor = selectionMenuAnchorForBounds(bounds, selectionController.transform, viewportTransform)
@@ -1452,7 +1464,7 @@ fun CanvasScreen(
         )
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         historyCanvasViewRef.value?.rebuildHistory()
-        refreshSelectionOverlay(previewVisible = false)
+        refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
         openSelectionMenu()
         return true
     }
@@ -1463,7 +1475,7 @@ fun CanvasScreen(
         activeLassoPageIndex = null
         selectionController.beginTransform(handle, pointerCanvas)
         historyCanvasViewRef.value?.hiddenStrokeIds = selectionController.selectedStrokeIds.toSet()
-        refreshSelectionOverlay(previewVisible = true)
+                                      refreshSelectionOverlay(previewVisible = true, isLassoTool = selectedToolType == ToolType.LASSO)
     }
 
     fun beginNewLasso(pointerCanvas: Offset, pageIndex: Int) {
@@ -1471,13 +1483,13 @@ fun CanvasScreen(
         activeLassoPageIndex = pageIndex
         selectionController.beginLasso()
         selectionController.lassoPoints.add(pointerCanvas)
-        refreshSelectionOverlay(previewVisible = false)
+        refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
     }
 
     fun appendLassoPoint(pointerCanvas: Offset) {
         if (selectionController.lassoPoints.isEmpty()) {
             selectionController.lassoPoints.add(pointerCanvas)
-            refreshSelectionOverlay(previewVisible = false)
+            refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
             return
         }
 
@@ -1486,7 +1498,7 @@ fun CanvasScreen(
         val deltaY = pointerCanvas.y - lastPoint.y
         if (deltaX * deltaX + deltaY * deltaY >= 9f) {
             selectionController.lassoPoints.add(pointerCanvas)
-            refreshSelectionOverlay(previewVisible = false)
+            refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
         }
     }
 
@@ -1521,7 +1533,7 @@ fun CanvasScreen(
 
         selectionController.setSelection(selectedIds, bounds)
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
-        refreshSelectionOverlay(previewVisible = false)
+        refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
         openSelectionMenu()
     }
 
@@ -1556,7 +1568,7 @@ fun CanvasScreen(
         if (transformedStrokes.isEmpty()) {
             selectionController.cancelTransform()
             historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
-            refreshSelectionOverlay(previewVisible = false)
+            refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
             return
         }
 
@@ -1576,7 +1588,7 @@ fun CanvasScreen(
         selectionMenuVisible = false
         selectionMenuAnchor = null
         activeLassoPageIndex = null
-        refreshSelectionOverlay(previewVisible = false)
+        refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
         android.util.Log.d("CanvasScreen", "commitSelectionTransform handle=${gestureStart.handle} strokes=${transformedStrokes.size}")
     }
 
@@ -1589,7 +1601,7 @@ fun CanvasScreen(
             selectionController.transform,
             viewportTransform
         )
-        refreshSelectionOverlay(previewVisible = false)
+        refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
     }
 
     fun handleLassoTouchEvent(event: MotionEvent): Boolean {
@@ -1669,7 +1681,7 @@ fun CanvasScreen(
                                 val gestureStart = selectionController.gestureStart
                                 if (gestureStart != null) {
                                     selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
-                                    refreshSelectionOverlay(previewVisible = true)
+        refreshSelectionOverlay(previewVisible = true, isLassoTool = selectedToolType == ToolType.LASSO)
                                 }
                             }
 
@@ -2806,26 +2818,30 @@ fun CanvasScreen(
                             isFocusable = false
                             isFocusableInTouchMode = false
                             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            onLassoTouchEvent = { event ->
+                                selectionOverlayLongPressDetector?.onTouchEvent(event)
+                                handleLassoTouchEvent(event)
+                            }
                             selectionOverlayLongPressDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
                                 override fun onDown(e: MotionEvent): Boolean {
                                     return true
                                 }
+                                 override fun onLongPress(e: MotionEvent) {
+                                     if (selectedToolTypeState.value != ToolType.LASSO) {
+                                         return
+                                     }
+                                     if (selectionController.mode == SelectionMode.TRANSFORMING) {
+                                         return
+                                     }
+                                     if (selectionController.clipboardStrokeData.isEmpty()) {
+                                         return
+                                     }
+                                     pasteSelectionAt(viewportTransformState.value.screenToDocument(Offset(e.x, e.y)))
+                                 }
+                             })
+                             selectionOverlayViewRef.value = this
+                         }
 
-                                override fun onLongPress(e: MotionEvent) {
-                                    if (selectedToolTypeState.value != ToolType.LASSO) {
-                                        return
-                                    }
-                                    if (selectionController.mode == SelectionMode.TRANSFORMING) {
-                                        return
-                                    }
-                                    if (selectionController.clipboardStrokeData.isEmpty()) {
-                                        return
-                                    }
-                                    pasteSelectionAt(viewportTransformState.value.screenToDocument(Offset(e.x, e.y)))
-                                }
-                            })
-                            selectionOverlayViewRef.value = this
-                        }
                     },
                     update = { overlayView ->
                         overlayView.scaleX = 1f
@@ -2835,20 +2851,13 @@ fun CanvasScreen(
                         overlayView.pivotX = 0f
                         overlayView.pivotY = 0f
                         overlayView.setViewportTransform(viewportTransform)
-                        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING)
+        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING, isLassoTool = selectedToolType == ToolType.LASSO)
+
                     }
                 )
-
-                if (selectedToolType == ToolType.LASSO) {
-                    Box(
-                        modifier = drawingSurfaceModifier.pointerInteropFilter { event ->
-                            selectionOverlayLongPressDetector?.onTouchEvent(event)
-                            handleLassoTouchEvent(event)
-                        }
-                    )
-                }
             }
         }
+
 
         if (pageLayout != null && pageCount > 0) {
             ComposeCanvas(
@@ -3005,7 +3014,7 @@ fun CanvasScreen(
                 .padding(top = 12.dp, start = 12.dp)
                 .background(ComposeColor(0xFF303030).copy(alpha = 0.6f), CircleShape)
         ) {
-            Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
+            Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
         }
 
         FloatingNoteToolbar(
@@ -3122,7 +3131,7 @@ fun CanvasScreen(
                 }
                 ToolbarAction.LASSO -> {
                     IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
-                        Icon(imageVector = Icons.Default.Gesture, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
+                        Icon(imageVector = Icons.Default.CropFree, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                     }
                 }
                 ToolbarAction.MATH_PAGE -> {
@@ -3152,7 +3161,7 @@ fun CanvasScreen(
                     }
                     ToolbarAction.SIDEBAR -> {
                         IconButton(onClick = { sidebarVisible = !sidebarVisible }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
+                            Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
                         }
                     }
                 }
@@ -3213,22 +3222,7 @@ fun CanvasScreen(
                     },
                     leadingIcon = { Icon(Icons.Default.Calculate, null) }
                 )
-                DropdownMenuItem(
-                    text = { Text("Undo") },
-                    onClick = {
-                        performUndo()
-                        showMoreMenu = false
-                    },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Undo, null) }
-                )
-                DropdownMenuItem(
-                    text = { Text("Redo") },
-                    onClick = {
-                        performRedo()
-                        showMoreMenu = false
-                    },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Redo, null) }
-                )
+
             }
         }
 
@@ -3594,6 +3588,9 @@ private fun PageThumbnailList(
 ) {
     if (pageLayout == null) return
     
+    val context = LocalContext.current
+    val sharedRenderer = remember(context) { com.lavacrafter.notes.ink.InkBackendFactory.createHistoryRenderer(context) }
+    
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -3609,6 +3606,7 @@ private fun PageThumbnailList(
                 noteId = noteId,
                 pageContents = pageContents,
                 noteContentFileStore = noteContentFileStore,
+                renderer = sharedRenderer,
                 onPageSelected = onPageSelected
             )
         }
@@ -3625,67 +3623,52 @@ private fun PageThumbnailItem(
     noteId: Long,
     pageContents: List<PageContentData>,
     noteContentFileStore: NoteContentFileStore?,
+    renderer: com.lavacrafter.notes.ink.InkHistoryRenderer,
     onPageSelected: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    val bitmapState = produceState<android.graphics.Bitmap?>(initialValue = null, spec) {
-        val content = spec.content
-        if (content.type == PageContentType.PDF && content.sourcePath != null) {
-            val coordinator = PdfRenderCoordinator.shared(context)
-            val request = PdfRenderRequest(
-                identity = PdfPageIdentity(0, content.sourcePath, content.sourcePageIndex),
-                sourceFile = File(content.sourcePath),
-                widthPx = 120,
-                heightPx = (120 * (content.sourcePageHeight / content.sourcePageWidth)).toInt(),
-                quality = PdfRenderQuality.LOW,
-                scaleBucket = 1f,
-                visible = true,
-                nearVisible = true
+    val bitmapState = produceState<android.graphics.Bitmap?>(initialValue = null, spec, drawingData.contentRevision) {
+        delay(300)
+        withContext(Dispatchers.Default) {
+            val layout = pageLayout
+            val pageWidth = layout?.documentWidthPx ?: 800f
+            val pageSpec = layout?.pageSpecs?.getOrNull(spec.index)
+            val pageHeight = pageSpec?.bottomPx ?: 1200f
+            val pageTop = pageSpec?.topPx ?: 0f
+            
+            val thumbWidth = 120
+            val thumbHeight = (120 * (pageHeight / pageWidth)).toInt().coerceAtLeast(1)
+            
+            val bitmap = android.graphics.Bitmap.createBitmap(thumbWidth, thumbHeight, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            canvas.drawColor(ComposeColor(0xFFF0F0F0).toArgb())
+            
+            val scale = thumbWidth / pageWidth
+            val transform = CanvasViewportTransform(
+                scale = scale,
+                offsetX = 0f,
+                offsetY = -pageTop * scale
             )
-            value = coordinator?.awaitSnapshot(request)?.bitmap
-        } else {
-            withContext(Dispatchers.Default) {
-                val layout = pageLayout
-                val pageWidth = layout?.documentWidthPx ?: 800f
-                val pageSpec = layout?.pageSpecs?.getOrNull(spec.index)
-                val pageHeight = pageSpec?.bottomPx ?: 1200f
-                val pageTop = pageSpec?.topPx ?: 0f
-                
-                val thumbWidth = 120
-                val thumbHeight = (120 * (pageHeight / pageWidth)).toInt().coerceAtLeast(1)
-                
-                val bitmap = android.graphics.Bitmap.createBitmap(thumbWidth, thumbHeight, android.graphics.Bitmap.Config.ARGB_8888)
-                val canvas = android.graphics.Canvas(bitmap)
-                canvas.drawColor(ComposeColor(0xFFF0F0F0).toArgb())
-                
-                val scale = thumbWidth / pageWidth
-                val transform = CanvasViewportTransform(
-                    scale = scale,
-                    offsetX = 0f,
-                    offsetY = -pageTop * scale
+            
+            renderer.render(
+                canvas,
+                InkHistoryRenderState(
+                    drawingData = drawingData,
+                    hiddenStrokeIds = emptySet(),
+                    canvasConfig = canvasConfig,
+                    canvasDimensions = android.util.Size(pageWidth.toInt(), pageHeight.toInt()),
+                    pageLayout = layout,
+                    pageGapPx = canvasPageGapPx,
+                    viewportTransform = transform,
+                    viewportRect = RectF(0f, pageTop, pageWidth, pageHeight),
+                    contentRevision = drawingData.contentRevision,
+                    noteId = noteId,
+                    pageContents = pageContents,
+                    noteContentFileStore = noteContentFileStore,
+                    pageBackgroundRenderer = PageBackgroundRenderer(context)
                 )
-                
-                val renderer = com.lavacrafter.notes.ink.InkBackendFactory.createHistoryRenderer(context)
-                renderer.render(
-                    canvas,
-                    InkHistoryRenderState(
-                        drawingData = drawingData,
-                        hiddenStrokeIds = emptySet(),
-                        canvasConfig = canvasConfig,
-                        canvasDimensions = android.util.Size(pageWidth.toInt(), pageHeight.toInt()),
-                        pageLayout = layout,
-                        pageGapPx = canvasPageGapPx,
-                        viewportTransform = transform,
-                        viewportRect = RectF(0f, pageTop, pageWidth, pageHeight),
-                        contentRevision = drawingData.contentRevision,
-                        noteId = noteId,
-                        pageContents = pageContents,
-                        noteContentFileStore = noteContentFileStore,
-                        pageBackgroundRenderer = PageBackgroundRenderer(context)
-                    )
-                )
-                value = bitmap
-            }
+            )
+            value = bitmap
         }
     }
     
@@ -3698,13 +3681,13 @@ private fun PageThumbnailItem(
         Box(
             modifier = Modifier
                 .width(120.dp)
-                .height(if (spec.content.type == PageContentType.PDF) 120.dp * (spec.content.sourcePageHeight / spec.content.sourcePageWidth) else 160.dp)
+                .height(120.dp * (spec.heightPx / spec.widthPx))
                 .clip(RoundedCornerShape(4.dp))
                 .background(ComposeColor(0xFFF0F0F0))
                 .border(1.dp, ComposeColor.Gray, RoundedCornerShape(4.dp)),
             contentAlignment = Alignment.Center
         ) {
-            if (spec.content.type == PageContentType.PDF && bitmapState.value != null) {
+            if (bitmapState.value != null) {
                 Image(
                     bitmap = bitmapState.value!!.asImageBitmap(),
                     contentDescription = "Page ${spec.index + 1} thumbnail",

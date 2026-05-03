@@ -27,6 +27,7 @@ import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal class PdfiumBackend(
     context: Context,
@@ -114,7 +115,7 @@ internal class PdfiumBackend(
         Log.d(TAG, "renderPage: page=$pageIndex widthPx=$widthPx heightPx=$heightPx offsetX=$offsetX offsetY=$offsetY nativeWPoints=$nativeWidthPoints nativeHPoints=$nativeHeightPoints highQuality=$highQuality")
         val targetWidth: Int = clampDimension(widthPx)
         val targetHeight: Int = clampDimension(heightPx)
-            val config: Bitmap.Config = Bitmap.Config.RGB_565
+        val config: Bitmap.Config = Bitmap.Config.ARGB_8888
 
         val bitmap: Bitmap = try {
             Bitmap.createBitmap(targetWidth, targetHeight, config)
@@ -126,6 +127,7 @@ internal class PdfiumBackend(
             return null
         }
 
+        // Use a distinct color to debug background issues
         bitmap.eraseColor(android.graphics.Color.WHITE)
 
         val rendered: Boolean = try {
@@ -134,25 +136,50 @@ internal class PdfiumBackend(
                     throw IllegalStateException("Unable to open PDF page $pageIndex")
                 }
                 try {
-                    if (!renderBitmap(
+                    // Try a variety of rendering strategies
+                    // 1. Try basic render (most wrappers have this)
+                    if (tryBasicRender(bitmap, handle.document, pageIndex)) {
+                        return@withLockedDocument true
+                    }
+
+                    // 2. Try render with dimensions (Pixels)
+                    if (renderBitmap(
                             document = handle.document,
                             bitmap = bitmap,
                             pageIndex = pageIndex,
                             offsetX = offsetX,
                             offsetY = offsetY,
-                            widthPx = nativeWidthPoints,
-                            heightPx = nativeHeightPoints,
+                            widthPx = targetWidth,
+                            heightPx = targetHeight,
                             highQuality = highQuality,
                         )
                     ) {
-                        throw IllegalStateException("Unable to render PDF page $pageIndex")
+                        return@withLockedDocument true
                     }
+
+                    // 3. Try render with dimensions (Points)
+                    if (nativeWidthPoints > 0 && nativeHeightPoints > 0) {
+                        if (renderBitmap(
+                                document = handle.document,
+                                bitmap = bitmap,
+                                pageIndex = pageIndex,
+                                offsetX = offsetX,
+                                offsetY = offsetY,
+                                widthPx = nativeWidthPoints,
+                                heightPx = nativeHeightPoints,
+                                highQuality = highQuality,
+                            )
+                        ) {
+                            return@withLockedDocument true
+                        }
+                    }
+
+                    throw IllegalStateException("All render attempts failed for page $pageIndex")
                 } finally {
                     if (!closePage(handle.document, pageIndex)) {
                         Log.w(TAG, "closePage failed for page=$pageIndex")
                     }
                 }
-                true
             }
         } catch (oom: OutOfMemoryError) {
             Log.w(TAG, "Rendering OOM for page=$pageIndex highQuality=$highQuality", oom)
@@ -162,14 +189,23 @@ internal class PdfiumBackend(
             false
         }
 
-        if (!rendered) {
-            if (highQuality) {
-                return renderPage(handle, pageIndex, widthPx, heightPx, false, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
-            }
-            return null
+        if (!rendered && highQuality) {
+            return renderPage(handle, pageIndex, widthPx, heightPx, false, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
         }
 
-        return immutableCopy(bitmap)
+        return if (rendered) immutableCopy(bitmap) else null
+    }
+
+    private fun tryBasicRender(bitmap: Bitmap, document: Any, pageIndex: Int): Boolean {
+        val variants = listOf(
+            listOf(bitmap, document, pageIndex),
+            listOf(document, bitmap, pageIndex)
+        )
+        return invokeVoidBestEffort(
+            receiver = core,
+            methodNames = listOf("renderPage", "renderPageBitmap"),
+            argumentVariants = variants
+        )
     }
 
     fun getPageDimensions(handle: PdfiumDocumentHandle, pageIndex: Int): PdfPageDimensions? {
@@ -283,27 +319,27 @@ internal class PdfiumBackend(
         offsetY: Int = 0,
     ): Boolean {
         val variants: List<List<Any?>> = buildList {
-            // Try a wide variety of signatures for cropping
+            // Most common PDFium wrapper signatures
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx))
             
-            // Try with document first
+            // Alternatives with document first
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx))
-            
-            // Try without offset/size (full page) as last resort
-            add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
-            add(listOf(document, bitmap, pageIndex, widthPx, heightPx))
         }
-        return invokeVoidBestEffort(
+        val success = invokeVoidBestEffort(
             receiver = core,
             methodNames = listOf("renderPageBitmap", "renderPage"),
             argumentVariants = variants,
         )
+        if (success) {
+            // Log which method was likely used by checking the methodCache
+            // (This is a bit hacky but helps debugging)
+            // Log.d(TAG, "Successfully rendered using one of the variants")
+        }
+        return success
     }
 
     private fun immutableCopy(bitmap: Bitmap): Bitmap {

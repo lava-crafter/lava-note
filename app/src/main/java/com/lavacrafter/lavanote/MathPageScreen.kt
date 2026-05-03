@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.ZoomIn
@@ -703,7 +704,7 @@ fun MathPageScreen(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier.heightIn(min = 44.dp)
                         ) {
-                            Icon(imageVector = Icons.Default.ZoomIn, contentDescription = "坐标轴", modifier = Modifier.padding(end = 8.dp))
+                            Icon(imageVector = Icons.Default.GridOn, contentDescription = "坐标轴", modifier = Modifier.padding(end = 8.dp))
                             Text("坐标轴")
                         }
                         DropdownMenu(

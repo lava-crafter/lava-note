@@ -108,8 +108,10 @@ fun FloatingNoteToolbar(
                             change.consume()
                             val dragMaxX = (viewportWidthPx - toolbarWidthPx).coerceAtLeast(1)
                             val dragMaxY = (viewportHeightPx - toolbarHeightPx).coerceAtLeast(1)
-                            val nextX = (offsetXPx + dragAmount.x).coerceIn(0f, dragMaxX.toFloat())
-                            val nextY = (offsetYPx + dragAmount.y).coerceIn(0f, dragMaxY.toFloat())
+                            val currentOffsetX = (position.x * dragMaxX).roundToInt()
+                            val currentOffsetY = (position.y * dragMaxY).roundToInt()
+                            val nextX = (currentOffsetX + dragAmount.x).coerceIn(0f, dragMaxX.toFloat())
+                            val nextY = (currentOffsetY + dragAmount.y).coerceIn(0f, dragMaxY.toFloat())
                             val nextPosition = ToolbarPosition(
                                 x = if (dragMaxX <= 0) 0f else (nextX / dragMaxX),
                                 y = if (dragMaxY <= 0) 0f else (nextY / dragMaxY),

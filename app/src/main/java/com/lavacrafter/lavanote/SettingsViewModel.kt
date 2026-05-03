@@ -88,6 +88,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setToolbarPosition(x: Float, y: Float) {
+        val current = uiState.value.toolbarConfig
+        persistToolbarConfig(current.copy(position = com.lavacrafter.notes.ui.toolbar.ToolbarPosition(x, y)))
+    }
+
     fun setToolbarOrientation(orientation: ToolbarOrientation) {
         val current = uiState.value.toolbarConfig
         persistToolbarConfig(current.copy(orientation = orientation))

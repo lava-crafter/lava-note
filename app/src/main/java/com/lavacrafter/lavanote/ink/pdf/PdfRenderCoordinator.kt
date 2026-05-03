@@ -135,14 +135,14 @@ internal class PdfRenderCoordinator private constructor(
         }
 
         // Fallback: Try to find any available snapshot for this identity as a coarse base layer
-        // We look for a whole-page snapshot (offsetX=0, offsetY=0) at a lower or equal scale.
+        // We look for a whole-page snapshot (isWholePage=true) at a lower or equal scale.
         val identity = request.identity
         val candidates = mutableListOf<PdfBitmapSnapshot>()
         
         listOf(lowQualityCache, highQualityCache).forEach { cache ->
             synchronized(cache) {
                 cache.snapshot().forEach { (key, snapshot) ->
-                    if (key.identity == identity && key.offsetX == 0 && key.offsetY == 0) {
+                    if (key.identity == identity && key.isWholePage) {
                         candidates.add(snapshot)
                     }
                 }

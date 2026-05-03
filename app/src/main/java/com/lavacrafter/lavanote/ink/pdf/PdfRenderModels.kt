@@ -36,6 +36,7 @@ internal data class PdfBitmapCacheKey(
     val heightPx: Int,
     val quality: PdfRenderQuality,
     val scaleBucket: Float,
+    val isWholePage: Boolean,
     val offsetX: Int = 0,
     val offsetY: Int = 0,
 )
@@ -49,6 +50,7 @@ internal data class PdfRenderRequest(
     val scaleBucket: Float,
     val visible: Boolean,
     val nearVisible: Boolean,
+    val isWholePage: Boolean = false,
     val offsetX: Int = 0,
     val offsetY: Int = 0,
     val nativeWidthPoints: Int = 0,
@@ -63,6 +65,7 @@ internal data class PdfRenderRequest(
             heightPx = heightPx,
             quality = quality,
             scaleBucket = scaleBucket,
+            isWholePage = isWholePage,
             offsetX = offsetX,
             offsetY = offsetY,
         )

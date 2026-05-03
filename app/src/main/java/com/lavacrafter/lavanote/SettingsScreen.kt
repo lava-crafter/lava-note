@@ -25,7 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotTouch
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -42,12 +42,41 @@ import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.model.CanvasOrientation
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.FloatingToolbarSettingsScreen
 import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
+
+enum class SettingsPage {
+    Main,
+    ToolbarCustomization
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onNavigateBack: () -> Unit,
+    viewModel: SettingsViewModel = viewModel()
+) {
+    var currentPage by remember { mutableStateOf(SettingsPage.Main) }
+    
+    if (currentPage == SettingsPage.ToolbarCustomization) {
+        FloatingToolbarSettingsScreen(
+            onNavigateBack = { currentPage = SettingsPage.Main },
+            viewModel = viewModel
+        )
+    } else {
+        SettingsMainScreen(
+            onNavigateBack = onNavigateBack,
+            onNavigateToToolbarCustomization = { currentPage = SettingsPage.ToolbarCustomization },
+            viewModel = viewModel
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsMainScreen(
+    onNavigateBack: () -> Unit,
+    onNavigateToToolbarCustomization: () -> Unit,
     viewModel: SettingsViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -104,7 +133,7 @@ fun SettingsScreen(
                     SettingsClickableItem(
                         title = "Accent Color",
                         description = "Current: ${uiState.accentColor}",
-                        icon = Icons.Default.Edit,
+                        icon = Icons.Default.Palette,
                         onClick = { showColorPicker = true }
                     )
 
@@ -124,17 +153,11 @@ fun SettingsScreen(
 
             item {
                 SettingsGroup(title = "Toolbar") {
-                    SettingsToolbarOrientationItem(
-                        orientation = uiState.toolbarConfig.orientation,
-                        onOrientationChange = { viewModel.setToolbarOrientation(it) }
-                    )
-
-                    SettingsToolbarActionsEditor(
-                        config = uiState.toolbarConfig,
-                        onToggle = { action, visible -> viewModel.setToolbarActionVisible(action, visible) },
-                        onMoveUp = { action -> viewModel.moveToolbarActionUp(action) },
-                        onMoveDown = { action -> viewModel.moveToolbarActionDown(action) },
-                        onReset = { viewModel.resetToolbarConfig() }
+                    SettingsClickableItem(
+                        title = "Customize Floating Toolbar",
+                        description = "Rearrange buttons and adjust position",
+                        icon = Icons.Default.Tune,
+                        onClick = onNavigateToToolbarCustomization
                     )
                 }
             }
@@ -374,124 +397,4 @@ fun SettingsCanvasDropdownItem(
             }
         }
     )
-}
-
-@Composable
-private fun SettingsToolbarOrientationItem(
-    orientation: ToolbarOrientation,
-    onOrientationChange: (ToolbarOrientation) -> Unit
-) {
-    ListItem(
-        leadingContent = { Icon(Icons.Default.Tune, contentDescription = null) },
-        headlineContent = { Text("Toolbar Orientation") },
-        supportingContent = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = orientation == ToolbarOrientation.HORIZONTAL,
-                    onClick = { onOrientationChange(ToolbarOrientation.HORIZONTAL) },
-                    label = { Text("Horizontal") }
-                )
-                FilterChip(
-                    selected = orientation == ToolbarOrientation.VERTICAL,
-                    onClick = { onOrientationChange(ToolbarOrientation.VERTICAL) },
-                    label = { Text("Vertical") }
-                )
-            }
-        }
-    )
-}
-
-@Composable
-private fun SettingsToolbarActionsEditor(
-    config: ToolbarLayoutConfig,
-    onToggle: (ToolbarAction, Boolean) -> Unit,
-    onMoveUp: (ToolbarAction) -> Unit,
-    onMoveDown: (ToolbarAction) -> Unit,
-    onReset: () -> Unit
-) {
-    val essentials = ToolbarLayoutConfig.essentialActions
-    val allActions = ToolbarAction.entries
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Visible Buttons", style = MaterialTheme.typography.labelLarge)
-            TextButton(onClick = onReset) {
-                Text("Reset")
-            }
-        }
-
-        config.visibleActions.forEachIndexed { index, action ->
-            ListItem(
-                headlineContent = { Text(toolbarActionLabel(action)) },
-                supportingContent = {
-                    Text(if (action in essentials) "Essential button" else "Optional")
-                },
-                trailingContent = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            enabled = index > 0,
-                            onClick = { onMoveUp(action) }
-                        ) {
-                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move Up")
-                        }
-                        IconButton(
-                            enabled = index < config.visibleActions.lastIndex,
-                            onClick = { onMoveDown(action) }
-                        ) {
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move Down")
-                        }
-                        Switch(
-                            checked = true,
-                            onCheckedChange = { checked ->
-                                if (action !in essentials) {
-                                    onToggle(action, checked)
-                                }
-                            },
-                            enabled = action !in essentials
-                        )
-                    }
-                }
-            )
-        }
-
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        allActions
-            .filterNot { it in config.visibleActions }
-            .forEach { action ->
-                ListItem(
-                    headlineContent = { Text(toolbarActionLabel(action)) },
-                    supportingContent = { Text("Hidden") },
-                    trailingContent = {
-                        Switch(
-                            checked = false,
-                            onCheckedChange = { checked -> onToggle(action, checked) }
-                        )
-                    }
-                )
-            }
-    }
-}
-
-private fun toolbarActionLabel(action: ToolbarAction): String {
-    return when (action) {
-        ToolbarAction.PEN -> "Pen"
-        ToolbarAction.HIGHLIGHTER -> "Highlighter"
-        ToolbarAction.ERASER -> "Eraser"
-        ToolbarAction.LASSO -> "Lasso"
-        ToolbarAction.ADD_PAGE -> "Add Page"
-        ToolbarAction.PDF_IMPORT -> "PDF Import"
-        ToolbarAction.MATH_PAGE -> "Math Page"
-        ToolbarAction.MATH_EDITOR -> "Math Editor"
-        ToolbarAction.SHAPES -> "Shapes"
-        ToolbarAction.UNDO -> "Undo"
-        ToolbarAction.REDO -> "Redo"
-        ToolbarAction.SIDEBAR -> "Sidebar"
-    }
 }

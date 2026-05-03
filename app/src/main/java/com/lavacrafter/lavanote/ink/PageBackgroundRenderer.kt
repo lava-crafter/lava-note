@@ -134,8 +134,9 @@ class PageBackgroundRenderer(context: Context) {
         val nativeWidth = pageContent.sourcePageWidth.coerceAtLeast(1f)
         val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
 
-        if (scaleBucket <= 1.0f) {
-            // Whole page rendering for zoom <= 1
+        // Increase threshold to 3.0 for better stability in common zoom ranges
+        if (scaleBucket <= 3.0f) {
+            // Whole page rendering
             val request = PdfRenderRequest(
                 identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
                 sourceFile = sourceFile,
@@ -145,6 +146,7 @@ class PageBackgroundRenderer(context: Context) {
                 scaleBucket = scaleBucket,
                 visible = true,
                 nearVisible = true,
+                isWholePage = true,
                 offsetX = 0,
                 offsetY = 0,
                 nativeWidthPoints = nativeWidth.roundToInt(),
@@ -157,21 +159,10 @@ class PageBackgroundRenderer(context: Context) {
             val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
             val bitmap = resolvedSnapshot?.bitmap ?: return
 
-            // Use the fallback's actual coordinates if it's not the exact match
-            if (resolvedSnapshot.cacheKey.offsetX == 0 && resolvedSnapshot.cacheKey.offsetY == 0) {
-                canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
-            } else {
-                // This case is unlikely for whole-page request unless peekSnapshot returned something weird
-                val srcRect = android.graphics.Rect(
-                    resolvedSnapshot.cacheKey.offsetX,
-                    resolvedSnapshot.cacheKey.offsetY,
-                    resolvedSnapshot.cacheKey.offsetX + resolvedSnapshot.renderWidthPx,
-                    resolvedSnapshot.cacheKey.offsetY + resolvedSnapshot.renderHeightPx
-                )
-                canvas.drawBitmap(bitmap, srcRect, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
-            }
+            // Always draw whole page to pageRect when in whole-page mode
+            canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
         } else {
-            // Viewport rendering for zoom > 1
+            // Viewport rendering for extreme zoom (> 3.0)
             val visiblePageRect = if (viewportRect != null) {
                 val intersection = RectF(pageRect)
                 intersection.intersect(viewportRect)
@@ -198,6 +189,7 @@ class PageBackgroundRenderer(context: Context) {
                 scaleBucket = scaleBucket,
                 visible = true,
                 nearVisible = true,
+                isWholePage = false,
                 offsetX = offsetX.roundToInt(),
                 offsetY = offsetY.roundToInt(),
                 nativeWidthPoints = widthPoints.roundToInt(),
@@ -210,23 +202,12 @@ class PageBackgroundRenderer(context: Context) {
             val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
             val bitmap = resolvedSnapshot?.bitmap ?: return
 
-            if (resolvedSnapshot.cacheKey.offsetX == 0 && resolvedSnapshot.cacheKey.offsetY == 0) {
-                // Fallback to whole-page snapshot: calculate src rect based on current viewport
-                val fallbackScale = resolvedSnapshot.cacheKey.scaleBucket
-                val srcLeft = (offsetX * fallbackScale).roundToInt()
-                val srcTop = (offsetY * fallbackScale).roundToInt()
-                val srcRight = ((offsetX + widthPoints) * fallbackScale).roundToInt()
-                val srcBottom = ((offsetY + heightPoints) * fallbackScale).roundToInt()
-                
-                val srcRect = android.graphics.Rect(
-                    srcLeft.coerceAtLeast(0),
-                    srcTop.coerceAtLeast(0),
-                    srcRight.coerceAtMost(bitmap.width),
-                    srcBottom.coerceAtMost(bitmap.height)
-                )
-                canvas.drawBitmap(bitmap, srcRect, RectF(visiblePageRect), Paint(Paint.FILTER_BITMAP_FLAG))
+            if (resolvedSnapshot.cacheKey.isWholePage) {
+                // Simplified fallback: just draw whole page scaled to fit the page area
+                // This is a safe fallback that won't cause tiling
+                canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
             } else {
-                // Exact or approximate viewport snapshot
+                // Exact viewport snapshot
                 val destRect = RectF(visiblePageRect)
                 canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
             }

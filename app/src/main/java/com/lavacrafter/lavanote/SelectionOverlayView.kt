@@ -75,6 +75,8 @@ class SelectionOverlayView @JvmOverloads constructor(
     private var displayScale: Float = 1f
     private val transformMatrix = Matrix()
 
+    var onLassoTouchEvent: ((MotionEvent) -> Boolean)? = null
+
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
         transformMatrix.set(viewportTransform.documentToScreenMatrix())
         invalidate()
@@ -117,7 +119,7 @@ class SelectionOverlayView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        return false
+        return onLassoTouchEvent?.invoke(event) ?: false
     }
 
     override fun onDraw(canvas: Canvas) {
