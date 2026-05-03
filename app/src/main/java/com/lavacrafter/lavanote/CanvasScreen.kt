@@ -237,15 +237,10 @@ private fun Rect?.toInProgressStrokeMaskPath(viewWidth: Int, viewHeight: Int): P
     }
 }
 
-private class LowLatencyInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context), SurfaceHolder.Callback {
+private class LowLatencyInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context) {
     private val clipRect = Rect()
     private var hasClipRect = false
 
-    private val surfaceView = SurfaceView(context).apply {
-        setBackgroundColor(Color.TRANSPARENT)
-        holder.addCallback(this@LowLatencyInProgressStrokesHost)
-    }
-    
     val inProgressView: InProgressStrokesView = InProgressStrokesView(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
         isClickable = false
@@ -257,21 +252,7 @@ private class LowLatencyInProgressStrokesHost(context: Context) : android.widget
     init {
         clipChildren = false
         clipToPadding = false
-        addView(surfaceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-    }
-
-    override fun surfaceCreated(holder: SurfaceHolder) {
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        inProgressView.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
-        )
-        inProgressView.layout(0, 0, width, height)
-    }
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        addView(inProgressView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     fun setClipRect(value: Rect?) {
@@ -283,12 +264,6 @@ private class LowLatencyInProgressStrokesHost(context: Context) : android.widget
 
     fun render() {
         // Temporarily disabled due to GLFrontBufferedRenderer API issues
-        // renderer?.render { canvas ->
-        //     if (hasClipRect) {
-        //         canvas.clipRect(clipRect)
-        //     }
-        //     inProgressView.draw(canvas)
-        // }
     }
 }
 
@@ -740,7 +715,11 @@ fun CanvasScreen(
     fun cancelViewportFling() {
         viewportFlingJob?.cancel()
     }
-
+    
+    fun cancelHistoryPrefetch() {
+        historyPrefetchJobRef.getAndSet(null)?.cancel()
+    }
+    
     fun scheduleHistoryPrefetch() {
         // No-op
     }
@@ -1899,7 +1878,7 @@ fun CanvasScreen(
                     }
 
                     inProgressInkBrushes.remove(inkId)
-
+                    
                     val shouldCommit = committedInkIds.putIfAbsent(inkId, true) == null
                     if (shouldCommit) {
                         if (pendingStroke != null) {
@@ -1934,15 +1913,10 @@ fun CanvasScreen(
                             android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
                         }
                     }
-
+                    
+                    inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
                     if (pendingStroke != null) {
                         pendingStrokesByInkId.putIfAbsent(inkId, mergedStroke)
-                    } else {
-                        inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
-                        android.util.Log.d(
-                            "CanvasScreen",
-                            "commitAndDrainFinishedSdkStrokes: cleared stale finished inkId=$inkId committed=$shouldCommit"
-                        )
                     }
                 }
                 // Do not remove keys from committedInkIds; keep them so we don't accidentally re-commit
@@ -2168,6 +2142,73 @@ fun CanvasScreen(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars)
+            .pointerInput(palmRejectionEnabled, selectedToolType) {
+                awaitEachGesture {
+                    cancelViewportFling()
+                    val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
+                    var canvasTransformActive = false
+                    var gestureHadMultiTouch = false
+                    do {
+                        val event = awaitPointerEvent()
+                        val validChanges = event.changes.filter { !it.isConsumed }
+                        val hasStylus = validChanges.any { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus || it.type == androidx.compose.ui.input.pointer.PointerType.Eraser }
+                        val isMultiTouch = validChanges.size >= 2
+                        val isSingleFingerTouch = validChanges.size == 1 && validChanges.firstOrNull()?.type == androidx.compose.ui.input.pointer.PointerType.Touch
+                        val isViewportGesture = !fastScrollDragging && validChanges.isNotEmpty() && !hasStylus && (isMultiTouch || (palmRejectionEnabledState.value && isSingleFingerTouch))
+                        
+                        if (isViewportGesture) {
+                            if (!canvasTransformActive) {
+                                canvasTransformActive = true
+                                isTransforming = true
+                                historyCanvasViewRef.value?.setInteracting(true)
+                                historyTransformPreviewScaleBucket = previewHistoryScaleBucket(scale)
+                                cancelHistoryPrefetch()
+                            }
+                            if (isMultiTouch) {
+                                gestureHadMultiTouch = true
+                            }
+                            val zoom = if (isMultiTouch) event.calculateZoom() else 1f
+                            val pan = event.calculatePan()
+                            
+                            if (zoom != 1f || pan != Offset.Zero) {
+                                val oldScale = scale
+                                scale = (scale * zoom).coerceIn(minCanvasScale, 10f)
+                                val centroid = event.calculateCentroid(useCurrent = false)
+                                val scaleRatio = scale / oldScale
+                                val proposedOffsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
+                                val proposedOffsetY = (offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
+                                val normalizedOffsets = normalizedViewportOffsets(
+                                    proposedOffsetX = proposedOffsetX,
+                                    proposedOffsetY = proposedOffsetY,
+                                    currentScale = scale,
+                                    viewportWidth = maxWidth,
+                                    viewportHeight = maxHeight
+                                )
+                                offsetX = normalizedOffsets.x
+                                offsetY = normalizedOffsets.y
+                                validChanges.forEach { it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                    if (canvasTransformActive) {
+                        isTransforming = false
+                        historyTransformPreviewScaleBucket = null
+                        historyCanvasViewRef.value?.rebuildHistory()
+                        scheduleHistoryPrefetch()
+                        scope.launch {
+                            delay(200)
+                            historyCanvasViewRef.value?.setInteracting(false)
+                        }
+                        if (!gestureHadMultiTouch && !fastScrollDragging && canvasDimensions != null && pageLayout != null) {
+                            val velocity = velocityTracker.calculateVelocity()
+                            startViewportFling(velocity.x, velocity.y, maxWidth, maxHeight)
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.TopStart
     ) {
 
         // content...

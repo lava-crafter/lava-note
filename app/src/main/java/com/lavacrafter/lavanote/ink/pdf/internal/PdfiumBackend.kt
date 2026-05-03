@@ -284,16 +284,16 @@ internal class PdfiumBackend(
     ): Boolean {
         val variants: List<List<Any?>> = buildList {
             // Try a wide variety of signatures for cropping
-            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, offsetX, offsetY, true, highQuality))
-            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, offsetX, offsetY, true))
-            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, offsetX, offsetY, highQuality))
-            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, offsetX, offsetY))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx))
             
             // Try with document first
-            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, offsetX, offsetY, true, highQuality))
-            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, offsetX, offsetY, true))
-            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, offsetX, offsetY, highQuality))
-            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, offsetX, offsetY))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx))
             
             // Try without offset/size (full page) as last resort
             add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
