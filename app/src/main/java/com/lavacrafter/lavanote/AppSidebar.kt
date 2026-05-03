@@ -45,7 +45,7 @@ fun AppSidebar(
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .width(if (isExpanded) 240.dp else 72.dp)
+            .fillMaxWidth()
             .padding(vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
