@@ -2209,10 +2209,10 @@ fun CanvasScreen(
                         historyTransformPreviewScaleBucket = null
                         historyCanvasViewRef.value?.rebuildHistory()
                         scheduleHistoryPrefetch()
-                        scope.launch {
-                            delay(200)
-                            historyCanvasViewRef.value?.setInteracting(false)
-                        }
+                            scope.launch {
+                                delay(500)
+                                historyCanvasViewRef.value?.setInteracting(false)
+                            }
                         if (!gestureHadMultiTouch && !fastScrollDragging && canvasDimensions != null && pageLayout != null) {
                             val velocity = velocityTracker.calculateVelocity()
                             startViewportFling(velocity.x, velocity.y, maxWidth, maxHeight)

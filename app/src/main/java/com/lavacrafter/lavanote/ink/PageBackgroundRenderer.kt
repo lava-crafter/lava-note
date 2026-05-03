@@ -134,15 +134,16 @@ class PageBackgroundRenderer(context: Context) {
         val nativeWidth = pageContent.sourcePageWidth.coerceAtLeast(1f)
         val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
 
-        // Increase threshold to 3.0 for better stability in common zoom ranges
-        if (scaleBucket <= 3.0f) {
-            // Whole page rendering
+        val quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
+
+        if (quality == PdfRenderQuality.LOW && scaleBucket <= 3.0f) {
+            // Whole page rendering (Low quality only)
             val request = PdfRenderRequest(
                 identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
                 sourceFile = sourceFile,
                 widthPx = (nativeWidth * scaleBucket).roundToInt().coerceAtLeast(1),
                 heightPx = (nativeHeight * scaleBucket).roundToInt().coerceAtLeast(1),
-                quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH,
+                quality = PdfRenderQuality.LOW,
                 scaleBucket = scaleBucket,
                 visible = true,
                 nearVisible = true,
@@ -162,7 +163,7 @@ class PageBackgroundRenderer(context: Context) {
             // Always draw whole page to pageRect when in whole-page mode
             canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
         } else {
-            // Viewport rendering for extreme zoom (> 3.0)
+            // Viewport rendering for High quality OR extreme zoom Low quality
             val visiblePageRect = if (viewportRect != null) {
                 val intersection = RectF(pageRect)
                 intersection.intersect(viewportRect)
@@ -175,12 +176,11 @@ class PageBackgroundRenderer(context: Context) {
 
             val offsetX = (visiblePageRect.left - pageRect.left).coerceIn(0f, nativeWidth)
             val offsetY = (visiblePageRect.top - pageRect.top).coerceIn(0f, nativeHeight)
-            val widthPoints = (visiblePageRect.width()).coerceAtMost(nativeWidth - offsetX)
-            val heightPoints = (visiblePageRect.height()).coerceAtMost(nativeHeight - offsetY)
+                val widthPoints = (visiblePageRect.width()).coerceAtMost(nativeWidth - offsetX)
+                val heightPoints = (visiblePageRect.height()).coerceAtMost(nativeHeight - offsetY)
 
-            val quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
+                val request = PdfRenderRequest(
 
-            val request = PdfRenderRequest(
                 identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
                 sourceFile = sourceFile,
                 widthPx = (widthPoints * scaleBucket).roundToInt().coerceAtLeast(1),
