@@ -30,6 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.LinkedHashMap
@@ -44,7 +47,7 @@ internal class PdfRenderCoordinator private constructor(
 ) {
     companion object {
         private const val TAG: String = "PdfRenderCoordinator"
-        private const val CACHE_BUDGET_DIVISOR: Int = 8
+        private const val CACHE_BUDGET_DIVISOR: Int = 6
         private const val MAX_CACHE_MB: Long = 128L
         private const val MIN_CACHE_MB: Long = 24L
         private const val FAILURE_COOLDOWN_MS: Long = 2_000L
@@ -93,6 +96,7 @@ internal class PdfRenderCoordinator private constructor(
 
     private val lowQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
     private val highQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
+    private val snapshotFlow = MutableSharedFlow<PdfBitmapCacheKey>(extraBufferCapacity = 64)
 
     init {
         val activityManager = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
@@ -184,15 +188,11 @@ internal class PdfRenderCoordinator private constructor(
         
         schedule(normalizedRequest)
         
-        // Poll for the snapshot to appear in cache
-        val timeoutMs = 2000L
-        val startTime = SystemClock.elapsedRealtime()
-        while (SystemClock.elapsedRealtime() - startTime < timeoutMs) {
-            val snapshot = peekSnapshot(normalizedRequest)
-            if (snapshot != null) return snapshot
-            kotlinx.coroutines.delay(50)
-        }
-        return null
+        // Wait for the snapshot to be cached via flow instead of polling
+        return snapshotFlow
+            .filter { it == cacheKey }
+            .first()
+            .let { peekSnapshot(normalizedRequest) }
     }
 
 
@@ -339,65 +339,65 @@ internal class PdfRenderCoordinator private constructor(
     ): PdfBitmapSnapshot? {
         val widthPx: Int = max(1, request.widthPx)
         val heightPx: Int = max(1, request.heightPx)
-        return withContext(Dispatchers.IO) {
+        
+        // Removed redundant withContext(Dispatchers.IO) as renderSnapshot already uses scope.async(Dispatchers.IO)
+        if (!isCurrent(request.identity, version)) {
+            return null
+        }
+        val bitmap: Bitmap? = backend.renderPage(
+            handle = handle,
+            pageIndex = request.identity.pageIndex,
+            widthPx = request.widthPx,
+            heightPx = request.heightPx,
+            highQuality = request.quality == PdfRenderQuality.HIGH,
+            offsetX = request.offsetX,
+            offsetY = request.offsetY,
+            nativeWidthPoints = request.nativeWidthPoints,
+            nativeHeightPoints = request.nativeHeightPoints,
+        )
+        if (bitmap != null) {
             if (!isCurrent(request.identity, version)) {
-                return@withContext null
+                return null
             }
-            val bitmap: Bitmap? = backend.renderPage(
+            return PdfBitmapSnapshot(
+                cacheKey = request.cacheKey(),
+                bitmap = bitmap,
+                renderWidthPx = bitmap.width,
+                renderHeightPx = bitmap.height,
+                createdAtUptimeMs = SystemClock.elapsedRealtime(),
+            )
+        }
+
+        if (request.quality == PdfRenderQuality.HIGH) {
+            val fallbackRequest: PdfRenderRequest = request.copy(quality = PdfRenderQuality.LOW)
+            if (!isCurrent(request.identity, version)) {
+                return null
+            }
+            val fallbackBitmap: Bitmap? = backend.renderPage(
                 handle = handle,
-                pageIndex = request.identity.pageIndex,
+                pageIndex = fallbackRequest.identity.pageIndex,
                 widthPx = request.widthPx,
                 heightPx = request.heightPx,
-                highQuality = request.quality == PdfRenderQuality.HIGH,
+                highQuality = false,
                 offsetX = request.offsetX,
                 offsetY = request.offsetY,
                 nativeWidthPoints = request.nativeWidthPoints,
                 nativeHeightPoints = request.nativeHeightPoints,
             )
-            if (bitmap != null) {
-                if (!isCurrent(request.identity, version)) {
-                    return@withContext null
-                }
-                return@withContext PdfBitmapSnapshot(
-                    cacheKey = request.cacheKey(),
-                    bitmap = bitmap,
-                    renderWidthPx = bitmap.width,
-                    renderHeightPx = bitmap.height,
+            if (fallbackBitmap != null && isCurrent(request.identity, version)) {
+                val snapshot = PdfBitmapSnapshot(
+                    cacheKey = fallbackRequest.cacheKey(),
+                    bitmap = fallbackBitmap,
+                    renderWidthPx = fallbackBitmap.width,
+                    renderHeightPx = fallbackBitmap.height,
                     createdAtUptimeMs = SystemClock.elapsedRealtime(),
                 )
+                putSnapshot(snapshot)
+                return snapshot
             }
-
-            if (request.quality == PdfRenderQuality.HIGH) {
-                val fallbackRequest: PdfRenderRequest = request.copy(quality = PdfRenderQuality.LOW)
-                if (!isCurrent(request.identity, version)) {
-                    return@withContext null
-                }
-                val fallbackBitmap: Bitmap? = backend.renderPage(
-                    handle = handle,
-                    pageIndex = fallbackRequest.identity.pageIndex,
-                    widthPx = request.widthPx,
-                    heightPx = request.heightPx,
-                    highQuality = false,
-                    offsetX = request.offsetX,
-                    offsetY = request.offsetY,
-                    nativeWidthPoints = request.nativeWidthPoints,
-                    nativeHeightPoints = request.nativeHeightPoints,
-                )
-                if (fallbackBitmap != null && isCurrent(request.identity, version)) {
-                    val snapshot = PdfBitmapSnapshot(
-                        cacheKey = fallbackRequest.cacheKey(),
-                        bitmap = fallbackBitmap,
-                        renderWidthPx = fallbackBitmap.width,
-                        renderHeightPx = fallbackBitmap.height,
-                        createdAtUptimeMs = SystemClock.elapsedRealtime(),
-                    )
-                    putSnapshot(snapshot)
-                    return@withContext snapshot
-                }
-                recordFailure(fallbackRequest.cacheKey())
-            }
-            return@withContext null
+            recordFailure(fallbackRequest.cacheKey())
         }
+        return null
     }
 
     private fun putSnapshot(snapshot: PdfBitmapSnapshot) {
@@ -406,6 +406,7 @@ internal class PdfRenderCoordinator private constructor(
             cache.put(snapshot.cacheKey, snapshot)
         }
         onSnapshotCached?.invoke(snapshot.cacheKey)
+        snapshotFlow.tryEmit(snapshot.cacheKey)
     }
 
     private fun clearCache(

@@ -79,6 +79,7 @@ import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.GridView
+import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -135,7 +136,7 @@ import com.lavacrafter.notes.model.*
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
-import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.toolbar.getToolbarActionIcon
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import android.view.View
 import android.view.Surface
@@ -3031,7 +3032,7 @@ fun CanvasScreen(
             when (action) {
                 ToolbarAction.PEN -> {
                     ToolButtonWithMenu(
-                        icon = Icons.Default.Draw,
+                        icon = getToolbarActionIcon(ToolbarAction.PEN),
                         isSelected = selectedToolType == ToolType.PEN,
                         onClick = {
                             if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN
@@ -3057,7 +3058,7 @@ fun CanvasScreen(
                 }
                 ToolbarAction.HIGHLIGHTER -> {
                     ToolButtonWithMenu(
-                        icon = Icons.Default.Brush,
+                        icon = getToolbarActionIcon(ToolbarAction.HIGHLIGHTER),
                         isSelected = selectedToolType == ToolType.HIGHLIGHTER,
                         onClick = {
                             if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER
@@ -3083,7 +3084,7 @@ fun CanvasScreen(
                 }
                 ToolbarAction.ERASER -> {
                     ToolButtonWithMenu(
-                        icon = Icons.Default.CleaningServices,
+                        icon = getToolbarActionIcon(ToolbarAction.ERASER),
                         isSelected = selectedToolType == ToolType.ERASER,
                         onClick = {
                             if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER
@@ -3131,39 +3132,39 @@ fun CanvasScreen(
                 }
                 ToolbarAction.LASSO -> {
                     IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
-                        Icon(imageVector = Icons.Default.CropFree, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
+                        Icon(imageVector = getToolbarActionIcon(ToolbarAction.LASSO), contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                     }
                 }
                 ToolbarAction.MATH_PAGE -> {
                     IconButton(onClick = onNavigateToMathPage) {
-                        Icon(imageVector = Icons.Default.Functions, contentDescription = "数学页", tint = ComposeColor.White)
+                        Icon(imageVector = getToolbarActionIcon(ToolbarAction.MATH_PAGE), contentDescription = "数学页", tint = ComposeColor.White)
                     }
                 }
                 ToolbarAction.MATH_EDITOR -> {
                     IconButton(onClick = { openMathEditor(MathEditorOperation.FUNCTION) }) {
-                        Icon(imageVector = Icons.Default.Calculate, contentDescription = "数学编辑", tint = ComposeColor.White)
+                        Icon(imageVector = getToolbarActionIcon(ToolbarAction.MATH_EDITOR), contentDescription = "数学编辑", tint = ComposeColor.White)
                     }
                 }
                 ToolbarAction.SHAPES -> {
                     IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
-                        Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
+                        Icon(imageVector = getToolbarActionIcon(ToolbarAction.SHAPES), contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
                     }
+                }
+                ToolbarAction.UNDO -> {
+                    IconButton(onClick = { performUndo() }) {
+                        Icon(getToolbarActionIcon(ToolbarAction.UNDO), contentDescription = "Undo", tint = ComposeColor.White)
                     }
-                    ToolbarAction.UNDO -> {
-                        IconButton(onClick = { performUndo() }) {
-                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
-                        }
+                }
+                ToolbarAction.REDO -> {
+                    IconButton(onClick = { performRedo() }) {
+                        Icon(getToolbarActionIcon(ToolbarAction.REDO), contentDescription = "Redo", tint = ComposeColor.White)
                     }
-                    ToolbarAction.REDO -> {
-                        IconButton(onClick = { performRedo() }) {
-                            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
-                        }
+                }
+                ToolbarAction.SIDEBAR -> {
+                    IconButton(onClick = { sidebarVisible = !sidebarVisible }) {
+                        Icon(getToolbarActionIcon(ToolbarAction.SIDEBAR), contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
                     }
-                    ToolbarAction.SIDEBAR -> {
-                        IconButton(onClick = { sidebarVisible = !sidebarVisible }) {
-                            Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
-                        }
-                    }
+                }
                 }
             }
 
@@ -3661,6 +3662,7 @@ private fun PageThumbnailItem(
                     pageGapPx = canvasPageGapPx,
                     viewportTransform = transform,
                     viewportRect = RectF(0f, pageTop, pageWidth, pageHeight),
+                    isThumbnail = true,
                     contentRevision = drawingData.contentRevision,
                     noteId = noteId,
                     pageContents = pageContents,

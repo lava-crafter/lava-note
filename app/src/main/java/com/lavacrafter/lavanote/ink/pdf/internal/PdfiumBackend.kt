@@ -40,8 +40,12 @@ internal class PdfiumBackend(
     companion object {
         private const val TAG: String = "PdfiumBackend"
         private const val PDFIUM_CORE_CLASS: String = "io.legere.pdfiumandroid.PdfiumCore"
-        private const val MAX_RENDER_DIMENSION: Int = 4096
     }
+
+    private val maxRenderDimension: Int = runCatching {
+        val metrics = android.content.res.Resources.getSystem().displayMetrics
+        max(metrics.widthPixels, metrics.heightPixels) * 4
+    }.getOrDefault(4096)
 
     private val core: Any by lazy(LazyThreadSafetyMode.NONE) {
         createCore(context.applicationContext)
@@ -427,6 +431,9 @@ internal class PdfiumBackend(
         val methods: List<Method> = receiver.javaClass.methods.filter { candidate ->
             candidate.name in methodNames
         }
+        
+        // Sort methods to prefer those with fewer parameters or specific names if applicable
+        // For now, we maintain the order but the caching handles most of the overhead
         for (method in methods) {
             for (arguments in argumentVariants) {
                 if (!isCompatible(method.parameterTypes, arguments)) {
@@ -528,7 +535,7 @@ internal class PdfiumBackend(
     }
 
     private fun clampDimension(value: Int): Int {
-        return max(1, min(value, MAX_RENDER_DIMENSION))
+        return max(1, min(value, maxRenderDimension))
     }
 }
 

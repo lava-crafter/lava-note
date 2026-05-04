@@ -20,6 +20,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Log
 import com.lavacrafter.notes.BuildConfig
@@ -162,8 +163,15 @@ class PageBackgroundRenderer(context: Context) {
             val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
             val bitmap = resolvedSnapshot?.bitmap ?: return
 
+            val srcRect = if (resolvedSnapshot.cacheKey.widthPx == request.widthPx && 
+                             resolvedSnapshot.cacheKey.heightPx == request.heightPx) {
+                null
+            } else {
+                Rect(0, 0, request.widthPx, request.heightPx)
+            }
+
             // Always draw whole page to pageRect when in whole-page mode
-            canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            canvas.drawBitmap(bitmap, srcRect, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
         } else {
 
             // Viewport rendering for High quality OR extreme zoom Low quality
@@ -177,10 +185,12 @@ class PageBackgroundRenderer(context: Context) {
 
             if (visiblePageRect.width() <= 0f || visiblePageRect.height() <= 0f) return
 
-            val offsetX = (visiblePageRect.left - pageRect.left).coerceIn(0f, nativeWidth)
-            val offsetY = (visiblePageRect.top - pageRect.top).coerceIn(0f, nativeHeight)
-                val widthPoints = (visiblePageRect.width()).coerceAtMost(nativeWidth - offsetX)
-                val heightPoints = (visiblePageRect.height()).coerceAtMost(nativeHeight - offsetY)
+            val pxToPtWidth = if (pageRect.width() > 0f) nativeWidth / pageRect.width() else 0f
+            val pxToPtHeight = if (pageRect.height() > 0f) nativeHeight / pageRect.height() else 0f
+            val offsetX = ((visiblePageRect.left - pageRect.left) * pxToPtWidth).coerceIn(0f, nativeWidth)
+            val offsetY = ((visiblePageRect.top - pageRect.top) * pxToPtHeight).coerceIn(0f, nativeHeight)
+            val widthPoints = (visiblePageRect.width() * pxToPtWidth).coerceAtMost(nativeWidth - offsetX)
+            val heightPoints = (visiblePageRect.height() * pxToPtHeight).coerceAtMost(nativeHeight - offsetY)
 
                 val request = PdfRenderRequest(
 
@@ -205,14 +215,21 @@ class PageBackgroundRenderer(context: Context) {
             val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
             val bitmap = resolvedSnapshot?.bitmap ?: return
 
+            val srcRect = if (resolvedSnapshot.cacheKey.widthPx == request.widthPx && 
+                             resolvedSnapshot.cacheKey.heightPx == request.heightPx) {
+                null
+            } else {
+                Rect(0, 0, request.widthPx, request.heightPx)
+            }
+
             if (resolvedSnapshot.cacheKey.isWholePage) {
                 // Simplified fallback: just draw whole page scaled to fit the page area
                 // This is a safe fallback that won't cause tiling
-                canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                canvas.drawBitmap(bitmap, srcRect, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
             } else {
                 // Exact viewport snapshot
                 val destRect = RectF(visiblePageRect)
-                canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                canvas.drawBitmap(bitmap, srcRect, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
             }
         }
     }
