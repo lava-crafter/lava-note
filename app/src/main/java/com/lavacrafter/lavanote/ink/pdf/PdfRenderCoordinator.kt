@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -188,11 +189,13 @@ internal class PdfRenderCoordinator private constructor(
         
         schedule(normalizedRequest)
         
-        // Wait for the snapshot to be cached via flow instead of polling
-        return snapshotFlow
-            .filter { it == cacheKey }
-            .first()
-            .let { peekSnapshot(normalizedRequest) }
+        // Wait for the snapshot to be cached via flow with a timeout to prevent permanent suspension
+        return withTimeoutOrNull(3000L) {
+            snapshotFlow
+                .filter { it == cacheKey }
+                .first()
+                .let { peekSnapshot(normalizedRequest) }
+        }
     }
 
 
@@ -429,6 +432,7 @@ internal class PdfRenderCoordinator private constructor(
 
     private fun recordFailure(cacheKey: PdfBitmapCacheKey) {
         failureCooldowns[cacheKey] = SystemClock.elapsedRealtime()
+        snapshotFlow.tryEmit(cacheKey)
     }
 
     private fun isCurrent(identity: PdfPageIdentity, version: Long): Boolean {

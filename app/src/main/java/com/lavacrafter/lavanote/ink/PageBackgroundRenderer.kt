@@ -163,11 +163,12 @@ class PageBackgroundRenderer(context: Context) {
             val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
             val bitmap = resolvedSnapshot?.bitmap ?: return
 
-            val srcRect = if (resolvedSnapshot.cacheKey.widthPx == request.widthPx && 
-                             resolvedSnapshot.cacheKey.heightPx == request.heightPx) {
-                null
-            } else {
+            val srcRect = if (!resolvedSnapshot.cacheKey.isWholePage && 
+                                 resolvedSnapshot.bitmap.width >= request.widthPx && 
+                                 resolvedSnapshot.bitmap.height >= request.heightPx) {
                 Rect(0, 0, request.widthPx, request.heightPx)
+            } else {
+                null
             }
 
             // Always draw whole page to pageRect when in whole-page mode
@@ -215,11 +216,12 @@ class PageBackgroundRenderer(context: Context) {
             val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
             val bitmap = resolvedSnapshot?.bitmap ?: return
 
-            val srcRect = if (resolvedSnapshot.cacheKey.widthPx == request.widthPx && 
-                             resolvedSnapshot.cacheKey.heightPx == request.heightPx) {
-                null
-            } else {
+            val srcRect = if (!resolvedSnapshot.cacheKey.isWholePage && 
+                                 resolvedSnapshot.bitmap.width >= request.widthPx && 
+                                 resolvedSnapshot.bitmap.height >= request.heightPx) {
                 Rect(0, 0, request.widthPx, request.heightPx)
+            } else {
+                null
             }
 
             if (resolvedSnapshot.cacheKey.isWholePage) {

@@ -16,7 +16,9 @@ limitations under the License.
 */
 
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
+
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -121,10 +123,16 @@ fun FloatingNoteToolbar(
                         }
                     )
                 }
-                .background(Color(0xD9303030), RoundedCornerShape(16.dp))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .border(
+                    width = 1.dp,
+                    color = Color(0x33FFFFFF),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .background(Color(0xCC282828), RoundedCornerShape(16.dp))
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             color = Color.Transparent,
             contentColor = Color.White,
+
         ) {
             if (config.orientation == ToolbarOrientation.HORIZONTAL) {
                 Row(

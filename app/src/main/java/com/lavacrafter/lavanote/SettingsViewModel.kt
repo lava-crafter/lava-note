@@ -98,15 +98,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         persistToolbarConfig(current.copy(orientation = orientation))
     }
 
-    fun setToolbarActionVisible(action: ToolbarAction, visible: Boolean) {
+    fun setToolbarActions(actions: List<ToolbarAction>) {
         val current = uiState.value.toolbarConfig
-        val updatedActions = if (visible) {
-            (current.visibleActions + action).distinct()
-        } else {
-            current.visibleActions.filterNot { it == action }
-        }
-        persistToolbarConfig(current.copy(visibleActions = updatedActions))
+        persistToolbarConfig(current.copy(visibleActions = actions))
     }
+
 
     fun moveToolbarActionUp(action: ToolbarAction) {
         val current = uiState.value.toolbarConfig
