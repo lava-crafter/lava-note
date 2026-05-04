@@ -135,8 +135,10 @@ class PageBackgroundRenderer(context: Context) {
         val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
 
         val quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
+        
+        val canUseWholePage = viewportRect == null || (viewportRect.width() >= nativeWidth && viewportRect.height() >= nativeHeight)
 
-        if (quality == PdfRenderQuality.LOW && scaleBucket <= 3.0f) {
+        if (quality == PdfRenderQuality.LOW && scaleBucket <= 1.0f && canUseWholePage) {
             // Whole page rendering (Low quality only)
             val request = PdfRenderRequest(
                 identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
@@ -163,6 +165,7 @@ class PageBackgroundRenderer(context: Context) {
             // Always draw whole page to pageRect when in whole-page mode
             canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
         } else {
+
             // Viewport rendering for High quality OR extreme zoom Low quality
             val visiblePageRect = if (viewportRect != null) {
                 val intersection = RectF(pageRect)
