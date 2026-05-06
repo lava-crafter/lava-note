@@ -1,23 +1,23 @@
 package com.lavacrafter.notes.ui.toolbar
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -53,7 +53,7 @@ fun FloatingToolbarSettingsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(300.dp)
+                    .height(200.dp)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .padding(16.dp),
                 contentAlignment = Alignment.Center
@@ -65,15 +65,7 @@ fun FloatingToolbarSettingsScreen(
                     modifier = Modifier.align(Alignment.TopStart)
                 )
                 
-                FloatingNoteToolbar(
-                    config = config,
-                    onPositionChanged = { newPos ->
-                        viewModel.setToolbarPosition(newPos.x, newPos.y)
-                    },
-                    content = { action ->
-                        ToolbarActionButton(action)
-                    }
-                )
+                ToolbarPreview(config)
             }
 
             // Editor Area
@@ -99,7 +91,7 @@ fun FloatingToolbarSettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(24.dp))
                     Text(
-                        text = "Buttons",
+                        text = "Active Buttons",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(bottom = 8.dp)
@@ -121,28 +113,41 @@ fun FloatingToolbarSettingsScreen(
                 item {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
                     Text(
-                        text = "Hidden Buttons",
+                        text = "Available Buttons",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
-                }
-
-                items(ToolbarAction.entries.filterNot { it in config.visibleActions }) { action ->
-                    ToolbarActionItem(
-                        action = action,
-                        isEssential = action in ToolbarLayoutConfig.essentialActions,
-                        onToggle = { visible -> viewModel.setToolbarActionVisible(action, visible) },
-                        onMoveUp = {},
-                        onMoveDown = {},
-                        canMoveUp = false,
-                        canMoveDown = false,
-                        isHidden = true
-                    )
+                    
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        maxItemsInEachRow = 6
+                    ) {
+                        ToolbarAction.entries.filterNot { it in config.visibleActions }.forEach { action ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                    .clickable { viewModel.setToolbarActionVisible(action, true) }
+                                    .padding(8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = getToolbarActionIcon(action),
+                                    contentDescription = getToolbarActionLabel(action),
+                                    modifier = Modifier.size(24.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
                 }
 
                 item {
-                    Spacer(modifier = Modifier.height(24.dp))
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
                     Text(
                         text = "Default Position",
                         style = MaterialTheme.typography.labelLarge,
@@ -168,6 +173,8 @@ fun FloatingToolbarSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.errorContainer)
                     ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text("Reset to Defaults")
                     }
                     Spacer(modifier = Modifier.height(32.dp))
@@ -269,55 +276,40 @@ fun PositionSlider(
 }
 
 @Composable
-fun ToolbarActionButton(action: ToolbarAction) {
+fun ToolbarPreview(config: ToolbarLayoutConfig) {
     Surface(
         modifier = Modifier
-            .size(40.dp)
-            .clickable { },
-        shape = RoundedCornerShape(8.dp),
-        color = Color.White.copy(alpha = 0.2f)
+            .background(Color(0xD9303030), RoundedCornerShape(16.dp))
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        color = Color.Transparent,
+        contentColor = Color.White,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = getToolbarActionIcon(action),
-                contentDescription = getToolbarActionLabel(action),
-                tint = Color.White,
-                modifier = Modifier.size(24.dp)
-            )
+        if (config.orientation == ToolbarOrientation.HORIZONTAL) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                config.visibleActions.forEach { action ->
+                    Icon(
+                        imageVector = getToolbarActionIcon(action),
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        } else {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                config.visibleActions.forEach { action ->
+                    Icon(
+                        imageVector = getToolbarActionIcon(action),
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
         }
-    }
-}
-
-private fun getToolbarActionIcon(action: ToolbarAction): ImageVector {
-    return when (action) {
-        ToolbarAction.PEN -> Icons.Default.Draw
-        ToolbarAction.HIGHLIGHTER -> Icons.Default.Brush
-        ToolbarAction.ERASER -> Icons.Default.CleaningServices
-        ToolbarAction.LASSO -> Icons.Default.CropFree
-        ToolbarAction.ADD_PAGE -> Icons.Default.Add
-        ToolbarAction.PDF_IMPORT -> Icons.Default.PictureAsPdf
-        ToolbarAction.MATH_PAGE -> Icons.Default.Functions
-        ToolbarAction.MATH_EDITOR -> Icons.Default.Calculate
-        ToolbarAction.SHAPES -> Icons.Default.Hexagon
-        ToolbarAction.UNDO -> Icons.AutoMirrored.Filled.Undo
-        ToolbarAction.REDO -> Icons.AutoMirrored.Filled.Redo
-        ToolbarAction.SIDEBAR -> Icons.Default.GridView
-    }
-}
-
-private fun getToolbarActionLabel(action: ToolbarAction): String {
-    return when (action) {
-        ToolbarAction.PEN -> "Pen"
-        ToolbarAction.HIGHLIGHTER -> "Highlighter"
-        ToolbarAction.ERASER -> "Eraser"
-        ToolbarAction.LASSO -> "Lasso"
-        ToolbarAction.ADD_PAGE -> "Add Page"
-        ToolbarAction.PDF_IMPORT -> "PDF Import"
-        ToolbarAction.MATH_PAGE -> "Math Page"
-        ToolbarAction.MATH_EDITOR -> "Math Editor"
-        ToolbarAction.SHAPES -> "Shapes"
-        ToolbarAction.UNDO -> "Undo"
-        ToolbarAction.REDO -> "Redo"
-        ToolbarAction.SIDEBAR -> "Sidebar"
     }
 }
