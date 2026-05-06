@@ -20,6 +20,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Log
 import com.lavacrafter.notes.BuildConfig
@@ -159,8 +160,22 @@ class PageBackgroundRenderer(context: Context) {
             val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
             val bitmap = resolvedSnapshot?.bitmap ?: return
 
-            // Always draw whole page to pageRect when in whole-page mode
-            canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            val intersection = if (viewportRect != null) {
+                RectF(pageRect).apply { intersect(viewportRect) }
+            } else {
+                RectF(pageRect)
+            }
+
+            if (intersection.width() <= 0f || intersection.height() <= 0f) return
+
+            val srcRect = Rect(
+                ((intersection.left - pageRect.left) * scaleBucket).roundToInt(),
+                ((intersection.top - pageRect.top) * scaleBucket).roundToInt(),
+                ((intersection.right - pageRect.left) * scaleBucket).roundToInt(),
+                ((intersection.bottom - pageRect.top) * scaleBucket).roundToInt(),
+            )
+
+            canvas.drawBitmap(bitmap, srcRect, intersection, Paint(Paint.FILTER_BITMAP_FLAG))
         } else {
             // Viewport rendering for extreme zoom (> 3.0)
             val visiblePageRect = if (viewportRect != null) {
@@ -202,15 +217,28 @@ class PageBackgroundRenderer(context: Context) {
             val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
             val bitmap = resolvedSnapshot?.bitmap ?: return
 
-            if (resolvedSnapshot.cacheKey.isWholePage) {
-                // Simplified fallback: just draw whole page scaled to fit the page area
-                // This is a safe fallback that won't cause tiling
-                canvas.drawBitmap(bitmap, null, pageRect, Paint(Paint.FILTER_BITMAP_FLAG))
-            } else {
-                // Exact viewport snapshot
-                val destRect = RectF(visiblePageRect)
-                canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
-            }
+                if (resolvedSnapshot.cacheKey.isWholePage) {
+                    // Simplified fallback: just draw the intersecting part of the whole page
+                    val intersection = if (viewportRect != null) {
+                        RectF(pageRect).apply { intersect(viewportRect) }
+                    } else {
+                        RectF(pageRect)
+                    }
+
+                    if (intersection.width() <= 0f || intersection.height() <= 0f) return
+
+                    val srcRect = Rect(
+                        ((intersection.left - pageRect.left) * scaleBucket).roundToInt(),
+                        ((intersection.top - pageRect.top) * scaleBucket).roundToInt(),
+                        ((intersection.right - pageRect.left) * scaleBucket).roundToInt(),
+                        ((intersection.bottom - pageRect.top) * scaleBucket).roundToInt(),
+                    )
+                    canvas.drawBitmap(bitmap, srcRect, intersection, Paint(Paint.FILTER_BITMAP_FLAG))
+                } else {
+                    // Exact viewport snapshot
+                    val destRect = RectF(visiblePageRect)
+                    canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                }
         }
     }
 

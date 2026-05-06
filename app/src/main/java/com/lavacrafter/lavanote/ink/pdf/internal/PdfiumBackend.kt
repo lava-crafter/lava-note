@@ -137,12 +137,7 @@ internal class PdfiumBackend(
                 }
                 try {
                     // Try a variety of rendering strategies
-                    // 1. Try basic render (most wrappers have this)
-                    if (tryBasicRender(bitmap, handle.document, pageIndex)) {
-                        return@withLockedDocument true
-                    }
-
-                    // 2. Try render with dimensions (Pixels)
+                    // 1. Try render with dimensions (Pixels)
                     if (renderBitmap(
                             document = handle.document,
                             bitmap = bitmap,
@@ -157,7 +152,7 @@ internal class PdfiumBackend(
                         return@withLockedDocument true
                     }
 
-                    // 3. Try render with dimensions (Points)
+                    // 2. Try render with dimensions (Points)
                     if (nativeWidthPoints > 0 && nativeHeightPoints > 0) {
                         if (renderBitmap(
                                 document = handle.document,
@@ -172,6 +167,11 @@ internal class PdfiumBackend(
                         ) {
                             return@withLockedDocument true
                         }
+                    }
+
+                    // 3. Try basic render (fallback)
+                    if (tryBasicRender(bitmap, handle.document, pageIndex)) {
+                        return@withLockedDocument true
                     }
 
                     throw IllegalStateException("All render attempts failed for page $pageIndex")
@@ -328,6 +328,12 @@ internal class PdfiumBackend(
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx))
+
+            // Simplified signatures without offsets
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, highQuality))
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
+            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, highQuality))
+            add(listOf(document, bitmap, pageIndex, widthPx, heightPx))
         }
         val success = invokeVoidBestEffort(
             receiver = core,
