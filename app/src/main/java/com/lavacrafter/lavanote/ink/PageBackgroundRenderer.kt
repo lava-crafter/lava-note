@@ -51,6 +51,7 @@ class PageBackgroundRenderer(context: Context) {
     private var lastRenderedSnapshotKey: PdfBitmapCacheKey? = null
 
     private val applicationContext: Context = context.applicationContext
+    private val density: Float = context.resources.displayMetrics.density
 
     init {
         PdfRenderCoordinator.shared(applicationContext)
@@ -134,17 +135,19 @@ class PageBackgroundRenderer(context: Context) {
     ) {
         val nativeWidth = pageContent.sourcePageWidth.coerceAtLeast(1f)
         val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
+        val effectiveScale = scaleBucket * density
+        val renderScale = max(2.0f, scaleBucket) * density
 
         // Increase threshold to 3.0 for better stability in common zoom ranges
-        if (scaleBucket <= 3.0f) {
+        if (effectiveScale <= 3.0f * density) {
             // Whole page rendering
             val request = PdfRenderRequest(
                 identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
                 sourceFile = sourceFile,
-                widthPx = (nativeWidth * scaleBucket).roundToInt().coerceAtLeast(1),
-                heightPx = (nativeHeight * scaleBucket).roundToInt().coerceAtLeast(1),
+                widthPx = (nativeWidth * renderScale).roundToInt().coerceAtLeast(1),
+                heightPx = (nativeHeight * renderScale).roundToInt().coerceAtLeast(1),
                 quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH,
-                scaleBucket = scaleBucket,
+                scaleBucket = renderScale,
                 visible = true,
                 nearVisible = true,
                 isWholePage = true,
@@ -152,8 +155,8 @@ class PageBackgroundRenderer(context: Context) {
                 offsetY = 0,
                 nativeWidthPoints = nativeWidth.roundToInt(),
                 nativeHeightPoints = nativeHeight.roundToInt(),
-                fullWidthPx = (nativeWidth * scaleBucket).roundToInt().coerceAtLeast(1),
-                fullHeightPx = (nativeHeight * scaleBucket).roundToInt().coerceAtLeast(1),
+                fullWidthPx = (nativeWidth * renderScale).roundToInt().coerceAtLeast(1),
+                fullHeightPx = (nativeHeight * renderScale).roundToInt().coerceAtLeast(1),
             )
 
             val snapshot = coordinator.requestSnapshot(request)
@@ -168,11 +171,14 @@ class PageBackgroundRenderer(context: Context) {
 
             if (intersection.width() <= 0f || intersection.height() <= 0f) return
 
+            val actualScaleX = bitmap.width / pageRect.width()
+            val actualScaleY = bitmap.height / pageRect.height()
+
             val srcRect = Rect(
-                ((intersection.left - pageRect.left) * scaleBucket).roundToInt(),
-                ((intersection.top - pageRect.top) * scaleBucket).roundToInt(),
-                ((intersection.right - pageRect.left) * scaleBucket).roundToInt(),
-                ((intersection.bottom - pageRect.top) * scaleBucket).roundToInt(),
+                ((intersection.left - pageRect.left) * actualScaleX).roundToInt(),
+                ((intersection.top - pageRect.top) * actualScaleY).roundToInt(),
+                ((intersection.right - pageRect.left) * actualScaleX).roundToInt(),
+                ((intersection.bottom - pageRect.top) * actualScaleY).roundToInt(),
             )
 
             canvas.drawBitmap(bitmap, srcRect, intersection, Paint(Paint.FILTER_BITMAP_FLAG))
@@ -198,10 +204,10 @@ class PageBackgroundRenderer(context: Context) {
             val request = PdfRenderRequest(
                 identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
                 sourceFile = sourceFile,
-                widthPx = (widthPoints * scaleBucket).roundToInt().coerceAtLeast(1),
-                heightPx = (heightPoints * scaleBucket).roundToInt().coerceAtLeast(1),
+                widthPx = (widthPoints * renderScale).roundToInt().coerceAtLeast(1),
+                heightPx = (heightPoints * renderScale).roundToInt().coerceAtLeast(1),
                 quality = quality,
-                scaleBucket = scaleBucket,
+                scaleBucket = renderScale,
                 visible = true,
                 nearVisible = true,
                 isWholePage = false,
@@ -209,8 +215,8 @@ class PageBackgroundRenderer(context: Context) {
                 offsetY = offsetY.roundToInt(),
                 nativeWidthPoints = widthPoints.roundToInt(),
                 nativeHeightPoints = heightPoints.roundToInt(),
-                fullWidthPx = (nativeWidth * scaleBucket).roundToInt().coerceAtLeast(1),
-                fullHeightPx = (nativeHeight * scaleBucket).roundToInt().coerceAtLeast(1),
+                fullWidthPx = (nativeWidth * renderScale).roundToInt().coerceAtLeast(1),
+                fullHeightPx = (nativeHeight * renderScale).roundToInt().coerceAtLeast(1),
             )
 
             val snapshot = coordinator.requestSnapshot(request)
@@ -228,10 +234,10 @@ class PageBackgroundRenderer(context: Context) {
                     if (intersection.width() <= 0f || intersection.height() <= 0f) return
 
                     val srcRect = Rect(
-                        ((intersection.left - pageRect.left) * scaleBucket).roundToInt(),
-                        ((intersection.top - pageRect.top) * scaleBucket).roundToInt(),
-                        ((intersection.right - pageRect.left) * scaleBucket).roundToInt(),
-                        ((intersection.bottom - pageRect.top) * scaleBucket).roundToInt(),
+                        ((intersection.left - pageRect.left) * effectiveScale).roundToInt(),
+                        ((intersection.top - pageRect.top) * effectiveScale).roundToInt(),
+                        ((intersection.right - pageRect.left) * effectiveScale).roundToInt(),
+                        ((intersection.bottom - pageRect.top) * effectiveScale).roundToInt(),
                     )
                     canvas.drawBitmap(bitmap, srcRect, intersection, Paint(Paint.FILTER_BITMAP_FLAG))
                 } else {

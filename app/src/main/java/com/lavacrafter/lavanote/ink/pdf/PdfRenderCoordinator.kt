@@ -152,9 +152,8 @@ internal class PdfRenderCoordinator private constructor(
         // Return the one with the largest scale <= request.scaleBucket, 
         // but only if it's reasonably close to avoid extreme blurriness.
         return candidates
-            .filter { it.cacheKey.scaleBucket >= request.scaleBucket * 0.5f }
+            .filter { it.cacheKey.scaleBucket >= request.scaleBucket }
             .maxByOrNull { it.cacheKey.scaleBucket }
-            ?: candidates.maxByOrNull { it.cacheKey.scaleBucket } // Final fallback to best available
     }
 
     fun requestSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {

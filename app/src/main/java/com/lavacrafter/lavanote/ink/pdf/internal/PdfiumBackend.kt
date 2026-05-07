@@ -1,4 +1,5 @@
 package com.lavacrafter.notes.ink.pdf.internal
+
 /*
 Copyright 2026 The Lava Note Authors
 
@@ -40,7 +41,7 @@ internal class PdfiumBackend(
     companion object {
         private const val TAG: String = "PdfiumBackend"
         private const val PDFIUM_CORE_CLASS: String = "io.legere.pdfiumandroid.PdfiumCore"
-        private const val MAX_RENDER_DIMENSION: Int = 4096
+        private const val MAX_RENDER_DIMENSION: Int = 8192
     }
 
     private val core: Any by lazy(LazyThreadSafetyMode.NONE) {
@@ -127,8 +128,8 @@ internal class PdfiumBackend(
             return null
         }
 
-        // Use a distinct color to debug background issues
-        bitmap.eraseColor(android.graphics.Color.WHITE)
+        // Clear with transparent to support PDF transparency
+        bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
 
         val rendered: Boolean = try {
             handle.withLockedDocument {
@@ -152,25 +153,8 @@ internal class PdfiumBackend(
                         return@withLockedDocument true
                     }
 
-                    // 2. Try render with dimensions (Points)
-                    if (nativeWidthPoints > 0 && nativeHeightPoints > 0) {
-                        if (renderBitmap(
-                                document = handle.document,
-                                bitmap = bitmap,
-                                pageIndex = pageIndex,
-                                offsetX = offsetX,
-                                offsetY = offsetY,
-                                widthPx = nativeWidthPoints,
-                                heightPx = nativeHeightPoints,
-                                highQuality = highQuality,
-                            )
-                        ) {
-                            return@withLockedDocument true
-                        }
-                    }
-
-                    // 3. Try basic render (fallback)
-                    if (tryBasicRender(bitmap, handle.document, pageIndex)) {
+                    // 3. Try basic render (fallback) only if we are rendering from the origin
+                    if (offsetX == 0 && offsetY == 0 && tryBasicRender(bitmap, handle.document, pageIndex)) {
                         return@withLockedDocument true
                     }
 
@@ -324,27 +308,45 @@ internal class PdfiumBackend(
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx))
             
+            // Variants with Int instead of Boolean for flags (common in JNI wrappers)
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, 1, if (highQuality) 1 else 0))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, if (highQuality) 1 else 0))
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, 1))
+
             // Alternatives with document first
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
             add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx))
+            
+            // Document first with Int flags
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, 1, if (highQuality) 1 else 0))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, if (highQuality) 1 else 0))
+            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, 1))
 
             // Simplified signatures without offsets
             add(listOf(bitmap, document, pageIndex, widthPx, heightPx, highQuality))
             add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
             add(listOf(document, bitmap, pageIndex, widthPx, heightPx, highQuality))
             add(listOf(document, bitmap, pageIndex, widthPx, heightPx))
+            
+            // Simplified without offsets, Int flags
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx, if (highQuality) 1 else 0))
+            add(listOf(document, bitmap, pageIndex, widthPx, heightPx, if (highQuality) 1 else 0))
+
+            // Exact PdfiumAndroid 1.0.32 / barteksc signatures
+            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx))
+            add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
+
+            // Try with Floats just in case
+            add(listOf(bitmap, document, pageIndex, offsetX.toFloat(), offsetY.toFloat(), widthPx.toFloat(), heightPx.toFloat(), true, highQuality))
+            add(listOf(bitmap, document, pageIndex, offsetX.toFloat(), offsetY.toFloat(), widthPx.toFloat(), heightPx.toFloat(), highQuality))
+            add(listOf(bitmap, document, pageIndex, offsetX.toFloat(), offsetY.toFloat(), widthPx.toFloat(), heightPx.toFloat()))
         }
         val success = invokeVoidBestEffort(
             receiver = core,
             methodNames = listOf("renderPageBitmap", "renderPage"),
             argumentVariants = variants,
         )
-        if (success) {
-            // Log which method was likely used by checking the methodCache
-            // (This is a bit hacky but helps debugging)
-            // Log.d(TAG, "Successfully rendered using one of the variants")
-        }
         return success
     }
 
@@ -369,12 +371,7 @@ internal class PdfiumBackend(
             methodNames = methodNames,
             argumentVariants = argumentVariants,
         )
-        return when (value) {
-            is Int -> value
-            is Long -> value.toInt()
-            is Short -> value.toInt()
-            else -> null
-        }
+        return (value as? Number)?.toInt()
     }
 
     private fun readSizeValue(
@@ -407,11 +404,7 @@ internal class PdfiumBackend(
                     candidate.name == methodName && candidate.parameterTypes.isEmpty()
                 }?.invoke(target)
             }.getOrNull()
-            when (value) {
-                is Int -> return value
-                is Long -> return value.toInt()
-                is Short -> return value.toInt()
-            }
+            (value as? Number)?.let { return it.toInt() }
         }
         return 0
     }
