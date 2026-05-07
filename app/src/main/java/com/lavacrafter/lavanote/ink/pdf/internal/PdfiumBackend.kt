@@ -196,6 +196,7 @@ internal class PdfiumBackend(
         return try {
             handle.withLockedDocument {
                 if (!openPage(handle.document, pageIndex)) {
+                    Log.w(TAG, "openPage failed for page=$pageIndex")
                     throw IllegalStateException("Unable to open PDF page $pageIndex for size query")
                 }
                 try {
@@ -205,8 +206,10 @@ internal class PdfiumBackend(
                         argumentVariants = listOf(listOf(handle.document, pageIndex)),
                     )
                     if (directSize != null) {
+                        Log.d(TAG, "getPageDimensions: success via getPageSize page=$pageIndex width=${directSize.width} height=${directSize.height}")
                         return@withLockedDocument directSize
                     }
+                    Log.d(TAG, "getPageDimensions: getPageSize returned null page=$pageIndex")
 
                     val width = readIntValue(
                         receiver = core,
@@ -219,8 +222,10 @@ internal class PdfiumBackend(
                         argumentVariants = listOf(listOf(handle.document, pageIndex)),
                     )
                     if (width != null && height != null && width > 0 && height > 0) {
+                        Log.d(TAG, "getPageDimensions: success via individual points page=$pageIndex width=$width height=$height")
                         return@withLockedDocument PdfPageDimensions(width = width, height = height)
                     }
+                    Log.w(TAG, "getPageDimensions: failed to extract dimensions page=$pageIndex width=$width height=$height")
                     null
                 } finally {
                     if (!closePage(handle.document, pageIndex)) {
@@ -385,29 +390,15 @@ internal class PdfiumBackend(
             argumentVariants = argumentVariants,
         ) ?: return null
 
-        val width = readIntProperty(value, "width")
-        val height = readIntProperty(value, "height")
-        if (width > 0 && height > 0) {
-            return PdfPageDimensions(width = width, height = height)
+        val width = PdfReflection.readProperty(value, "width") as? Number
+        val height = PdfReflection.readProperty(value, "height") as? Number
+        if (width != null && height != null && width.toInt() > 0 && height.toInt() > 0) {
+            return PdfPageDimensions(width = width.toInt(), height = height.toInt())
         }
         return null
     }
 
-    private fun readIntProperty(target: Any, propertyName: String): Int {
-        val accessorNames = listOf(
-            propertyName,
-            "get" + propertyName.replaceFirstChar { it.titlecase() }
-        )
-        accessorNames.forEach { methodName ->
-            val value = runCatching {
-                target.javaClass.methods.firstOrNull { candidate ->
-                    candidate.name == methodName && candidate.parameterTypes.isEmpty()
-                }?.invoke(target)
-            }.getOrNull()
-            (value as? Number)?.let { return it.toInt() }
-        }
-        return 0
-    }
+    // Removed readIntProperty as it is replaced by PdfReflection.readProperty
 
     private fun invokeValueBestEffort(
         receiver: Any,
@@ -505,7 +496,7 @@ internal class PdfiumBackend(
                 }
                 continue
             }
-            if (!parameterType.isAssignableFrom(argument.javaClass)) {
+            if (!parameterType.isAssignableFrom(argument.javaClass) && parameterType.name != argument.javaClass.name) {
                 return false
             }
         }
