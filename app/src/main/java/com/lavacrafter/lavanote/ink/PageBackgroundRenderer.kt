@@ -27,8 +27,6 @@ import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
-import com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey
-import com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
@@ -44,21 +42,11 @@ class PageBackgroundRenderer(context: Context) {
         private const val VISIBILITY_MARGIN_FRACTION: Float = 0.75f
     }
 
-    @Volatile
-    private var cacheRevisionValue: Long = 0L
-
-    @Volatile
-    private var lastRenderedSnapshotKey: PdfBitmapCacheKey? = null
-
     private val applicationContext: Context = context.applicationContext
     private val density: Float = context.resources.displayMetrics.density
 
-    init {
-        PdfRenderCoordinator.shared(applicationContext)
-    }
-
     val cacheRevision: Long
-        get() = cacheRevisionValue
+        get() = PdfRenderCoordinator.shared(applicationContext)?.snapshotRevision ?: 0L
 
     fun renderPage(
         canvas: Canvas,
@@ -133,8 +121,8 @@ class PageBackgroundRenderer(context: Context) {
         isInteracting: Boolean,
         scaleBucket: Float,
     ) {
-        val nativeWidth = pageContent.sourcePageWidth.coerceAtLeast(1f)
-        val nativeHeight = pageContent.sourcePageHeight.coerceAtLeast(1f)
+        val nativeWidth = if (pageContent.sourcePageWidth > 0f) pageContent.sourcePageWidth else 595f
+        val nativeHeight = if (pageContent.sourcePageHeight > 0f) pageContent.sourcePageHeight else 842f
         val effectiveScale = scaleBucket * density
         val renderScale = max(2.0f, scaleBucket) * density
 
@@ -223,28 +211,28 @@ class PageBackgroundRenderer(context: Context) {
             val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
             val bitmap = resolvedSnapshot?.bitmap ?: return
 
-                if (resolvedSnapshot.cacheKey.isWholePage) {
-                    // Simplified fallback: just draw the intersecting part of the whole page
-                    val intersection = if (viewportRect != null) {
-                        RectF(pageRect).apply { intersect(viewportRect) }
-                    } else {
-                        RectF(pageRect)
-                    }
-
-                    if (intersection.width() <= 0f || intersection.height() <= 0f) return
-
-                    val srcRect = Rect(
-                        ((intersection.left - pageRect.left) * effectiveScale).roundToInt(),
-                        ((intersection.top - pageRect.top) * effectiveScale).roundToInt(),
-                        ((intersection.right - pageRect.left) * effectiveScale).roundToInt(),
-                        ((intersection.bottom - pageRect.top) * effectiveScale).roundToInt(),
-                    )
-                    canvas.drawBitmap(bitmap, srcRect, intersection, Paint(Paint.FILTER_BITMAP_FLAG))
+            if (resolvedSnapshot.cacheKey.isWholePage) {
+                // Simplified fallback: just draw the intersecting part of the whole page
+                val intersection = if (viewportRect != null) {
+                    RectF(pageRect).apply { intersect(viewportRect) }
                 } else {
-                    // Exact viewport snapshot
-                    val destRect = RectF(visiblePageRect)
-                    canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                    RectF(pageRect)
                 }
+
+                if (intersection.width() <= 0f || intersection.height() <= 0f) return
+
+                val srcRect = Rect(
+                    ((intersection.left - pageRect.left) * effectiveScale).roundToInt(),
+                    ((intersection.top - pageRect.top) * effectiveScale).roundToInt(),
+                    ((intersection.right - pageRect.left) * effectiveScale).roundToInt(),
+                    ((intersection.bottom - pageRect.top) * effectiveScale).roundToInt(),
+                )
+                canvas.drawBitmap(bitmap, srcRect, intersection, Paint(Paint.FILTER_BITMAP_FLAG))
+            } else {
+                // Exact viewport snapshot
+                val destRect = RectF(visiblePageRect)
+                canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            }
         }
     }
 

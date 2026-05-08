@@ -90,6 +90,7 @@ internal class PdfRenderCoordinator private constructor(
     private val requestVersions: ConcurrentHashMap<PdfPageIdentity, AtomicLong> = ConcurrentHashMap()
     private val inFlightRequests: ConcurrentHashMap<PdfBitmapCacheKey, Deferred<PdfBitmapSnapshot?>> = ConcurrentHashMap()
     private val failureCooldowns: ConcurrentHashMap<PdfBitmapCacheKey, Long> = ConcurrentHashMap()
+    private val snapshotRevisionCounter: AtomicLong = AtomicLong(0L)
 
     private val lowQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
     private val highQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
@@ -111,6 +112,9 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     private var onSnapshotCached: ((PdfBitmapCacheKey) -> Unit)? = null
+
+    val snapshotRevision: Long
+        get() = snapshotRevisionCounter.get()
 
     fun setOnSnapshotCachedListener(listener: ((PdfBitmapCacheKey) -> Unit)?) {
         onSnapshotCached = listener
@@ -208,6 +212,7 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     fun clear(noteId: Long? = null) {
+        snapshotRevisionCounter.incrementAndGet()
         clearCache(lowQualityCache, noteId)
         clearCache(highQualityCache, noteId)
 
@@ -406,6 +411,7 @@ internal class PdfRenderCoordinator private constructor(
         synchronized(cache) {
             cache.put(snapshot.cacheKey, snapshot)
         }
+        snapshotRevisionCounter.incrementAndGet()
         onSnapshotCached?.invoke(snapshot.cacheKey)
     }
 

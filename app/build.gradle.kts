@@ -124,7 +124,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.2.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.10.0")
     implementation("net.objecthunter:exp4j:0.4.8")
-    implementation("io.legere:pdfiumandroid:1.0.32")
+    implementation("io.legere:pdfiumandroid:1.0.33")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

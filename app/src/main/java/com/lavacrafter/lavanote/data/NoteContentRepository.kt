@@ -286,7 +286,7 @@ class NoteContentRepository(
                 (0 until pageCount).map { idx ->
                     pdfiumBackend.getPageDimensions(handle, idx)?.let { size ->
                         size.width.toFloat() to size.height.toFloat()
-                    } ?: (0f to 0f)
+                    } ?: (595f to 842f)
                 }
             } catch (t: Throwable) {
                 android.util.Log.w(TAG, "importPdf failed to extract dimensions from Pdfium noteId=$noteId, using fallback", t)
@@ -295,7 +295,7 @@ class NoteContentRepository(
 
             for (sourcePageIndex in 0 until pageCount) {
                 try {
-                    val (width, height) = dimensions?.getOrNull(sourcePageIndex) ?: (0f to 0f)
+                    val (width, height) = dimensions?.getOrNull(sourcePageIndex) ?: (595f to 842f)
                     importedEntries += PageContentData(
                         pageIndex = insertedPageStart + sourcePageIndex,
                         type = PageContentType.PDF,
@@ -310,7 +310,9 @@ class NoteContentRepository(
                         pageIndex = insertedPageStart + sourcePageIndex,
                         type = PageContentType.PDF,
                         sourcePath = relativePath,
-                        sourcePageIndex = sourcePageIndex
+                        sourcePageIndex = sourcePageIndex,
+                        sourcePageWidth = 595f,
+                        sourcePageHeight = 842f
                     )
                 }
             }

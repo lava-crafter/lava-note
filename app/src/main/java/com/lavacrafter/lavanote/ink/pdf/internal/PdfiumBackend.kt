@@ -140,15 +140,15 @@ internal class PdfiumBackend(
                     // Try a variety of rendering strategies
                     // 1. Try render with dimensions (Pixels)
                     if (renderBitmap(
-                            document = handle.document,
-                            bitmap = bitmap,
-                            pageIndex = pageIndex,
-                            offsetX = offsetX,
-                            offsetY = offsetY,
-                            widthPx = targetWidth,
-                            heightPx = targetHeight,
-                            highQuality = highQuality,
-                        )
+                                document = handle.document,
+                                bitmap = bitmap,
+                                pageIndex = pageIndex,
+                                offsetX = offsetX,
+                                offsetY = offsetY,
+                                widthPx = targetWidth,
+                                heightPx = targetHeight,
+                                highQuality = highQuality,
+                            )
                     ) {
                         return@withLockedDocument true
                     }
@@ -177,6 +177,12 @@ internal class PdfiumBackend(
             return renderPage(handle, pageIndex, widthPx, heightPx, false, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
         }
 
+        // Last resort: try rendering at half resolution if we failed
+        if (!rendered && targetWidth > 128 && targetHeight > 128) {
+            Log.w(TAG, "Rendering failed, trying half resolution for page=$pageIndex")
+            return renderPage(handle, pageIndex, widthPx / 2, heightPx / 2, false, offsetX / 2, offsetY / 2, nativeWidthPoints, nativeHeightPoints)
+        }
+
         return if (rendered) immutableCopy(bitmap) else null
     }
 
@@ -195,37 +201,70 @@ internal class PdfiumBackend(
     fun getPageDimensions(handle: PdfiumDocumentHandle, pageIndex: Int): PdfPageDimensions? {
         return try {
             handle.withLockedDocument {
+                Log.d(TAG, "getPageDimensions start page=$pageIndex docClass=${handle.document.javaClass.name}")
                 if (!openPage(handle.document, pageIndex)) {
                     Log.w(TAG, "openPage failed for page=$pageIndex")
                     throw IllegalStateException("Unable to open PDF page $pageIndex for size query")
                 }
                 try {
-                    val directSize = readSizeValue(
+                    // 1. Try getPageSize on Core
+                    val sizeFromCore = readSizeValue(
                         receiver = core,
                         methodNames = listOf("getPageSize"),
                         argumentVariants = listOf(listOf(handle.document, pageIndex)),
                     )
-                    if (directSize != null) {
-                        Log.d(TAG, "getPageDimensions: success via getPageSize page=$pageIndex width=${directSize.width} height=${directSize.height}")
-                        return@withLockedDocument directSize
+                    if (sizeFromCore != null) {
+                        Log.d(TAG, "getPageDimensions: success via Core.getPageSize page=$pageIndex width=${sizeFromCore.width} height=${sizeFromCore.height}")
+                        return@withLockedDocument sizeFromCore
                     }
-                    Log.d(TAG, "getPageDimensions: getPageSize returned null page=$pageIndex")
 
-                    val width = readIntValue(
-                        receiver = core,
-                        methodNames = listOf("getPageWidthPoint", "getPageWidth"),
-                        argumentVariants = listOf(listOf(handle.document, pageIndex)),
+                    // 2. Try getPageSize on Document
+                    val sizeFromDoc = readSizeValue(
+                        receiver = handle.document,
+                        methodNames = listOf("getPageSize"),
+                        argumentVariants = listOf(listOf(pageIndex)),
                     )
-                    val height = readIntValue(
-                        receiver = core,
-                        methodNames = listOf("getPageHeightPoint", "getPageHeight"),
-                        argumentVariants = listOf(listOf(handle.document, pageIndex)),
-                    )
-                    if (width != null && height != null && width > 0 && height > 0) {
-                        Log.d(TAG, "getPageDimensions: success via individual points page=$pageIndex width=$width height=$height")
-                        return@withLockedDocument PdfPageDimensions(width = width, height = height)
+                    if (sizeFromDoc != null) {
+                        Log.d(TAG, "getPageDimensions: success via Document.getPageSize page=$pageIndex width=${sizeFromDoc.width} height=${sizeFromDoc.height}")
+                        return@withLockedDocument sizeFromDoc
                     }
-                    Log.w(TAG, "getPageDimensions: failed to extract dimensions page=$pageIndex width=$width height=$height")
+
+                    val widthMethods = listOf("getPageWidthPoint", "getPageWidth", "getWidth", "width")
+                    val heightMethods = listOf("getPageHeightPoint", "getPageHeight", "getHeight", "height")
+
+                    // 3. Try individual methods on Core
+                    val widthCore = readIntValue(
+                        receiver = core,
+                        methodNames = widthMethods,
+                        argumentVariants = listOf(listOf(handle.document, pageIndex)),
+                    )
+                    val heightCore = readIntValue(
+                        receiver = core,
+                        methodNames = heightMethods,
+                        argumentVariants = listOf(listOf(handle.document, pageIndex)),
+                    )
+                    if (widthCore != null && heightCore != null && widthCore > 0 && heightCore > 0) {
+                        Log.d(TAG, "getPageDimensions: success via Core methods page=$pageIndex width=$widthCore height=$heightCore")
+                        return@withLockedDocument PdfPageDimensions(width = widthCore, height = heightCore)
+                    }
+
+                    // 4. Try individual methods on Document
+                    val widthDoc = readIntValue(
+                        receiver = handle.document,
+                        methodNames = widthMethods,
+                        argumentVariants = listOf(listOf(pageIndex)),
+                    )
+                    val heightDoc = readIntValue(
+                        receiver = handle.document,
+                        methodNames = heightMethods,
+                        argumentVariants = listOf(listOf(pageIndex)),
+                    )
+                    if (widthDoc != null && heightDoc != null && widthDoc > 0 && heightDoc > 0) {
+                        Log.d(TAG, "getPageDimensions: success via Document methods page=$pageIndex width=$widthDoc height=$heightDoc")
+                        return@withLockedDocument PdfPageDimensions(width = widthDoc, height = heightDoc)
+                    }
+
+                    Log.w(TAG, "getPageDimensions: All extraction methods failed for page=$pageIndex. Core(W=$widthCore, H=$heightCore), Doc(W=$widthDoc, H=$heightDoc)")
                     null
                 } finally {
                     if (!closePage(handle.document, pageIndex)) {
@@ -390,6 +429,24 @@ internal class PdfiumBackend(
             argumentVariants = argumentVariants,
         ) ?: return null
 
+        if (value is android.graphics.Rect) {
+            return PdfPageDimensions(width = value.width(), height = value.height())
+        }
+        if (value is IntArray && value.size >= 2) {
+            return PdfPageDimensions(width = value[0], height = value[1])
+        }
+        if (value is FloatArray && value.size >= 2) {
+            return PdfPageDimensions(width = value[0].toInt(), height = value[1].toInt())
+        }
+        if (value is DoubleArray && value.size >= 2) {
+            return PdfPageDimensions(width = value[0].toInt(), height = value[1].toInt())
+        }
+        if (value is Array<*> && value.size >= 2) {
+            val w = (value[0] as? Number)?.toInt()
+            val h = (value[1] as? Number)?.toInt()
+            if (w != null && h != null) return PdfPageDimensions(w, h)
+        }
+
         val width = PdfReflection.readProperty(value, "width") as? Number
         val height = PdfReflection.readProperty(value, "height") as? Number
         if (width != null && height != null && width.toInt() > 0 && height.toInt() > 0) {
@@ -465,15 +522,19 @@ internal class PdfiumBackend(
                     method.invoke(receiver, *arguments.toTypedArray())
                     methodCache[cacheKey] = method
                     return true
-                } catch (_: InvocationTargetException) {
+                } catch (e: InvocationTargetException) {
+                    Log.w(TAG, "Method ${method.name} threw InvocationTargetException: ${e.targetException}")
                     continue
-                } catch (_: IllegalAccessException) {
+                } catch (e: IllegalAccessException) {
+                    Log.w(TAG, "Method ${method.name} threw IllegalAccessException: ${e.message}")
                     continue
-                } catch (_: Throwable) {
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Method ${method.name} threw unexpected exception: ${e.message}")
                     continue
                 }
             }
         }
+        Log.w(TAG, "invokeVoidBestEffort failed for methods $methodNames with ${argumentVariants.size} variants")
         return false
     }
 
@@ -497,6 +558,7 @@ internal class PdfiumBackend(
                 continue
             }
             if (!parameterType.isAssignableFrom(argument.javaClass) && parameterType.name != argument.javaClass.name) {
+                Log.v(TAG, "isCompatible: Type mismatch at index $index: expected ${parameterType.name}, got ${argument.javaClass.name}")
                 return false
             }
         }
