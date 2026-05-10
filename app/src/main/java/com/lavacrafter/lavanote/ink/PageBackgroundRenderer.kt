@@ -124,7 +124,7 @@ class PageBackgroundRenderer(context: Context) {
         val nativeWidth = if (pageContent.sourcePageWidth > 0f) pageContent.sourcePageWidth else 595f
         val nativeHeight = if (pageContent.sourcePageHeight > 0f) pageContent.sourcePageHeight else 842f
         val effectiveScale = scaleBucket * density
-        val renderScale = max(2.0f, scaleBucket) * density
+        val renderScale = max(2.0f, scaleBucket)
 
         // Increase threshold to 3.0 for better stability in common zoom ranges
         if (effectiveScale <= 3.0f * density) {
@@ -199,8 +199,8 @@ class PageBackgroundRenderer(context: Context) {
                 visible = true,
                 nearVisible = true,
                 isWholePage = false,
-                offsetX = offsetX.roundToInt(),
-                offsetY = offsetY.roundToInt(),
+                offsetX = (offsetX * renderScale).roundToInt(),
+                offsetY = (offsetY * renderScale).roundToInt(),
                 nativeWidthPoints = widthPoints.roundToInt(),
                 nativeHeightPoints = heightPoints.roundToInt(),
                 fullWidthPx = (nativeWidth * renderScale).roundToInt().coerceAtLeast(1),

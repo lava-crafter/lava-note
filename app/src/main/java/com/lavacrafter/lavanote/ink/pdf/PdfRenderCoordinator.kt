@@ -156,7 +156,7 @@ internal class PdfRenderCoordinator private constructor(
         // Return the one with the largest scale <= request.scaleBucket, 
         // but only if it's reasonably close to avoid extreme blurriness.
         return candidates
-            .filter { it.cacheKey.scaleBucket >= request.scaleBucket }
+            .filter { it.cacheKey.scaleBucket <= request.scaleBucket }
             .maxByOrNull { it.cacheKey.scaleBucket }
     }
 
