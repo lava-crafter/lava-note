@@ -44,9 +44,9 @@ internal class PdfRenderCoordinator private constructor(
 ) {
     companion object {
         private const val TAG: String = "PdfRenderCoordinator"
-        private const val CACHE_BUDGET_DIVISOR: Int = 8
-        private const val MAX_CACHE_MB: Long = 128L
-        private const val MIN_CACHE_MB: Long = 24L
+        private const val CACHE_BUDGET_DIVISOR: Int = 4
+        private const val MAX_CACHE_MB: Long = 256L
+        private const val MIN_CACHE_MB: Long = 32L
         private const val FAILURE_COOLDOWN_MS: Long = 2_000L
         private const val DOCUMENT_HOLD_LIMIT: Int = 4
         private const val PAGE_BUCKET_PX: Int = 64
@@ -458,10 +458,14 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     private fun PdfRenderRequest.normalize(): PdfRenderRequest {
-        val normalizedWidth = quantize(widthPx)
-        val normalizedHeight = quantize(heightPx)
+        val qOffsetX = (offsetX / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
+        val qOffsetY = (offsetY / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
+        val normalizedWidth = quantize(widthPx + (offsetX - qOffsetX))
+        val normalizedHeight = quantize(heightPx + (offsetY - qOffsetY))
         
         return copy(
+            offsetX = qOffsetX,
+            offsetY = qOffsetY,
             widthPx = normalizedWidth,
             heightPx = normalizedHeight,
         )

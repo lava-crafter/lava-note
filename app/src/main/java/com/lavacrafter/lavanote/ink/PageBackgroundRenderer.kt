@@ -229,9 +229,19 @@ class PageBackgroundRenderer(context: Context) {
                 )
                 canvas.drawBitmap(bitmap, srcRect, intersection, Paint(Paint.FILTER_BITMAP_FLAG))
             } else {
-                // Exact viewport snapshot
-                val destRect = RectF(visiblePageRect)
-                canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                // Exact viewport snapshot, but offset is quantized in cache
+                val exactOffsetX = (visiblePageRect.left - pageRect.left).coerceIn(0f, nativeWidth) * renderScale
+                val exactOffsetY = (visiblePageRect.top - pageRect.top).coerceIn(0f, nativeHeight) * renderScale
+                val qOffsetX = resolvedSnapshot.cacheKey.offsetX
+                val qOffsetY = resolvedSnapshot.cacheKey.offsetY
+                
+                val srcRect = Rect(
+                    (exactOffsetX - qOffsetX).roundToInt(),
+                    (exactOffsetY - qOffsetY).roundToInt(),
+                    ((exactOffsetX - qOffsetX) + visiblePageRect.width() * renderScale).roundToInt(),
+                    ((exactOffsetY - qOffsetY) + visiblePageRect.height() * renderScale).roundToInt(),
+                )
+                canvas.drawBitmap(bitmap, srcRect, visiblePageRect, Paint(Paint.FILTER_BITMAP_FLAG))
             }
         }
     }
