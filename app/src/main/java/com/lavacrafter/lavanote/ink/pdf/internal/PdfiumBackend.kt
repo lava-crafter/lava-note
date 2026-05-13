@@ -33,6 +33,11 @@ import kotlin.math.roundToInt
 internal class PdfiumBackend(
     context: Context,
 ) {
+    private data class CachedInvocation(
+        val method: Method,
+        val variantIndex: Int,
+    )
+
     data class PdfPageDimensions(
         val width: Int,
         val height: Int,
@@ -48,7 +53,7 @@ internal class PdfiumBackend(
         createCore(context.applicationContext)
     }
 
-    private val methodCache = ConcurrentHashMap<String, Method>()
+    private val methodCache = ConcurrentHashMap<String, CachedInvocation>()
 
     fun openDocument(file: File): PdfiumDocumentHandle? {
         if (!file.exists() || !file.isFile) {
@@ -463,11 +468,16 @@ internal class PdfiumBackend(
         argumentVariants: List<List<Any?>>,
     ): Any? {
         val cacheKey = "val:${methodNames.joinToString(",")}:${argumentVariants.hashCode()}"
-        methodCache[cacheKey]?.let { method ->
-            return try {
-                method.invoke(receiver, *argumentVariants.first().toTypedArray())
-            } catch (_: Throwable) {
-                null
+        methodCache[cacheKey]?.let { cached ->
+            val cachedArguments = argumentVariants.getOrNull(cached.variantIndex)
+            if (cachedArguments != null) {
+                try {
+                    return cached.method.invoke(receiver, *cachedArguments.toTypedArray())
+                } catch (_: Throwable) {
+                    methodCache.remove(cacheKey)
+                }
+            } else {
+                methodCache.remove(cacheKey)
             }
         }
 
@@ -475,13 +485,13 @@ internal class PdfiumBackend(
             candidate.name in methodNames
         }
         for (method in methods) {
-            for (arguments in argumentVariants) {
+            for ((variantIndex, arguments) in argumentVariants.withIndex()) {
                 if (!isCompatible(method.parameterTypes, arguments)) {
                     continue
                 }
                 try {
                     val result = method.invoke(receiver, *arguments.toTypedArray())
-                    methodCache[cacheKey] = method
+                    methodCache[cacheKey] = CachedInvocation(method = method, variantIndex = variantIndex)
                     return result
                 } catch (_: InvocationTargetException) {
                     continue
@@ -501,12 +511,17 @@ internal class PdfiumBackend(
         argumentVariants: List<List<Any?>>,
     ): Boolean {
         val cacheKey = "void:${methodNames.joinToString(",")}:${argumentVariants.hashCode()}"
-        methodCache[cacheKey]?.let { method ->
-            return try {
-                method.invoke(receiver, *argumentVariants.first().toTypedArray())
-                true
-            } catch (_: Throwable) {
-                false
+        methodCache[cacheKey]?.let { cached ->
+            val cachedArguments = argumentVariants.getOrNull(cached.variantIndex)
+            if (cachedArguments != null) {
+                try {
+                    cached.method.invoke(receiver, *cachedArguments.toTypedArray())
+                    return true
+                } catch (_: Throwable) {
+                    methodCache.remove(cacheKey)
+                }
+            } else {
+                methodCache.remove(cacheKey)
             }
         }
 
@@ -514,13 +529,13 @@ internal class PdfiumBackend(
             candidate.name in methodNames
         }
         for (method in methods) {
-            for (arguments in argumentVariants) {
+            for ((variantIndex, arguments) in argumentVariants.withIndex()) {
                 if (!isCompatible(method.parameterTypes, arguments)) {
                     continue
                 }
                 try {
                     method.invoke(receiver, *arguments.toTypedArray())
-                    methodCache[cacheKey] = method
+                    methodCache[cacheKey] = CachedInvocation(method = method, variantIndex = variantIndex)
                     return true
                 } catch (e: InvocationTargetException) {
                     Log.w(TAG, "Method ${method.name} threw InvocationTargetException: ${e.targetException}")

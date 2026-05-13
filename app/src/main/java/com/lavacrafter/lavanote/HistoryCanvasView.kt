@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.content.Context
 import android.graphics.Matrix
+import android.os.SystemClock
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.util.Size
@@ -38,13 +39,20 @@ class HistoryCanvasView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
+    companion object {
+        private const val TRANSFORM_ACTIVE_WINDOW_MS: Long = 120L
+    }
+
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
     private val pageBackgroundRenderer = PageBackgroundRenderer(context)
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var renderScaleBucket: Float = 1f
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
+    @Volatile
     private var isInteracting: Boolean = false
+    @Volatile
+    private var lastViewportTransformUpdateUptimeMs: Long = 0L
     var noteId: Long? = null
     var pageContents: List<PageContentData> = emptyList()
     var noteContentFileStore: NoteContentFileStore? = null
@@ -109,6 +117,9 @@ class HistoryCanvasView @JvmOverloads constructor(
         setWillNotDraw(false)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
+            if (isEffectivelyInteracting()) {
+                return@setOnSnapshotCachedListener
+            }
             postInvalidateOnAnimation()
         }
     }
@@ -119,6 +130,9 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
+        if (this.viewportTransform != viewportTransform) {
+            lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
+        }
         this.viewportTransform = viewportTransform
     }
 
@@ -144,6 +158,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun snapshotRenderState(renderScaleBucket: Float? = null): InkHistoryRenderState? {
         val currentDrawingData = drawingData ?: return null
+        val effectiveInteracting = isEffectivelyInteracting()
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
@@ -154,7 +169,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             viewportTransform = viewportTransform,
             renderScaleBucket = renderScaleBucket,
             viewportRect = viewportRect?.let { RectF(it) },
-            isInteracting = isInteracting,
+            isInteracting = effectiveInteracting,
             contentRevision = currentDrawingData.contentRevision,
             noteId = noteId,
             pageContents = pageContents,
@@ -207,6 +222,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             )
             lastLoggedContentRevision = currentRevision
         }
+        val effectiveInteracting = isEffectivelyInteracting()
         historyRenderer.render(
             canvas,
             InkHistoryRenderState(
@@ -219,18 +235,26 @@ class HistoryCanvasView @JvmOverloads constructor(
                 viewportTransform = viewportTransform,
                 renderScaleBucket = renderScaleBucket,
                 viewportRect = this.viewportRect,
-                isInteracting = isInteracting,
+                isInteracting = effectiveInteracting,
                 contentRevision = currentRevision,
                 noteId = noteId,
                 pageContents = pageContents,
                 noteContentFileStore = noteContentFileStore,
                 pageBackgroundRenderer = pageBackgroundRenderer
             )
-            )
+        )
         val renderedStrokeIds = currentDrawingData?.strokes?.mapTo(hashSetOf()) { it.id }.orEmpty()
         if (renderedStrokeIds.isNotEmpty()) {
             onRenderedStrokeIds?.invoke(renderedStrokeIds)
         }
+    }
+
+    private fun isEffectivelyInteracting(): Boolean {
+        if (isInteracting) {
+            return true
+        }
+        val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
+        return elapsedMs in 0..TRANSFORM_ACTIVE_WINDOW_MS
     }
 
     private fun Matrix.toCanvasViewportTransform(fallback: CanvasViewportTransform): CanvasViewportTransform {

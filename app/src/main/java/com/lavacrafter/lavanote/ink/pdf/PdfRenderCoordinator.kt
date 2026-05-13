@@ -87,7 +87,7 @@ internal class PdfRenderCoordinator private constructor(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val backend: PdfiumBackend = PdfiumBackend(applicationContext)
     private val documentHandles: LinkedHashMap<String, PdfiumDocumentHandle> = LinkedHashMap(16, 0.75f, true)
-    private val requestVersions: ConcurrentHashMap<PdfPageIdentity, AtomicLong> = ConcurrentHashMap()
+    private val requestVersions: ConcurrentHashMap<PdfBitmapCacheKey, AtomicLong> = ConcurrentHashMap()
     private val inFlightRequests: ConcurrentHashMap<PdfBitmapCacheKey, Deferred<PdfBitmapSnapshot?>> = ConcurrentHashMap()
     private val failureCooldowns: ConcurrentHashMap<PdfBitmapCacheKey, Long> = ConcurrentHashMap()
     private val snapshotRevisionCounter: AtomicLong = AtomicLong(0L)
@@ -235,7 +235,7 @@ internal class PdfRenderCoordinator private constructor(
             }
             shouldRemove
         }
-        requestVersions.keys.removeIf { identity -> identity.noteId == noteId }
+        requestVersions.keys.removeIf { key -> key.identity.noteId == noteId }
         failureCooldowns.keys.removeIf { key -> key.identity.noteId == noteId }
         synchronized(documentHandles) {
             val iterator = documentHandles.entries.iterator()
@@ -274,9 +274,10 @@ internal class PdfRenderCoordinator private constructor(
 
         cancelStaleWork(request)
 
-        val version: Long = requestVersions.computeIfAbsent(request.identity) { AtomicLong(0L) }.incrementAndGet()
+        val versionedKey: PdfBitmapCacheKey = request.cacheKey()
+        val version: Long = requestVersions.computeIfAbsent(versionedKey) { AtomicLong(0L) }.incrementAndGet()
         val deferred: Deferred<PdfBitmapSnapshot?> = scope.async {
-            renderSnapshot(request, version)
+            renderSnapshot(request, versionedKey, version)
         }
         val previous: Deferred<PdfBitmapSnapshot?>? = inFlightRequests.putIfAbsent(cacheKey, deferred)
         if (previous != null) {
@@ -294,6 +295,10 @@ internal class PdfRenderCoordinator private constructor(
             if (key.identity != request.identity) {
                 return@forEach
             }
+            if (key.isWholePage) {
+                // Keep whole-page renders in flight as a stable fallback layer for viewport requests.
+                return@forEach
+            }
             val lowerPriorityRequested: Boolean = request.quality == PdfRenderQuality.HIGH && key.quality == PdfRenderQuality.LOW
             val smallerSameQualityRequested: Boolean = key.quality == request.quality &&
                 (key.widthPx < request.widthPx || key.heightPx < request.heightPx)
@@ -305,9 +310,10 @@ internal class PdfRenderCoordinator private constructor(
 
     private suspend fun renderSnapshot(
         request: PdfRenderRequest,
+        versionedKey: PdfBitmapCacheKey,
         version: Long,
     ): PdfBitmapSnapshot? {
-        if (!isCurrent(request.identity, version)) {
+        if (!isCurrent(versionedKey, version)) {
             return null
         }
 
@@ -318,7 +324,7 @@ internal class PdfRenderCoordinator private constructor(
         }
 
         try {
-            if (!isCurrent(request.identity, version)) {
+            if (!isCurrent(versionedKey, version)) {
                 return null
             }
             if (handle.pageCount > 0 && request.identity.pageIndex !in 0 until handle.pageCount) {
@@ -326,7 +332,7 @@ internal class PdfRenderCoordinator private constructor(
                 recordFailure(request.cacheKey())
                 return null
             }
-            val snapshot: PdfBitmapSnapshot? = renderSnapshotForQuality(handle, request, version)
+            val snapshot: PdfBitmapSnapshot? = renderSnapshotForQuality(handle, request, versionedKey, version)
             if (snapshot != null) {
                 putSnapshot(snapshot)
                 return snapshot
@@ -341,12 +347,13 @@ internal class PdfRenderCoordinator private constructor(
     private suspend fun renderSnapshotForQuality(
         handle: PdfiumDocumentHandle,
         request: PdfRenderRequest,
+        versionedKey: PdfBitmapCacheKey,
         version: Long,
     ): PdfBitmapSnapshot? {
         val widthPx: Int = max(1, request.widthPx)
         val heightPx: Int = max(1, request.heightPx)
         return withContext(Dispatchers.IO) {
-            if (!isCurrent(request.identity, version)) {
+            if (!isCurrent(versionedKey, version)) {
                 return@withContext null
             }
             val bitmap: Bitmap? = backend.renderPage(
@@ -361,7 +368,7 @@ internal class PdfRenderCoordinator private constructor(
                 nativeHeightPoints = request.nativeHeightPoints,
             )
             if (bitmap != null) {
-                if (!isCurrent(request.identity, version)) {
+                if (!isCurrent(versionedKey, version)) {
                     return@withContext null
                 }
                 return@withContext PdfBitmapSnapshot(
@@ -375,7 +382,7 @@ internal class PdfRenderCoordinator private constructor(
 
             if (request.quality == PdfRenderQuality.HIGH) {
                 val fallbackRequest: PdfRenderRequest = request.copy(quality = PdfRenderQuality.LOW)
-                if (!isCurrent(request.identity, version)) {
+                if (!isCurrent(versionedKey, version)) {
                     return@withContext null
                 }
                 val fallbackBitmap: Bitmap? = backend.renderPage(
@@ -389,7 +396,7 @@ internal class PdfRenderCoordinator private constructor(
                     nativeWidthPoints = request.nativeWidthPoints,
                     nativeHeightPoints = request.nativeHeightPoints,
                 )
-                if (fallbackBitmap != null && isCurrent(request.identity, version)) {
+                if (fallbackBitmap != null && isCurrent(versionedKey, version)) {
                     val snapshot = PdfBitmapSnapshot(
                         cacheKey = fallbackRequest.cacheKey(),
                         bitmap = fallbackBitmap,
@@ -437,8 +444,8 @@ internal class PdfRenderCoordinator private constructor(
         failureCooldowns[cacheKey] = SystemClock.elapsedRealtime()
     }
 
-    private fun isCurrent(identity: PdfPageIdentity, version: Long): Boolean {
-        return requestVersions[identity]?.get() == version
+    private fun isCurrent(cacheKey: PdfBitmapCacheKey, version: Long): Boolean {
+        return requestVersions[cacheKey]?.get() == version
     }
 
     private fun cacheFor(quality: PdfRenderQuality): LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> {
