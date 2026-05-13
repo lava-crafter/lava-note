@@ -33,6 +33,7 @@ class TiledInkHistoryRenderer(
     maxCacheSizeKb: Int,
     private val scaleBucketStep: Float = 0.125f
 ) : InkHistoryRenderer {
+    private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private data class TileKey(
         val contentRevision: Long,
         val backgroundRendererType: String,
@@ -64,7 +65,7 @@ class TiledInkHistoryRenderer(
 
         override fun entryRemoved(evicted: Boolean, key: TileKey, oldValue: Bitmap, newValue: Bitmap?) {
             if (oldValue !== newValue && !oldValue.isRecycled) {
-                oldValue.recycle()
+                bitmapPool.recycle(oldValue)
             }
         }
     }
@@ -177,6 +178,11 @@ class TiledInkHistoryRenderer(
         }
     }
 
+    override fun clearCache() {
+        cache.evictAll()
+        bitmapPool.clear()
+    }
+
     private fun obtainTileBitmap(
         state: InkHistoryRenderState,
         renderDocumentRect: RectF,
@@ -207,7 +213,7 @@ class TiledInkHistoryRenderer(
     ): Bitmap {
         val renderWidthPx = max(1, ceil(renderDocumentRect.width() * scaleBucket).toInt())
         val renderHeightPx = max(1, ceil(renderDocumentRect.height() * scaleBucket).toInt())
-        val bitmap = Bitmap.createBitmap(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
+        val bitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
         val tileCanvas = Canvas(bitmap)
         val tileTransform = state.viewportTransform.copy(
             scale = scaleBucket,

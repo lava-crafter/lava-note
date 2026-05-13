@@ -239,9 +239,6 @@ private fun Rect?.toInProgressStrokeMaskPath(viewWidth: Int, viewHeight: Int): P
 }
 
 private class LowLatencyInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context) {
-    private val clipRect = Rect()
-    private var hasClipRect = false
-
     val inProgressView: InProgressStrokesView = InProgressStrokesView(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
         isClickable = false
@@ -254,17 +251,17 @@ private class LowLatencyInProgressStrokesHost(context: Context) : android.widget
         clipChildren = false
         clipToPadding = false
         addView(inProgressView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        inProgressView.eagerInit()
     }
 
     fun setClipRect(value: Rect?) {
-        hasClipRect = value != null
         if (value != null) {
-            clipRect.set(value)
+            inProgressView.requestHandoff()
         }
     }
 
     fun render() {
-        // Temporarily disabled due to GLFrontBufferedRenderer API issues
+        inProgressView.requestHandoff()
     }
 }
 
@@ -696,7 +693,7 @@ fun CanvasScreen(
     var toolbarBoundsPx by remember(noteId) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
 
     fun refreshInProgressOverlayVisibility() {
-        lowLatencyHostRef.value?.visibility = if (inProgressOverlayVisible && !isTransforming) android.view.View.VISIBLE else android.view.View.GONE
+        lowLatencyHostRef.value?.visibility = if (inProgressOverlayVisible && !isTransforming) android.view.View.VISIBLE else android.view.View.INVISIBLE
     }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {
@@ -2243,7 +2240,7 @@ fun CanvasScreen(
                     },
                     update = { view ->
                         val mathOverlayVisible = mathModeEnabledState.value || showMathEditorState.value || currentMathPageWidgets().isNotEmpty() || mathSelectionPreviewWidgetIndex != null
-                        view.visibility = if (mathOverlayVisible) android.view.View.VISIBLE else android.view.View.GONE
+                        view.visibility = if (mathOverlayVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
                         view.scaleX = 1f
                         view.scaleY = 1f
                         view.translationX = 0f

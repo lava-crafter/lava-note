@@ -19,6 +19,7 @@ limitations under the License.
 import android.graphics.RectF
 import com.lavacrafter.notes.manager.Stroke
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.math.floor
 
 class PageIndexedStrokeList(
@@ -236,7 +237,7 @@ sealed class HistoryAction {
 }
 
 class DrawingData {
-    val lock = Any()
+    val lock = ReentrantReadWriteLock()
     private val revisionCounter = AtomicLong(0L)
     val contentRevision: Long
         get() = revisionCounter.get()
@@ -249,5 +250,15 @@ class DrawingData {
 
     fun strokesInPage(pageIndex: Int, viewportRect: RectF? = null): List<Stroke> {
         return strokes.strokesInPage(pageIndex, viewportRect)
+    }
+
+    fun maxPageIndex(): Int {
+        val readLock = lock.readLock()
+        readLock.lock()
+        try {
+            return strokes.maxOfOrNull { it.pageIndex } ?: -1
+        } finally {
+            readLock.unlock()
+        }
     }
 }

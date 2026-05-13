@@ -159,6 +159,11 @@ class HistoryCanvasView @JvmOverloads constructor(
         postInvalidate()
     }
 
+    fun clearCache() {
+        historyRenderer.clearCache()
+        postInvalidate()
+    }
+
     @Deprecated("Use setViewportTransform")
     fun setTransform(matrix: Matrix) {
         viewportTransform = matrix.toCanvasViewportTransform(viewportTransform)

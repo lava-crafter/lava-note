@@ -57,6 +57,9 @@ interface InkHistoryRenderer {
 
     fun prefetch(state: InkHistoryRenderState) {
     }
+
+    fun clearCache() {
+    }
 }
 
 @OptIn(ExperimentalInkCustomBrushApi::class)
@@ -87,7 +90,9 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
             canvas.concat(documentToScreenMatrix)
 
             if (pageLayout != null) {
-                synchronized(drawingData.lock) {
+                val readLock = drawingData.lock.readLock()
+                readLock.lock()
+                try {
                     pageLayout.orderedPageSpecs().forEach pageLoop@{ pageSpec ->
                         val paperRectDocument = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
 
@@ -145,6 +150,8 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                             canvas.restoreToCount(pageSaveCount)
                         }
                     }
+                } finally {
+                    readLock.unlock()
                 }
             } else {
                 val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions
@@ -162,7 +169,9 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                         )
                         canvas.clipRect(paperRect)
 
-                        synchronized(drawingData.lock) {
+                        val readLock = drawingData.lock.readLock()
+                        readLock.lock()
+                        try {
                             val pageStrokes = drawingData.strokesInPage(0)
                             if (pageStrokes.isNotEmpty()) {
                                 pageStrokes.forEach strokeLoop@{ stroke ->
@@ -185,6 +194,8 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                     renderedStrokeCount += 1
                                 }
                             }
+                        } finally {
+                            readLock.unlock()
                         }
                     } finally {
                         canvas.restoreToCount(pageSaveCount)
