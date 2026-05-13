@@ -35,6 +35,7 @@ import java.io.File
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -121,8 +122,9 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     fun peekSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
-        val exactKey: PdfBitmapCacheKey = request.cacheKey()
-        cacheFor(request.quality).let { cache ->
+        val normalizedRequest: PdfRenderRequest = request.normalize()
+        val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
+        cacheFor(normalizedRequest.quality).let { cache ->
             synchronized(cache) {
                 cache.get(exactKey)?.let { snapshot ->
                     return snapshot
@@ -131,18 +133,61 @@ internal class PdfRenderCoordinator private constructor(
         }
 
         // Fallback: Try other quality in same bucket
-        val fallbackQuality = if (request.quality == PdfRenderQuality.HIGH) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
+        val fallbackQuality = if (normalizedRequest.quality == PdfRenderQuality.HIGH) {
+            PdfRenderQuality.LOW
+        } else {
+            PdfRenderQuality.HIGH
+        }
         cacheFor(fallbackQuality).let { cache ->
             synchronized(cache) {
                 cache.get(exactKey.copy(quality = fallbackQuality))?.let { return it }
             }
         }
 
-        // Fallback: Try to find any available snapshot for this identity as a coarse base layer
-        // We look for a whole-page snapshot (isWholePage=true) at a lower or equal scale.
+        // Fallback: Try a nearby viewport snapshot first to avoid flashing between
+        // whole-page and viewport bitmaps while the exact tile is being rendered.
+        findViewportFallback(normalizedRequest, exactKey)?.let { return it }
+
+        // Last fallback: coarse whole-page snapshot.
+        return findWholePageFallback(normalizedRequest)
+    }
+
+    private fun findViewportFallback(
+        request: PdfRenderRequest,
+        requestKey: PdfBitmapCacheKey,
+    ): PdfBitmapSnapshot? {
+        if (request.isWholePage) {
+            return null
+        }
+        val candidates = mutableListOf<PdfBitmapSnapshot>()
+        listOf(lowQualityCache, highQualityCache).forEach { cache ->
+            synchronized(cache) {
+                cache.snapshot().forEach { (key, snapshot) ->
+                    if (key.identity != request.identity || key.isWholePage) {
+                        return@forEach
+                    }
+                    if (overlapArea(requestKey, key) <= 0L) {
+                        return@forEach
+                    }
+                    candidates.add(snapshot)
+                }
+            }
+        }
+
+        return candidates.maxByOrNull { snapshot ->
+            val key = snapshot.cacheKey
+            val overlapScore = overlapArea(requestKey, key)
+            val qualityBonus = if (key.quality == request.quality) 1_000_000_000L else 0L
+            val scalePenalty = (abs(key.scaleBucket - request.scaleBucket) * 10_000f).roundToInt().toLong()
+            val offsetPenalty = (abs(key.offsetX - requestKey.offsetX) + abs(key.offsetY - requestKey.offsetY)).toLong()
+            qualityBonus + overlapScore - scalePenalty - offsetPenalty
+        }
+    }
+
+    private fun findWholePageFallback(request: PdfRenderRequest): PdfBitmapSnapshot? {
         val identity = request.identity
         val candidates = mutableListOf<PdfBitmapSnapshot>()
-        
+
         listOf(lowQualityCache, highQualityCache).forEach { cache ->
             synchronized(cache) {
                 cache.snapshot().forEach { (key, snapshot) ->
@@ -152,12 +197,23 @@ internal class PdfRenderCoordinator private constructor(
                 }
             }
         }
-        
+
         // Return the one with the largest scale <= request.scaleBucket, 
         // but only if it's reasonably close to avoid extreme blurriness.
         return candidates
             .filter { it.cacheKey.scaleBucket <= request.scaleBucket }
             .maxByOrNull { it.cacheKey.scaleBucket }
+    }
+
+    private fun overlapArea(first: PdfBitmapCacheKey, second: PdfBitmapCacheKey): Long {
+        val left = max(first.offsetX, second.offsetX)
+        val top = max(first.offsetY, second.offsetY)
+        val right = min(first.offsetX + first.widthPx, second.offsetX + second.widthPx)
+        val bottom = min(first.offsetY + first.heightPx, second.offsetY + second.heightPx)
+        if (right <= left || bottom <= top) {
+            return 0L
+        }
+        return (right - left).toLong() * (bottom - top).toLong()
     }
 
     fun requestSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {

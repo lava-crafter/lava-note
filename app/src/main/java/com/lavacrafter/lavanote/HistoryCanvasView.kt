@@ -41,6 +41,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     companion object {
         private const val TRANSFORM_ACTIVE_WINDOW_MS: Long = 120L
+        private const val SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS: Long = 32L
     }
 
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
@@ -53,6 +54,8 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var isInteracting: Boolean = false
     @Volatile
     private var lastViewportTransformUpdateUptimeMs: Long = 0L
+    @Volatile
+    private var lastSnapshotInvalidateUptimeMs: Long = 0L
     var noteId: Long? = null
     var pageContents: List<PageContentData> = emptyList()
     var noteContentFileStore: NoteContentFileStore? = null
@@ -120,6 +123,11 @@ class HistoryCanvasView @JvmOverloads constructor(
             if (isEffectivelyInteracting()) {
                 return@setOnSnapshotCachedListener
             }
+            val now = SystemClock.uptimeMillis()
+            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
+                return@setOnSnapshotCachedListener
+            }
+            lastSnapshotInvalidateUptimeMs = now
             postInvalidateOnAnimation()
         }
     }
