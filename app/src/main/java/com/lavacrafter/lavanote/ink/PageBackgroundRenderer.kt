@@ -55,6 +55,9 @@ class PageBackgroundRenderer(context: Context) {
         viewportRect: RectF?,
         state: InkHistoryRenderState,
     ) {
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "renderPage: page=$pageIndex isInteracting=${state.isInteracting} scaleBucket=${state.renderScaleBucket}")
+        }
         val pageContent = state.pageContents.firstOrNull { it.pageIndex == pageIndex }
         val coordinator = PdfRenderCoordinator.shared(applicationContext)
 

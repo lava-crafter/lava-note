@@ -328,6 +328,7 @@ internal class PdfRenderCoordinator private constructor(
             return
         }
 
+        Log.d(TAG, "Scheduling render: ${request.identity} quality=${request.quality} size=${request.widthPx}x${request.heightPx} inFlight=${inFlightRequests.size}")
         cancelStaleWork(request)
 
         val versionedKey: PdfBitmapCacheKey = request.cacheKey()
@@ -388,6 +389,7 @@ internal class PdfRenderCoordinator private constructor(
                 recordFailure(request.cacheKey())
                 return null
             }
+            Log.d(TAG, "Starting actual render: ${request.identity} quality=${request.quality}")
             val snapshot: PdfBitmapSnapshot? = renderSnapshotForQuality(handle, request, versionedKey, version)
             if (snapshot != null) {
                 putSnapshot(snapshot)
