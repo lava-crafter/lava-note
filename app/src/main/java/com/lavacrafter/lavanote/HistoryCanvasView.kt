@@ -41,6 +41,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     companion object {
         private const val TRANSFORM_ACTIVE_WINDOW_MS: Long = 120L
+        private const val SETTLE_INVALIDATE_MARGIN_MS: Long = 8L
         private const val SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS: Long = 32L
     }
 
@@ -56,6 +57,14 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var lastViewportTransformUpdateUptimeMs: Long = 0L
     @Volatile
     private var lastSnapshotInvalidateUptimeMs: Long = 0L
+    @Volatile
+    private var pendingSettleInvalidate: Boolean = false
+    private val settleInvalidateRunnable = Runnable {
+        pendingSettleInvalidate = false
+        if (!isInteracting) {
+            postInvalidateOnAnimation()
+        }
+    }
     var noteId: Long? = null
     var pageContents: List<PageContentData> = emptyList()
     var noteContentFileStore: NoteContentFileStore? = null
@@ -120,7 +129,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         setWillNotDraw(false)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
-            if (isEffectivelyInteracting()) {
+            if (isInteracting) {
                 return@setOnSnapshotCachedListener
             }
             val now = SystemClock.uptimeMillis()
@@ -139,6 +148,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
         if (this.viewportTransform != viewportTransform) {
+            cancelSettleInvalidate()
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
         }
         this.viewportTransform = viewportTransform
@@ -156,6 +166,11 @@ class HistoryCanvasView @JvmOverloads constructor(
     fun setInteracting(interacting: Boolean) {
         if (this.isInteracting == interacting) return
         this.isInteracting = interacting
+        if (interacting) {
+            cancelSettleInvalidate()
+        } else {
+            scheduleSettleInvalidateIfNeeded()
+        }
         postInvalidate()
     }
 
@@ -256,10 +271,20 @@ class HistoryCanvasView @JvmOverloads constructor(
                 pageBackgroundRenderer = pageBackgroundRenderer
             )
         )
+        if (!isInteracting && effectiveInteracting) {
+            scheduleSettleInvalidateIfNeeded()
+        } else {
+            cancelSettleInvalidate()
+        }
         val renderedStrokeIds = currentDrawingData?.strokes?.mapTo(hashSetOf()) { it.id }.orEmpty()
         if (renderedStrokeIds.isNotEmpty()) {
             onRenderedStrokeIds?.invoke(renderedStrokeIds)
         }
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelSettleInvalidate()
+        super.onDetachedFromWindow()
     }
 
     private fun isEffectivelyInteracting(): Boolean {
@@ -268,6 +293,24 @@ class HistoryCanvasView @JvmOverloads constructor(
         }
         val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
         return elapsedMs in 0..TRANSFORM_ACTIVE_WINDOW_MS
+    }
+
+    private fun scheduleSettleInvalidateIfNeeded() {
+        if (isInteracting || pendingSettleInvalidate) {
+            return
+        }
+        val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
+        val remainingMs = (TRANSFORM_ACTIVE_WINDOW_MS - elapsedMs).coerceAtLeast(0L)
+        pendingSettleInvalidate = true
+        postDelayed(settleInvalidateRunnable, remainingMs + SETTLE_INVALIDATE_MARGIN_MS)
+    }
+
+    private fun cancelSettleInvalidate() {
+        if (!pendingSettleInvalidate) {
+            return
+        }
+        removeCallbacks(settleInvalidateRunnable)
+        pendingSettleInvalidate = false
     }
 
     private fun Matrix.toCanvasViewportTransform(fallback: CanvasViewportTransform): CanvasViewportTransform {

@@ -283,11 +283,13 @@ class NoteContentRepository(
             val importedEntries = ArrayList<PageContentData>(pageCount)
             
             val dimensions = try {
-                (0 until pageCount).map { idx ->
+                val pageDims = (0 until pageCount).map { idx ->
                     pdfiumBackend.getPageDimensions(handle, idx)?.let { size ->
                         size.width.toFloat() to size.height.toFloat()
-                    } ?: (595f to 842f)
+                    }
                 }
+                val firstValid = pageDims.firstOrNull { it != null } ?: (595f to 842f)
+                pageDims.map { it ?: firstValid }
             } catch (t: Throwable) {
                 android.util.Log.w(TAG, "importPdf failed to extract dimensions from Pdfium noteId=$noteId, using fallback", t)
                 null

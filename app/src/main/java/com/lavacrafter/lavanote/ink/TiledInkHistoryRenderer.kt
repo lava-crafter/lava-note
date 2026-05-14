@@ -26,6 +26,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class TiledInkHistoryRenderer(
     private val delegate: InkHistoryRenderer,
@@ -129,7 +130,14 @@ class TiledInkHistoryRenderer(
                 if (tileScreenRect.width() <= 0f || tileScreenRect.height() <= 0f) {
                     continue
                 }
-                canvas.drawBitmap(bitmap, null, tileScreenRect, bitmapPaint)
+                // Round to integer pixels to eliminate sub-pixel offset blur
+                val roundedRect = RectF(
+                    Math.round(tileScreenRect.left).toFloat(),
+                    Math.round(tileScreenRect.top).toFloat(),
+                    Math.round(tileScreenRect.right).toFloat(),
+                    Math.round(tileScreenRect.bottom).toFloat()
+                )
+                canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
             }
         }
     }
@@ -211,8 +219,8 @@ class TiledInkHistoryRenderer(
         scaleBucket: Float,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ): Bitmap {
-        val renderWidthPx = max(1, ceil(renderDocumentRect.width() * scaleBucket).toInt())
-        val renderHeightPx = max(1, ceil(renderDocumentRect.height() * scaleBucket).toInt())
+        val renderWidthPx = max(1, (renderDocumentRect.width() * scaleBucket).roundToInt())
+        val renderHeightPx = max(1, (renderDocumentRect.height() * scaleBucket).roundToInt())
         val bitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
         val tileCanvas = Canvas(bitmap)
         val tileTransform = state.viewportTransform.copy(

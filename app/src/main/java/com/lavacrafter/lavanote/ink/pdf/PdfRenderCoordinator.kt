@@ -132,15 +132,13 @@ internal class PdfRenderCoordinator private constructor(
             }
         }
 
-        // Fallback: Try other quality in same bucket
-        val fallbackQuality = if (normalizedRequest.quality == PdfRenderQuality.HIGH) {
-            PdfRenderQuality.LOW
-        } else {
-            PdfRenderQuality.HIGH
-        }
-        cacheFor(fallbackQuality).let { cache ->
-            synchronized(cache) {
-                cache.get(exactKey.copy(quality = fallbackQuality))?.let { return it }
+        if (normalizedRequest.quality != PdfRenderQuality.HIGH) {
+            // Lower-quality requests can reuse a higher-quality bitmap if it's already available.
+            val fallbackQuality = PdfRenderQuality.HIGH
+            cacheFor(fallbackQuality).let { cache ->
+                synchronized(cache) {
+                    cache.get(exactKey.copy(quality = fallbackQuality))?.let { return it }
+                }
             }
         }
 
@@ -160,10 +158,14 @@ internal class PdfRenderCoordinator private constructor(
             return null
         }
         val candidates = mutableListOf<PdfBitmapSnapshot>()
+
         listOf(lowQualityCache, highQualityCache).forEach { cache ->
             synchronized(cache) {
                 cache.snapshot().forEach { (key, snapshot) ->
                     if (key.identity != request.identity || key.isWholePage) {
+                        return@forEach
+                    }
+                    if (request.quality == PdfRenderQuality.HIGH && key.quality != PdfRenderQuality.HIGH) {
                         return@forEach
                     }
                     if (overlapArea(requestKey, key) <= 0L) {
@@ -186,22 +188,33 @@ internal class PdfRenderCoordinator private constructor(
 
     private fun findWholePageFallback(request: PdfRenderRequest): PdfBitmapSnapshot? {
         val identity = request.identity
+        val minScaleRatio = if (request.isWholePage) 0.8f else 0.9f
+        val minScale = request.scaleBucket * minScaleRatio
         val candidates = mutableListOf<PdfBitmapSnapshot>()
 
         listOf(lowQualityCache, highQualityCache).forEach { cache ->
             synchronized(cache) {
                 cache.snapshot().forEach { (key, snapshot) ->
-                    if (key.identity == identity && key.isWholePage) {
-                        candidates.add(snapshot)
+                    if (key.identity != identity || !key.isWholePage) {
+                        return@forEach
                     }
+                    if (request.quality == PdfRenderQuality.HIGH && key.quality != PdfRenderQuality.HIGH) {
+                        return@forEach
+                    }
+                    if (key.scaleBucket > request.scaleBucket) {
+                        return@forEach
+                    }
+                    if (key.scaleBucket < minScale) {
+                        return@forEach
+                    }
+                    candidates.add(snapshot)
                 }
             }
         }
 
-        // Return the one with the largest scale <= request.scaleBucket, 
-        // but only if it's reasonably close to avoid extreme blurriness.
+        // Return the one with the largest scale <= request.scaleBucket,
+        // but only if it is sufficiently close to avoid obvious upscaling blur.
         return candidates
-            .filter { it.cacheKey.scaleBucket <= request.scaleBucket }
             .maxByOrNull { it.cacheKey.scaleBucket }
     }
 
@@ -233,7 +246,7 @@ internal class PdfRenderCoordinator private constructor(
         if (exactSnapshot == null) {
             schedule(normalizedRequest)
         }
-        return peekSnapshot(normalizedRequest)
+        return exactSnapshot
     }
 
     suspend fun awaitSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
@@ -347,21 +360,29 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     private fun cancelStaleWork(request: PdfRenderRequest) {
+        val currentKey = request.cacheKey()
         inFlightRequests.entries.forEach { entry ->
             val key: PdfBitmapCacheKey = entry.key
             if (key.identity != request.identity) {
                 return@forEach
             }
-            if (key.isWholePage) {
-                // Keep whole-page renders in flight as a stable fallback layer for viewport requests.
+            if (key == currentKey) {
                 return@forEach
             }
-            val lowerPriorityRequested: Boolean = request.quality == PdfRenderQuality.HIGH && key.quality == PdfRenderQuality.LOW
-            val smallerSameQualityRequested: Boolean = key.quality == request.quality &&
-                (key.widthPx < request.widthPx || key.heightPx < request.heightPx)
-            if (lowerPriorityRequested || smallerSameQualityRequested) {
-                entry.value.cancel()
+
+            if (request.isWholePage) {
+                if (!key.isWholePage) {
+                    return@forEach
+                }
+            } else if (key.isWholePage) {
+                // Keep the whole-page fallback alive while viewport renders churn.
+                return@forEach
             }
+
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "Cancelling stale render: ${key.identity} quality=${key.quality} size=${key.widthPx}x${key.heightPx} wholePage=${key.isWholePage}")
+            }
+            entry.value.cancel()
         }
     }
 

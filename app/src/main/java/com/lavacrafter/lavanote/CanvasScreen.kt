@@ -159,7 +159,7 @@ import kotlin.math.roundToInt
 
 
 private const val MAX_UNDO_STEPS = 50
-private const val HISTORY_TRANSFORM_PREVIEW_SCALE_CAP = 2.5f
+private const val HISTORY_TRANSFORM_PREVIEW_SCALE_CAP = 10.0f
 
 private fun colorBrightness(color: ComposeColor): Float {
     val hsv = FloatArray(3)
@@ -1384,7 +1384,7 @@ fun CanvasScreen(
 
         selectionController.setSelection(selectedIds, bounds)
         historyCanvasViewRef.value?.hiddenStrokeIds = if (selectionController.mode == SelectionMode.TRANSFORMING) selectedIds.toSet() else emptySet()
-                        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING, isLassoTool = selectedToolTypeState.value == ToolType.LASSO)
+        refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING, isLassoTool = selectedToolTypeState.value == ToolType.LASSO)
 
         if (showMenu) {
             selectionMenuAnchor = selectionMenuAnchorForBounds(bounds, selectionController.transform, viewportTransform)
@@ -1472,10 +1472,11 @@ fun CanvasScreen(
         activeLassoPageIndex = null
         selectionController.beginTransform(handle, pointerCanvas)
         historyCanvasViewRef.value?.hiddenStrokeIds = selectionController.selectedStrokeIds.toSet()
-                                      refreshSelectionOverlay(previewVisible = true, isLassoTool = selectedToolType == ToolType.LASSO)
+        refreshSelectionOverlay(previewVisible = true, isLassoTool = selectedToolType == ToolType.LASSO)
     }
 
     fun beginNewLasso(pointerCanvas: Offset, pageIndex: Int) {
+        android.util.Log.d("LassoDebug", "beginNewLasso: point=$pointerCanvas, pageIndex=$pageIndex")
         clearSelectionUi()
         activeLassoPageIndex = pageIndex
         selectionController.beginLasso()
@@ -1495,6 +1496,7 @@ fun CanvasScreen(
         val deltaY = pointerCanvas.y - lastPoint.y
         if (deltaX * deltaX + deltaY * deltaY >= 9f) {
             selectionController.lassoPoints.add(pointerCanvas)
+            android.util.Log.d("LassoDebug", "appendLassoPoint: count=${selectionController.lassoPoints.size}")
             refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
         }
     }
@@ -1502,6 +1504,7 @@ fun CanvasScreen(
     fun finalizeLassoSelection() {
         val lassoPoints = selectionController.lassoPoints.toList()
         val lassoPageIndex = activeLassoPageIndex
+        android.util.Log.d("LassoDebug", "finalizeLassoSelection: pointsCount=${lassoPoints.size}, pageIndex=$lassoPageIndex")
         selectionController.finishLasso()
         activeLassoPageIndex = null
         if (lassoPoints.isEmpty()) {
@@ -1516,6 +1519,7 @@ fun CanvasScreen(
                 drawingData.strokesInPage(lassoPageIndex).filter { strokeIntersectsLasso(it, lassoPoints) }
             }
         }
+        android.util.Log.d("LassoDebug", "selectedStrokesCount=${selectedStrokes.size}")
         if (selectedStrokes.isEmpty()) {
             clearSelectionUi()
             return
@@ -2184,6 +2188,7 @@ fun CanvasScreen(
                             if (zoom != 1f || pan != Offset.Zero) {
                                 val oldScale = scale
                                 scale = (scale * zoom).coerceIn(minCanvasScale, 10f)
+                                historyTransformPreviewScaleBucket = previewHistoryScaleBucket(scale)
                                 val centroid = event.calculateCentroid(useCurrent = false)
                                 val scaleRatio = scale / oldScale
                                 val proposedOffsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
@@ -2206,10 +2211,7 @@ fun CanvasScreen(
                         historyTransformPreviewScaleBucket = null
                         historyCanvasViewRef.value?.rebuildHistory()
                         scheduleHistoryPrefetch()
-                        scope.launch {
-                            delay(200)
-                            historyCanvasViewRef.value?.setInteracting(false)
-                        }
+                        historyCanvasViewRef.value?.setInteracting(false)
                         if (!gestureHadMultiTouch && !fastScrollDragging && canvasDimensions != null && pageLayout != null) {
                             val velocity = velocityTracker.calculateVelocity()
                             startViewportFling(velocity.x, velocity.y, maxWidth, maxHeight)

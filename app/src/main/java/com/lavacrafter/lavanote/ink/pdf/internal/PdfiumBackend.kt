@@ -215,24 +215,25 @@ internal class PdfiumBackend(
                     // 1. Try getPageSize on Core
                     val sizeFromCore = readSizeValue(
                         receiver = core,
-                        methodNames = listOf("getPageSize"),
+                        methodNames = listOf("getPageSize", "getPageSizePoints", "getPageSizePx"),
                         argumentVariants = listOf(listOf(handle.document, pageIndex)),
                     )
                     if (sizeFromCore != null) {
                         Log.d(TAG, "getPageDimensions: success via Core.getPageSize page=$pageIndex width=${sizeFromCore.width} height=${sizeFromCore.height}")
                         return@withLockedDocument sizeFromCore
                     }
-
+                    
                     // 2. Try getPageSize on Document
                     val sizeFromDoc = readSizeValue(
                         receiver = handle.document,
-                        methodNames = listOf("getPageSize"),
+                        methodNames = listOf("getPageSize", "getPageSizePoints", "getPageSizePx"),
                         argumentVariants = listOf(listOf(pageIndex)),
                     )
                     if (sizeFromDoc != null) {
                         Log.d(TAG, "getPageDimensions: success via Document.getPageSize page=$pageIndex width=${sizeFromDoc.width} height=${sizeFromDoc.height}")
                         return@withLockedDocument sizeFromDoc
                     }
+
 
                     val widthMethods = listOf("getPageWidthPoint", "getPageWidth", "getWidth", "width")
                     val heightMethods = listOf("getPageHeightPoint", "getPageHeight", "getHeight", "height")

@@ -33,6 +33,7 @@ import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
 import java.io.File
+import java.util.LinkedHashMap
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -40,10 +41,20 @@ class PageBackgroundRenderer(context: Context) {
     companion object {
         private const val TAG: String = "PageBackgroundRenderer"
         private const val VISIBILITY_MARGIN_FRACTION: Float = 0.75f
+        private const val LAST_REQUEST_CACHE_LIMIT: Int = 12
     }
 
     private val applicationContext: Context = context.applicationContext
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val lastSuccessfulRequestsByIdentity = object : LinkedHashMap<PdfPageIdentity, PdfRenderRequest>(
+        LAST_REQUEST_CACHE_LIMIT,
+        0.75f,
+        true,
+    ) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PdfPageIdentity, PdfRenderRequest>?): Boolean {
+            return size > LAST_REQUEST_CACHE_LIMIT
+        }
+    }
 
     val cacheRevision: Long
         get() = PdfRenderCoordinator.shared(applicationContext)?.snapshotRevision ?: 0L
@@ -132,6 +143,7 @@ class PageBackgroundRenderer(context: Context) {
         val pageToNativeScaleY = nativeHeight / pageHeight
         val renderScale = max(2.0f, scaleBucket)
         val wholePageRenderScale = if (isInteracting) 2.0f else renderScale
+        val quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
 
         // Increase threshold to 3.0 for better stability in common zoom ranges
         if (scaleBucket <= 3.0f || isInteracting) {
@@ -141,7 +153,7 @@ class PageBackgroundRenderer(context: Context) {
                 sourceFile = sourceFile,
                 widthPx = (nativeWidth * wholePageRenderScale).roundToInt().coerceAtLeast(1),
                 heightPx = (nativeHeight * wholePageRenderScale).roundToInt().coerceAtLeast(1),
-                quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH,
+                quality = quality,
                 scaleBucket = wholePageRenderScale,
                 visible = true,
                 nearVisible = true,
@@ -155,8 +167,29 @@ class PageBackgroundRenderer(context: Context) {
             )
 
             val snapshot = coordinator.requestSnapshot(request)
-            val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
-            val bitmap = resolvedSnapshot?.bitmap ?: return
+            val lastSuccessfulRequest = peekLastSuccessfulRequest(request)?.takeIf { cachedRequest ->
+                cachedRequest.quality == request.quality || (request.quality == PdfRenderQuality.HIGH && cachedRequest.isWholePage && cachedRequest.quality == PdfRenderQuality.HIGH)
+            }
+            val resolvedSnapshot = snapshot
+                ?: coordinator.peekSnapshot(request)
+                ?: lastSuccessfulRequest?.let { coordinator.peekSnapshot(it) }
+            if (resolvedSnapshot == null) {
+                return
+            }
+            if (!isSnapshotSharpEnoughForRequest(request, resolvedSnapshot, isInteracting)) {
+                return
+            }
+            recordSuccessfulRequest(request)
+
+            val bitmap = resolvedSnapshot.bitmap
+            if (snapshot == null) {
+                if (BuildConfig.DEBUG) {
+                    Log.d(
+                        TAG,
+                        "Using last successful PDF snapshot as fallback page=$sourcePageIndex quality=$quality"
+                    )
+                }
+            }
 
             val visibleRect = visibleRectForPage(pageRect, viewportRect) ?: return
             drawWholePageBitmap(
@@ -180,13 +213,13 @@ class PageBackgroundRenderer(context: Context) {
             if (widthPoints <= 0f || heightPoints <= 0f) return
 
             val quality = if (isInteracting) PdfRenderQuality.LOW else PdfRenderQuality.HIGH
-            val fallbackWholePageScale = 1.5f
+            val fallbackWholePageScale = if (isInteracting) 1.5f else renderScale
             val wholePageFallbackRequest = PdfRenderRequest(
                 identity = PdfPageIdentity(noteId, sourcePath, sourcePageIndex),
                 sourceFile = sourceFile,
                 widthPx = (nativeWidth * fallbackWholePageScale).roundToInt().coerceAtLeast(1),
                 heightPx = (nativeHeight * fallbackWholePageScale).roundToInt().coerceAtLeast(1),
-                quality = PdfRenderQuality.LOW,
+                quality = quality,
                 scaleBucket = fallbackWholePageScale,
                 visible = true,
                 nearVisible = true,
@@ -219,13 +252,18 @@ class PageBackgroundRenderer(context: Context) {
             )
 
             val snapshot = coordinator.requestSnapshot(request)
-            val resolvedSnapshot = snapshot ?: coordinator.peekSnapshot(request)
-            val bitmap = resolvedSnapshot?.bitmap
-            if (bitmap == null) {
+            val lastSuccessfulRequest = peekLastSuccessfulRequest(request)?.takeIf { cachedRequest ->
+                cachedRequest.quality == request.quality || (request.quality == PdfRenderQuality.HIGH && cachedRequest.isWholePage && cachedRequest.quality == PdfRenderQuality.HIGH)
+            }
+            val resolvedSnapshot = snapshot
+                ?: coordinator.peekSnapshot(request)
+                ?: lastSuccessfulRequest?.let { coordinator.peekSnapshot(it) }
+            if (resolvedSnapshot == null) {
                 val fallbackSnapshot = coordinator.peekSnapshot(wholePageFallbackRequest)
                     ?: coordinator.requestSnapshot(wholePageFallbackRequest)
-                val fallbackBitmap = fallbackSnapshot?.bitmap
-                if (fallbackBitmap != null) {
+                if (fallbackSnapshot != null && isSnapshotSharpEnoughForRequest(wholePageFallbackRequest, fallbackSnapshot, isInteracting)) {
+                    val fallbackBitmap = fallbackSnapshot.bitmap
+                    recordSuccessfulRequest(request)
                     if (BuildConfig.DEBUG) {
                         Log.d(
                             TAG,
@@ -247,6 +285,21 @@ class PageBackgroundRenderer(context: Context) {
                     )
                 }
                 return
+            }
+
+            if (!isSnapshotSharpEnoughForRequest(request, resolvedSnapshot, isInteracting)) {
+                return
+            }
+            recordSuccessfulRequest(request)
+            val bitmap = resolvedSnapshot.bitmap
+
+            if (snapshot == null) {
+                if (BuildConfig.DEBUG) {
+                    Log.d(
+                        TAG,
+                        "Using last successful PDF snapshot as viewport fallback page=$sourcePageIndex quality=$quality"
+                    )
+                }
             }
 
             if (resolvedSnapshot.cacheKey.isWholePage) {
@@ -308,6 +361,35 @@ class PageBackgroundRenderer(context: Context) {
                 }
             }
         }
+    }
+
+    private fun peekLastSuccessfulRequest(request: PdfRenderRequest): PdfRenderRequest? {
+        synchronized(lastSuccessfulRequestsByIdentity) {
+            return lastSuccessfulRequestsByIdentity[request.identity]
+        }
+    }
+
+    private fun recordSuccessfulRequest(request: PdfRenderRequest) {
+        synchronized(lastSuccessfulRequestsByIdentity) {
+            lastSuccessfulRequestsByIdentity[request.identity] = request
+        }
+    }
+
+    private fun isSnapshotSharpEnoughForRequest(
+        request: PdfRenderRequest,
+        snapshot: com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot,
+        isInteracting: Boolean,
+    ): Boolean {
+        if (isInteracting) {
+            return true
+        }
+        val cacheKey = snapshot.cacheKey
+        if (request.quality == PdfRenderQuality.HIGH && cacheKey.quality != PdfRenderQuality.HIGH) {
+            return false
+        }
+        val minScaleRatio = if (request.isWholePage) 0.8f else 0.9f
+        val minScale = request.scaleBucket * minScaleRatio
+        return cacheKey.scaleBucket + 0.001f >= minScale
     }
 
     private fun visibleRectForPage(pageRect: RectF, viewportRect: RectF?): RectF? {
