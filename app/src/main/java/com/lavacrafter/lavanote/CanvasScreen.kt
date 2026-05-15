@@ -2325,16 +2325,24 @@ fun CanvasScreen(
                                     val actionIndex = event.actionIndex
                                     val pointerId = event.getPointerId(actionIndex)
 
-                                    val toolCheckIndex = when (event.actionMasked) {
-                                        MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
-                                        else -> actionIndex
-                                    }
-                                    val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
-                                    val deviceName = event.device?.name?.orEmpty().orEmpty()
-                                    val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
-                                    val isStylusLikeTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER || toolType == MotionEvent.TOOL_TYPE_MOUSE || isStylusSource || isSamsungSpenLike(event)
+                                     val toolCheckIndex = when (event.actionMasked) {
+                                         MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+                                         else -> actionIndex
+                                     }
+                                     val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+                                     val deviceName = event.device?.name?.orEmpty().orEmpty()
+                                     val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
+                                     val isStylusLikeTool = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER || toolType == MotionEvent.TOOL_TYPE_MOUSE || isStylusSource || isSamsungSpenLike(event)
 
-                                    if (rawEvent.pointerCount >= 2 && !isStylusLikeTool) {
+                                     val isActivePointerStylus = if (activePointerId != -1) {
+                                         val idx = event.findPointerIndex(activePointerId)
+                                         if (idx != -1) {
+                                             val type = event.getToolType(idx)
+                                             type == MotionEvent.TOOL_TYPE_STYLUS || type == MotionEvent.TOOL_TYPE_ERASER || type == MotionEvent.TOOL_TYPE_MOUSE
+                                         } else false
+                                     } else false
+
+                                     if (rawEvent.pointerCount >= 2 && !isStylusLikeTool && !isActivePointerStylus) {
                                         android.util.Log.d(
                                             "CanvasScreen",
                                             "touch multi-touch bypass pointerCount=${rawEvent.pointerCount} toolType=$toolType stylusSource=$isStylusSource device=$deviceName"
