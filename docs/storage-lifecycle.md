@@ -32,11 +32,19 @@ This app keeps note data in a private note directory owned by `NoteContentFileSt
 
 Default behavior:
 1. Read the source PDF from `sourceUri`.
-2. Copy the file into `noteDir/pdf/`.
-3. Create the corresponding `PageContentData` / `PageContentSnapshot` entries in `page_content.bin`.
-4. Return `PdfImportResult` with `insertedPageStart`, `insertedPageCount`, and `sourcePath`.
+2. Extract page dimensions in PDF points (72 DPI) using `PdfiumBackend.getPageDimensions()`.
+3. Copy the file into `noteDir/pdf/`.
+4. Create the corresponding `PageContentData` / `PageContentSnapshot` entries in `page_content.bin` with `sourcePageWidth` and `sourcePageHeight` stored in points.
+5. Return `PdfImportResult` with `insertedPageStart`, `insertedPageCount`, and `sourcePath`.
 
 The default strategy is a sandbox copy so the imported PDF remains available even if the original URI changes, is revoked, or lives outside the app's lifetime.
+
+### Dimension scaling
+
+PDF page dimensions are stored in points (72 DPI) but must be converted to screen pixels (96 DPI) for layout:
+- `PageLayout.build()` applies the conversion factor `96f / 72f ≈ 1.333` to PDF dimensions
+- This ensures PDFs display at correct size and aspect ratio relative to standard page formats (A4, etc.)
+- The conversion happens once during page layout construction, not during rendering
 
 ## Alternative source strategy
 
