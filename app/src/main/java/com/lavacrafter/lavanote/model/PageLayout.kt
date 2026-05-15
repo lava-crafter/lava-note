@@ -114,11 +114,6 @@ data class PageLayout(
     }
 
     companion object {
-        // Conversion factor from PDF points to screen pixels
-        // PDF uses 72 points per inch, screens typically use 96 pixels per inch
-        // Therefore: 96 DPI / 72 points per inch = 1.333... or 4/3
-        private const val POINTS_TO_PIXELS_SCALE: Float = 96f / 72f
-
         fun build(
             pageContents: List<PageContentData>,
             defaultPageWidthPx: Float,
@@ -142,14 +137,12 @@ data class PageLayout(
             var runningTop = 0f
             normalizedPageContents.forEachIndexed { index, content ->
                 val widthPx = if (content.type == PageContentType.PDF && content.sourcePageWidth > 0f) {
-                    // Convert PDF dimensions from points (72 DPI) to pixels (96 DPI)
-                    content.sourcePageWidth * POINTS_TO_PIXELS_SCALE
+                    content.sourcePageWidth
                 } else {
                     defaultPageWidthPx
                 }
                 val heightPx = if (content.type == PageContentType.PDF && content.sourcePageHeight > 0f) {
-                    // Convert PDF dimensions from points (72 DPI) to pixels (96 DPI)
-                    content.sourcePageHeight * POINTS_TO_PIXELS_SCALE
+                    content.sourcePageHeight
                 } else {
                     defaultPageHeightPx
                 }

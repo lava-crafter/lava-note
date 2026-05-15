@@ -147,7 +147,7 @@ class NoteContentRepository(
             val rebuilt = readMergedStrokes(noteId)
             val operations = readOperations(noteId)
             val mathWidgets = readMathWidgets(noteId)
-            val pageContents = readPageContents(noteId)
+            val pageContents = refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
             android.util.Log.d(
                 TAG,
                 "loadNote done noteId=$noteId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} ops=${operations.size} (${operationSummary(operations)})"
@@ -195,7 +195,79 @@ class NoteContentRepository(
 
     override suspend fun loadPageContents(noteId: Long): List<PageContentData> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            readPageContents(noteId)
+            refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
+        }
+    }
+
+    private fun refreshPdfPageDimensionsIfNeeded(
+        noteId: Long,
+        pageContents: List<PageContentData>,
+    ): List<PageContentData> {
+        if (pageContents.none { it.type == PageContentType.PDF && !it.sourcePath.isNullOrBlank() }) {
+            return pageContents
+        }
+
+        val backend = PdfiumBackend(context)
+        val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
+        var changed = false
+        val refreshed = pageContents.map { entry ->
+            if (entry.type != PageContentType.PDF || entry.sourcePath.isNullOrBlank()) {
+                return@map entry
+            }
+
+            val sourceFile = resolvePdfSourceFile(noteId, entry.sourcePath) ?: return@map entry
+            val handle = handlesByPath.getOrPut(sourceFile.absolutePath) {
+                backend.openDocument(sourceFile) ?: return@map entry
+            }
+            val dimensions = backend.getPageDimensions(handle, entry.sourcePageIndex) ?: return@map entry
+            val width = dimensions.width.toFloat()
+            val height = dimensions.height.toFloat()
+            if (width <= 0f || height <= 0f) {
+                return@map entry
+            }
+            if (kotlin.math.abs(entry.sourcePageWidth - width) < 0.5f && kotlin.math.abs(entry.sourcePageHeight - height) < 0.5f) {
+                entry
+            } else {
+                changed = true
+                entry.copy(sourcePageWidth = width, sourcePageHeight = height)
+            }
+        }
+
+        handlesByPath.values.forEach { handle ->
+            try {
+                handle.close()
+            } catch (_: Throwable) {
+                // Ignore close failures.
+            }
+        }
+
+        if (changed) {
+            writePageContentSnapshotAtomically(
+                pageContentFile = fileStore.pageContentFile(noteId),
+                snapshot = PageContentSnapshot(entries = refreshed),
+            )
+            android.util.Log.d(TAG, "refreshPdfPageDimensions noteId=$noteId updated=${refreshed.size}")
+        }
+        return refreshed
+    }
+
+    private fun resolvePdfSourceFile(noteId: Long, sourcePath: String): File? {
+        val normalizedPath = sourcePath.removePrefix("./")
+        val noteRelative = File(fileStore.noteDir(noteId), normalizedPath)
+        if (noteRelative.exists()) {
+            return noteRelative
+        }
+
+        val pdfRelativePath = normalizedPath.removePrefix("pdf/")
+        val pdfAsset = File(fileStore.pdfAssetsDir(noteId), pdfRelativePath)
+        if (pdfAsset.exists()) {
+            return pdfAsset
+        }
+
+        return if (normalizedPath.startsWith("/")) {
+            File(normalizedPath).takeIf { it.exists() }
+        } else {
+            null
         }
     }
 

@@ -30,12 +30,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -50,7 +56,10 @@ internal class PdfRenderCoordinator private constructor(
         private const val MIN_CACHE_MB: Long = 32L
         private const val FAILURE_COOLDOWN_MS: Long = 2_000L
         private const val DOCUMENT_HOLD_LIMIT: Int = 4
-        private const val PAGE_BUCKET_PX: Int = 64
+        private const val PAGE_BUCKET_PX: Int = 256
+        private const val MAX_ACTIVE_RENDERS: Int = 2
+        private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_PER_PAGE: Int = 4
+        private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_TOTAL: Int = 12
 
         @Volatile
         private var instance: PdfRenderCoordinator? = null
@@ -92,6 +101,7 @@ internal class PdfRenderCoordinator private constructor(
     private val inFlightRequests: ConcurrentHashMap<PdfBitmapCacheKey, Deferred<PdfBitmapSnapshot?>> = ConcurrentHashMap()
     private val failureCooldowns: ConcurrentHashMap<PdfBitmapCacheKey, Long> = ConcurrentHashMap()
     private val snapshotRevisionCounter: AtomicLong = AtomicLong(0L)
+    private val renderSemaphore = Semaphore(MAX_ACTIVE_RENDERS)
 
     private val lowQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
     private val highQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
@@ -122,11 +132,7 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     fun peekSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
-        val normalizedRequest: PdfRenderRequest = if (request.quality == PdfRenderQuality.HIGH) {
-            request
-        } else {
-            request.normalize()
-        }
+        val normalizedRequest: PdfRenderRequest = request.normalizeViewportRequest()
         val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
         cacheFor(normalizedRequest.quality).let { cache ->
             synchronized(cache) {
@@ -321,11 +327,7 @@ internal class PdfRenderCoordinator private constructor(
             return null
         }
 
-        val normalizedRequest: PdfRenderRequest = if (request.quality == PdfRenderQuality.HIGH) {
-            request
-        } else {
-            request.normalize()
-        }
+        val normalizedRequest: PdfRenderRequest = request.normalizeViewportRequest()
         val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
         val exactSnapshot: PdfBitmapSnapshot? = synchronized(cacheFor(normalizedRequest.quality)) {
             cacheFor(normalizedRequest.quality).get(exactKey)
@@ -338,7 +340,7 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     suspend fun awaitSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
-        val normalizedRequest = request.normalize()
+        val normalizedRequest = request.normalizeViewportRequest()
         val cacheKey = normalizedRequest.cacheKey()
         
         val existing = peekSnapshot(normalizedRequest)
@@ -365,7 +367,7 @@ internal class PdfRenderCoordinator private constructor(
         if (!request.sourceFile.exists()) {
             return
         }
-        schedule(if (request.quality == PdfRenderQuality.HIGH) request else request.normalize())
+        schedule(request.normalizeViewportRequest())
     }
 
     fun clear(noteId: Long? = null) {
@@ -448,10 +450,12 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     private fun cancelStaleWork(request: PdfRenderRequest) {
-        if (request.quality == PdfRenderQuality.HIGH && !request.isWholePage) {
+        val currentKey = request.cacheKey()
+        if (!request.isWholePage) {
+            trimInFlightViewportWork(currentKey)
             return
         }
-        val currentKey = request.cacheKey()
+
         inFlightRequests.entries.forEach { entry ->
             val key: PdfBitmapCacheKey = entry.key
             if (key.identity != request.identity) {
@@ -475,6 +479,51 @@ internal class PdfRenderCoordinator private constructor(
             }
             entry.value.cancel()
         }
+    }
+
+    private fun trimInFlightViewportWork(currentKey: PdfBitmapCacheKey) {
+        val samePageViewportEntries = inFlightRequests.entries
+            .filter { (key, _) ->
+                key.identity == currentKey.identity && !key.isWholePage && key != currentKey
+            }
+        val totalViewportEntries = inFlightRequests.entries
+            .filter { (key, _) -> !key.isWholePage && key != currentKey }
+        val candidates = LinkedHashMap<PdfBitmapCacheKey, Deferred<PdfBitmapSnapshot?>>()
+
+        if (samePageViewportEntries.size >= MAX_IN_FLIGHT_VIEWPORT_REQUESTS_PER_PAGE) {
+            samePageViewportEntries
+                .sortedByDescending { (key, _) -> viewportDistanceScore(currentKey, key) }
+                .take(samePageViewportEntries.size - MAX_IN_FLIGHT_VIEWPORT_REQUESTS_PER_PAGE + 1)
+                .forEach { (key, deferred) -> candidates[key] = deferred }
+        }
+
+        if (totalViewportEntries.size >= MAX_IN_FLIGHT_VIEWPORT_REQUESTS_TOTAL) {
+            totalViewportEntries
+                .sortedByDescending { (key, _) ->
+                    if (key.identity == currentKey.identity) viewportDistanceScore(currentKey, key) else Float.MAX_VALUE
+                }
+                .take(totalViewportEntries.size - MAX_IN_FLIGHT_VIEWPORT_REQUESTS_TOTAL + 1)
+                .forEach { (key, deferred) -> candidates[key] = deferred }
+        }
+
+        candidates.forEach { (key, deferred) ->
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "Cancelling queued viewport render: ${key.identity} quality=${key.quality} size=${key.widthPx}x${key.heightPx}")
+            }
+            deferred.cancel()
+            inFlightRequests.remove(key, deferred)
+        }
+    }
+
+    private fun viewportDistanceScore(first: PdfBitmapCacheKey, second: PdfBitmapCacheKey): Float {
+        val overlapPenalty = if (overlapDocumentArea(first, second) > 0f) -1_000_000f else 0f
+        val firstScale = first.scaleBucket.coerceAtLeast(0.001f)
+        val secondScale = second.scaleBucket.coerceAtLeast(0.001f)
+        val firstCenterX = ((-first.offsetX / firstScale) + ((first.widthPx - first.offsetX) / firstScale)) * 0.5f
+        val firstCenterY = ((-first.offsetY / firstScale) + ((first.heightPx - first.offsetY) / firstScale)) * 0.5f
+        val secondCenterX = ((-second.offsetX / secondScale) + ((second.widthPx - second.offsetX) / secondScale)) * 0.5f
+        val secondCenterY = ((-second.offsetY / secondScale) + ((second.heightPx - second.offsetY) / secondScale)) * 0.5f
+        return overlapPenalty + abs(firstCenterX - secondCenterX) + abs(firstCenterY - secondCenterY)
     }
 
     private suspend fun renderSnapshot(
@@ -504,6 +553,10 @@ internal class PdfRenderCoordinator private constructor(
             Log.d(TAG, "Starting actual render: ${request.identity} quality=${request.quality}")
             val snapshot: PdfBitmapSnapshot? = renderSnapshotForQuality(handle, request, versionedKey, version)
             if (snapshot != null) {
+                if (!currentCoroutineContext().isActive) {
+                    snapshot.bitmap.recycleIfNeeded()
+                    return null
+                }
                 putSnapshot(snapshot)
                 return snapshot
             }
@@ -520,10 +573,12 @@ internal class PdfRenderCoordinator private constructor(
         versionedKey: PdfBitmapCacheKey,
         version: Long,
     ): PdfBitmapSnapshot? {
-        val widthPx: Int = max(1, request.widthPx)
-        val heightPx: Int = max(1, request.heightPx)
-        return withContext(Dispatchers.IO) {
+        return renderSemaphore.withPermit {
+            withContext(Dispatchers.IO) {
             if (!isCurrent(versionedKey, version)) {
+                return@withContext null
+            }
+            if (!currentCoroutineContext().isActive) {
                 return@withContext null
             }
             val bitmap: Bitmap? = backend.renderPage(
@@ -542,6 +597,11 @@ internal class PdfRenderCoordinator private constructor(
             )
             if (bitmap != null) {
                 if (!isCurrent(versionedKey, version)) {
+                    bitmap.recycleIfNeeded()
+                    return@withContext null
+                }
+                if (!currentCoroutineContext().isActive) {
+                    bitmap.recycleIfNeeded()
                     return@withContext null
                 }
                 return@withContext PdfBitmapSnapshot(
@@ -557,6 +617,7 @@ internal class PdfRenderCoordinator private constructor(
                 return@withContext null
             }
             return@withContext null
+            }
         }
     }
 
@@ -611,24 +672,37 @@ internal class PdfRenderCoordinator private constructor(
         }
     }
 
-    private fun PdfRenderRequest.normalize(): PdfRenderRequest {
-        val qOffsetX = (offsetX / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
-        val qOffsetY = (offsetY / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
-        val normalizedWidth = quantize((widthPx + (offsetX - qOffsetX)).roundToInt())
-        val normalizedHeight = quantize((heightPx + (offsetY - qOffsetY)).roundToInt())
-
-        return copy(
-            offsetX = qOffsetX,
-            offsetY = qOffsetY,
-            widthPx = normalizedWidth,
-            heightPx = normalizedHeight,
-        )
+    private fun Bitmap.recycleIfNeeded() {
+        if (!isRecycled) {
+            recycle()
+        }
     }
 
-    private fun quantize(sizePx: Int): Int {
-        val positiveSize: Int = max(1, sizePx)
-        val bucketCount: Int = (positiveSize + PAGE_BUCKET_PX - 1) / PAGE_BUCKET_PX
-        return max(PAGE_BUCKET_PX, bucketCount * PAGE_BUCKET_PX)
+    private fun PdfRenderRequest.normalizeViewportRequest(): PdfRenderRequest {
+        if (isWholePage) {
+            return this
+        }
+
+        val leftPx = (-offsetX).coerceAtLeast(0f)
+        val topPx = (-offsetY).coerceAtLeast(0f)
+        val rightPx = leftPx + widthPx.coerceAtLeast(1)
+        val bottomPx = topPx + heightPx.coerceAtLeast(1)
+        val bucketLeft = floor(leftPx / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
+        val bucketTop = floor(topPx / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
+        val bucketRight = ceil(rightPx / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
+        val bucketBottom = ceil(bottomPx / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
+        val normalizedWidth = (bucketRight - bucketLeft).roundToInt().coerceAtLeast(PAGE_BUCKET_PX)
+        val normalizedHeight = (bucketBottom - bucketTop).roundToInt().coerceAtLeast(PAGE_BUCKET_PX)
+        val scale = scaleBucket.coerceAtLeast(0.001f)
+
+        return copy(
+            offsetX = -bucketLeft,
+            offsetY = -bucketTop,
+            widthPx = normalizedWidth,
+            heightPx = normalizedHeight,
+            pageLocalLeft = bucketLeft / scale,
+            pageLocalTop = bucketTop / scale,
+        )
     }
 
     private fun obtainDocument(file: File): PdfiumDocumentHandle? {

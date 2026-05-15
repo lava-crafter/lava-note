@@ -120,6 +120,7 @@ class PageBackgroundRenderer(context: Context) {
             sourcePageIndex = pageContent.sourcePageIndex,
             visibleRect = visibleRect,
             scaleBucket = renderRequest.scaleBucket,
+            isInteracting = state.isInteracting,
         )
     }
 
@@ -133,6 +134,7 @@ class PageBackgroundRenderer(context: Context) {
         sourcePageIndex: Int,
         visibleRect: RectF,
         scaleBucket: Float,
+        isInteracting: Boolean,
     ) {
         val tileRects = visibleRectTiles(visibleRect, scaleBucket)
         tileRects.forEach { tileRect ->
@@ -151,7 +153,11 @@ class PageBackgroundRenderer(context: Context) {
                     "renderPage tile request page=$sourcePageIndex scaleBucket=${request.scaleBucket} tile=${request.widthPx}x${request.heightPx} offset=(${request.offsetX},${request.offsetY}) visibleRect=$tileRect pageRect=$pageRect"
                 )
             }
-            val resolvedSnapshot = coordinator.requestSnapshot(request) ?: coordinator.peekSnapshot(request) ?: return@forEach
+            val resolvedSnapshot = if (isInteracting) {
+                coordinator.peekSnapshot(request)
+            } else {
+                coordinator.requestSnapshot(request) ?: coordinator.peekSnapshot(request)
+            } ?: return@forEach
             recordSuccessfulRequest(request)
             drawTileBitmap(
                 canvas = canvas,

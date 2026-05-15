@@ -277,6 +277,33 @@ internal class PdfiumBackend(
         return success
     }
 
+    private fun readOpenPageDimensions(page: Any): PdfPageDimensions? {
+        val size = readSizeValue(
+            receiver = page,
+            methodNames = listOf("getPageSize", "getPageSizePoints", "getPageSizePx", "getSize", "size"),
+            argumentVariants = listOf(emptyList()),
+        )
+        if (size != null && size.width > 0 && size.height > 0) {
+            return size
+        }
+
+        val width = readIntValue(
+            receiver = page,
+            methodNames = listOf("getPageWidthPoint", "getPageWidth", "getWidth", "width"),
+            argumentVariants = listOf(emptyList()),
+        )
+        val height = readIntValue(
+            receiver = page,
+            methodNames = listOf("getPageHeightPoint", "getPageHeight", "getHeight", "height"),
+            argumentVariants = listOf(emptyList()),
+        )
+        return if (width != null && height != null && width > 0 && height > 0) {
+            PdfPageDimensions(width = width, height = height)
+        } else {
+            null
+        }
+    }
+
     private fun tryBasicRender(bitmap: Bitmap, document: Any, pageIndex: Int): Boolean {
         val variants = listOf(
             listOf(bitmap, document, pageIndex),
@@ -299,6 +326,11 @@ internal class PdfiumBackend(
                     throw IllegalStateException("Unable to open PDF page $pageIndex for size query")
                 }
                 try {
+                    readOpenPageDimensions(page)?.let { sizeFromPage ->
+                        Log.d(TAG, "getPageDimensions: success via Page methods page=$pageIndex width=${sizeFromPage.width} height=${sizeFromPage.height}")
+                        return@withLockedDocument sizeFromPage
+                    }
+
                     // 1. Try getPageSize on Core
                     val sizeFromCore = readSizeValue(
                         receiver = core,
@@ -501,7 +533,11 @@ internal class PdfiumBackend(
     private fun immutableCopy(bitmap: Bitmap): Bitmap {
         val config: Bitmap.Config = bitmap.config ?: Bitmap.Config.ARGB_8888
         return try {
-            bitmap.copy(config, false)
+            val copied = bitmap.copy(config, false)
+            if (copied !== bitmap && !bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+            copied
         } catch (_: OutOfMemoryError) {
             bitmap
         } catch (_: Throwable) {
