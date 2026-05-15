@@ -244,12 +244,23 @@ internal class PdfiumBackend(
             postTranslate(offsetX, offsetY)
         }
         
-        val booleanPairs = listOf(
-            Pair(false, false),
-            Pair(true, false),
-            Pair(false, true),
-            Pair(true, true)
-        )
+        // The reflection path caches the first compatible signature+arguments.
+        // Prefer AA/smoothing for high-quality renders so zoomed text stays crisp.
+        val booleanPairs = if (highQuality) {
+            listOf(
+                Pair(true, true),
+                Pair(true, false),
+                Pair(false, true),
+                Pair(false, false),
+            )
+        } else {
+            listOf(
+                Pair(false, false),
+                Pair(true, false),
+                Pair(false, true),
+                Pair(true, true),
+            )
+        }
 
         val variants = mutableListOf<List<Any?>>()
         booleanPairs.forEach { (aa, sm) ->

@@ -129,9 +129,6 @@ class HistoryCanvasView @JvmOverloads constructor(
         setWillNotDraw(false)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
-            if (isInteracting) {
-                return@setOnSnapshotCachedListener
-            }
             val now = SystemClock.uptimeMillis()
             if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
                 return@setOnSnapshotCachedListener

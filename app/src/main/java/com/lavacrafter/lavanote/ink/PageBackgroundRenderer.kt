@@ -190,26 +190,15 @@ class PageBackgroundRenderer(context: Context) {
         }
 
         val key = snapshot.cacheKey
-        val rawSrcRect = if (key.isWholePage) {
-            val pageLocalLeft = destinationRect.left - pageRect.left
-            val pageLocalTop = destinationRect.top - pageRect.top
-            val scale = key.scaleBucket
-            android.graphics.Rect(
-                (pageLocalLeft * scale).roundToInt(),
-                (pageLocalTop * scale).roundToInt(),
-                ((pageLocalLeft + destinationRect.width()) * scale).roundToInt(),
-                ((pageLocalTop + destinationRect.height()) * scale).roundToInt(),
-            )
-        } else {
-            val dx = request.offsetX - key.offsetX
-            val dy = request.offsetY - key.offsetY
-            android.graphics.Rect(
-                dx.roundToInt(),
-                dy.roundToInt(),
-                (dx + request.widthPx).roundToInt(),
-                (dy + request.heightPx).roundToInt(),
-            )
-        }
+        val scale = key.scaleBucket.coerceAtLeast(0.001f)
+        val pageLocalLeft = destinationRect.left - pageRect.left
+        val pageLocalTop = destinationRect.top - pageRect.top
+        val rawSrcRect = android.graphics.Rect(
+            (pageLocalLeft * scale + key.offsetX).roundToInt(),
+            (pageLocalTop * scale + key.offsetY).roundToInt(),
+            ((pageLocalLeft + destinationRect.width()) * scale + key.offsetX).roundToInt(),
+            ((pageLocalTop + destinationRect.height()) * scale + key.offsetY).roundToInt(),
+        )
 
         val srcRect = android.graphics.Rect(
             rawSrcRect.left.coerceIn(0, snapshot.bitmap.width),
@@ -221,7 +210,17 @@ class PageBackgroundRenderer(context: Context) {
             return false
         }
 
-        canvas.drawBitmap(snapshot.bitmap, srcRect, destinationRect, bitmapPaint)
+        val adjustedDestinationRect = RectF(destinationRect).apply {
+            left += (srcRect.left - rawSrcRect.left) / scale
+            top += (srcRect.top - rawSrcRect.top) / scale
+            right -= (rawSrcRect.right - srcRect.right) / scale
+            bottom -= (rawSrcRect.bottom - srcRect.bottom) / scale
+        }
+        if (adjustedDestinationRect.width() <= 0f || adjustedDestinationRect.height() <= 0f) {
+            return false
+        }
+
+        canvas.drawBitmap(snapshot.bitmap, srcRect, adjustedDestinationRect, bitmapPaint)
         return true
     }
 

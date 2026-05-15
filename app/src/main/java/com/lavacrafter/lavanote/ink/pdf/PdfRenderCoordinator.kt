@@ -137,7 +137,7 @@ internal class PdfRenderCoordinator private constructor(
         }
 
         if (normalizedRequest.quality == PdfRenderQuality.HIGH) {
-            return null
+            return findHighQualityViewportFallback(normalizedRequest, exactKey)
         }
 
         // Lower-quality requests may reuse nearby snapshots.
@@ -182,6 +182,35 @@ internal class PdfRenderCoordinator private constructor(
             val scalePenalty = (abs(key.scaleBucket - request.scaleBucket) * 10_000f).roundToInt().toLong()
             val offsetPenalty = (abs(key.offsetX - requestKey.offsetX) + abs(key.offsetY - requestKey.offsetY)).toLong()
             qualityBonus + overlapScore - scalePenalty - offsetPenalty
+        }
+    }
+
+    private fun findHighQualityViewportFallback(
+        request: PdfRenderRequest,
+        requestKey: PdfBitmapCacheKey,
+    ): PdfBitmapSnapshot? {
+        if (request.isWholePage) {
+            return null
+        }
+        val candidates = mutableListOf<PdfBitmapSnapshot>()
+        synchronized(highQualityCache) {
+            highQualityCache.snapshot().forEach { (key, snapshot) ->
+                if (key.identity != request.identity || key.isWholePage) {
+                    return@forEach
+                }
+                if (key.quality != PdfRenderQuality.HIGH || key.scaleBucket < request.scaleBucket) {
+                    return@forEach
+                }
+                if (overlapDocumentArea(requestKey, key) <= 0f) {
+                    return@forEach
+                }
+                candidates.add(snapshot)
+            }
+        }
+        return candidates.maxByOrNull { snapshot ->
+            val key = snapshot.cacheKey
+            val scalePenalty = abs(key.scaleBucket - request.scaleBucket) * 10_000f
+            overlapDocumentArea(requestKey, key) - scalePenalty
         }
     }
 
@@ -261,6 +290,27 @@ internal class PdfRenderCoordinator private constructor(
             return 0L
         }
         return (right - left).toLong() * (bottom - top).toLong()
+    }
+
+    private fun overlapDocumentArea(first: PdfBitmapCacheKey, second: PdfBitmapCacheKey): Float {
+        val firstScale = first.scaleBucket.coerceAtLeast(0.001f)
+        val secondScale = second.scaleBucket.coerceAtLeast(0.001f)
+        val firstLeft = -first.offsetX / firstScale
+        val firstTop = -first.offsetY / firstScale
+        val firstRight = (first.widthPx - first.offsetX) / firstScale
+        val firstBottom = (first.heightPx - first.offsetY) / firstScale
+        val secondLeft = -second.offsetX / secondScale
+        val secondTop = -second.offsetY / secondScale
+        val secondRight = (second.widthPx - second.offsetX) / secondScale
+        val secondBottom = (second.heightPx - second.offsetY) / secondScale
+        val left = max(firstLeft, secondLeft)
+        val top = max(firstTop, secondTop)
+        val right = min(firstRight, secondRight)
+        val bottom = min(firstBottom, secondBottom)
+        if (right <= left || bottom <= top) {
+            return 0f
+        }
+        return (right - left) * (bottom - top)
     }
 
     fun requestSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
