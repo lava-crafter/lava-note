@@ -44,7 +44,7 @@ data class Brush(
             return Brush(
                 type = ToolType.PEN,
                 color = android.graphics.Color.BLACK,
-                size = 5f,
+                size = 4.2f,
                 penMode = PenMode.FOUNTAIN_PEN,
                 epsilon = 0.01f
             )

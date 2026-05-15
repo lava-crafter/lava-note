@@ -40,12 +40,20 @@ import com.lavacrafter.notes.model.ToolType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
+import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.round
+import kotlin.math.sqrt
 
 @OptIn(ExperimentalInkCustomBrushApi::class)
 class StrokeManager {
     private companion object {
         const val TAG = "StrokeManager"
+        const val POSITION_SMOOTHING = 0.18f
+        const val PRESSURE_SMOOTHING = 0.28f
+        const val MIN_SIZE_RATIO = 0.68f
+        const val VELOCITY_INFLUENCE = 0.035f
+        const val MAX_VELOCITY = 2_800f
     }
 
     private val nextId = AtomicInteger(1)
@@ -56,6 +64,7 @@ class StrokeManager {
     // Track start time for each stroke to calculate relative elapsedTimeMillis
     private val strokeStartTime = ConcurrentHashMap<Int, Long>()
     private val lastInputByStroke = ConcurrentHashMap<Int, InputSample>()
+    private val filterStateByStroke = ConcurrentHashMap<Int, StrokeFilterState>()
 
     fun ensureNextIdAtLeast(nextValue: Int) {
         while (true) {
@@ -207,11 +216,18 @@ class StrokeManager {
             isStylusLike = isSamsungSpenLike(event) || event.isFromSource(InputDevice.SOURCE_STYLUS)
         )
         val isStylusLike = toolType == InputToolType.STYLUS
-        val initialSample = captureInputSample(event, pointerIndex, 0L, isStylusLike)
+        val processedInitialSample = processInputSample(
+            raw = captureInputSample(event, pointerIndex, 0L, isStylusLike),
+            brush = brush,
+            isStylusLike = isStylusLike,
+            previousState = null
+        )
+        val initialSample = processedInitialSample.sample
         
         // 添加第一个点
         inputBatch.add(createStrokeInput(initialSample, toolType, strokeUnitLengthCm))
         lastInputByStroke[id] = initialSample
+        filterStateByStroke[id] = processedInitialSample.filterState
         
         inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
 
@@ -241,6 +257,7 @@ class StrokeManager {
         val inputBatch = MutableStrokeInputBatch()
         var addedCount = 0
         var lastSample = lastInputByStroke[id]
+        var filterState = filterStateByStroke[id]
         
         val toolType = getInkToolType(
             androidType = event.getToolType(pointerIndex),
@@ -250,7 +267,13 @@ class StrokeManager {
         
         for (i in 0 until event.historySize) {
             val elapsedTimeMillis = event.getHistoricalEventTime(i) - startTime
-            val sample = captureInputSample(event, pointerIndex, elapsedTimeMillis, isStylusLike, historyIndex = i)
+            val processedSample = processInputSample(
+                raw = captureInputSample(event, pointerIndex, elapsedTimeMillis, isStylusLike, historyIndex = i),
+                brush = data.brush,
+                isStylusLike = isStylusLike,
+                previousState = filterState
+            )
+            val sample = processedSample.sample
             if (sample.y < data.pageBounds.top || sample.y >= data.pageBounds.bottom) {
                 continue
             }
@@ -261,15 +284,25 @@ class StrokeManager {
             addedCount++
             data.points.add(createStrokePoint(sample))
             lastSample = sample
+            filterState = processedSample.filterState
         }
 
         val currentElapsedTimeMillis = event.eventTime - startTime
-        val currentSample = captureInputSample(event, pointerIndex, currentElapsedTimeMillis, isStylusLike)
+        val processedCurrentSample = processInputSample(
+            raw = captureInputSample(event, pointerIndex, currentElapsedTimeMillis, isStylusLike),
+            brush = data.brush,
+            isStylusLike = isStylusLike,
+            previousState = filterState
+        )
+        val currentSample = processedCurrentSample.sample
         if (currentSample.y < data.pageBounds.top || currentSample.y >= data.pageBounds.bottom) {
             if (addedCount > 0) {
                 inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
                 if (lastSample != null) {
                     lastInputByStroke[id] = lastSample
+                }
+                if (filterState != null) {
+                    filterStateByStroke[id] = filterState
                 }
             }
             return
@@ -279,11 +312,15 @@ class StrokeManager {
             addedCount++
             data.points.add(createStrokePoint(currentSample))
             lastSample = currentSample
+            filterState = processedCurrentSample.filterState
         }
 
         if (addedCount > 0) {
             inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
             lastInputByStroke[id] = lastSample
+            if (filterState != null) {
+                filterStateByStroke[id] = filterState
+            }
         }
     }
 
@@ -291,6 +328,7 @@ class StrokeManager {
         activeStrokes.remove(id)
         strokeStartTime.remove(id)
         lastInputByStroke.remove(id)
+        filterStateByStroke.remove(id)
     }
 
     fun buildStrokeFromInkStroke(
@@ -391,6 +429,7 @@ class StrokeManager {
         val data = activeStrokes.remove(id) ?: return null
         strokeStartTime.remove(id)
         lastInputByStroke.remove(id)
+        filterStateByStroke.remove(id)
         
         // 标记完成
         data.inProgressStroke.finishInput()
@@ -460,16 +499,16 @@ class StrokeManager {
     private val fountainPenFamily: BrushFamily by lazy {
         createRoundPressurePenFamily(
             clientBrushFamilyId = "lavanote-round-fountain-pen",
-            minPressureMultiplier = 1.0f,
-            maxPressureMultiplier = 1.75f,
+            minPressureMultiplier = MIN_SIZE_RATIO,
+            maxPressureMultiplier = 1.0f,
         )
     }
 
     private val ballpointPenFamily: BrushFamily by lazy {
         createRoundPressurePenFamily(
             clientBrushFamilyId = "lavanote-round-ballpoint-pen",
-            minPressureMultiplier = 1.0f,
-            maxPressureMultiplier = 1.75f,
+            minPressureMultiplier = MIN_SIZE_RATIO,
+            maxPressureMultiplier = 1.0f,
         )
     }
 
@@ -580,6 +619,56 @@ class StrokeManager {
         )
     }
 
+    private fun processInputSample(
+        raw: InputSample,
+        brush: Brush,
+        isStylusLike: Boolean,
+        previousState: StrokeFilterState?
+    ): ProcessedInputSample {
+        if (!isStylusLike || brush.type != ToolType.PEN) {
+            val pressure = raw.pressure.coerceIn(0f, 1f)
+            return ProcessedInputSample(
+                sample = raw.copy(pressure = pressure),
+                filterState = StrokeFilterState(raw.x, raw.y, pressure, raw.elapsedTimeMillis)
+            )
+        }
+
+        val filteredX: Float
+        val filteredY: Float
+        val filteredPressure: Float
+        val velocity: Float
+        if (previousState == null) {
+            filteredX = raw.x
+            filteredY = raw.y
+            filteredPressure = raw.pressure.coerceIn(0f, 1f)
+            velocity = 0f
+        } else {
+            filteredX = previousState.x * (1f - POSITION_SMOOTHING) + raw.x * POSITION_SMOOTHING
+            filteredY = previousState.y * (1f - POSITION_SMOOTHING) + raw.y * POSITION_SMOOTHING
+            filteredPressure = previousState.pressure * (1f - PRESSURE_SMOOTHING) + raw.pressure.coerceIn(0f, 1f) * PRESSURE_SMOOTHING
+            val dtMs = (raw.elapsedTimeMillis - previousState.elapsedTimeMillis).coerceAtLeast(1L)
+            velocity = (hypot(filteredX - previousState.x, filteredY - previousState.y) / dtMs).coerceAtMost(MAX_VELOCITY)
+        }
+
+        val velocityFactor = 1f - min(velocity * VELOCITY_INFLUENCE, 0.10f)
+        val widthFactor = pressureFactor(filteredPressure) * velocityFactor
+        val inkPressure = ((widthFactor - MIN_SIZE_RATIO) / (1f - MIN_SIZE_RATIO)).coerceIn(0f, 1f)
+
+        return ProcessedInputSample(
+            sample = raw.copy(
+                x = filteredX,
+                y = filteredY,
+                pressure = inkPressure
+            ),
+            filterState = StrokeFilterState(filteredX, filteredY, filteredPressure, raw.elapsedTimeMillis)
+        )
+    }
+
+    private fun pressureFactor(pressure: Float): Float {
+        val normalized = sqrt(pressure.coerceIn(0f, 1f))
+        return MIN_SIZE_RATIO + normalized * (1f - MIN_SIZE_RATIO)
+    }
+
     private fun readStylusAxisValue(
         event: MotionEvent,
         axis: Int,
@@ -641,6 +730,18 @@ data class InputSample(
     val pressure: Float,
     val tiltRadians: Float,
     val orientationRadians: Float,
+    val elapsedTimeMillis: Long
+)
+
+private data class ProcessedInputSample(
+    val sample: InputSample,
+    val filterState: StrokeFilterState
+)
+
+private data class StrokeFilterState(
+    val x: Float,
+    val y: Float,
+    val pressure: Float,
     val elapsedTimeMillis: Long
 )
 

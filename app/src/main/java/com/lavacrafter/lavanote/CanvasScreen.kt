@@ -1876,12 +1876,7 @@ fun CanvasScreen(
                     )
                     val pendingBounds = pendingStroke?.bounds
                     val sdkBounds = renderReadyStroke.bounds
-                    val resolvedBounds = pendingBounds ?: sdkBounds
-                    val mergedStroke = if (resolvedBounds != renderReadyStroke.bounds) {
-                        renderReadyStroke.copy(bounds = resolvedBounds)
-                    } else {
-                        renderReadyStroke
-                    }
+                    val mergedStroke = pendingStroke ?: renderReadyStroke
 
                     inProgressInkBrushes.remove(inkId)
                     
@@ -1905,8 +1900,8 @@ fun CanvasScreen(
                                 }
                             }
 
-                            // Commit the SDK-finished stroke (merged with pending metadata/points) so
-                            // history gets a non-empty mesh/shape instead of local placeholder geometry.
+                            // Commit the finalized local stroke so history/persistence uses the
+                            // non-predicted, filtered input path instead of the realtime front buffer.
                             commitFinishedStroke(mergedStroke)
                             committedCount += 1
                             android.util.Log.d(
