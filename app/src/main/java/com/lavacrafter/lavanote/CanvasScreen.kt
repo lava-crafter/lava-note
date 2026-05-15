@@ -159,8 +159,6 @@ import kotlin.math.roundToInt
 
 
 private const val MAX_UNDO_STEPS = 50
-private const val HISTORY_TRANSFORM_PREVIEW_SCALE_CAP = 10.0f
-
 private fun colorBrightness(color: ComposeColor): Float {
     val hsv = FloatArray(3)
     Color.colorToHSV(color.toArgb(), hsv)
@@ -172,10 +170,6 @@ private fun applyBrightness(color: ComposeColor, brightness: Float): ComposeColo
     Color.colorToHSV(color.toArgb(), hsv)
     hsv[2] = brightness.coerceIn(0f, 1f)
     return ComposeColor(Color.HSVToColor(hsv))
-}
-
-private fun previewHistoryScaleBucket(scale: Float): Float {
-    return scale.coerceAtLeast(0.001f).coerceAtMost(HISTORY_TRANSFORM_PREVIEW_SCALE_CAP)
 }
 
 private fun viewportCenterDocumentPoint(
@@ -662,7 +656,6 @@ fun CanvasScreen(
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
     var savedCanvasPageHeight by remember(noteId) { mutableStateOf(defaultCanvasConfig.dimensions?.height?.toFloat()) }
     var viewportFlingJob by remember(noteId) { mutableStateOf<Job?>(null) }
-    var historyTransformPreviewScaleBucket by remember(noteId) { mutableStateOf<Float?>(null) }
     val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val canvasConfig = defaultCanvasConfig
@@ -2176,7 +2169,6 @@ fun CanvasScreen(
                                 canvasTransformActive = true
                                 isTransforming = true
                                 historyCanvasViewRef.value?.setInteracting(true)
-                                historyTransformPreviewScaleBucket = previewHistoryScaleBucket(scale)
                                 cancelHistoryPrefetch()
                             }
                             if (isMultiTouch) {
@@ -2188,7 +2180,6 @@ fun CanvasScreen(
                             if (zoom != 1f || pan != Offset.Zero) {
                                 val oldScale = scale
                                 scale = (scale * zoom).coerceIn(minCanvasScale, 10f)
-                                historyTransformPreviewScaleBucket = previewHistoryScaleBucket(scale)
                                 val centroid = event.calculateCentroid(useCurrent = false)
                                 val scaleRatio = scale / oldScale
                                 val proposedOffsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
@@ -2208,7 +2199,6 @@ fun CanvasScreen(
                     } while (event.changes.any { it.pressed })
                     if (canvasTransformActive) {
                         isTransforming = false
-                        historyTransformPreviewScaleBucket = null
                         historyCanvasViewRef.value?.rebuildHistory()
                         scheduleHistoryPrefetch()
                         historyCanvasViewRef.value?.setInteracting(false)
@@ -2285,7 +2275,7 @@ fun CanvasScreen(
                         view.pivotX = 0f
                         view.pivotY = 0f
                         view.setViewportTransform(viewportTransform)
-                        view.setRenderScaleBucket(historyTransformPreviewScaleBucket ?: viewportTransform.safeScale)
+                        view.setRenderScaleBucket(viewportTransform.safeScale)
 
                         view.canvasConfig = canvasConfig
                         view.canvasDimensions = canvasDimensions

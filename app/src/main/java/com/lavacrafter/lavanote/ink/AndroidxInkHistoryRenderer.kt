@@ -45,7 +45,8 @@ data class InkHistoryRenderState(
     val noteId: Long? = null,
     val pageContents: List<PageContentData> = emptyList(),
     val noteContentFileStore: NoteContentFileStore? = null,
-    val pageBackgroundRenderer: PageBackgroundRenderer
+    val pageBackgroundRenderer: PageBackgroundRenderer,
+    val renderPageBackgrounds: Boolean = true,
 )
 
 interface InkHistoryRenderer {
@@ -115,13 +116,15 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
                         val pageSaveCount = canvas.save()
                         try {
-                            state.pageBackgroundRenderer.renderPage(
-                                canvas = canvas,
-                                pageIndex = pageSpec.index,
-                                pageRect = paperRectDocument,
-                                viewportRect = visibleRect,
-                                state = state
-                            )
+                            if (state.renderPageBackgrounds) {
+                                state.pageBackgroundRenderer.renderPage(
+                                    canvas = canvas,
+                                    pageIndex = pageSpec.index,
+                                    pageRect = paperRectDocument,
+                                    viewportRect = visibleRect,
+                                    state = state
+                                )
+                            }
                             canvas.clipRect(paperRectDocument)
 
                             val pageStrokes = drawingData.strokesInPage(pageSpec.index)
@@ -160,13 +163,15 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
                     val pageSaveCount = canvas.save()
                     try {
-                        state.pageBackgroundRenderer.renderPage(
-                            canvas = canvas,
-                            pageIndex = 0,
-                            pageRect = paperRect,
-                            viewportRect = visibleRect,
-                            state = state
-                        )
+                        if (state.renderPageBackgrounds) {
+                            state.pageBackgroundRenderer.renderPage(
+                                canvas = canvas,
+                                pageIndex = 0,
+                                pageRect = paperRect,
+                                viewportRect = visibleRect,
+                                state = state
+                            )
+                        }
                         canvas.clipRect(paperRect)
 
                         val readLock = drawingData.lock.readLock()

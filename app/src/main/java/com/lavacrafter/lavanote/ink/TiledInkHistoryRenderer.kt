@@ -22,6 +22,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.LruCache
+import com.lavacrafter.notes.data.PageContentType
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -99,6 +100,12 @@ class TiledInkHistoryRenderer(
         val startTileY = floor(clippedVisibleDocumentRect.top / tileDocumentSize).toInt()
         val endTileY = floor((clippedVisibleDocumentRect.bottom - 0.0001f) / tileDocumentSize).toInt()
         val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
+        val renderState = if (state.hasPdfBackground()) {
+            drawVisiblePageBackgrounds(canvas, state, clippedVisibleDocumentRect)
+            state.copy(renderPageBackgrounds = false)
+        } else {
+            state
+        }
 
         for (tileX in startTileX..endTileX) {
             val tileLeft = tileX * tileDocumentSize
@@ -123,7 +130,7 @@ class TiledInkHistoryRenderer(
                     continue
                 }
 
-                val bitmap = obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY, strokeDrawer)
+                val bitmap = obtainTileBitmap(renderState, tileDocumentRect, scaleBucket, tileX, tileY, strokeDrawer)
                 val tileScreenRect = RectF(tileDocumentRect).apply {
                     documentToScreenMatrix.mapRect(this)
                 }
@@ -140,6 +147,42 @@ class TiledInkHistoryRenderer(
                 canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
             }
         }
+    }
+
+    private fun drawVisiblePageBackgrounds(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+    ) {
+        val pageLayout = state.pageLayout ?: return
+        val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
+        canvas.save()
+        try {
+            canvas.concat(documentToScreenMatrix)
+            pageLayout.orderedPageSpecs().forEach { pageSpec ->
+                val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                if (!intersects(pageRect, visibleDocumentRect)) {
+                    return@forEach
+                }
+                state.pageBackgroundRenderer.renderPage(
+                    canvas = canvas,
+                    pageIndex = pageSpec.index,
+                    pageRect = pageRect,
+                    viewportRect = visibleDocumentRect,
+                    state = state,
+                )
+            }
+        } finally {
+            canvas.restore()
+        }
+    }
+
+    private fun InkHistoryRenderState.hasPdfBackground(): Boolean {
+        return pageContents.any { it.type == PageContentType.PDF }
+    }
+
+    private fun intersects(left: RectF, right: RectF): Boolean {
+        return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top
     }
 
     override fun prefetch(state: InkHistoryRenderState) {
@@ -265,7 +308,7 @@ class TiledInkHistoryRenderer(
         return TileKey(
             contentRevision = state.contentRevision,
             backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
-            backgroundRevision = backgroundRenderer.cacheRevision,
+            backgroundRevision = if (state.renderPageBackgrounds) backgroundRenderer.cacheRevision else 0L,
             pageContentsHash = state.pageContents.hashCode(),
             hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
             canvasWidthBits = canvasDimensions?.width?.toFloat()?.toBits() ?: 0,

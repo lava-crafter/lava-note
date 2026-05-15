@@ -122,7 +122,11 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     fun peekSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
-        val normalizedRequest: PdfRenderRequest = request.normalize()
+        val normalizedRequest: PdfRenderRequest = if (request.quality == PdfRenderQuality.HIGH) {
+            request
+        } else {
+            request.normalize()
+        }
         val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
         cacheFor(normalizedRequest.quality).let { cache ->
             synchronized(cache) {
@@ -132,21 +136,12 @@ internal class PdfRenderCoordinator private constructor(
             }
         }
 
-        if (normalizedRequest.quality != PdfRenderQuality.HIGH) {
-            // Lower-quality requests can reuse a higher-quality bitmap if it's already available.
-            val fallbackQuality = PdfRenderQuality.HIGH
-            cacheFor(fallbackQuality).let { cache ->
-                synchronized(cache) {
-                    cache.get(exactKey.copy(quality = fallbackQuality))?.let { return it }
-                }
-            }
+        if (normalizedRequest.quality == PdfRenderQuality.HIGH) {
+            return null
         }
 
-        // Fallback: Try a nearby viewport snapshot first to avoid flashing between
-        // whole-page and viewport bitmaps while the exact tile is being rendered.
+        // Lower-quality requests may reuse nearby snapshots.
         findViewportFallback(normalizedRequest, exactKey)?.let { return it }
-
-        // Last fallback: coarse whole-page snapshot.
         return findWholePageFallback(normalizedRequest)
     }
 
@@ -157,6 +152,7 @@ internal class PdfRenderCoordinator private constructor(
         if (request.isWholePage) {
             return null
         }
+        val minScale = request.scaleBucket * minFallbackScaleRatio(request.quality, isWholePage = false)
         val candidates = mutableListOf<PdfBitmapSnapshot>()
 
         listOf(lowQualityCache, highQualityCache).forEach { cache ->
@@ -166,6 +162,9 @@ internal class PdfRenderCoordinator private constructor(
                         return@forEach
                     }
                     if (request.quality == PdfRenderQuality.HIGH && key.quality != PdfRenderQuality.HIGH) {
+                        return@forEach
+                    }
+                    if (key.scaleBucket < minScale) {
                         return@forEach
                     }
                     if (overlapArea(requestKey, key) <= 0L) {
@@ -188,7 +187,7 @@ internal class PdfRenderCoordinator private constructor(
 
     private fun findWholePageFallback(request: PdfRenderRequest): PdfBitmapSnapshot? {
         val identity = request.identity
-        val minScaleRatio = if (request.isWholePage) 0.8f else 0.9f
+        val minScaleRatio = minFallbackScaleRatio(request.quality, request.isWholePage)
         val minScale = request.scaleBucket * minScaleRatio
         val candidates = mutableListOf<PdfBitmapSnapshot>()
 
@@ -218,6 +217,41 @@ internal class PdfRenderCoordinator private constructor(
             .maxByOrNull { it.cacheKey.scaleBucket }
     }
 
+    private fun findAnyHighQualityFallback(request: PdfRenderRequest): PdfBitmapSnapshot? {
+        val wholePageCandidates = mutableListOf<PdfBitmapSnapshot>()
+        val viewportCandidates = mutableListOf<PdfBitmapSnapshot>()
+
+        synchronized(highQualityCache) {
+            highQualityCache.snapshot().forEach { (key, snapshot) ->
+                if (key.identity != request.identity) {
+                    return@forEach
+                }
+                if (key.isWholePage) {
+                    wholePageCandidates.add(snapshot)
+                } else if (!request.isWholePage && overlapArea(request.cacheKey(), key) > 0L) {
+                    viewportCandidates.add(snapshot)
+                }
+            }
+        }
+
+        if (wholePageCandidates.isNotEmpty()) {
+            return wholePageCandidates.maxByOrNull { it.cacheKey.scaleBucket }
+        }
+        return viewportCandidates.maxByOrNull { it.cacheKey.scaleBucket }
+    }
+
+    private fun minFallbackScaleRatio(
+        quality: PdfRenderQuality,
+        isWholePage: Boolean,
+    ): Float {
+        return when {
+            quality == PdfRenderQuality.HIGH && !isWholePage -> 0.95f
+            quality == PdfRenderQuality.HIGH -> 0.9f
+            isWholePage -> 0.8f
+            else -> 0.9f
+        }
+    }
+
     private fun overlapArea(first: PdfBitmapCacheKey, second: PdfBitmapCacheKey): Long {
         val left = max(first.offsetX, second.offsetX)
         val top = max(first.offsetY, second.offsetY)
@@ -236,8 +270,12 @@ internal class PdfRenderCoordinator private constructor(
         if (!request.sourceFile.exists()) {
             return null
         }
-        
-        val normalizedRequest: PdfRenderRequest = request.normalize()
+
+        val normalizedRequest: PdfRenderRequest = if (request.quality == PdfRenderQuality.HIGH) {
+            request
+        } else {
+            request.normalize()
+        }
         val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
         val exactSnapshot: PdfBitmapSnapshot? = synchronized(cacheFor(normalizedRequest.quality)) {
             cacheFor(normalizedRequest.quality).get(exactKey)
@@ -277,7 +315,7 @@ internal class PdfRenderCoordinator private constructor(
         if (!request.sourceFile.exists()) {
             return
         }
-        schedule(request.normalize())
+        schedule(if (request.quality == PdfRenderQuality.HIGH) request else request.normalize())
     }
 
     fun clear(noteId: Long? = null) {
@@ -360,6 +398,9 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     private fun cancelStaleWork(request: PdfRenderRequest) {
+        if (request.quality == PdfRenderQuality.HIGH && !request.isWholePage) {
+            return
+        }
         val currentKey = request.cacheKey()
         inFlightRequests.entries.forEach { entry ->
             val key: PdfBitmapCacheKey = entry.key
@@ -441,8 +482,11 @@ internal class PdfRenderCoordinator private constructor(
                 widthPx = request.widthPx,
                 heightPx = request.heightPx,
                 highQuality = request.quality == PdfRenderQuality.HIGH,
+                renderScale = request.scaleBucket,
                 offsetX = request.offsetX,
                 offsetY = request.offsetY,
+                pageLocalLeft = request.pageLocalLeft,
+                pageLocalTop = request.pageLocalTop,
                 nativeWidthPoints = request.nativeWidthPoints,
                 nativeHeightPoints = request.nativeHeightPoints,
             )
@@ -460,33 +504,7 @@ internal class PdfRenderCoordinator private constructor(
             }
 
             if (request.quality == PdfRenderQuality.HIGH) {
-                val fallbackRequest: PdfRenderRequest = request.copy(quality = PdfRenderQuality.LOW)
-                if (!isCurrent(versionedKey, version)) {
-                    return@withContext null
-                }
-                val fallbackBitmap: Bitmap? = backend.renderPage(
-                    handle = handle,
-                    pageIndex = fallbackRequest.identity.pageIndex,
-                    widthPx = request.widthPx,
-                    heightPx = request.heightPx,
-                    highQuality = false,
-                    offsetX = request.offsetX,
-                    offsetY = request.offsetY,
-                    nativeWidthPoints = request.nativeWidthPoints,
-                    nativeHeightPoints = request.nativeHeightPoints,
-                )
-                if (fallbackBitmap != null && isCurrent(versionedKey, version)) {
-                    val snapshot = PdfBitmapSnapshot(
-                        cacheKey = fallbackRequest.cacheKey(),
-                        bitmap = fallbackBitmap,
-                        renderWidthPx = fallbackBitmap.width,
-                        renderHeightPx = fallbackBitmap.height,
-                        createdAtUptimeMs = SystemClock.elapsedRealtime(),
-                    )
-                    putSnapshot(snapshot)
-                    return@withContext snapshot
-                }
-                recordFailure(fallbackRequest.cacheKey())
+                return@withContext null
             }
             return@withContext null
         }
@@ -546,9 +564,9 @@ internal class PdfRenderCoordinator private constructor(
     private fun PdfRenderRequest.normalize(): PdfRenderRequest {
         val qOffsetX = (offsetX / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
         val qOffsetY = (offsetY / PAGE_BUCKET_PX) * PAGE_BUCKET_PX
-        val normalizedWidth = quantize(widthPx + (offsetX - qOffsetX))
-        val normalizedHeight = quantize(heightPx + (offsetY - qOffsetY))
-        
+        val normalizedWidth = quantize((widthPx + (offsetX - qOffsetX)).roundToInt())
+        val normalizedHeight = quantize((heightPx + (offsetY - qOffsetY)).roundToInt())
+
         return copy(
             offsetX = qOffsetX,
             offsetY = qOffsetY,

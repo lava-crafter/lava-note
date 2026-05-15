@@ -19,6 +19,8 @@ limitations under the License.
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import java.io.File
@@ -113,12 +115,15 @@ internal class PdfiumBackend(
         widthPx: Int,
         heightPx: Int,
         highQuality: Boolean,
-        offsetX: Int = 0,
-        offsetY: Int = 0,
+        renderScale: Float = 1f,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
+        pageLocalLeft: Float = 0f,
+        pageLocalTop: Float = 0f,
         nativeWidthPoints: Int = 0,
         nativeHeightPoints: Int = 0,
     ): Bitmap? {
-        Log.d(TAG, "renderPage: page=$pageIndex widthPx=$widthPx heightPx=$heightPx offsetX=$offsetX offsetY=$offsetY nativeWPoints=$nativeWidthPoints nativeHPoints=$nativeHeightPoints highQuality=$highQuality")
+        Log.d(TAG, "renderPage: page=$pageIndex widthPx=$widthPx heightPx=$heightPx offsetX=$offsetX offsetY=$offsetY nativeWPoints=$nativeWidthPoints nativeHPoints=$nativeHeightPoints renderScale=$renderScale highQuality=$highQuality")
         val targetWidth: Int = clampDimension(widthPx)
         val targetHeight: Int = clampDimension(heightPx)
         val config: Bitmap.Config = Bitmap.Config.ARGB_8888
@@ -128,7 +133,8 @@ internal class PdfiumBackend(
         } catch (oom: OutOfMemoryError) {
             Log.w(TAG, "Bitmap allocation failed for page=$pageIndex highQuality=$highQuality", oom)
             if (highQuality) {
-                return renderPage(handle, pageIndex, widthPx, heightPx, false, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
+                // return renderPage(handle, pageIndex, widthPx, heightPx, false, renderScale, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
+                return null
             }
             return null
         }
@@ -138,34 +144,55 @@ internal class PdfiumBackend(
 
         val rendered: Boolean = try {
             handle.withLockedDocument {
-                if (!openPage(handle.document, pageIndex)) {
+                val page = openPageObject(handle.document, pageIndex)
+                if (page == null) {
                     throw IllegalStateException("Unable to open PDF page $pageIndex")
                 }
                 try {
-                    // Try a variety of rendering strategies
-                    // 1. Try render with dimensions (Pixels)
-                    if (renderBitmap(
-                                document = handle.document,
-                                bitmap = bitmap,
-                                pageIndex = pageIndex,
-                                offsetX = offsetX,
-                                offsetY = offsetY,
-                                widthPx = targetWidth,
-                                heightPx = targetHeight,
-                                highQuality = highQuality,
-                            )
+                    // Render the visible tile via matrix+clip first.
+                    if (renderBitmapWithMatrix(
+                            page = page,
+                            bitmap = bitmap,
+                            widthPx = targetWidth,
+                            heightPx = targetHeight,
+                        renderScale = renderScale,
+                        offsetX = offsetX,
+                        offsetY = offsetY,
+                        pageLocalLeft = pageLocalLeft,
+                        pageLocalTop = pageLocalTop,
+                        highQuality = highQuality,
+                        )
                     ) {
                         return@withLockedDocument true
                     }
 
+                    // Fall back to the older windowed render if the page-level path is unavailable.
+                    /*
+                    if (renderBitmap(
+                                 document = handle.document,
+                                 bitmap = bitmap,
+                                 pageIndex = pageIndex,
+                                 offsetX = offsetX,
+                                 offsetY = offsetY,
+                                 widthPx = targetWidth,
+                                 heightPx = targetHeight,
+                                 highQuality = highQuality,
+                             )
+                    ) {
+                        return@withLockedDocument true
+                    }
+                    */
+
                     // 3. Try basic render (fallback) only if we are rendering from the origin
+                    /*
                     if (offsetX == 0 && offsetY == 0 && tryBasicRender(bitmap, handle.document, pageIndex)) {
                         return@withLockedDocument true
                     }
+                    */
 
                     throw IllegalStateException("All render attempts failed for page $pageIndex")
                 } finally {
-                    if (!closePage(handle.document, pageIndex)) {
+                    if (!closePageObject(page)) {
                         Log.w(TAG, "closePage failed for page=$pageIndex")
                     }
                 }
@@ -178,17 +205,65 @@ internal class PdfiumBackend(
             false
         }
 
-        if (!rendered && highQuality) {
-            return renderPage(handle, pageIndex, widthPx, heightPx, false, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
-        }
-
+        // if (!rendered && highQuality) {
+        //     return renderPage(handle, pageIndex, widthPx, heightPx, false, renderScale, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
+        // }
+        // 
         // Last resort: try rendering at half resolution if we failed
-        if (!rendered && targetWidth > 128 && targetHeight > 128) {
-            Log.w(TAG, "Rendering failed, trying half resolution for page=$pageIndex")
-            return renderPage(handle, pageIndex, widthPx / 2, heightPx / 2, false, offsetX / 2, offsetY / 2, nativeWidthPoints, nativeHeightPoints)
-        }
+        // if (!rendered && targetWidth > 128 && targetHeight > 128) {
+        //     Log.w(TAG, "Rendering failed, trying half resolution for page=$pageIndex")
+        //     return renderPage(handle, pageIndex, widthPx / 2, heightPx / 2, false, renderScale, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
+        // }
 
         return if (rendered) immutableCopy(bitmap) else null
+    }
+
+    private fun renderBitmapWithMatrix(
+        page: Any,
+        bitmap: Bitmap,
+        widthPx: Int,
+        heightPx: Int,
+        renderScale: Float,
+        offsetX: Float,
+        offsetY: Float,
+        pageLocalLeft: Float,
+        pageLocalTop: Float,
+        highQuality: Boolean,
+    ): Boolean {
+        val safeScale = renderScale.coerceAtLeast(0.001f)
+        val targetWidth = bitmap.width
+        val targetHeight = bitmap.height
+        val clipRectF = RectF(
+            0f,
+            0f,
+            targetWidth.toFloat(),
+            targetHeight.toFloat(),
+        )
+        val matrix = Matrix().apply {
+            setScale(safeScale, safeScale)
+            postTranslate(offsetX, offsetY)
+        }
+        
+        val booleanPairs = listOf(
+            Pair(false, false),
+            Pair(true, false),
+            Pair(false, true),
+            Pair(true, true)
+        )
+
+        val variants = mutableListOf<List<Any?>>()
+        booleanPairs.forEach { (aa, sm) ->
+            variants.add(listOf(bitmap, matrix, clipRectF, aa, sm, 0, android.graphics.Color.WHITE))
+            variants.add(listOf(bitmap, matrix, clipRectF, aa, sm, 0, 0xFFFFFFFF.toInt()))
+        }
+
+        val success = invokeVoidBestEffort(
+            receiver = page,
+            methodNames = listOf("renderPageBitmap"),
+            argumentVariants = variants,
+        )
+        Log.d(TAG, "renderBitmapWithMatrix success=$success")
+        return success
     }
 
     private fun tryBasicRender(bitmap: Bitmap, document: Any, pageIndex: Int): Boolean {
@@ -198,8 +273,8 @@ internal class PdfiumBackend(
         )
         return invokeVoidBestEffort(
             receiver = core,
-            methodNames = listOf("renderPage", "renderPageBitmap"),
-            argumentVariants = variants
+            methodNames = listOf("renderPageBitmap", "render"),
+            argumentVariants = variants,
         )
     }
 
@@ -207,7 +282,8 @@ internal class PdfiumBackend(
         return try {
             handle.withLockedDocument {
                 Log.d(TAG, "getPageDimensions start page=$pageIndex docClass=${handle.document.javaClass.name}")
-                if (!openPage(handle.document, pageIndex)) {
+                val page = openPageObject(handle.document, pageIndex)
+                if (page == null) {
                     Log.w(TAG, "openPage failed for page=$pageIndex")
                     throw IllegalStateException("Unable to open PDF page $pageIndex for size query")
                 }
@@ -273,7 +349,7 @@ internal class PdfiumBackend(
                     Log.w(TAG, "getPageDimensions: All extraction methods failed for page=$pageIndex. Core(W=$widthCore, H=$heightCore), Doc(W=$widthDoc, H=$heightDoc)")
                     null
                 } finally {
-                    if (!closePage(handle.document, pageIndex)) {
+                    if (!closePageObject(page)) {
                         Log.w(TAG, "closePage failed after size query page=$pageIndex")
                     }
                 }
@@ -320,25 +396,27 @@ internal class PdfiumBackend(
         }
     }
 
-    private fun openPage(document: Any, pageIndex: Int): Boolean {
-        return invokeVoidBestEffort(
-            receiver = core,
+    private fun openPageObject(document: Any, pageIndex: Int): Any? {
+        val page = invokeValueBestEffort(
+            receiver = document,
             methodNames = listOf("openPage"),
             argumentVariants = listOf(
-                listOf(document, pageIndex),
-                listOf(pageIndex, document),
+                listOf(pageIndex),
             ),
         )
+        if (page != null) {
+            page.javaClass.methods.forEach { 
+                Log.d(TAG, "PdfPage method: ${it.name} params=${it.parameterTypes.joinToString { p -> p.name }}") 
+            }
+        }
+        return page
     }
 
-    private fun closePage(document: Any, pageIndex: Int): Boolean {
+    private fun closePageObject(page: Any): Boolean {
         return invokeVoidBestEffort(
-            receiver = core,
-            methodNames = listOf("closePage"),
-            argumentVariants = listOf(
-                listOf(document, pageIndex),
-                listOf(pageIndex, document),
-            ),
+            receiver = page,
+            methodNames = listOf("close"),
+            argumentVariants = listOf(emptyList()),
         )
     }
 
@@ -353,26 +431,35 @@ internal class PdfiumBackend(
         offsetY: Int = 0,
     ): Boolean {
         val variants: List<List<Any?>> = buildList {
-            // Most common PDFium wrapper signatures
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx))
+            // We try both the provided offset and its negation because different PDFium wrappers
+            // have different conventions for the offsetX/offsetY parameters.
+            val offsetPairs = listOf(
+                Pair(offsetX, offsetY),
+                Pair(-offsetX, -offsetY)
+            )
             
-            // Variants with Int instead of Boolean for flags (common in JNI wrappers)
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, 1, if (highQuality) 1 else 0))
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, if (highQuality) 1 else 0))
-            add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx, 1))
-
-            // Alternatives with document first
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, true, highQuality))
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, highQuality))
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx))
+            offsetPairs.forEach { (ox, oy) ->
+                // Most common PDFium wrapper signatures
+                add(listOf(bitmap, document, pageIndex, ox, oy, widthPx, heightPx, true, highQuality))
+                add(listOf(bitmap, document, pageIndex, ox, oy, widthPx, heightPx, highQuality))
+                add(listOf(bitmap, document, pageIndex, ox, oy, widthPx, heightPx))
+                
+                // Variants with Int instead of Boolean for flags
+                add(listOf(bitmap, document, pageIndex, ox, oy, widthPx, heightPx, 1, if (highQuality) 1 else 0))
+                add(listOf(bitmap, document, pageIndex, ox, oy, widthPx, heightPx, if (highQuality) 1 else 0))
+                add(listOf(bitmap, document, pageIndex, ox, oy, widthPx, heightPx, 1))
+                
+                // Alternatives with document first
+                add(listOf(document, bitmap, pageIndex, ox, oy, widthPx, heightPx, true, highQuality))
+                add(listOf(document, bitmap, pageIndex, ox, oy, widthPx, heightPx, highQuality))
+                add(listOf(document, bitmap, pageIndex, ox, oy, widthPx, heightPx))
+                
+                // Document first with Int flags
+                add(listOf(document, bitmap, pageIndex, ox, oy, widthPx, heightPx, 1, if (highQuality) 1 else 0))
+                add(listOf(document, bitmap, pageIndex, ox, oy, widthPx, heightPx, if (highQuality) 1 else 0))
+                add(listOf(document, bitmap, pageIndex, ox, oy, widthPx, heightPx, 1))
+            }
             
-            // Document first with Int flags
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, 1, if (highQuality) 1 else 0))
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, if (highQuality) 1 else 0))
-            add(listOf(document, bitmap, pageIndex, offsetX, offsetY, widthPx, heightPx, 1))
-
             // Simplified signatures without offsets
             add(listOf(bitmap, document, pageIndex, widthPx, heightPx, highQuality))
             add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
@@ -382,11 +469,11 @@ internal class PdfiumBackend(
             // Simplified without offsets, Int flags
             add(listOf(bitmap, document, pageIndex, widthPx, heightPx, if (highQuality) 1 else 0))
             add(listOf(document, bitmap, pageIndex, widthPx, heightPx, if (highQuality) 1 else 0))
-
+            
             // Exact PdfiumAndroid 1.0.32 / barteksc signatures
             add(listOf(bitmap, document, pageIndex, offsetX, offsetY, widthPx, heightPx))
             add(listOf(bitmap, document, pageIndex, widthPx, heightPx))
-
+            
             // Try with Floats just in case
             add(listOf(bitmap, document, pageIndex, offsetX.toFloat(), offsetY.toFloat(), widthPx.toFloat(), heightPx.toFloat(), true, highQuality))
             add(listOf(bitmap, document, pageIndex, offsetX.toFloat(), offsetY.toFloat(), widthPx.toFloat(), heightPx.toFloat(), highQuality))
