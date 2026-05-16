@@ -73,7 +73,6 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material.icons.filled.MoreVert
@@ -134,6 +133,7 @@ import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.model.*
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
+import com.lavacrafter.notes.ui.toolbar.MaterialLassoSelect
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
@@ -908,6 +908,7 @@ fun CanvasScreen(
         selectionMenuAnchor = null
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         selectionOverlayViewRef.value?.clearSelection()
+        selectionOverlayViewRef.value?.visibility = android.view.View.GONE
         selectedMathWidgetIndex = null
         pendingOperationCount.set(result.pendingOperationCount)
         loadVersion += 1
@@ -1270,7 +1271,12 @@ fun CanvasScreen(
 
     LaunchedEffect(selectedToolType) {
         if (selectedToolType != ToolType.LASSO) {
+            selectionController.clearSelection()
             selectionMenuVisible = false
+            selectionMenuAnchor = null
+            historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+            selectionOverlayViewRef.value?.clearSelection()
+            selectionOverlayViewRef.value?.visibility = android.view.View.GONE
             resetLassoState()
         }
     }
@@ -1598,6 +1604,21 @@ fun CanvasScreen(
         refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
     }
 
+    fun isAllowedLassoInput(event: MotionEvent, pointerIndex: Int): Boolean {
+        if (selectedToolTypeState.value != ToolType.LASSO || pointerIndex == -1) {
+            return false
+        }
+        if (!palmRejectionEnabledState.value) {
+            return true
+        }
+
+        val toolType = event.getToolType(pointerIndex)
+        return toolType == MotionEvent.TOOL_TYPE_STYLUS ||
+            toolType == MotionEvent.TOOL_TYPE_ERASER ||
+            event.isFromSource(InputDevice.SOURCE_STYLUS) ||
+            isSamsungSpenLike(event)
+    }
+
     fun handleLassoTouchEvent(event: MotionEvent): Boolean {
         val actionIndex = event.actionIndex
         val pointerId = event.getPointerId(actionIndex)
@@ -1607,17 +1628,8 @@ fun CanvasScreen(
             else -> actionIndex
         }
 
-        if (toolCheckIndex != -1) {
-            val toolType = event.getToolType(toolCheckIndex)
-            if (
-                palmRejectionEnabled &&
-                event.actionMasked == MotionEvent.ACTION_DOWN &&
-                toolType != MotionEvent.TOOL_TYPE_STYLUS &&
-                toolType != MotionEvent.TOOL_TYPE_MOUSE &&
-                toolType != MotionEvent.TOOL_TYPE_ERASER
-            ) {
-                return false
-            }
+        if (!isAllowedLassoInput(event, toolCheckIndex)) {
+            return false
         }
 
         val currentScale = currentCanvasScale()
@@ -2801,12 +2813,27 @@ fun CanvasScreen(
                 }
 
                 AndroidView(
-                    modifier = drawingSurfaceModifier,
+                    modifier = if (selectedToolType == ToolType.LASSO) {
+                        drawingSurfaceModifier.pointerInteropFilter { event ->
+                            val pointerIndex = when (event.actionMasked) {
+                                MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else event.actionIndex
+                                else -> event.actionIndex
+                            }
+                            if (isAllowedLassoInput(event, pointerIndex)) {
+                                selectionOverlayLongPressDetector?.onTouchEvent(event)
+                                handleLassoTouchEvent(event)
+                            } else {
+                                false
+                            }
+                        }
+                    } else {
+                        drawingSurfaceModifier
+                    },
                     factory = { ctx ->
                         SelectionOverlayView(ctx).apply {
                             setBackgroundColor(Color.TRANSPARENT)
                             visibility = android.view.View.GONE
-                            isClickable = false
+                            isClickable = true
                             isFocusable = false
                             isFocusableInTouchMode = false
                             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -2842,6 +2869,8 @@ fun CanvasScreen(
                         overlayView.translationY = 0f
                         overlayView.pivotX = 0f
                         overlayView.pivotY = 0f
+                        overlayView.isClickable = selectedToolType == ToolType.LASSO
+                        overlayView.bringToFront()
                         overlayView.setViewportTransform(viewportTransform)
         refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING, isLassoTool = selectedToolType == ToolType.LASSO)
 
@@ -3123,7 +3152,7 @@ fun CanvasScreen(
                 }
                 ToolbarAction.LASSO -> {
                     IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
-                        Icon(imageVector = Icons.Default.CropFree, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
+                        Icon(imageVector = MaterialLassoSelect, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
                     }
                 }
                 ToolbarAction.MATH_PAGE -> {
