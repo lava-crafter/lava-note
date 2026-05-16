@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,30 +61,32 @@ fun HomeScreen(
     val notes by viewModel.notes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val scope = rememberCoroutineScope()
+    val configuration = LocalConfiguration.current
 
     var isSidebarExpanded by remember { mutableStateOf(true) }
-    var drawerOpen by remember { mutableStateOf(false) }
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf<PickerMode>(PickerMode.Move) }
 
     val isCompact = windowWidthSizeClass == WindowWidthSizeClass.Compact
+    val compactDrawerWidth = (configuration.screenWidthDp.dp * 0.9f).coerceAtMost(320.dp)
 
     if (isCompact) {
+        val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
         ModalNavigationDrawer(
-            drawerState = rememberDrawerState(initialValue = DrawerValue.Closed),
+            drawerState = drawerState,
             drawerContent = {
                 ModalDrawerSheet(
-                    modifier = Modifier.width(300.dp),
+                    modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = compactDrawerWidth),
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     AppSidebar(
                         folders = folders,
                         selectedFolderId = selectedFolderId,
                         isExpanded = true,
-                        onFolderSelected = { 
+                        onFolderSelected = {
                             viewModel.selectFolder(it)
-                            drawerOpen = false
+                            scope.launch { drawerState.close() }
                         },
                         onAddFolder = { viewModel.addFolder(it) },
                         onSettingsClick = onNavigateToSettings
@@ -95,7 +98,7 @@ fun HomeScreen(
                 folders = folders,
                 notes = notes,
                 selectedFolderId = selectedFolderId,
-                onToggleSidebar = { drawerOpen = true },
+                onToggleSidebar = { scope.launch { drawerState.open() } },
                 onNavigateToCanvas = onNavigateToCanvas,
                 viewModel = viewModel,
                 scope = scope,

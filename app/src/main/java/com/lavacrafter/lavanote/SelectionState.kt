@@ -76,8 +76,15 @@ data class SelectionGestureStart(
     val transform: SelectionTransform
 )
 
+data class SelectionOverlayState(
+    val bounds: SelectionBounds? = null,
+    val transform: SelectionTransform = SelectionTransform(),
+    val lassoPoints: List<Offset> = emptyList(),
+    val previewVisible: Boolean = false,
+    val displayScale: Float = 1f
+)
+
 class SelectionController {
-    val selectedStrokeIds = linkedSetOf<Int>()
     val lassoPoints = mutableListOf<Offset>()
 
     var selectionBounds: SelectionBounds? = null
@@ -85,10 +92,9 @@ class SelectionController {
     var mode: SelectionMode = SelectionMode.NONE
     var activeHandle: SelectionHandle = SelectionHandle.NONE
     var gestureStart: SelectionGestureStart? = null
-    var clipboardStrokeData: List<StrokeData> = emptyList()
 
     fun hasSelection(): Boolean {
-        return selectedStrokeIds.isNotEmpty() && selectionBounds != null
+        return selectionBounds != null
     }
 
     fun beginLasso() {
@@ -105,15 +111,13 @@ class SelectionController {
         }
     }
 
-    fun setSelection(ids: Collection<Int>, bounds: SelectionBounds?) {
-        selectedStrokeIds.clear()
-        selectedStrokeIds.addAll(ids)
+    fun setSelection(bounds: SelectionBounds?) {
         selectionBounds = bounds
         lassoPoints.clear()
         transform = SelectionTransform()
         activeHandle = SelectionHandle.NONE
         gestureStart = null
-        mode = if (selectedStrokeIds.isEmpty() || bounds == null) SelectionMode.NONE else SelectionMode.SELECTED
+        mode = if (bounds == null) SelectionMode.NONE else SelectionMode.SELECTED
     }
 
     fun beginTransform(handle: SelectionHandle, pointerCanvas: Offset) {
@@ -147,12 +151,39 @@ class SelectionController {
     }
 
     fun clearSelection() {
-        selectedStrokeIds.clear()
         lassoPoints.clear()
         selectionBounds = null
         transform = SelectionTransform()
         mode = SelectionMode.NONE
         activeHandle = SelectionHandle.NONE
         gestureStart = null
+    }
+
+    fun overlayState(previewVisible: Boolean, displayScale: Float): SelectionOverlayState {
+        return SelectionOverlayState(
+            bounds = selectionBounds,
+            transform = transform,
+            lassoPoints = lassoPoints.toList(),
+            previewVisible = previewVisible,
+            displayScale = displayScale
+        )
+    }
+}
+
+class StrokeSelectionState {
+    val selectedStrokeIds = linkedSetOf<Int>()
+    var clipboardStrokeData: List<StrokeData> = emptyList()
+
+    fun hasSelectedStrokes(): Boolean {
+        return selectedStrokeIds.isNotEmpty()
+    }
+
+    fun setSelectedStrokeIds(ids: Collection<Int>) {
+        selectedStrokeIds.clear()
+        selectedStrokeIds.addAll(ids)
+    }
+
+    fun clearSelectedStrokes() {
+        selectedStrokeIds.clear()
     }
 }

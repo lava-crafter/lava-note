@@ -18,6 +18,7 @@ limitations under the License.
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -797,7 +798,10 @@ private fun <T> ModeRow(
     labels: List<Pair<T, String>>,
     onSelect: (T) -> Unit
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         labels.forEach { (value, label) ->
             TextButton(onClick = { onSelect(value) }) {
                 Text(if (value == current) "[$label]" else label)

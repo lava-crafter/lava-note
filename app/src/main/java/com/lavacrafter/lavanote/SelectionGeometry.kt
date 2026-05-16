@@ -98,6 +98,45 @@ fun hitTestSelectionHandle(
     }
 }
 
+fun hitTestSelectionTouchHandle(
+    point: Offset,
+    bounds: SelectionBounds,
+    transform: SelectionTransform,
+    cornerRadius: Float,
+    edgeRadius: Float,
+    rotationRadius: Float,
+    rotationHandleOffset: Float
+): SelectionHandle {
+    val positions = selectionHandlePositions(bounds, transform, rotationHandleOffset)
+    val bodyHit = hitTestSelectionBody(point, bounds, transform)
+
+    if (bodyHit) {
+        return when {
+            distance(point, positions.topLeft) <= cornerRadius -> SelectionHandle.TOP_LEFT
+            distance(point, positions.topRight) <= cornerRadius -> SelectionHandle.TOP_RIGHT
+            distance(point, positions.bottomRight) <= cornerRadius -> SelectionHandle.BOTTOM_RIGHT
+            distance(point, positions.bottomLeft) <= cornerRadius -> SelectionHandle.BOTTOM_LEFT
+            else -> SelectionHandle.MOVE
+        }
+    }
+
+    if (distance(point, positions.topLeft) <= cornerRadius) return SelectionHandle.TOP_LEFT
+    if (distance(point, positions.topRight) <= cornerRadius) return SelectionHandle.TOP_RIGHT
+    if (distance(point, positions.bottomRight) <= cornerRadius) return SelectionHandle.BOTTOM_RIGHT
+    if (distance(point, positions.bottomLeft) <= cornerRadius) return SelectionHandle.BOTTOM_LEFT
+
+    if (distance(point, positions.topCenter) <= edgeRadius && point.y <= positions.topCenter.y) return SelectionHandle.TOP_CENTER
+    if (distance(point, positions.rightCenter) <= edgeRadius && point.x >= positions.rightCenter.x) return SelectionHandle.RIGHT_CENTER
+    if (distance(point, positions.bottomCenter) <= edgeRadius && point.y >= positions.bottomCenter.y) return SelectionHandle.BOTTOM_CENTER
+    if (distance(point, positions.leftCenter) <= edgeRadius && point.x <= positions.leftCenter.x) return SelectionHandle.LEFT_CENTER
+
+    if (distance(point, positions.rotation) <= rotationRadius && point.y <= positions.topCenter.y) {
+        return SelectionHandle.ROTATE
+    }
+
+    return SelectionHandle.NONE
+}
+
 fun hitTestSelectionBody(point: Offset, bounds: SelectionBounds, transform: SelectionTransform): Boolean {
     val matrix = buildSelectionMatrix(bounds, transform)
     val path = buildSelectionPath(bounds, matrix)

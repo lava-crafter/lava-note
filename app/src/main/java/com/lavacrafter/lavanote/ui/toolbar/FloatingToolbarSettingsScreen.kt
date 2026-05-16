@@ -249,13 +249,15 @@ fun ToolbarActionItem(
             Text(if (isEssential) "Essential" else if (isHidden) "Hidden" else "Active")
         },
         trailingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(horizontalAlignment = Alignment.End) {
                 if (!isHidden) {
-                    IconButton(enabled = canMoveUp, onClick = onMoveUp) {
-                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move Up")
-                    }
-                    IconButton(enabled = canMoveDown, onClick = onMoveDown) {
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move Down")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(enabled = canMoveUp, onClick = onMoveUp) {
+                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move Up")
+                        }
+                        IconButton(enabled = canMoveDown, onClick = onMoveDown) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move Down")
+                        }
                     }
                 }
                 Switch(

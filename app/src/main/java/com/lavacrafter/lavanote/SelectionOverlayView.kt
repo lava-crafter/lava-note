@@ -26,7 +26,6 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
 class SelectionOverlayView @JvmOverloads constructor(
@@ -70,10 +69,10 @@ class SelectionOverlayView @JvmOverloads constructor(
     private var selectionBounds: SelectionBounds? = null
     private var selectionTransform: SelectionTransform = SelectionTransform()
     private var lassoPoints: List<Offset> = emptyList()
-    private var previewStrokes: List<Stroke> = emptyList()
     private var previewVisible: Boolean = false
     private var displayScale: Float = 1f
     private val transformMatrix = Matrix()
+    private var previewRenderer: ((Canvas) -> Unit)? = null
 
     var onLassoTouchEvent: ((MotionEvent) -> Boolean)? = null
 
@@ -88,20 +87,13 @@ class SelectionOverlayView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun updateSelection(
-        bounds: SelectionBounds?,
-        transform: SelectionTransform,
-        lassoPoints: List<Offset>,
-        previewStrokes: List<Stroke>,
-        previewVisible: Boolean,
-        displayScale: Float
-    ) {
-        this.selectionBounds = bounds
-        this.selectionTransform = transform
-        this.lassoPoints = lassoPoints.toList()
-        this.previewStrokes = previewStrokes.toList()
-        this.previewVisible = previewVisible
-        this.displayScale = displayScale.coerceAtLeast(0.001f)
+    fun updateSelection(state: SelectionOverlayState, previewRenderer: ((Canvas) -> Unit)? = null) {
+        this.selectionBounds = state.bounds
+        this.selectionTransform = state.transform
+        this.lassoPoints = state.lassoPoints
+        this.previewVisible = state.previewVisible
+        this.displayScale = state.displayScale.coerceAtLeast(0.001f)
+        this.previewRenderer = previewRenderer
         invalidate()
     }
 
@@ -109,8 +101,8 @@ class SelectionOverlayView @JvmOverloads constructor(
         selectionBounds = null
         selectionTransform = SelectionTransform()
         lassoPoints = emptyList()
-        previewStrokes = emptyList()
         previewVisible = false
+        previewRenderer = null
         invalidate()
     }
 
@@ -134,13 +126,8 @@ class SelectionOverlayView @JvmOverloads constructor(
         canvas.save()
         canvas.concat(transformMatrix)
 
-        if (previewVisible && previewStrokes.isNotEmpty()) {
-            val previewBounds = selectionBounds
-            if (previewBounds != null) {
-                previewStrokes.forEach { stroke ->
-                    StrokePreviewRenderer.drawStroke(canvas, stroke, alphaMultiplier = 0.85f)
-                }
-            }
+        if (previewVisible) {
+            previewRenderer?.invoke(canvas)
         }
 
         if (lassoPoints.isNotEmpty()) {

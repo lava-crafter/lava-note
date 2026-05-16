@@ -48,7 +48,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.Description
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
@@ -99,6 +101,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpOffset
@@ -607,6 +610,7 @@ fun CanvasScreen(
     
     // Selection state for lasso and transformation tools.
     val selectionController = remember(noteId) { SelectionController() }
+    val strokeSelectionState = remember(noteId) { StrokeSelectionState() }
     val selectionOverlayViewRef = remember { mutableStateOf<SelectionOverlayView?>(null) }
     var selectionMenuVisible by remember { mutableStateOf(false) }
     var selectionMenuAnchor by remember { mutableStateOf<Offset?>(null) }
@@ -904,6 +908,7 @@ fun CanvasScreen(
         pageContents.clear()
         pageContents.addAll(result.pageContents)
         selectionController.clearSelection()
+        strokeSelectionState.clearSelectedStrokes()
         selectionMenuVisible = false
         selectionMenuAnchor = null
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
@@ -1272,6 +1277,7 @@ fun CanvasScreen(
     LaunchedEffect(selectedToolType) {
         if (selectedToolType != ToolType.LASSO) {
             selectionController.clearSelection()
+            strokeSelectionState.clearSelectedStrokes()
             selectionMenuVisible = false
             selectionMenuAnchor = null
             historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
@@ -1318,7 +1324,7 @@ fun CanvasScreen(
     val viewportTransformState = rememberUpdatedState(viewportTransform)
 
     fun selectedStrokesSnapshot(): List<Stroke> {
-        val selectedIds = selectionController.selectedStrokeIds.toSet()
+        val selectedIds = strokeSelectionState.selectedStrokeIds.toSet()
         if (selectedIds.isEmpty()) {
             return emptyList()
         }
@@ -1334,13 +1340,21 @@ fun CanvasScreen(
         val overlayView = selectionOverlayViewRef.value ?: return
         val selectionVisible = selectionController.selectionBounds != null || selectionController.lassoPoints.isNotEmpty() || previewVisible || isLassoTool
         overlayView.visibility = if (selectionVisible) android.view.View.VISIBLE else android.view.View.GONE
+        val previewStrokes = if (previewVisible) selectedStrokesSnapshot() else emptyList()
         overlayView.updateSelection(
-            bounds = selectionController.selectionBounds,
-            transform = selectionController.transform,
-            lassoPoints = selectionController.lassoPoints,
-            previewStrokes = if (previewVisible) selectedStrokesSnapshot() else emptyList(),
-            previewVisible = previewVisible,
-            displayScale = currentCanvasScale()
+            state = selectionController.overlayState(
+                previewVisible = previewVisible,
+                displayScale = currentCanvasScale()
+            ),
+            previewRenderer = if (previewStrokes.isEmpty()) {
+                null
+            } else {
+                { canvas ->
+                    previewStrokes.forEach { stroke ->
+                        StrokePreviewRenderer.drawStroke(canvas, stroke, alphaMultiplier = 0.85f)
+                    }
+                }
+            }
         )
         if (selectionMenuVisible) {
             selectionMenuAnchor = selectionMenuAnchorForBounds(
@@ -1353,6 +1367,8 @@ fun CanvasScreen(
 
     fun clearSelectionUi() {
         selectionController.clearSelection()
+        strokeSelectionState.clearSelectedStrokes()
+        strokeSelectionState.clearSelectedStrokes()
         selectionMenuVisible = false
         selectionMenuAnchor = null
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
@@ -1368,7 +1384,7 @@ fun CanvasScreen(
 
 
     fun rebuildSelectionFromCurrentStrokes(showMenu: Boolean = false) {
-        val selectedIds = selectionController.selectedStrokeIds.toList()
+        val selectedIds = strokeSelectionState.selectedStrokeIds.toList()
         if (selectedIds.isEmpty()) {
             clearSelectionUi()
             return
@@ -1381,7 +1397,8 @@ fun CanvasScreen(
             return
         }
 
-        selectionController.setSelection(selectedIds, bounds)
+        strokeSelectionState.setSelectedStrokeIds(selectedIds)
+        selectionController.setSelection(bounds)
         historyCanvasViewRef.value?.hiddenStrokeIds = if (selectionController.mode == SelectionMode.TRANSFORMING) selectedIds.toSet() else emptySet()
         refreshSelectionOverlay(previewVisible = selectionController.mode == SelectionMode.TRANSFORMING, isLassoTool = selectedToolTypeState.value == ToolType.LASSO)
 
@@ -1420,7 +1437,7 @@ fun CanvasScreen(
     }
 
     fun pasteSelectionAt(anchorDocument: Offset): Boolean {
-        val clipboardStrokeData = selectionController.clipboardStrokeData
+        val clipboardStrokeData = strokeSelectionState.clipboardStrokeData
         if (clipboardStrokeData.isEmpty()) {
             return false
         }
@@ -1454,10 +1471,8 @@ fun CanvasScreen(
             drawingData.redoStack.clear()
         }
         persistSelectionMutation(addedStrokes = pastedStrokes)
-        selectionController.setSelection(
-            pastedStrokes.map { it.id },
-            selectionBoundsFromStrokes(pastedStrokes)
-        )
+        strokeSelectionState.setSelectedStrokeIds(pastedStrokes.map { it.id })
+        selectionController.setSelection(selectionBoundsFromStrokes(pastedStrokes))
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         historyCanvasViewRef.value?.rebuildHistory()
         refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
@@ -1470,7 +1485,7 @@ fun CanvasScreen(
         selectionMenuAnchor = null
         activeLassoPageIndex = null
         selectionController.beginTransform(handle, pointerCanvas)
-        historyCanvasViewRef.value?.hiddenStrokeIds = selectionController.selectedStrokeIds.toSet()
+        historyCanvasViewRef.value?.hiddenStrokeIds = strokeSelectionState.selectedStrokeIds.toSet()
         refreshSelectionOverlay(previewVisible = true, isLassoTool = selectedToolType == ToolType.LASSO)
     }
 
@@ -1531,7 +1546,8 @@ fun CanvasScreen(
             return
         }
 
-        selectionController.setSelection(selectedIds, bounds)
+        strokeSelectionState.setSelectedStrokeIds(selectedIds)
+        selectionController.setSelection(bounds)
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
         openSelectionMenu()
@@ -1540,7 +1556,7 @@ fun CanvasScreen(
     fun commitSelectionTransform() {
         val gestureStart = selectionController.gestureStart ?: return
         val currentBounds = selectionController.selectionBounds ?: return
-        val selectedIds = selectionController.selectedStrokeIds.toList()
+        val selectedIds = strokeSelectionState.selectedStrokeIds.toList()
         if (selectedIds.isEmpty()) {
             clearSelectionUi()
             return
@@ -1582,7 +1598,8 @@ fun CanvasScreen(
             removedIds = sourceStrokes.map { it.id },
             addedStrokes = transformedStrokes
         )
-        selectionController.setSelection(selectedIds, selectionBoundsFromStrokes(transformedStrokes))
+        strokeSelectionState.setSelectedStrokeIds(selectedIds)
+        selectionController.setSelection(selectionBoundsFromStrokes(transformedStrokes))
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         historyCanvasViewRef.value?.rebuildHistory()
         selectionMenuVisible = false
@@ -1649,20 +1666,17 @@ fun CanvasScreen(
                 activePointerId = pointerId
                 val bounds = selectionController.selectionBounds
                 if (bounds != null && selectionController.hasSelection()) {
-                    val handle = hitTestSelectionHandle(
+                    val handle = hitTestSelectionTouchHandle(
                         point = currentPoint,
                         bounds = bounds,
                         transform = selectionController.transform,
-                        handleRadius = selectionHandleTouchRadiusPx / currentScale,
+                        cornerRadius = selectionHandleTouchRadiusPx / currentScale,
+                        edgeRadius = (selectionHandleTouchRadiusPx * 0.58f) / currentScale,
+                        rotationRadius = (selectionHandleTouchRadiusPx * 0.48f) / currentScale,
                         rotationHandleOffset = 34f / currentScale
                     )
                     if (handle != SelectionHandle.NONE) {
                         beginSelectionMoveOrTransform(handle, currentPoint)
-                        return true
-                    }
-
-                    if (hitTestSelectionBody(currentPoint, bounds, selectionController.transform)) {
-                        beginSelectionMoveOrTransform(SelectionHandle.MOVE, currentPoint)
                         return true
                     }
                 }
@@ -1729,7 +1743,7 @@ fun CanvasScreen(
         if (selectedStrokes.isEmpty()) {
             return
         }
-        selectionController.clipboardStrokeData = selectedStrokes.map { inkBackend.toStrokeData(it) }
+        strokeSelectionState.clipboardStrokeData = selectedStrokes.map { inkBackend.toStrokeData(it) }
         selectionMenuVisible = false
     }
 
@@ -1739,7 +1753,7 @@ fun CanvasScreen(
             return
         }
         if (!keepClipboard) {
-            selectionController.clipboardStrokeData = emptyList()
+            strokeSelectionState.clipboardStrokeData = emptyList()
         }
         synchronized(drawingData.lock) {
             removeStrokesById(drawingData.strokes, selectedStrokes)
@@ -2852,9 +2866,9 @@ fun CanvasScreen(
                                      if (selectionController.mode == SelectionMode.TRANSFORMING) {
                                          return
                                      }
-                                     if (selectionController.clipboardStrokeData.isEmpty()) {
-                                         return
-                                     }
+                                      if (strokeSelectionState.clipboardStrokeData.isEmpty()) {
+                                          return
+                                      }
                                      pasteSelectionAt(viewportTransformState.value.screenToDocument(Offset(e.x, e.y)))
                                  }
                              })
@@ -3113,7 +3127,16 @@ fun CanvasScreen(
                         showMenu = activeMenuTool == ToolType.ERASER,
                         onDismissMenu = { activeMenuTool = null }
                     ) {
-                        Column(modifier = Modifier.width(240.dp).padding(16.dp)) {
+                        val configuration = LocalConfiguration.current
+                        val menuWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(220.dp, 320.dp)
+                        val maxMenuHeight = (configuration.screenHeightDp.dp * 0.7f).coerceAtLeast(220.dp)
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = menuWidth)
+                                .heightIn(max = maxMenuHeight)
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp)
+                        ) {
                             Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
                             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                             Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
@@ -3392,6 +3415,10 @@ private fun BrushSettingsPanel(
     highlighterPreset2: BrushPresetState,
     onClose: () -> Unit
 ) {
+    val configuration = LocalConfiguration.current
+    val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(240.dp, 560.dp)
+    val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(320.dp)
+    val useStackedLayout = panelMaxWidth < 420.dp
     val presets = when (toolType) {
         ToolType.PEN -> listOf(penPreset1, penPreset2, pencilPreset)
         ToolType.HIGHLIGHTER -> listOf(highlighterPreset1, highlighterPreset2)
@@ -3418,7 +3445,13 @@ private fun BrushSettingsPanel(
         ToolType.LASSO -> "选择设置"
     }
 
-    Column(modifier = Modifier.width(560.dp).padding(16.dp)) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = panelMaxWidth)
+            .heightIn(max = panelMaxHeight)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -3430,80 +3463,159 @@ private fun BrushSettingsPanel(
             }
         }
         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Column(modifier = Modifier.width(132.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("笔刷", fontSize = 12.sp)
-                presets.forEach { preset ->
-                    BrushPresetChip(
-                        preset = preset,
-                        selected = preset.id == selectedPreset.id,
-                        onClick = {
-                            when (toolType) {
-                                ToolType.PEN -> onSelectedPenPresetIdChange(preset.id)
-                                ToolType.HIGHLIGHTER -> onSelectedHighlighterPresetIdChange(preset.id)
-                                ToolType.ERASER, ToolType.LASSO -> Unit
+        if (useStackedLayout) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("笔刷", fontSize = 12.sp)
+                    presets.forEach { preset ->
+                        BrushPresetChip(
+                            preset = preset,
+                            selected = preset.id == selectedPreset.id,
+                            onClick = {
+                                when (toolType) {
+                                    ToolType.PEN -> onSelectedPenPresetIdChange(preset.id)
+                                    ToolType.HIGHLIGHTER -> onSelectedHighlighterPresetIdChange(preset.id)
+                                    ToolType.ERASER, ToolType.LASSO -> Unit
+                                }
                             }
-                        }
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(selectedPreset.id.label(), style = MaterialTheme.typography.titleSmall)
-                Text(selectedPreset.id.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Text("常用颜色", fontSize = 12.sp)
-                Spacer(modifier = Modifier.height(6.dp))
-                BrushColorSwatches(
-                    colors = selectedPreset.paletteColors,
-                    selectedColor = selectedPreset.color,
-                    onColorPick = selectedPreset::selectPaletteColor
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-                Text("调色盘", fontSize = 12.sp)
-                Spacer(modifier = Modifier.height(6.dp))
-                ColorWheel(
-                    selectedColor = selectedPreset.effectiveColor,
-                    onColorPick = selectedPreset::updatePaletteBaseColor
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-                Text("明暗: ${(selectedPreset.paletteBrightness * 100).toInt()}%", fontSize = 12.sp)
-                Slider(
-                    value = selectedPreset.paletteBrightness,
-                    onValueChange = { selectedPreset.updatePaletteBrightness(it) },
-                    valueRange = 0.1f..1f
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-                Text("粗细: ${selectedPreset.size.toInt()}", fontSize = 12.sp)
-                Slider(
-                    value = selectedPreset.size,
-                    onValueChange = { selectedPreset.size = it },
-                    valueRange = when (toolType) {
-                        ToolType.PEN -> 1f..30f
-                        ToolType.HIGHLIGHTER -> 10f..80f
-                        ToolType.ERASER, ToolType.LASSO -> 1f..30f
+                        )
                     }
-                )
+                }
+                Column {
+                    Text(selectedPreset.id.label(), style = MaterialTheme.typography.titleSmall)
+                    Text(selectedPreset.id.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                if (selectedPreset.id.supportsOpacity()) {
+                    Text("常用颜色", fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        when (toolType) {
-                            ToolType.PEN -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
-                            ToolType.HIGHLIGHTER -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
-                            ToolType.ERASER, ToolType.LASSO -> "透明度"
-                        },
-                        fontSize = 12.sp
+                    BrushColorSwatches(
+                        colors = selectedPreset.paletteColors,
+                        selectedColor = selectedPreset.color,
+                        onColorPick = selectedPreset::selectPaletteColor
                     )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("调色盘", fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ColorWheel(
+                        selectedColor = selectedPreset.effectiveColor,
+                        onColorPick = selectedPreset::updatePaletteBaseColor
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("明暗: ${(selectedPreset.paletteBrightness * 100).toInt()}%", fontSize = 12.sp)
                     Slider(
-                        value = selectedPreset.alpha,
-                        onValueChange = { selectedPreset.alpha = it },
+                        value = selectedPreset.paletteBrightness,
+                        onValueChange = { selectedPreset.updatePaletteBrightness(it) },
                         valueRange = 0.1f..1f
                     )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("粗细: ${selectedPreset.size.toInt()}", fontSize = 12.sp)
+                    Slider(
+                        value = selectedPreset.size,
+                        onValueChange = { selectedPreset.size = it },
+                        valueRange = when (toolType) {
+                            ToolType.PEN -> 1f..30f
+                            ToolType.HIGHLIGHTER -> 10f..80f
+                            ToolType.ERASER, ToolType.LASSO -> 1f..30f
+                        }
+                    )
+
+                    if (selectedPreset.id.supportsOpacity()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            when (toolType) {
+                                ToolType.PEN -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
+                                ToolType.HIGHLIGHTER -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
+                                ToolType.ERASER, ToolType.LASSO -> "透明度"
+                            },
+                            fontSize = 12.sp
+                        )
+                        Slider(
+                            value = selectedPreset.alpha,
+                            onValueChange = { selectedPreset.alpha = it },
+                            valueRange = 0.1f..1f
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Column(modifier = Modifier.width(132.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("笔刷", fontSize = 12.sp)
+                    presets.forEach { preset ->
+                        BrushPresetChip(
+                            preset = preset,
+                            selected = preset.id == selectedPreset.id,
+                            onClick = {
+                                when (toolType) {
+                                    ToolType.PEN -> onSelectedPenPresetIdChange(preset.id)
+                                    ToolType.HIGHLIGHTER -> onSelectedHighlighterPresetIdChange(preset.id)
+                                    ToolType.ERASER, ToolType.LASSO -> Unit
+                                }
+                            }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(selectedPreset.id.label(), style = MaterialTheme.typography.titleSmall)
+                    Text(selectedPreset.id.subtitle(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text("常用颜色", fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    BrushColorSwatches(
+                        colors = selectedPreset.paletteColors,
+                        selectedColor = selectedPreset.color,
+                        onColorPick = selectedPreset::selectPaletteColor
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("调色盘", fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ColorWheel(
+                        selectedColor = selectedPreset.effectiveColor,
+                        onColorPick = selectedPreset::updatePaletteBaseColor
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("明暗: ${(selectedPreset.paletteBrightness * 100).toInt()}%", fontSize = 12.sp)
+                    Slider(
+                        value = selectedPreset.paletteBrightness,
+                        onValueChange = { selectedPreset.updatePaletteBrightness(it) },
+                        valueRange = 0.1f..1f
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("粗细: ${selectedPreset.size.toInt()}", fontSize = 12.sp)
+                    Slider(
+                        value = selectedPreset.size,
+                        onValueChange = { selectedPreset.size = it },
+                        valueRange = when (toolType) {
+                            ToolType.PEN -> 1f..30f
+                            ToolType.HIGHLIGHTER -> 10f..80f
+                            ToolType.ERASER, ToolType.LASSO -> 1f..30f
+                        }
+                    )
+
+                    if (selectedPreset.id.supportsOpacity()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            when (toolType) {
+                                ToolType.PEN -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
+                                ToolType.HIGHLIGHTER -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
+                                ToolType.ERASER, ToolType.LASSO -> "透明度"
+                            },
+                            fontSize = 12.sp
+                        )
+                        Slider(
+                            value = selectedPreset.alpha,
+                            onValueChange = { selectedPreset.alpha = it },
+                            valueRange = 0.1f..1f
+                        )
+                    }
                 }
             }
         }
