@@ -1,28 +1,73 @@
 package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import android.graphics.Matrix
+import android.os.SystemClock
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.util.Size
 import android.view.View
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
+import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
 
 class HistoryCanvasView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
+    companion object {
+        private const val TRANSFORM_ACTIVE_WINDOW_MS: Long = 120L
+        private const val SETTLE_INVALIDATE_MARGIN_MS: Long = 8L
+        private const val SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS: Long = 32L
+    }
+
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
+    private val pageBackgroundRenderer = PageBackgroundRenderer(context)
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var renderScaleBucket: Float = 1f
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
+    @Volatile
+    private var isInteracting: Boolean = false
+    @Volatile
+    private var lastViewportTransformUpdateUptimeMs: Long = 0L
+    @Volatile
+    private var lastSnapshotInvalidateUptimeMs: Long = 0L
+    @Volatile
+    private var pendingSettleInvalidate: Boolean = false
+    private val settleInvalidateRunnable = Runnable {
+        pendingSettleInvalidate = false
+        if (!isInteracting) {
+            postInvalidateOnAnimation()
+        }
+    }
+    var noteId: Long? = null
+    var pageContents: List<PageContentData> = emptyList()
+    var noteContentFileStore: NoteContentFileStore? = null
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
@@ -51,16 +96,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             postInvalidate()
         }
 
-    var pageSize: Size? = null
-        set(value) {
-            if (field == value) {
-                return
-            }
-            field = value
-            postInvalidate()
-        }
-
-    var documentHeightPx: Float? = null
+    var pageLayout: PageLayout? = null
         set(value) {
             if (field == value) {
                 return
@@ -92,6 +128,14 @@ class HistoryCanvasView @JvmOverloads constructor(
     init {
         setWillNotDraw(false)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
+                return@setOnSnapshotCachedListener
+            }
+            lastSnapshotInvalidateUptimeMs = now
+            postInvalidateOnAnimation()
+        }
     }
 
     fun initData(data: DrawingData) {
@@ -100,6 +144,10 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
+        if (this.viewportTransform != viewportTransform) {
+            cancelSettleInvalidate()
+            lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
+        }
         this.viewportTransform = viewportTransform
     }
 
@@ -112,6 +160,22 @@ class HistoryCanvasView @JvmOverloads constructor(
         postInvalidate()
     }
 
+    fun setInteracting(interacting: Boolean) {
+        if (this.isInteracting == interacting) return
+        this.isInteracting = interacting
+        if (interacting) {
+            cancelSettleInvalidate()
+        } else {
+            scheduleSettleInvalidateIfNeeded()
+        }
+        postInvalidate()
+    }
+
+    fun clearCache() {
+        historyRenderer.clearCache()
+        postInvalidate()
+    }
+
     @Deprecated("Use setViewportTransform")
     fun setTransform(matrix: Matrix) {
         viewportTransform = matrix.toCanvasViewportTransform(viewportTransform)
@@ -119,18 +183,23 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun snapshotRenderState(renderScaleBucket: Float? = null): InkHistoryRenderState? {
         val currentDrawingData = drawingData ?: return null
+        val effectiveInteracting = isEffectivelyInteracting()
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
             canvasConfig = canvasConfig,
             canvasDimensions = canvasDimensions,
-            pageSize = pageSize,
-            documentHeightPx = documentHeightPx,
+            pageLayout = pageLayout,
             pageGapPx = pageGapPx,
             viewportTransform = viewportTransform,
             renderScaleBucket = renderScaleBucket,
             viewportRect = viewportRect?.let { RectF(it) },
-            contentRevision = currentDrawingData.contentRevision
+            isInteracting = effectiveInteracting,
+            contentRevision = currentDrawingData.contentRevision,
+            noteId = noteId,
+            pageContents = pageContents,
+            noteContentFileStore = noteContentFileStore,
+            pageBackgroundRenderer = pageBackgroundRenderer
         )
     }
 
@@ -174,10 +243,11 @@ class HistoryCanvasView @JvmOverloads constructor(
         if (currentRevision != lastLoggedContentRevision) {
             android.util.Log.d(
                 "HistoryCanvasView",
-                "onDraw: revision=$currentRevision strokes=${currentDrawingData?.strokes?.size ?: 0} layerType=$layerType canvasHw=${canvas.isHardwareAccelerated} viewportRect=$viewportRect pageSize=$pageSize"
+                "onDraw: revision=$currentRevision strokes=${currentDrawingData?.strokes?.size ?: 0} layerType=$layerType canvasHw=${canvas.isHardwareAccelerated} viewportRect=$viewportRect pageLayoutPages=${pageLayout?.pageCount}"
             )
             lastLoggedContentRevision = currentRevision
         }
+        val effectiveInteracting = isEffectivelyInteracting()
         historyRenderer.render(
             canvas,
             InkHistoryRenderState(
@@ -185,19 +255,59 @@ class HistoryCanvasView @JvmOverloads constructor(
                 hiddenStrokeIds = hiddenStrokeIds,
                 canvasConfig = canvasConfig,
                 canvasDimensions = canvasDimensions,
-                pageSize = pageSize,
-                documentHeightPx = documentHeightPx,
+                pageLayout = pageLayout,
                 pageGapPx = pageGapPx,
                 viewportTransform = viewportTransform,
                 renderScaleBucket = renderScaleBucket,
                 viewportRect = this.viewportRect,
-                contentRevision = currentRevision
+                isInteracting = effectiveInteracting,
+                contentRevision = currentRevision,
+                noteId = noteId,
+                pageContents = pageContents,
+                noteContentFileStore = noteContentFileStore,
+                pageBackgroundRenderer = pageBackgroundRenderer
             )
-            )
+        )
+        if (!isInteracting && effectiveInteracting) {
+            scheduleSettleInvalidateIfNeeded()
+        } else {
+            cancelSettleInvalidate()
+        }
         val renderedStrokeIds = currentDrawingData?.strokes?.mapTo(hashSetOf()) { it.id }.orEmpty()
         if (renderedStrokeIds.isNotEmpty()) {
             onRenderedStrokeIds?.invoke(renderedStrokeIds)
         }
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelSettleInvalidate()
+        super.onDetachedFromWindow()
+    }
+
+    private fun isEffectivelyInteracting(): Boolean {
+        if (isInteracting) {
+            return true
+        }
+        val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
+        return elapsedMs in 0..TRANSFORM_ACTIVE_WINDOW_MS
+    }
+
+    private fun scheduleSettleInvalidateIfNeeded() {
+        if (isInteracting || pendingSettleInvalidate) {
+            return
+        }
+        val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
+        val remainingMs = (TRANSFORM_ACTIVE_WINDOW_MS - elapsedMs).coerceAtLeast(0L)
+        pendingSettleInvalidate = true
+        postDelayed(settleInvalidateRunnable, remainingMs + SETTLE_INVALIDATE_MARGIN_MS)
+    }
+
+    private fun cancelSettleInvalidate() {
+        if (!pendingSettleInvalidate) {
+            return
+        }
+        removeCallbacks(settleInvalidateRunnable)
+        pendingSettleInvalidate = false
     }
 
     private fun Matrix.toCanvasViewportTransform(fallback: CanvasViewportTransform): CanvasViewportTransform {

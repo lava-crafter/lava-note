@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.ink
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.graphics.Canvas
 import android.graphics.Matrix
@@ -6,6 +22,8 @@ import android.graphics.RectF
 import android.util.Size
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
@@ -17,14 +35,18 @@ data class InkHistoryRenderState(
     val hiddenStrokeIds: Set<Int>,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size? = null,
-    val pageSize: Size?,
-    val documentHeightPx: Float?,
+    val pageLayout: PageLayout?,
     val pageGapPx: Float,
     val viewportTransform: CanvasViewportTransform,
     val renderScaleBucket: Float? = null,
     val viewportRect: RectF?,
+    val isInteracting: Boolean = false,
     val contentRevision: Long,
-    val pageBackgroundRenderer: PageBackgroundRenderer = CanvasPageBackgroundRenderer
+    val noteId: Long? = null,
+    val pageContents: List<PageContentData> = emptyList(),
+    val noteContentFileStore: NoteContentFileStore? = null,
+    val pageBackgroundRenderer: PageBackgroundRenderer,
+    val renderPageBackgrounds: Boolean = true,
 )
 
 interface InkHistoryRenderer {
@@ -35,6 +57,9 @@ interface InkHistoryRenderer {
     )
 
     fun prefetch(state: InkHistoryRenderState) {
+    }
+
+    fun clearCache() {
     }
 }
 
@@ -49,7 +74,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ) {
         val drawingData = state.drawingData ?: return
-        val pageSize = state.pageSize
+        val pageLayout = state.pageLayout
         val visibleRect = state.viewportRect
         var renderedStrokeCount = 0
         var skippedHiddenStrokeCount = 0
@@ -62,24 +87,25 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 "AndroidxInkHistoryRenderer",
                 "render: documentToScreenMatrix=$documentToScreenMatrix"
             )
-            
-            if (pageSize != null) {
-                val pageLayout = PageLayout(pageSize.width.toFloat(), pageSize.height.toFloat(), state.pageGapPx)
-                val effectiveDocumentHeight = (state.documentHeightPx ?: pageSize.height.toFloat()).coerceAtLeast(pageSize.height.toFloat())
-                val pageSpecs = pageLayout.pageSpecs(effectiveDocumentHeight)
 
-                state.pageBackgroundRenderer.render(canvas, pageLayout, state)
+            canvas.concat(documentToScreenMatrix)
 
-                // Apply the global transform at canvas level - all coordinates should be in document space.
-                canvas.concat(documentToScreenMatrix)
-
-                synchronized(drawingData.lock) {
-                    pageSpecs.forEach pageLoop@{ pageSpec ->
-                        val paperRectDocument = RectF(0f, pageSpec.topPx, pageLayout.pageWidthPx, pageSpec.bottomPx)
+            if (pageLayout != null) {
+                val readLock = drawingData.lock.readLock()
+                readLock.lock()
+                try {
+                    pageLayout.orderedPageSpecs().forEach pageLoop@{ pageSpec ->
+                        val paperRectDocument = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
 
                         // viewportRect is already in document space.
                         if (visibleRect != null) {
-                            if (!intersects(paperRectDocument, visibleRect)) {
+                            val expandedVisibleRect = RectF(visibleRect).apply {
+                                left -= 500f
+                                top -= 500f
+                                right += 500f
+                                bottom += 500f
+                            }
+                            if (!intersects(paperRectDocument, expandedVisibleRect)) {
                                 android.util.Log.d(
                                     "AndroidxInkHistoryRenderer",
                                     "skip page pageSpec.index=${pageSpec.index} paperRectDocument=$paperRectDocument visibleRect=$visibleRect"
@@ -90,6 +116,15 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
                         val pageSaveCount = canvas.save()
                         try {
+                            if (state.renderPageBackgrounds) {
+                                state.pageBackgroundRenderer.renderPage(
+                                    canvas = canvas,
+                                    pageIndex = pageSpec.index,
+                                    pageRect = paperRectDocument,
+                                    viewportRect = visibleRect,
+                                    state = state
+                                )
+                            }
                             canvas.clipRect(paperRectDocument)
 
                             val pageStrokes = drawingData.strokesInPage(pageSpec.index)
@@ -118,22 +153,30 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                             canvas.restoreToCount(pageSaveCount)
                         }
                     }
+                } finally {
+                    readLock.unlock()
                 }
             } else {
                 val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions
                 if (dimensions != null) {
                     val paperRect = RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
 
-                    state.pageBackgroundRenderer.render(canvas, null, state)
-
-                    // Apply the global transform at canvas level - all coordinates should be in document space.
-                    canvas.concat(documentToScreenMatrix)
-
                     val pageSaveCount = canvas.save()
                     try {
+                        if (state.renderPageBackgrounds) {
+                            state.pageBackgroundRenderer.renderPage(
+                                canvas = canvas,
+                                pageIndex = 0,
+                                pageRect = paperRect,
+                                viewportRect = visibleRect,
+                                state = state
+                            )
+                        }
                         canvas.clipRect(paperRect)
 
-                        synchronized(drawingData.lock) {
+                        val readLock = drawingData.lock.readLock()
+                        readLock.lock()
+                        try {
                             val pageStrokes = drawingData.strokesInPage(0)
                             if (pageStrokes.isNotEmpty()) {
                                 pageStrokes.forEach strokeLoop@{ stroke ->
@@ -156,6 +199,8 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                     renderedStrokeCount += 1
                                 }
                             }
+                        } finally {
+                            readLock.unlock()
                         }
                     } finally {
                         canvas.restoreToCount(pageSaveCount)

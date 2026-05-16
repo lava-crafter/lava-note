@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.ink
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -6,10 +22,12 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.LruCache
+import com.lavacrafter.notes.data.PageContentType
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class TiledInkHistoryRenderer(
     private val delegate: InkHistoryRenderer,
@@ -17,10 +35,12 @@ class TiledInkHistoryRenderer(
     maxCacheSizeKb: Int,
     private val scaleBucketStep: Float = 0.125f
 ) : InkHistoryRenderer {
+    private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private data class TileKey(
         val contentRevision: Long,
         val backgroundRendererType: String,
         val backgroundRevision: Long,
+        val pageContentsHash: Int,
         val hiddenStrokeIdsHash: Int,
         val canvasWidthBits: Int,
         val canvasHeightBits: Int,
@@ -32,8 +52,7 @@ class TiledInkHistoryRenderer(
         val documentWidthBits: Int,
         val documentHeightBits: Int,
         val pageGapBits: Int,
-        val pageSizeWidthBits: Int,
-        val pageSizeHeightBits: Int,
+        val pageLayoutHash: Int,
         val invertYAxis: Boolean
     )
 
@@ -48,7 +67,7 @@ class TiledInkHistoryRenderer(
 
         override fun entryRemoved(evicted: Boolean, key: TileKey, oldValue: Bitmap, newValue: Bitmap?) {
             if (oldValue !== newValue && !oldValue.isRecycled) {
-                oldValue.recycle()
+                bitmapPool.recycle(oldValue)
             }
         }
     }
@@ -81,6 +100,12 @@ class TiledInkHistoryRenderer(
         val startTileY = floor(clippedVisibleDocumentRect.top / tileDocumentSize).toInt()
         val endTileY = floor((clippedVisibleDocumentRect.bottom - 0.0001f) / tileDocumentSize).toInt()
         val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
+        val renderState = if (state.hasPdfBackground()) {
+            drawVisiblePageBackgrounds(canvas, state, clippedVisibleDocumentRect)
+            state.copy(renderPageBackgrounds = false)
+        } else {
+            state
+        }
 
         for (tileX in startTileX..endTileX) {
             val tileLeft = tileX * tileDocumentSize
@@ -105,16 +130,59 @@ class TiledInkHistoryRenderer(
                     continue
                 }
 
-                val bitmap = obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY, strokeDrawer)
+                val bitmap = obtainTileBitmap(renderState, tileDocumentRect, scaleBucket, tileX, tileY, strokeDrawer)
                 val tileScreenRect = RectF(tileDocumentRect).apply {
                     documentToScreenMatrix.mapRect(this)
                 }
                 if (tileScreenRect.width() <= 0f || tileScreenRect.height() <= 0f) {
                     continue
                 }
-                canvas.drawBitmap(bitmap, null, tileScreenRect, bitmapPaint)
+                // Round to integer pixels to eliminate sub-pixel offset blur
+                val roundedRect = RectF(
+                    Math.round(tileScreenRect.left).toFloat(),
+                    Math.round(tileScreenRect.top).toFloat(),
+                    Math.round(tileScreenRect.right).toFloat(),
+                    Math.round(tileScreenRect.bottom).toFloat()
+                )
+                canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
             }
         }
+    }
+
+    private fun drawVisiblePageBackgrounds(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+    ) {
+        val pageLayout = state.pageLayout ?: return
+        val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
+        canvas.save()
+        try {
+            canvas.concat(documentToScreenMatrix)
+            pageLayout.orderedPageSpecs().forEach { pageSpec ->
+                val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                if (!intersects(pageRect, visibleDocumentRect)) {
+                    return@forEach
+                }
+                state.pageBackgroundRenderer.renderPage(
+                    canvas = canvas,
+                    pageIndex = pageSpec.index,
+                    pageRect = pageRect,
+                    viewportRect = visibleDocumentRect,
+                    state = state,
+                )
+            }
+        } finally {
+            canvas.restore()
+        }
+    }
+
+    private fun InkHistoryRenderState.hasPdfBackground(): Boolean {
+        return pageContents.any { it.type == PageContentType.PDF }
+    }
+
+    private fun intersects(left: RectF, right: RectF): Boolean {
+        return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top
     }
 
     override fun prefetch(state: InkHistoryRenderState) {
@@ -161,6 +229,11 @@ class TiledInkHistoryRenderer(
         }
     }
 
+    override fun clearCache() {
+        cache.evictAll()
+        bitmapPool.clear()
+    }
+
     private fun obtainTileBitmap(
         state: InkHistoryRenderState,
         renderDocumentRect: RectF,
@@ -189,9 +262,9 @@ class TiledInkHistoryRenderer(
         scaleBucket: Float,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ): Bitmap {
-        val renderWidthPx = max(1, ceil(renderDocumentRect.width() * scaleBucket).toInt())
-        val renderHeightPx = max(1, ceil(renderDocumentRect.height() * scaleBucket).toInt())
-        val bitmap = Bitmap.createBitmap(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
+        val renderWidthPx = max(1, (renderDocumentRect.width() * scaleBucket).roundToInt())
+        val renderHeightPx = max(1, (renderDocumentRect.height() * scaleBucket).roundToInt())
+        val bitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
         val tileCanvas = Canvas(bitmap)
         val tileTransform = state.viewportTransform.copy(
             scale = scaleBucket,
@@ -221,14 +294,13 @@ class TiledInkHistoryRenderer(
         tileX: Int,
         tileY: Int
     ): TileKey {
-        val pageSize = state.pageSize
+        val pageLayout = state.pageLayout
         val canvasDimensions = state.canvasDimensions
-        val documentWidthPx = pageSize?.width?.toFloat()
+        val documentWidthPx = pageLayout?.documentWidthPx
             ?: canvasDimensions?.width?.toFloat()
             ?: state.canvasConfig.dimensions?.width?.toFloat()
             ?: renderDocumentRect.right
-        val documentHeightPx = state.documentHeightPx
-            ?: pageSize?.height?.toFloat()
+        val documentHeightPx = pageLayout?.documentHeightPx
             ?: canvasDimensions?.height?.toFloat()
             ?: state.canvasConfig.dimensions?.height?.toFloat()
             ?: renderDocumentRect.bottom
@@ -236,7 +308,8 @@ class TiledInkHistoryRenderer(
         return TileKey(
             contentRevision = state.contentRevision,
             backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
-            backgroundRevision = backgroundRenderer.cacheRevision,
+            backgroundRevision = if (state.renderPageBackgrounds) backgroundRenderer.cacheRevision else 0L,
+            pageContentsHash = state.pageContents.hashCode(),
             hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
             canvasWidthBits = canvasDimensions?.width?.toFloat()?.toBits() ?: 0,
             canvasHeightBits = canvasDimensions?.height?.toFloat()?.toBits() ?: 0,
@@ -248,8 +321,7 @@ class TiledInkHistoryRenderer(
             documentWidthBits = documentWidthPx.toBits(),
             documentHeightBits = documentHeightPx.toBits(),
             pageGapBits = state.pageGapPx.toBits(),
-            pageSizeWidthBits = pageSize?.width?.toFloat()?.toBits() ?: 0,
-            pageSizeHeightBits = pageSize?.height?.toFloat()?.toBits() ?: 0,
+            pageLayoutHash = pageLayout.hashCode(),
             invertYAxis = state.viewportTransform.invertYAxis
         )
     }
@@ -260,10 +332,9 @@ class TiledInkHistoryRenderer(
     }
 
     private fun resolveDocumentBounds(state: InkHistoryRenderState): RectF? {
-        val pageSize = state.pageSize
-        if (pageSize != null) {
-            val heightPx = (state.documentHeightPx ?: pageSize.height.toFloat()).coerceAtLeast(pageSize.height.toFloat())
-            return RectF(0f, 0f, pageSize.width.toFloat(), heightPx)
+        val pageLayout = state.pageLayout
+        if (pageLayout != null) {
+            return RectF(0f, 0f, pageLayout.documentWidthPx, pageLayout.documentHeightPx)
         }
 
         val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions ?: return null

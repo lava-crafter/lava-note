@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.data
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -6,6 +22,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.net.Uri
 import com.lavacrafter.notes.StrokePreviewRenderer
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
@@ -21,14 +38,18 @@ import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.PenMode
 import com.lavacrafter.notes.model.ToolType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
+import io.legere.pdfiumandroid.PdfiumCore
 import java.io.File
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -39,6 +60,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.LinkedHashMap
+import java.util.UUID
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.round
@@ -48,6 +70,14 @@ class NoteContentRepository(
     private val context: Context,
     private val strokeManager: StrokeManager
 ) : DocumentSource {
+    /**
+     * The repository uses a hybrid persistence strategy:
+     * 1. Full Snapshot: Periodically saved as a compressed binary file (`snapshot.bin`).
+     * 2. Operation Log: Incremental changes (Add, RemoveMany, Clear) are appended to `operation.bin`.
+     * 
+     * On load: The snapshot is read first, and then all operations in the log are applied sequentially
+     * to rebuild the current state. This ensures fast saves and high reliability.
+     */
     private companion object {
         const val TAG = "NoteContentRepository"
     }
@@ -117,9 +147,10 @@ class NoteContentRepository(
             val rebuilt = readMergedStrokes(noteId)
             val operations = readOperations(noteId)
             val mathWidgets = readMathWidgets(noteId)
+            val pageContents = refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
             android.util.Log.d(
                 TAG,
-                "loadNote done noteId=$noteId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} ops=${operations.size} (${operationSummary(operations)})"
+                "loadNote done noteId=$noteId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} ops=${operations.size} (${operationSummary(operations)})"
             )
             if (rebuilt.isEmpty() && (snapshotFile.exists() || operationFile.exists())) {
                 android.util.Log.w(
@@ -129,7 +160,12 @@ class NoteContentRepository(
             }
             val maxStrokeId = rebuilt.maxOfOrNull { it.id } ?: 0
             strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
-            NoteLoadResult(strokes = rebuilt, mathWidgets = mathWidgets, pendingOperationCount = operations.size)
+            NoteLoadResult(
+                strokes = rebuilt,
+                mathWidgets = mathWidgets,
+                pageContents = pageContents,
+                pendingOperationCount = operations.size
+            )
         }
     }
 
@@ -153,6 +189,260 @@ class NoteContentRepository(
             previewPath = saveMathWidgets(noteId, pageIndex, pageWidgets)
         }
         return previewPath
+    }
+
+    override fun noteContentFileStore(): NoteContentFileStore = fileStore
+
+    override suspend fun loadPageContents(noteId: Long): List<PageContentData> = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
+        }
+    }
+
+    private fun refreshPdfPageDimensionsIfNeeded(
+        noteId: Long,
+        pageContents: List<PageContentData>,
+    ): List<PageContentData> {
+        if (pageContents.none { it.type == PageContentType.PDF && !it.sourcePath.isNullOrBlank() }) {
+            return pageContents
+        }
+
+        val backend = PdfiumBackend(context)
+        val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
+        var changed = false
+        val refreshed = pageContents.map { entry ->
+            if (entry.type != PageContentType.PDF || entry.sourcePath.isNullOrBlank()) {
+                return@map entry
+            }
+
+            val sourceFile = resolvePdfSourceFile(noteId, entry.sourcePath) ?: return@map entry
+            val handle = handlesByPath.getOrPut(sourceFile.absolutePath) {
+                backend.openDocument(sourceFile) ?: return@map entry
+            }
+            val dimensions = backend.getPageDimensions(handle, entry.sourcePageIndex) ?: return@map entry
+            val width = dimensions.width.toFloat()
+            val height = dimensions.height.toFloat()
+            if (width <= 0f || height <= 0f) {
+                return@map entry
+            }
+            if (kotlin.math.abs(entry.sourcePageWidth - width) < 0.5f && kotlin.math.abs(entry.sourcePageHeight - height) < 0.5f) {
+                entry
+            } else {
+                changed = true
+                entry.copy(sourcePageWidth = width, sourcePageHeight = height)
+            }
+        }
+
+        handlesByPath.values.forEach { handle ->
+            try {
+                handle.close()
+            } catch (_: Throwable) {
+                // Ignore close failures.
+            }
+        }
+
+        if (changed) {
+            writePageContentSnapshotAtomically(
+                pageContentFile = fileStore.pageContentFile(noteId),
+                snapshot = PageContentSnapshot(entries = refreshed),
+            )
+            android.util.Log.d(TAG, "refreshPdfPageDimensions noteId=$noteId updated=${refreshed.size}")
+        }
+        return refreshed
+    }
+
+    private fun resolvePdfSourceFile(noteId: Long, sourcePath: String): File? {
+        val normalizedPath = sourcePath.removePrefix("./")
+        val noteRelative = File(fileStore.noteDir(noteId), normalizedPath)
+        if (noteRelative.exists()) {
+            return noteRelative
+        }
+
+        val pdfRelativePath = normalizedPath.removePrefix("pdf/")
+        val pdfAsset = File(fileStore.pdfAssetsDir(noteId), pdfRelativePath)
+        if (pdfAsset.exists()) {
+            return pdfAsset
+        }
+
+        return if (normalizedPath.startsWith("/")) {
+            File(normalizedPath).takeIf { it.exists() }
+        } else {
+            null
+        }
+    }
+
+    override suspend fun savePageContents(noteId: Long, pageContents: List<PageContentData>) {
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                fileStore.ensureNoteDir(noteId)
+                val normalized = PageLayout.canonicalPageContents(
+                    pageContents = pageContents,
+                    minimumPageCount = pageContents.maxOfOrNull { it.pageIndex + 1 } ?: 0
+                )
+                writePageContentSnapshotAtomically(
+                    pageContentFile = fileStore.pageContentFile(noteId),
+                    snapshot = PageContentSnapshot(entries = normalized)
+                )
+                android.util.Log.d(TAG, "savePageContents noteId=$noteId entries=${normalized.size}")
+            }
+        }
+    }
+
+    override suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val pdfAssetsDir = fileStore.ensurePdfAssetsDir(noteId)
+            val sourceFileName = try {
+                resolveSourceFileName(sourceUri)
+            } catch (t: Throwable) {
+                "imported_pdf_${UUID.randomUUID()}"
+            }
+            val safeFileName = if (sourceFileName.endsWith(".pdf", ignoreCase = true)) sourceFileName else "$sourceFileName.pdf"
+            val targetFileName = safeFileName.sanitizeFileName()
+            val targetFile = File(pdfAssetsDir, targetFileName)
+
+            try {
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: run {
+                    android.util.Log.w(TAG, "importPdf failed: cannot open input stream uri=$sourceUri")
+                    return@withLock null
+                }
+            } catch (t: Throwable) {
+                android.util.Log.e(TAG, "importPdf failed during file copy noteId=$noteId", t)
+                targetFile.delete()
+                return@withLock null
+            }
+
+            val pdfiumBackend = PdfiumBackend(context)
+            val handle = try {
+                pdfiumBackend.openDocument(targetFile)
+            } catch (t: Throwable) {
+                android.util.Log.e(TAG, "importPdf failed: cannot open pdf document noteId=$noteId", t)
+                targetFile.delete()
+                return@withLock null
+            } ?: run {
+                android.util.Log.e(TAG, "importPdf failed: cannot open pdf document noteId=$noteId")
+                targetFile.delete()
+                return@withLock null
+            }
+
+            val pageCount = handle.pageCount
+
+            if (pageCount <= 0) {
+                handle.close()
+                targetFile.delete()
+                android.util.Log.w(TAG, "importPdf skipped: zero-page PDF noteId=$noteId")
+                return@withLock null
+            }
+
+            val existingContents = readPageContents(noteId)
+            val mergedStrokeData = readMergedStrokeData(noteId).values.toList()
+            val mathWidgets = readMathWidgets(noteId)
+            val highestKnownPageIndex = maxOf(
+                existingContents.maxOfOrNull { it.pageIndex } ?: -1,
+                mergedStrokeData.maxOfOrNull { it.pageIndex } ?: -1,
+                mathWidgets.maxOfOrNull { it.pageIndex } ?: -1
+            )
+            val explicitExistingContents = PageLayout.canonicalPageContents(
+                pageContents = existingContents,
+                minimumPageCount = highestKnownPageIndex + 1
+            )
+            val insertedPageStart = (insertAtPageIndex ?: explicitExistingContents.size).coerceIn(0, explicitExistingContents.size)
+
+            val relativePath = "pdf/$targetFileName"
+            val importedEntries = ArrayList<PageContentData>(pageCount)
+            
+            val dimensions = try {
+                val pageDims = (0 until pageCount).map { idx ->
+                    pdfiumBackend.getPageDimensions(handle, idx)?.let { size ->
+                        size.width.toFloat() to size.height.toFloat()
+                    }
+                }
+                val firstValid = pageDims.firstOrNull { it != null } ?: (595f to 842f)
+                pageDims.map { it ?: firstValid }
+            } catch (t: Throwable) {
+                android.util.Log.w(TAG, "importPdf failed to extract dimensions from Pdfium noteId=$noteId, using fallback", t)
+                null
+            }
+
+            for (sourcePageIndex in 0 until pageCount) {
+                try {
+                    val (width, height) = dimensions?.getOrNull(sourcePageIndex) ?: (595f to 842f)
+                    importedEntries += PageContentData(
+                        pageIndex = insertedPageStart + sourcePageIndex,
+                        type = PageContentType.PDF,
+                        sourcePath = relativePath,
+                        sourcePageIndex = sourcePageIndex,
+                        sourcePageWidth = width,
+                        sourcePageHeight = height
+                    )
+                } catch (t: Throwable) {
+                    android.util.Log.w(TAG, "importPdf page metadata fallback noteId=$noteId page=$sourcePageIndex", t)
+                    importedEntries += PageContentData(
+                        pageIndex = insertedPageStart + sourcePageIndex,
+                        type = PageContentType.PDF,
+                        sourcePath = relativePath,
+                        sourcePageIndex = sourcePageIndex,
+                        sourcePageWidth = 595f,
+                        sourcePageHeight = 842f
+                    )
+                }
+            }
+
+            val shiftedPageContents = explicitExistingContents.map { entry ->
+                if (entry.pageIndex >= insertedPageStart) {
+                    entry.copy(pageIndex = entry.pageIndex + pageCount)
+                } else {
+                    entry
+                }
+            }
+            val updatedPageContents = (shiftedPageContents + importedEntries).sortedBy { it.pageIndex }
+            val shiftedStrokeSnapshot = NoteSnapshot(
+                version = 4,
+                strokes = mergedStrokeData.map { strokeData ->
+                    if (strokeData.pageIndex >= insertedPageStart) {
+                        strokeData.copy(pageIndex = strokeData.pageIndex + pageCount)
+                    } else {
+                        strokeData
+                    }
+                }
+            )
+            val shiftedMathSnapshot = MathSnapshot(
+                widgets = mathWidgets.map { widget ->
+                    if (widget.pageIndex >= insertedPageStart) {
+                        widget.copy(pageIndex = widget.pageIndex + pageCount)
+                    } else {
+                        widget
+                    }.toSnapshot()
+                }
+            )
+
+            fileStore.ensureNoteDir(noteId)
+            writeSnapshotAtomically(
+                snapshotFile = fileStore.snapshotFile(noteId),
+                operationFile = fileStore.operationFile(noteId),
+                snapshot = shiftedStrokeSnapshot
+            )
+            writeMathSnapshotAtomically(
+                mathSnapshotFile = fileStore.mathSnapshotFile(noteId),
+                snapshot = shiftedMathSnapshot
+            )
+            writePageContentSnapshotAtomically(
+                pageContentFile = fileStore.pageContentFile(noteId),
+                snapshot = PageContentSnapshot(entries = updatedPageContents)
+            )
+
+            handle.close()
+
+            android.util.Log.d(TAG, "importPdf success noteId=$noteId path=$relativePath insertedStart=$insertedPageStart insertedCount=$pageCount")
+            PdfImportResult(
+                insertedPageStart = insertedPageStart,
+                insertedPageCount = pageCount,
+                sourcePath = relativePath
+            )
+        }
     }
 
     override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
@@ -290,6 +580,23 @@ class NoteContentRepository(
                 exception
             )
             null
+        }
+    }
+
+    private fun readPageContents(noteId: Long): List<PageContentData> {
+        val pageContentFile = fileStore.pageContentFile(noteId)
+        if (!pageContentFile.exists()) {
+            return emptyList()
+        }
+        return try {
+            GZIPInputStream(BufferedInputStream(FileInputStream(pageContentFile))).use { input ->
+                val bytes = input.readBytes()
+                val snapshot = proto.decodeFromByteArray(PageContentSnapshot.serializer(), bytes)
+                snapshot.entries.sortedBy { it.pageIndex }
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w(TAG, "readPageContents failed noteId=$noteId", t)
+            emptyList()
         }
     }
 
@@ -586,6 +893,50 @@ class NoteContentRepository(
         }
     }
 
+    private fun writePageContentSnapshotAtomically(pageContentFile: File, snapshot: PageContentSnapshot) {
+        val parentFile = pageContentFile.parentFile ?: throw IOException("page content file missing parent directory")
+        val tempFile = File(parentFile, "page_content.bin.tmp")
+        val backupFile = File(parentFile, "page_content.bin.bak")
+
+        if (backupFile.exists() && !backupFile.delete()) {
+            throw IOException("Unable to clear stale page content backup")
+        }
+
+        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
+            outputStream.write(proto.encodeToByteArray(PageContentSnapshot.serializer(), snapshot))
+            outputStream.flush()
+        }
+
+        var replacedSnapshot = false
+        try {
+            if (pageContentFile.exists() && !pageContentFile.renameTo(backupFile)) {
+                throw IOException("Unable to back up existing page content snapshot")
+            }
+            if (!tempFile.renameTo(pageContentFile)) {
+                throw IOException("Unable to replace page content snapshot")
+            }
+            replacedSnapshot = true
+        } catch (exception: Exception) {
+            if (exception is java.util.concurrent.CancellationException) {
+                throw exception
+            }
+            if (replacedSnapshot) {
+                pageContentFile.delete()
+                if (backupFile.exists()) {
+                    backupFile.renameTo(pageContentFile)
+                }
+            }
+            throw exception
+        } finally {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+            if (backupFile.exists() && replacedSnapshot) {
+                backupFile.delete()
+            }
+        }
+    }
+
     private fun generatePreview(noteId: Long, strokes: List<Stroke>, mathWidgets: List<MathWidget> = emptyList()): String? {
         if (strokes.isEmpty() && mathWidgets.isEmpty()) {
             android.util.Log.d(TAG, "generatePreview skipped noteId=$noteId no strokes/math")
@@ -681,6 +1032,15 @@ class NoteContentRepository(
     }
 }
 
+private fun String.sanitizeFileName(): String {
+    return replace(Regex("[^A-Za-z0-9._-]"), "_")
+}
+
+private fun NoteContentRepository.resolveSourceFileName(uri: Uri): String {
+    val candidate = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    return candidate ?: "imported"
+}
+
 private fun StrokeData.isRebuildable(): Boolean {
     if (id <= 0 || width <= 0f || !width.isFinite()) {
         return false
@@ -692,4 +1052,3 @@ private fun StrokeData.isRebuildable(): Boolean {
         point.x.isFinite() && point.y.isFinite() && point.p.isFinite() && point.t >= 0L
     }
 }
-

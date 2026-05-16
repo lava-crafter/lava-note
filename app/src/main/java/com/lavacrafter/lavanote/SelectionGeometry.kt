@@ -1,4 +1,20 @@
 package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.graphics.Matrix
 import android.graphics.Path
@@ -212,7 +228,9 @@ fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>): Boolean {
     }
 
     if (lassoPoints.size < 3) {
-        return strokePointsTouchPolyline(stroke.points, lassoPoints, DEFAULT_LASSO_TOUCH_TOLERANCE * 1.5f)
+        val result = strokePointsTouchPolyline(stroke.points, lassoPoints, DEFAULT_LASSO_TOUCH_TOLERANCE * 1.5f)
+        if (result) android.util.Log.d("LassoDebug", "stroke ${stroke.id} intersects (small lasso)")
+        return result
     }
 
     val strokeBounds = strokeSelectionBounds(stroke) ?: return false
@@ -226,6 +244,7 @@ fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>): Boolean {
     val points = stroke.points
     if (points.isNotEmpty()) {
         if (points.any { region.contains(it.x.roundToInt(), it.y.roundToInt()) }) {
+            android.util.Log.d("LassoDebug", "stroke ${stroke.id} intersects (point in region)")
             return true
         }
 
@@ -233,6 +252,7 @@ fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>): Boolean {
             val start = points[index - 1]
             val end = points[index]
             if (segmentTouchesRegion(start, end, region)) {
+                android.util.Log.d("LassoDebug", "stroke ${stroke.id} intersects (segment touches region)")
                 return true
             }
         }

@@ -1,3 +1,5 @@
+.github/
+.opencode/
 # Workspace / debug artifacts
 debug_log.txt
 build_log.txt
@@ -68,3 +70,9 @@ secrets.properties
 # Build
 bin/
 gen/
+.aider*
+.codex
+fix_coordinator.patch
+fix_pdfium.patch
+update_renderer.patch
+update.patch

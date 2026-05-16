@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.math
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -15,9 +31,9 @@ import android.view.View
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 class MathOverlayView @JvmOverloads constructor(
     context: Context,
@@ -298,7 +314,9 @@ class MathOverlayView @JvmOverloads constructor(
     private fun resolveBodyRenderScale(widget: MathWidget, zoom: Float): Float {
         val width = widget.bounds.width().coerceAtLeast(1f)
         val height = widget.bounds.height().coerceAtLeast(1f)
-        val bucketedZoom = if (zoom < 0.8f) 1f else if (zoom < 2.0f) max(1f, zoom).let { (it * 2f).roundToInt() / 2f } else max(1f, zoom).let { (it * 1f).roundToInt() / 1f }
+        val safeZoom = max(1f, zoom)
+        val bucketStep = if (safeZoom < 2f) 0.25f else 0.5f
+        val bucketedZoom = (ceil(safeZoom / bucketStep).toInt().coerceAtLeast(1) * bucketStep)
         val maxScaleForSize = min(BODY_BITMAP_MAX_SIDE_PX / width, BODY_BITMAP_MAX_SIDE_PX / height)
         return min(bucketedZoom, maxScaleForSize)
     }
@@ -308,6 +326,6 @@ class MathOverlayView @JvmOverloads constructor(
             return false
         }
         val projectedMaxSide = max(widget.bounds.width(), widget.bounds.height()) * zoom.coerceAtLeast(0.001f)
-        return projectedMaxSide <= BODY_BITMAP_MAX_SIDE_PX * 1.5f
+        return projectedMaxSide <= BODY_BITMAP_MAX_SIDE_PX
     }
 }

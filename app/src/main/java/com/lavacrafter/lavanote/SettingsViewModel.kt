@@ -1,10 +1,29 @@
 package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -15,7 +34,9 @@ data class SettingsUiState(
     val isStylusOnly: Boolean = false,
     val isDarkMode: Boolean = false,
     val gridType: String = "Graph",
-    val defaultCanvasConfig: CanvasConfig = CanvasConfig()
+    val defaultCanvasConfig: CanvasConfig = CanvasConfig(),
+    val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
+    val accentColor: String = "#6200EE",
 )
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
@@ -25,13 +46,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         appPreferences.isStylusOnly,
         appPreferences.isDarkMode,
         appPreferences.gridType,
-        appPreferences.defaultCanvasConfig
-    ) { stylus, darkTheme, grid, canvasConfig ->
+        appPreferences.defaultCanvasConfig,
+        appPreferences.toolbarConfig,
+        appPreferences.accentColor,
+    ) { args ->
         SettingsUiState(
-            isStylusOnly = stylus,
-            isDarkMode = darkTheme,
-            gridType = grid,
-            defaultCanvasConfig = canvasConfig
+            isStylusOnly = args[0] as Boolean,
+            isDarkMode = args[1] as Boolean,
+            gridType = args[2] as String,
+            defaultCanvasConfig = args[3] as CanvasConfig,
+            toolbarConfig = args[4] as ToolbarLayoutConfig,
+            accentColor = args[5] as String,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -60,6 +85,66 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setDefaultCanvasConfig(config: CanvasConfig) {
         viewModelScope.launch {
             appPreferences.setDefaultCanvasConfig(config)
+        }
+    }
+
+    fun setToolbarPosition(x: Float, y: Float) {
+        val current = uiState.value.toolbarConfig
+        persistToolbarConfig(current.copy(position = com.lavacrafter.notes.ui.toolbar.ToolbarPosition(x, y)))
+    }
+
+    fun setToolbarOrientation(orientation: ToolbarOrientation) {
+        val current = uiState.value.toolbarConfig
+        persistToolbarConfig(current.copy(orientation = orientation))
+    }
+
+    fun setToolbarActionVisible(action: ToolbarAction, visible: Boolean) {
+        val current = uiState.value.toolbarConfig
+        val updatedActions = if (visible) {
+            (current.visibleActions + action).distinct()
+        } else {
+            current.visibleActions.filterNot { it == action }
+        }
+        persistToolbarConfig(current.copy(visibleActions = updatedActions))
+    }
+
+    fun moveToolbarActionUp(action: ToolbarAction) {
+        val current = uiState.value.toolbarConfig
+        val actions = current.visibleActions.toMutableList()
+        val index = actions.indexOf(action)
+        if (index > 0) {
+            val previous = actions[index - 1]
+            actions[index - 1] = action
+            actions[index] = previous
+            persistToolbarConfig(current.copy(visibleActions = actions))
+        }
+    }
+
+    fun moveToolbarActionDown(action: ToolbarAction) {
+        val current = uiState.value.toolbarConfig
+        val actions = current.visibleActions.toMutableList()
+        val index = actions.indexOf(action)
+        if (index != -1 && index < actions.lastIndex) {
+            val next = actions[index + 1]
+            actions[index + 1] = action
+            actions[index] = next
+            persistToolbarConfig(current.copy(visibleActions = actions))
+        }
+    }
+
+    fun resetToolbarConfig() {
+        persistToolbarConfig(ToolbarLayoutConfig())
+    }
+
+    fun setAccentColor(color: String) {
+        viewModelScope.launch {
+            appPreferences.setAccentColor(color)
+        }
+    }
+
+    private fun persistToolbarConfig(config: ToolbarLayoutConfig) {
+        viewModelScope.launch {
+            appPreferences.setToolbarConfig(config.sanitized())
         }
     }
 }

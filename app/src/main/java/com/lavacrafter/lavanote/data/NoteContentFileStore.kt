@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.data
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import java.io.File
@@ -15,7 +31,17 @@ class NoteContentFileStore(private val context: Context) {
 
     fun mathSnapshotFile(noteId: Long): File = File(noteDir(noteId), "math.bin")
 
+    fun pageContentFile(noteId: Long): File = File(noteDir(noteId), "page_content.bin")
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
+
+    fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")
+
+    fun ensurePdfAssetsDir(noteId: Long): File {
+        val directory = pdfAssetsDir(noteId)
+        directory.mkdirs()
+        return directory
+    }
 
     fun ensureNoteDir(noteId: Long): File {
         val directory = noteDir(noteId)
@@ -34,8 +60,11 @@ class NoteContentFileStore(private val context: Context) {
         }
         val targetDir = ensureNoteDir(targetNoteId)
         sourceDir.listFiles()?.forEach { file ->
-            if (file.isFile) {
-                file.copyTo(File(targetDir, file.name), overwrite = true)
+            val target = File(targetDir, file.name)
+            if (file.isDirectory) {
+                file.copyRecursively(target = target, overwrite = true)
+            } else if (file.isFile) {
+                file.copyTo(target, overwrite = true)
             }
         }
     }

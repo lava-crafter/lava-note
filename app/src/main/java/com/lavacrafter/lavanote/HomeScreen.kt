@@ -1,6 +1,23 @@
 package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -16,12 +33,14 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.*
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -34,6 +53,7 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     onNavigateToCanvas: (Long) -> Unit,
     onNavigateToSettings: () -> Unit,
+    windowWidthSizeClass: WindowWidthSizeClass,
     viewModel: LibraryViewModel = viewModel()
 ) {
     val folders by viewModel.folders.collectAsState()
@@ -42,150 +62,225 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
 
     var isSidebarExpanded by remember { mutableStateOf(true) }
+    var drawerOpen by remember { mutableStateOf(false) }
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf<PickerMode>(PickerMode.Move) }
 
-    PermanentNavigationDrawer(
-        drawerContent = {
-            PermanentDrawerSheet(
-                modifier = Modifier.width(if (isSidebarExpanded) 300.dp else 80.dp),
-                drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
-            ) {
-                AppSidebar(
-                    folders = folders,
-                    selectedFolderId = selectedFolderId,
-                    isExpanded = isSidebarExpanded,
-                    onFolderSelected = { viewModel.selectFolder(it) },
-                    onAddFolder = { viewModel.addFolder(it) },
-                    onSettingsClick = onNavigateToSettings
-                )
-            }
-        }
-    ) {
-        Scaffold(
-            topBar = {
-                CenterAlignedTopAppBar(
-                    title = { },
-                    navigationIcon = {
-                        IconButton(onClick = { isSidebarExpanded = !isSidebarExpanded }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar")
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent
+    val isCompact = windowWidthSizeClass == WindowWidthSizeClass.Compact
+
+    if (isCompact) {
+        ModalNavigationDrawer(
+            drawerState = rememberDrawerState(initialValue = DrawerValue.Closed),
+            drawerContent = {
+                ModalDrawerSheet(
+                    modifier = Modifier.width(300.dp),
+                    drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    AppSidebar(
+                        folders = folders,
+                        selectedFolderId = selectedFolderId,
+                        isExpanded = true,
+                        onFolderSelected = { 
+                            viewModel.selectFolder(it)
+                            drawerOpen = false
+                        },
+                        onAddFolder = { viewModel.addFolder(it) },
+                        onSettingsClick = onNavigateToSettings
                     )
-                )
-            },
-            floatingActionButton = {
-                FloatingActionButton(onClick = {
-                    scope.launch {
-                        viewModel.createNote("New Note", selectedFolderId).collect { noteId ->
-                            onNavigateToCanvas(noteId)
-                        }
-                    }
-                }) {
-                    Icon(Icons.Default.Add, contentDescription = "New Note")
                 }
             }
-        ) { padding ->
-            Box(modifier = Modifier.padding(padding)) {
-                Column(modifier = Modifier.fillMaxSize()) {
+        ) {
+            HomeScreenContent(
+                folders = folders,
+                notes = notes,
+                selectedFolderId = selectedFolderId,
+                onToggleSidebar = { drawerOpen = true },
+                onNavigateToCanvas = onNavigateToCanvas,
+                viewModel = viewModel,
+                scope = scope,
+                noteForOptions = noteForOptions,
+                setNoteForOptions = { noteForOptions = it },
+                showFolderPicker = showFolderPicker,
+                setShowFolderPicker = { showFolderPicker = it },
+                folderPickerMode = folderPickerMode,
+                setFolderPickerMode = { folderPickerMode = it }
+            )
+        }
+    } else {
+        PermanentNavigationDrawer(
+            drawerContent = {
+                PermanentDrawerSheet(
+                    modifier = Modifier.width(if (isSidebarExpanded) 300.dp else 80.dp),
+                    drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    AppSidebar(
+                        folders = folders,
+                        selectedFolderId = selectedFolderId,
+                        isExpanded = isSidebarExpanded,
+                        onFolderSelected = { viewModel.selectFolder(it) },
+                        onAddFolder = { viewModel.addFolder(it) },
+                        onSettingsClick = onNavigateToSettings
+                    )
+                }
+            }
+        ) {
+            HomeScreenContent(
+                folders = folders,
+                notes = notes,
+                selectedFolderId = selectedFolderId,
+                onToggleSidebar = { isSidebarExpanded = !isSidebarExpanded },
+                onNavigateToCanvas = onNavigateToCanvas,
+                viewModel = viewModel,
+                scope = scope,
+                noteForOptions = noteForOptions,
+                setNoteForOptions = { noteForOptions = it },
+                showFolderPicker = showFolderPicker,
+                setShowFolderPicker = { showFolderPicker = it },
+                folderPickerMode = folderPickerMode,
+                setFolderPickerMode = { folderPickerMode = it }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreenContent(
+    folders: List<FolderEntity>,
+    notes: List<NoteEntity>,
+    selectedFolderId: Long?,
+    onToggleSidebar: () -> Unit,
+    onNavigateToCanvas: (Long) -> Unit,
+    viewModel: LibraryViewModel,
+    scope: kotlinx.coroutines.CoroutineScope,
+    noteForOptions: NoteEntity?,
+    setNoteForOptions: (NoteEntity?) -> Unit,
+    showFolderPicker: Boolean,
+    setShowFolderPicker: (Boolean) -> Unit,
+    folderPickerMode: PickerMode,
+    setFolderPickerMode: (PickerMode) -> Unit
+) {
+    Scaffold(
+        topBar = {
+            LargeTopAppBar(
+                title = {
                     Text(
                         text = when (selectedFolderId) {
                             null -> "All Notes"
                             -1L -> "Recent"
                             -2L -> "Trash"
                             else -> folders.find { it.id == selectedFolderId }?.name ?: "Folder"
-                        },
-                        style = MaterialTheme.typography.headlineLarge,
-                        modifier = Modifier.padding(16.dp)
+                        }
                     )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onToggleSidebar) {
+                        Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar")
+                    }
+                },
+                colors = TopAppBarDefaults.largeTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = {
+                scope.launch {
+                    viewModel.createNote("New Note", selectedFolderId).collect { noteId ->
+                        onNavigateToCanvas(noteId)
+                    }
+                }
+            }) {
+                Icon(Icons.Default.Add, contentDescription = "New Note")
+            }
+        }
+    ) { padding ->
+        Box(modifier = Modifier.padding(padding)) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 160.dp),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(notes) { note ->
+                        NoteCard(
+                            note = note,
+                            onClick = { 
+                                if (note.deletedAt == null) {
+                                    onNavigateToCanvas(note.id)
+                                }
+                            },
+                            onLongClick = { setNoteForOptions(note) }
+                        )
+                    }
+                }
 
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 160.dp),
-                        contentPadding = PaddingValues(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.weight(1f)
+                if (selectedFolderId == -2L) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(notes) { note ->
-                            NoteCard(
-                                note = note,
-                                onClick = { 
-                                    if (note.deletedAt == null) {
-                                        onNavigateToCanvas(note.id)
-                                    }
-                                },
-                                onLongClick = { noteForOptions = note }
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Notes in Trash will be permanently deleted after 7 days.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
+                }
+            }
 
-                    if (selectedFolderId == -2L) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Notes in Trash will be permanently deleted after 7 days.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+            if (noteForOptions != null) {
+                NoteOptionsDialog(
+                    note = noteForOptions!!,
+                    onDismiss = { setNoteForOptions(null) },
+                    onDuplicate = {
+                        viewModel.duplicateNote(noteForOptions!!)
+                        setNoteForOptions(null)
+                    },
+                    onDelete = {
+                        viewModel.deleteNote(noteForOptions!!)
+                        setNoteForOptions(null)
+                    },
+                    onRestore = {
+                        viewModel.restoreNote(noteForOptions!!)
+                        setNoteForOptions(null)
+                    },
+                    onMove = {
+                        setFolderPickerMode(PickerMode.Move)
+                        setShowFolderPicker(true)
+                    },
+                    onCopy = {
+                        setFolderPickerMode(PickerMode.Copy)
+                        setShowFolderPicker(true)
                     }
-                }
+                )
+            }
 
-                if (noteForOptions != null) {
-                    NoteOptionsDialog(
-                        note = noteForOptions!!,
-                        onDismiss = { noteForOptions = null },
-                        onDuplicate = {
-                            viewModel.duplicateNote(noteForOptions!!)
-                            noteForOptions = null
-                        },
-                        onDelete = {
-                            viewModel.deleteNote(noteForOptions!!)
-                            noteForOptions = null
-                        },
-                        onRestore = {
-                            viewModel.restoreNote(noteForOptions!!)
-                            noteForOptions = null
-                        },
-                        onMove = {
-                            folderPickerMode = PickerMode.Move
-                            showFolderPicker = true
-                        },
-                        onCopy = {
-                            folderPickerMode = PickerMode.Copy
-                            showFolderPicker = true
+            if (showFolderPicker && noteForOptions != null) {
+                FolderPickerDialog(
+                    folders = folders,
+                    onDismiss = { 
+                        setShowFolderPicker(false)
+                        setNoteForOptions(null) 
+                    },
+                    onFolderSelected = { targetFolderId ->
+                        if (folderPickerMode == PickerMode.Move) {
+                            viewModel.moveNote(noteForOptions!!, targetFolderId)
+                        } else {
+                            viewModel.copyNoteToFolder(noteForOptions!!, targetFolderId)
                         }
-                    )
-                }
-
-                if (showFolderPicker && noteForOptions != null) {
-                    FolderPickerDialog(
-                        folders = folders,
-                        onDismiss = { 
-                            showFolderPicker = false
-                            noteForOptions = null 
-                        },
-                        onFolderSelected = { targetFolderId ->
-                            if (folderPickerMode == PickerMode.Move) {
-                                viewModel.moveNote(noteForOptions!!, targetFolderId)
-                            } else {
-                                viewModel.copyNoteToFolder(noteForOptions!!, targetFolderId)
-                            }
-                            showFolderPicker = false
-                            noteForOptions = null
-                        }
-                    )
-                }
+                        setShowFolderPicker(false)
+                        setNoteForOptions(null)
+                    }
+                )
             }
         }
     }
@@ -202,34 +297,22 @@ fun NoteCard(note: NoteEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
         }
     }
 
-    Card(
+    ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
-            .height(200.dp)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+        shape = MaterialTheme.shapes.medium
     ) {
-        Column(
-            modifier = Modifier
-                .padding(16.dp)
-                .fillMaxSize()
-        ) {
-            Text(
-                text = note.title,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Surface(
+        Column {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                color = Color.LightGray.copy(alpha = 0.2f),
-                shape = MaterialTheme.shapes.small
+                    .aspectRatio(1f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 if (previewBitmap != null) {
                     Image(
@@ -238,7 +321,27 @@ fun NoteCard(note: NoteEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
+                } else {
+                    Icon(
+                        Icons.Default.Folder, 
+                        contentDescription = null, 
+                        modifier = Modifier.align(Alignment.Center).size(48.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    )
                 }
+            }
+            Column(
+                modifier = Modifier
+                    .padding(12.dp)
+                    .fillMaxWidth()
+            ) {
+                Text(
+                    text = note.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

@@ -1,4 +1,20 @@
 package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import android.content.Context
 import android.graphics.Canvas
@@ -27,9 +43,9 @@ class SelectionOverlayView @JvmOverloads constructor(
         pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
     }
     private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
+        color = android.graphics.Color.parseColor("#2196F3")
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 3f
         pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
     }
     private val selectionFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -58,6 +74,8 @@ class SelectionOverlayView @JvmOverloads constructor(
     private var previewVisible: Boolean = false
     private var displayScale: Float = 1f
     private val transformMatrix = Matrix()
+
+    var onLassoTouchEvent: ((MotionEvent) -> Boolean)? = null
 
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
         transformMatrix.set(viewportTransform.documentToScreenMatrix())
@@ -101,7 +119,7 @@ class SelectionOverlayView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        return false
+        return onLassoTouchEvent?.invoke(event) ?: false
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -109,7 +127,7 @@ class SelectionOverlayView @JvmOverloads constructor(
 
         val strokeScale = 1f / displayScale
         selectionPaint.strokeWidth = 2f * strokeScale
-        lassoPaint.strokeWidth = 2f * strokeScale
+        lassoPaint.strokeWidth = 3f * strokeScale
         handleStrokePaint.strokeWidth = 1f * strokeScale
         connectorPaint.strokeWidth = 1f * strokeScale
 

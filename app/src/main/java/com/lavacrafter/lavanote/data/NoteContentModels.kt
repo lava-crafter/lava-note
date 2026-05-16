@@ -1,4 +1,20 @@
 package com.lavacrafter.notes.data
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
 
 import androidx.ink.strokes.StrokeInput
 import com.lavacrafter.notes.model.PenMode
@@ -53,5 +69,50 @@ data class NoteSnapshot(
 data class NoteLoadResult(
     val strokes: List<com.lavacrafter.notes.manager.Stroke>,
     val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
+    val pageContents: List<PageContentData> = emptyList(),
     val pendingOperationCount: Int
+)
+
+@Serializable
+enum class PageContentType {
+    STANDARD,
+    PDF
+}
+
+@Serializable
+data class PageContentData(
+    val pageIndex: Int,
+    val type: PageContentType = PageContentType.STANDARD,
+    val sourcePath: String? = null,
+    val sourcePageIndex: Int = 0,
+    val sourcePageWidth: Float = 0f,
+    val sourcePageHeight: Float = 0f
+)
+
+@Serializable
+data class PageContentSnapshot(
+    val version: Int = 1,
+    val entries: List<PageContentData> = emptyList()
+)
+
+data class PdfImportResult(
+    val insertedPageStart: Int,
+    val insertedPageCount: Int,
+    val sourcePath: String
+)
+
+@Serializable
+data class PdfRectData(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+)
+
+@Serializable
+data class PdfTextSpanData(
+    val text: String,
+    val pageIndex: Int,
+    val order: Int,
+    val bounds: PdfRectData
 )
