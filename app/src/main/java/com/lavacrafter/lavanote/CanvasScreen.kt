@@ -3151,11 +3151,6 @@ fun CanvasScreen(
                             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
                         }
                     }
-                    ToolbarAction.SIDEBAR -> {
-                        IconButton(onClick = { sidebarVisible = !sidebarVisible }) {
-                            Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
-                        }
-                    }
                 }
             }
 

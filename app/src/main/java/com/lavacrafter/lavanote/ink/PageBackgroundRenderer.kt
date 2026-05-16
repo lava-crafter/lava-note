@@ -43,6 +43,8 @@ class PageBackgroundRenderer(context: Context) {
         private const val TAG: String = "PageBackgroundRenderer"
         private const val LAST_REQUEST_CACHE_LIMIT: Int = 12
         private const val RENDER_SCALE_STEP: Float = 0.25f
+        private const val LOW_QUALITY_WHOLE_PAGE_SCALE: Float = 0.5f
+        private const val LOW_QUALITY_PREFETCH_RADIUS: Int = 1
         private const val MAX_TILE_RENDER_DIMENSION: Int = 4096
     }
 
@@ -110,6 +112,13 @@ class PageBackgroundRenderer(context: Context) {
             return
         }
 
+        prefetchLowQualityWholePages(
+            state = state,
+            coordinator = coordinator,
+            noteId = noteId,
+            centerPageIndex = pageIndex,
+        )
+
         drawPdfPage(
             canvas = canvas,
             pageRect = pageRect,
@@ -136,6 +145,26 @@ class PageBackgroundRenderer(context: Context) {
         scaleBucket: Float,
         isInteracting: Boolean,
     ) {
+        val lowQualityRequest = buildLowQualityWholePageRequest(
+            noteId = noteId,
+            sourcePath = sourcePath,
+            sourceFile = sourceFile,
+            sourcePageIndex = sourcePageIndex,
+            pageRect = pageRect,
+        )
+        val lowQualitySnapshot = coordinator.requestSnapshot(lowQualityRequest)
+            ?: coordinator.peekSnapshot(lowQualityRequest)
+        if (lowQualitySnapshot != null) {
+            drawTileBitmap(
+                canvas = canvas,
+                snapshot = lowQualitySnapshot,
+                request = lowQualityRequest,
+                pageRect = pageRect,
+                destinationRect = visibleRect,
+            )
+            recordSuccessfulRequest(lowQualityRequest)
+        }
+
         val tileRects = visibleRectTiles(visibleRect, scaleBucket)
         tileRects.forEach { tileRect ->
             val request = buildRenderRequest(
@@ -157,7 +186,8 @@ class PageBackgroundRenderer(context: Context) {
                 coordinator.peekSnapshot(request)
             } else {
                 coordinator.requestSnapshot(request) ?: coordinator.peekSnapshot(request)
-            } ?: return@forEach
+            }
+                ?: return@forEach
             recordSuccessfulRequest(request)
             drawTileBitmap(
                 canvas = canvas,
@@ -165,6 +195,42 @@ class PageBackgroundRenderer(context: Context) {
                 request = request,
                 pageRect = pageRect,
                 destinationRect = tileRect,
+            )
+        }
+    }
+
+    private fun prefetchLowQualityWholePages(
+        state: InkHistoryRenderState,
+        coordinator: PdfRenderCoordinator,
+        noteId: Long,
+        centerPageIndex: Int,
+    ) {
+        val pageLayout = state.pageLayout ?: return
+        val startPage = (centerPageIndex - LOW_QUALITY_PREFETCH_RADIUS).coerceAtLeast(0)
+        val endPage = min(centerPageIndex + LOW_QUALITY_PREFETCH_RADIUS, pageLayout.pageCount - 1)
+        for (pageIndex in startPage..endPage) {
+            val pageContent = state.pageContents.firstOrNull { it.pageIndex == pageIndex }
+            if (pageContent?.type != PageContentType.PDF) {
+                continue
+            }
+            val sourcePath = pageContent.sourcePath
+            if (sourcePath.isNullOrBlank()) {
+                continue
+            }
+            val sourceFile = resolveSourceFile(state.noteContentFileStore, noteId, sourcePath)
+            if (sourceFile == null || !sourceFile.exists()) {
+                continue
+            }
+            val pageSpec = pageLayout.pageSpec(pageIndex) ?: continue
+            val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+            coordinator.prefetch(
+                buildLowQualityWholePageRequest(
+                    noteId = noteId,
+                    sourcePath = sourcePath,
+                    sourceFile = sourceFile,
+                    sourcePageIndex = pageContent.sourcePageIndex,
+                    pageRect = pageRect,
+                )
             )
         }
     }
@@ -276,6 +342,33 @@ class PageBackgroundRenderer(context: Context) {
             offsetY = offsetY,
             pageLocalLeft = pageLocalLeft,
             pageLocalTop = pageLocalTop,
+            nativeWidthPoints = pageRect.width().roundToInt(),
+            nativeHeightPoints = pageRect.height().roundToInt(),
+        )
+    }
+
+    private fun buildLowQualityWholePageRequest(
+        noteId: Long,
+        sourcePath: String,
+        sourceFile: File,
+        sourcePageIndex: Int,
+        pageRect: RectF,
+    ): PdfRenderRequest {
+        val renderScale = LOW_QUALITY_WHOLE_PAGE_SCALE
+        return PdfRenderRequest(
+            identity = PdfPageIdentity(
+                noteId = noteId,
+                sourcePath = sourcePath,
+                pageIndex = sourcePageIndex,
+            ),
+            sourceFile = sourceFile,
+            widthPx = (pageRect.width() * renderScale).roundToInt().coerceAtLeast(1),
+            heightPx = (pageRect.height() * renderScale).roundToInt().coerceAtLeast(1),
+            quality = PdfRenderQuality.LOW,
+            scaleBucket = renderScale,
+            visible = true,
+            nearVisible = true,
+            isWholePage = true,
             nativeWidthPoints = pageRect.width().roundToInt(),
             nativeHeightPoints = pageRect.height().roundToInt(),
         )

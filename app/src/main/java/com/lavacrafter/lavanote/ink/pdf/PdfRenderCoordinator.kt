@@ -143,7 +143,12 @@ internal class PdfRenderCoordinator private constructor(
         }
 
         if (normalizedRequest.quality == PdfRenderQuality.HIGH) {
-            return findHighQualityViewportFallback(normalizedRequest, exactKey)
+            findHighQualityViewportFallback(normalizedRequest, exactKey)?.let { return it }
+
+            // During pinch zoom the requested scale often advances before an exact
+            // render finishes. Reuse any overlapping PDF snapshot instead of
+            // flashing back to the paper background for that frame.
+            findAnyHighQualityFallback(normalizedRequest)?.let { return it }
         }
 
         // Lower-quality requests may reuse nearby snapshots.
@@ -173,7 +178,7 @@ internal class PdfRenderCoordinator private constructor(
                     if (key.scaleBucket < minScale) {
                         return@forEach
                     }
-                    if (overlapArea(requestKey, key) <= 0L) {
+                    if (overlapDocumentArea(requestKey, key) <= 0f) {
                         return@forEach
                     }
                     candidates.add(snapshot)
@@ -183,7 +188,7 @@ internal class PdfRenderCoordinator private constructor(
 
         return candidates.maxByOrNull { snapshot ->
             val key = snapshot.cacheKey
-            val overlapScore = overlapArea(requestKey, key)
+            val overlapScore = overlapDocumentArea(requestKey, key).roundToInt().toLong()
             val qualityBonus = if (key.quality == request.quality) 1_000_000_000L else 0L
             val scalePenalty = (abs(key.scaleBucket - request.scaleBucket) * 10_000f).roundToInt().toLong()
             val offsetPenalty = (abs(key.offsetX - requestKey.offsetX) + abs(key.offsetY - requestKey.offsetY)).toLong()
@@ -263,7 +268,7 @@ internal class PdfRenderCoordinator private constructor(
                 }
                 if (key.isWholePage) {
                     wholePageCandidates.add(snapshot)
-                } else if (!request.isWholePage && overlapArea(request.cacheKey(), key) > 0L) {
+                } else if (!request.isWholePage && overlapDocumentArea(request.cacheKey(), key) > 0f) {
                     viewportCandidates.add(snapshot)
                 }
             }
@@ -272,7 +277,10 @@ internal class PdfRenderCoordinator private constructor(
         if (wholePageCandidates.isNotEmpty()) {
             return wholePageCandidates.maxByOrNull { it.cacheKey.scaleBucket }
         }
-        return viewportCandidates.maxByOrNull { it.cacheKey.scaleBucket }
+        return viewportCandidates.maxByOrNull { snapshot ->
+            val key = snapshot.cacheKey
+            overlapDocumentArea(request.cacheKey(), key) - abs(key.scaleBucket - request.scaleBucket) * 10_000f
+        }
     }
 
     private fun minFallbackScaleRatio(
