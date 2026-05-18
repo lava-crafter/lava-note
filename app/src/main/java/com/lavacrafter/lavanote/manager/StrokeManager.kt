@@ -84,6 +84,7 @@ class StrokeManager {
             ToolType.HIGHLIGHTER -> 1
             ToolType.ERASER -> 2
             ToolType.LASSO -> 0
+            ToolType.SHAPES -> 0
         }
         val penModeCode = stroke.brush.penMode.storageValue
 
@@ -148,7 +149,7 @@ class StrokeManager {
         }
         val penMode = when (toolType) {
             ToolType.PEN -> PenMode.fromStorageValue(strokeData.penMode)
-            ToolType.HIGHLIGHTER, ToolType.ERASER, ToolType.LASSO -> PenMode.FIXED
+            ToolType.HIGHLIGHTER, ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> PenMode.FIXED
         }
         val points = strokeData.points.map { point ->
             StrokePoint(
@@ -378,6 +379,7 @@ class StrokeManager {
             ToolType.HIGHLIGHTER -> androidx.ink.brush.InputToolType.STYLUS
             ToolType.ERASER -> androidx.ink.brush.InputToolType.TOUCH
             ToolType.LASSO -> androidx.ink.brush.InputToolType.STYLUS
+            ToolType.SHAPES -> androidx.ink.brush.InputToolType.STYLUS
         }
 
         var lastX = Float.NaN
@@ -523,6 +525,12 @@ class StrokeManager {
             ToolType.HIGHLIGHTER -> StockBrushes.highlighter()
             ToolType.ERASER -> StockBrushes.marker()
             ToolType.LASSO -> StockBrushes.marker()
+            ToolType.SHAPES -> when (brush.penMode) {
+                PenMode.FOUNTAIN_PEN -> fountainPenFamily
+                PenMode.BALLPOINT_PEN -> ballpointPenFamily
+                PenMode.PENCIL -> StockBrushes.pencilUnstable
+                PenMode.FIXED -> ballpointPenFamily
+            }
         }
         
         return InkBrush.createWithColorIntArgb(

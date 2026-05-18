@@ -16,7 +16,7 @@ limitations under the License.
 */
 
 
-enum class ToolType { PEN, HIGHLIGHTER, ERASER, LASSO }
+enum class ToolType { PEN, HIGHLIGHTER, ERASER, LASSO, SHAPES }
 
 enum class PenMode(val storageValue: Int) {
     FOUNTAIN_PEN(0),

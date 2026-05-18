@@ -134,6 +134,8 @@ import com.lavacrafter.notes.ink.*
 import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.model.*
+import com.lavacrafter.notes.shape.ShapeRecognizer
+import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.MaterialLassoSelect
@@ -942,6 +944,7 @@ fun CanvasScreen(
 
     var selectedPenPresetId by remember(noteId) { mutableStateOf(BrushPresetId.PEN_1) }
     var selectedHighlighterPresetId by remember(noteId) { mutableStateOf(BrushPresetId.HIGHLIGHTER_1) }
+    var selectedShapeMode by remember(noteId) { mutableStateOf(ShapeToolMode.AUTO) }
 
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
     val displayPredictionProfile = remember(displayRefreshRate) {
@@ -1226,6 +1229,17 @@ fun CanvasScreen(
             }
             ToolType.ERASER -> Brush(ToolType.ERASER, Color.WHITE, eraserSize, 1f, PenMode.FIXED, epsilon = 0.1f)
             ToolType.LASSO -> Brush.createDefault()
+            ToolType.SHAPES -> {
+                val preset = brushPresetState(selectedPenPresetId)
+                Brush(
+                    ToolType.SHAPES,
+                    preset.effectiveColor.toArgb(),
+                    preset.size,
+                    if (preset.id.supportsOpacity()) preset.alpha else 1f,
+                    preset.id.penMode(),
+                    epsilon = 0.1f
+                )
+            }
         }
     }
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
@@ -1275,6 +1289,7 @@ fun CanvasScreen(
     }
 
     LaunchedEffect(selectedToolType) {
+        shapesModeEnabled = selectedToolType == ToolType.SHAPES
         if (selectedToolType != ToolType.LASSO) {
             selectionController.clearSelection()
             strokeSelectionState.clearSelectedStrokes()
@@ -1875,6 +1890,20 @@ fun CanvasScreen(
         }
     }
 
+    fun regularizeShapeStroke(stroke: Stroke): Stroke {
+        if (stroke.brush.type != ToolType.SHAPES) {
+            return stroke
+        }
+        val result = ShapeRecognizer.recognize(stroke.points, selectedShapeMode)
+        return strokeManager.buildStrokeFromPoints(
+            strokeId = stroke.id,
+            brush = stroke.brush.copy(type = ToolType.PEN),
+            points = result.points,
+            pageIndex = stroke.pageIndex,
+            strokeUnitLengthCm = stroke.strokeUnitLengthCm
+        ) ?: stroke.copy(brush = stroke.brush.copy(type = ToolType.PEN), points = result.points)
+    }
+
     fun commitAndDrainFinishedSdkStrokes(
         inkView: InProgressStrokesView,
         finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null
@@ -1928,14 +1957,14 @@ fun CanvasScreen(
 
                             // Commit the finalized local stroke so history/persistence uses the
                             // non-predicted, filtered input path instead of the realtime front buffer.
-                            commitFinishedStroke(mergedStroke)
+                            commitFinishedStroke(regularizeShapeStroke(mergedStroke))
                             committedCount += 1
                             android.util.Log.d(
                                 "CanvasScreen",
                                 "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId strokeId=${mergedStroke.id} source=sdk-finished"
                             )
                         } else {
-                            commitFinishedStroke(mergedStroke)
+                            commitFinishedStroke(regularizeShapeStroke(mergedStroke))
                             committedCount += 1
                             android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
                         }
@@ -2764,10 +2793,10 @@ fun CanvasScreen(
                                                     commitAndDrainFinishedSdkStrokes(inkView)
                                                 } catch (t: Throwable) {
                                                     android.util.Log.w("CanvasScreen", "ACTION_CANCEL finish/commit failed, fallback commit", t)
-                                                    commitFinishedStroke(canceledStroke)
+                                                    commitFinishedStroke(regularizeShapeStroke(canceledStroke))
                                                 }
                                             } else if (canceledStroke != null) {
-                                                commitFinishedStroke(canceledStroke)
+                                                commitFinishedStroke(regularizeShapeStroke(canceledStroke))
                                                      } else {
                                                          canceledInkId?.let { inkBackend.cancelInkStroke(inkView, it, event) }
                                                          lowLatencyHostRef.value?.render()
@@ -3189,22 +3218,36 @@ fun CanvasScreen(
                     }
                 }
                 ToolbarAction.SHAPES -> {
-                    IconToggleButton(checked = shapesModeEnabled, onCheckedChange = { shapesModeEnabled = it }) {
-                        Icon(imageVector = Icons.Default.Hexagon, contentDescription = "Shapes", tint = if (shapesModeEnabled) ComposeColor.Yellow else ComposeColor.White)
+                    ToolButtonWithMenu(
+                        icon = Icons.Default.Hexagon,
+                        isSelected = selectedToolType == ToolType.SHAPES,
+                        onClick = {
+                            if (selectedToolType == ToolType.SHAPES) activeMenuTool = ToolType.SHAPES
+                            shapesModeEnabled = true
+                            selectedToolType = ToolType.SHAPES
+                        },
+                        showMenu = activeMenuTool == ToolType.SHAPES,
+                        onDismissMenu = { activeMenuTool = null }
+                    ) {
+                        ShapeSettingsPanel(
+                            selectedMode = selectedShapeMode,
+                            onModeSelected = { selectedShapeMode = it },
+                            onClose = { activeMenuTool = null }
+                        )
                     }
+                }
+                ToolbarAction.UNDO -> {
+                    IconButton(onClick = { performUndo() }) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
                     }
-                    ToolbarAction.UNDO -> {
-                        IconButton(onClick = { performUndo() }) {
-                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
-                        }
-                    }
-                    ToolbarAction.REDO -> {
-                        IconButton(onClick = { performRedo() }) {
-                            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
-                        }
+                }
+                ToolbarAction.REDO -> {
+                    IconButton(onClick = { performRedo() }) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
                     }
                 }
             }
+        }
 
         var showMoreMenu by remember { mutableStateOf(false) }
         Box(
@@ -3422,7 +3465,7 @@ private fun BrushSettingsPanel(
     val presets = when (toolType) {
         ToolType.PEN -> listOf(penPreset1, penPreset2, pencilPreset)
         ToolType.HIGHLIGHTER -> listOf(highlighterPreset1, highlighterPreset2)
-        ToolType.ERASER, ToolType.LASSO -> emptyList()
+        ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> emptyList()
     }
     val selectedPreset = when (toolType) {
         ToolType.PEN -> when (selectedPenPresetId) {
@@ -3436,13 +3479,14 @@ private fun BrushSettingsPanel(
             BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset2
             BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> highlighterPreset1
         }
-        ToolType.ERASER, ToolType.LASSO -> penPreset1
+        ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> penPreset1
     }
     val title = when (toolType) {
         ToolType.PEN -> "钢笔设置"
         ToolType.HIGHLIGHTER -> "荧光笔设置"
         ToolType.ERASER -> "橡皮擦设置"
         ToolType.LASSO -> "选择设置"
+        ToolType.SHAPES -> "图形设置"
     }
 
     Column(
@@ -3475,7 +3519,7 @@ private fun BrushSettingsPanel(
                                 when (toolType) {
                                     ToolType.PEN -> onSelectedPenPresetIdChange(preset.id)
                                     ToolType.HIGHLIGHTER -> onSelectedHighlighterPresetIdChange(preset.id)
-                                    ToolType.ERASER, ToolType.LASSO -> Unit
+                                    ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> Unit
                                 }
                             }
                         )
@@ -3518,7 +3562,7 @@ private fun BrushSettingsPanel(
                         valueRange = when (toolType) {
                             ToolType.PEN -> 1f..30f
                             ToolType.HIGHLIGHTER -> 10f..80f
-                            ToolType.ERASER, ToolType.LASSO -> 1f..30f
+                            ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> 1f..30f
                         }
                     )
 
@@ -3528,7 +3572,7 @@ private fun BrushSettingsPanel(
                             when (toolType) {
                                 ToolType.PEN -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
                                 ToolType.HIGHLIGHTER -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
-                                ToolType.ERASER, ToolType.LASSO -> "透明度"
+                                ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> "透明度"
                             },
                             fontSize = 12.sp
                         )
@@ -3552,7 +3596,7 @@ private fun BrushSettingsPanel(
                                 when (toolType) {
                                     ToolType.PEN -> onSelectedPenPresetIdChange(preset.id)
                                     ToolType.HIGHLIGHTER -> onSelectedHighlighterPresetIdChange(preset.id)
-                                    ToolType.ERASER, ToolType.LASSO -> Unit
+                                    ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> Unit
                                 }
                             }
                         )
@@ -3596,7 +3640,7 @@ private fun BrushSettingsPanel(
                         valueRange = when (toolType) {
                             ToolType.PEN -> 1f..30f
                             ToolType.HIGHLIGHTER -> 10f..80f
-                            ToolType.ERASER, ToolType.LASSO -> 1f..30f
+                            ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> 1f..30f
                         }
                     )
 
@@ -3606,7 +3650,7 @@ private fun BrushSettingsPanel(
                             when (toolType) {
                                 ToolType.PEN -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
                                 ToolType.HIGHLIGHTER -> "透明度: ${(selectedPreset.alpha * 100).toInt()}%"
-                                ToolType.ERASER, ToolType.LASSO -> "透明度"
+                                ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> "透明度"
                             },
                             fontSize = 12.sp
                         )
@@ -3618,6 +3662,64 @@ private fun BrushSettingsPanel(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun ShapeToolMode.label(): String {
+    return when (this) {
+        ShapeToolMode.AUTO -> "自动识别"
+        ShapeToolMode.LINE -> "直线"
+        ShapeToolMode.ARROW -> "单向箭头"
+        ShapeToolMode.DOUBLE_ARROW -> "双向箭头"
+        ShapeToolMode.RECTANGLE -> "矩形"
+        ShapeToolMode.SQUARE -> "正方形"
+        ShapeToolMode.CIRCLE -> "圆/椭圆"
+        ShapeToolMode.TRIANGLE -> "三角形"
+        ShapeToolMode.RIGHT_TRIANGLE -> "直角三角形"
+        ShapeToolMode.ISOSCELES_TRIANGLE -> "等腰三角形"
+        ShapeToolMode.EQUILATERAL_TRIANGLE -> "等边三角形"
+        ShapeToolMode.PENTAGON -> "正五边形"
+        ShapeToolMode.HEXAGON -> "正六边形"
+    }
+}
+
+@Composable
+private fun ShapeSettingsPanel(
+    selectedMode: ShapeToolMode,
+    onModeSelected: (ShapeToolMode) -> Unit,
+    onClose: () -> Unit,
+) {
+    val configuration = LocalConfiguration.current
+    val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(240.dp, 360.dp)
+    val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(260.dp)
+    Column(
+        modifier = Modifier
+            .widthIn(max = panelMaxWidth)
+            .heightIn(max = panelMaxHeight)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("图形设置", style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = onClose) {
+                Text("完成")
+            }
+        }
+        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+        Text("图形类型", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(8.dp))
+        ShapeToolMode.entries.forEach { mode ->
+            FilterChip(
+                selected = selectedMode == mode,
+                onClick = { onModeSelected(mode) },
+                label = { Text(mode.label()) },
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
         }
     }
 }
