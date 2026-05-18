@@ -53,6 +53,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.ChangeHistory
+import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Pentagon
+import androidx.compose.material.icons.filled.SyncAlt
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Rectangle
+import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.Circle
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
@@ -164,6 +173,7 @@ import kotlin.math.roundToInt
 
 
 private const val MAX_UNDO_STEPS = 50
+private const val SHAPE_RECOGNITION_IDLE_MS = 2_000L
 private fun colorBrightness(color: ComposeColor): Float {
     val hsv = FloatArray(3)
     Color.colorToHSV(color.toArgb(), hsv)
@@ -650,6 +660,13 @@ fun CanvasScreen(
     val committedInkIds = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Boolean>() }
     val pendingStrokesByInkId = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Stroke>() }
     val pendingFinishedInkIds = remember(noteId) { mutableStateMapOf<InProgressStrokeId, Boolean>() }
+    val pendingShapeStrokes = remember(noteId) { mutableStateListOf<Stroke>() }
+    var pendingShapeMode by remember(noteId) { mutableStateOf<ShapeToolMode?>(null) }
+    var pendingShapeBrush by remember(noteId) { mutableStateOf<Brush?>(null) }
+    var pendingShapePageIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var pendingShapeRecognitionJob by remember(noteId) { mutableStateOf<Job?>(null) }
+    val shapeRecognitionScope = rememberCoroutineScope()
+    val flushPendingShapeStrokesRef = remember(noteId) { AtomicReference<(String) -> Unit>({}) }
     val inProgressViewRef = remember { mutableStateOf<InProgressStrokesView?>(null) }
     val lowLatencyHostRef = remember { mutableStateOf<LowLatencyInProgressStrokesHost?>(null) }
     val historyCanvasViewRef = remember { mutableStateOf<HistoryCanvasView?>(null) }
@@ -1289,6 +1306,9 @@ fun CanvasScreen(
     }
 
     LaunchedEffect(selectedToolType) {
+        if (selectedToolType != ToolType.SHAPES) {
+            flushPendingShapeStrokesRef.get().invoke("tool-changed")
+        }
         shapesModeEnabled = selectedToolType == ToolType.SHAPES
         if (selectedToolType != ToolType.LASSO) {
             selectionController.clearSelection()
@@ -1790,6 +1810,7 @@ fun CanvasScreen(
     }
 
     fun performUndo() {
+        flushPendingShapeStrokesRef.get().invoke("undo")
         var removedIds: List<Int> = emptyList()
         var addedStrokes: List<Stroke> = emptyList()
         synchronized(drawingData.lock) {
@@ -1827,6 +1848,7 @@ fun CanvasScreen(
     }
 
     fun performRedo() {
+        flushPendingShapeStrokesRef.get().invoke("redo")
         var removedIds: List<Int> = emptyList()
         var addedStrokes: List<Stroke> = emptyList()
         synchronized(drawingData.lock) {
@@ -1890,18 +1912,98 @@ fun CanvasScreen(
         }
     }
 
+    fun regularizeShapeStrokes(strokes: List<Stroke>, mode: ShapeToolMode): Stroke? {
+        val firstStroke = strokes.firstOrNull() ?: return null
+        if (firstStroke.brush.type != ToolType.SHAPES) {
+            return firstStroke
+        }
+        val result = ShapeRecognizer.recognizeStrokes(strokes.map { it.points }, mode)
+        return strokeManager.buildStrokeFromPoints(
+            strokeId = firstStroke.id,
+            brush = firstStroke.brush.copy(type = ToolType.PEN),
+            points = result.points,
+            pageIndex = firstStroke.pageIndex,
+            strokeUnitLengthCm = firstStroke.strokeUnitLengthCm
+        ) ?: firstStroke.copy(brush = firstStroke.brush.copy(type = ToolType.PEN), points = result.points)
+    }
+
     fun regularizeShapeStroke(stroke: Stroke): Stroke {
         if (stroke.brush.type != ToolType.SHAPES) {
             return stroke
         }
-        val result = ShapeRecognizer.recognize(stroke.points, selectedShapeMode)
-        return strokeManager.buildStrokeFromPoints(
-            strokeId = stroke.id,
-            brush = stroke.brush.copy(type = ToolType.PEN),
-            points = result.points,
-            pageIndex = stroke.pageIndex,
-            strokeUnitLengthCm = stroke.strokeUnitLengthCm
-        ) ?: stroke.copy(brush = stroke.brush.copy(type = ToolType.PEN), points = result.points)
+        return regularizeShapeStrokes(listOf(stroke), selectedShapeMode) ?: stroke
+    }
+
+    fun flushPendingShapeStrokes(reason: String = "manual") {
+        if (pendingShapeStrokes.isEmpty()) {
+            pendingShapeRecognitionJob?.cancel()
+            pendingShapeRecognitionJob = null
+            return
+        }
+
+        val strokesToRecognize = pendingShapeStrokes.toList()
+        val mode = pendingShapeMode ?: selectedShapeMode
+        pendingShapeRecognitionJob?.cancel()
+        pendingShapeRecognitionJob = null
+        pendingShapeStrokes.clear()
+        pendingShapeMode = null
+        pendingShapeBrush = null
+        pendingShapePageIndex = null
+
+        synchronized(drawingData.lock) {
+            removeStrokesById(drawingData.strokes, strokesToRecognize)
+        }
+        val recognizedStroke = regularizeShapeStrokes(strokesToRecognize, mode)
+        if (recognizedStroke != null) {
+            android.util.Log.d(
+                "CanvasScreen",
+                "flushPendingShapeStrokes: reason=$reason input=${strokesToRecognize.size} outputStrokeId=${recognizedStroke.id} mode=$mode"
+            )
+            commitFinishedStroke(recognizedStroke)
+            historyCanvasViewRef.value?.rebuildHistory()
+        } else {
+            historyCanvasViewRef.value?.rebuildHistory()
+        }
+    }
+    flushPendingShapeStrokesRef.set(::flushPendingShapeStrokes)
+
+    fun schedulePendingShapeRecognition() {
+        pendingShapeRecognitionJob?.cancel()
+        pendingShapeRecognitionJob = shapeRecognitionScope.launch {
+            delay(SHAPE_RECOGNITION_IDLE_MS)
+            flushPendingShapeStrokes("idle")
+        }
+    }
+
+    fun queueShapeStroke(stroke: Stroke) {
+        if (stroke.brush.type != ToolType.SHAPES) {
+            commitFinishedStroke(stroke)
+            return
+        }
+        if (
+            pendingShapeStrokes.isNotEmpty() &&
+            (pendingShapeMode != selectedShapeMode || pendingShapeBrush != stroke.brush || pendingShapePageIndex != stroke.pageIndex)
+        ) {
+            flushPendingShapeStrokes("shape-context-changed")
+        }
+
+        pendingShapeMode = selectedShapeMode
+        pendingShapeBrush = stroke.brush
+        pendingShapePageIndex = stroke.pageIndex
+        pendingShapeStrokes.add(stroke)
+        synchronized(drawingData.lock) {
+            drawingData.strokes.add(stroke)
+        }
+        historyCanvasViewRef.value?.addStroke(stroke)
+        schedulePendingShapeRecognition()
+    }
+
+    fun commitOrQueueFinishedStroke(stroke: Stroke) {
+        if (stroke.brush.type == ToolType.SHAPES) {
+            queueShapeStroke(stroke)
+        } else {
+            commitFinishedStroke(stroke)
+        }
     }
 
     fun commitAndDrainFinishedSdkStrokes(
@@ -1957,14 +2059,14 @@ fun CanvasScreen(
 
                             // Commit the finalized local stroke so history/persistence uses the
                             // non-predicted, filtered input path instead of the realtime front buffer.
-                            commitFinishedStroke(regularizeShapeStroke(mergedStroke))
+                            commitOrQueueFinishedStroke(mergedStroke)
                             committedCount += 1
                             android.util.Log.d(
                                 "CanvasScreen",
                                 "commitAndDrainFinishedSdkStrokes: committed inkId=$inkId strokeId=${mergedStroke.id} source=sdk-finished"
                             )
                         } else {
-                            commitFinishedStroke(regularizeShapeStroke(mergedStroke))
+                            commitOrQueueFinishedStroke(mergedStroke)
                             committedCount += 1
                             android.util.Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
                         }
@@ -1992,6 +2094,7 @@ fun CanvasScreen(
     DisposableEffect(lifecycleOwner, noteId) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                flushPendingShapeStrokes("lifecycle-${event.name}")
                 compactNow()
             }
         }
@@ -1999,6 +2102,7 @@ fun CanvasScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             if (!exitNavigationInProgress.get()) {
+                flushPendingShapeStrokes("dispose")
                 compactNow()
             }
         }
@@ -2793,10 +2897,10 @@ fun CanvasScreen(
                                                     commitAndDrainFinishedSdkStrokes(inkView)
                                                 } catch (t: Throwable) {
                                                     android.util.Log.w("CanvasScreen", "ACTION_CANCEL finish/commit failed, fallback commit", t)
-                                                    commitFinishedStroke(regularizeShapeStroke(canceledStroke))
+                                                    commitOrQueueFinishedStroke(canceledStroke)
                                                 }
                                             } else if (canceledStroke != null) {
-                                                commitFinishedStroke(regularizeShapeStroke(canceledStroke))
+                                                commitOrQueueFinishedStroke(canceledStroke)
                                                      } else {
                                                          canceledInkId?.let { inkBackend.cancelInkStroke(inkView, it, event) }
                                                          lowLatencyHostRef.value?.render()
@@ -3231,7 +3335,10 @@ fun CanvasScreen(
                     ) {
                         ShapeSettingsPanel(
                             selectedMode = selectedShapeMode,
-                            onModeSelected = { selectedShapeMode = it },
+                            onModeSelected = {
+                                flushPendingShapeStrokes("shape-mode-changed")
+                                selectedShapeMode = it
+                            },
                             onClose = { activeMenuTool = null }
                         )
                     }
@@ -3673,12 +3780,8 @@ private fun ShapeToolMode.label(): String {
         ShapeToolMode.ARROW -> "单向箭头"
         ShapeToolMode.DOUBLE_ARROW -> "双向箭头"
         ShapeToolMode.RECTANGLE -> "矩形"
-        ShapeToolMode.SQUARE -> "正方形"
         ShapeToolMode.CIRCLE -> "圆/椭圆"
         ShapeToolMode.TRIANGLE -> "三角形"
-        ShapeToolMode.RIGHT_TRIANGLE -> "直角三角形"
-        ShapeToolMode.ISOSCELES_TRIANGLE -> "等腰三角形"
-        ShapeToolMode.EQUILATERAL_TRIANGLE -> "等边三角形"
         ShapeToolMode.PENTAGON -> "正五边形"
         ShapeToolMode.HEXAGON -> "正六边形"
     }
@@ -3693,6 +3796,19 @@ private fun ShapeSettingsPanel(
     val configuration = LocalConfiguration.current
     val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(240.dp, 360.dp)
     val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(260.dp)
+    val shapeIconMap = remember {
+        mapOf(
+            ShapeToolMode.AUTO to Icons.Default.AutoFixHigh,
+            ShapeToolMode.LINE to Icons.Default.HorizontalRule,
+            ShapeToolMode.ARROW to Icons.Default.ArrowForward,
+            ShapeToolMode.DOUBLE_ARROW to Icons.Default.SyncAlt,
+            ShapeToolMode.RECTANGLE to Icons.Default.Rectangle,
+            ShapeToolMode.CIRCLE to Icons.Default.Circle,
+            ShapeToolMode.TRIANGLE to Icons.Default.ChangeHistory,
+            ShapeToolMode.PENTAGON to Icons.Default.Pentagon,
+            ShapeToolMode.HEXAGON to Icons.Default.Hexagon,
+        )
+    }
     Column(
         modifier = Modifier
             .widthIn(max = panelMaxWidth)
@@ -3713,13 +3829,24 @@ private fun ShapeSettingsPanel(
         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
         Text("图形类型", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(8.dp))
-        ShapeToolMode.entries.forEach { mode ->
-            FilterChip(
-                selected = selectedMode == mode,
-                onClick = { onModeSelected(mode) },
-                label = { Text(mode.label()) },
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
+        ShapeToolMode.entries.chunked(4).forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                row.forEach { mode ->
+                    FilterChip(
+                        selected = selectedMode == mode,
+                        onClick = { onModeSelected(mode) },
+                        label = {
+                            val icon = shapeIconMap[mode] ?: Icons.Default.Category
+                            Icon(imageVector = icon, contentDescription = mode.label())
+                        },
+                        modifier = Modifier.weight(1f).padding(bottom = 8.dp)
+                    )
+                }
+            }
         }
     }
 }

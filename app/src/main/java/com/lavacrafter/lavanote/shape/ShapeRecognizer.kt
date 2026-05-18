@@ -18,12 +18,8 @@ enum class RecognizedShapeType {
     ARROW,
     DOUBLE_ARROW,
     RECTANGLE,
-    SQUARE,
     CIRCLE,
     TRIANGLE,
-    RIGHT_TRIANGLE,
-    ISOSCELES_TRIANGLE,
-    EQUILATERAL_TRIANGLE,
     PENTAGON,
     HEXAGON,
 }
@@ -34,12 +30,8 @@ enum class ShapeToolMode {
     ARROW,
     DOUBLE_ARROW,
     RECTANGLE,
-    SQUARE,
     CIRCLE,
     TRIANGLE,
-    RIGHT_TRIANGLE,
-    ISOSCELES_TRIANGLE,
-    EQUILATERAL_TRIANGLE,
     PENTAGON,
     HEXAGON,
 }
@@ -58,14 +50,22 @@ object ShapeRecognizer {
         points: List<StrokePoint>,
         preferredMode: ShapeToolMode = ShapeToolMode.AUTO,
     ): ShapeRecognitionResult {
-        val normalized = normalize(points)
+        return recognizeStrokes(listOf(points), preferredMode)
+    }
+
+    fun recognizeStrokes(
+        strokes: List<List<StrokePoint>>,
+        preferredMode: ShapeToolMode = ShapeToolMode.AUTO,
+    ): ShapeRecognitionResult {
+        val normalizedStrokes = strokes.map { normalize(it) }.filter { it.isNotEmpty() }
+        val normalized = normalizedStrokes.flatten()
         if (normalized.isEmpty()) {
             return ShapeRecognitionResult(RecognizedShapeType.LINE, emptyList())
         }
 
         val bounds = boundsOf(normalized) ?: return ShapeRecognitionResult(RecognizedShapeType.LINE, normalized)
         if (preferredMode != ShapeToolMode.AUTO) {
-            return generateForcedShape(normalized, bounds, preferredMode)
+            return generateForcedShape(normalizedStrokes, bounds, preferredMode)
         }
 
         if (normalized.size < MIN_POINTS) {
@@ -91,14 +91,18 @@ object ShapeRecognizer {
         val closureTolerance = max(44f, max(pathLength * 0.18f, maxDim * 0.28f))
         val closed = endDistance <= closureTolerance
         val simplified = simplify(normalized, max(6f, maxDim * 0.045f)).withoutClosingDuplicate()
-        val corners = simplified.cornerCandidates(maxDim)
+        val tightSimplified = simplify(normalized, max(4f, maxDim * 0.028f)).withoutClosingDuplicate()
+        val tightCorners = tightSimplified.cornerCandidates(maxDim)
+        val corners = chooseClosedCorners(simplified.cornerCandidates(maxDim), tightCorners)
 
         if (!closed) {
-            recognizeArrow(normalized, bounds)?.let { return it }
+            recognizeArrow(normalizedStrokes, bounds)?.let { return it }
             recognizeLine(normalized, pathLength, bounds)?.let { return it }
-            return generateForcedShape(normalized, bounds, ShapeToolMode.LINE)
+            return generateForcedShape(normalizedStrokes, bounds, ShapeToolMode.LINE)
         }
 
+        recognizeTriangle(tightCorners.bestTriangleCorners(normalized), normalized)?.let { return it }
+        recognizeRegularPolygon(tightCorners.bestCornerCount(5), normalized, 5)?.let { return it }
         when (corners.size) {
             3 -> recognizeTriangle(corners, normalized)?.let { return it }
             4 -> recognizeRectangle(corners, normalized)?.let { return it }
@@ -111,24 +115,43 @@ object ShapeRecognizer {
 
     private fun generateBestEffortShape(points: List<StrokePoint>, bounds: RectF): ShapeRecognitionResult {
         val closed = distance(points.first(), points.last()) <= max(40f, bounds.diagonal() * 0.22f)
-        return if (closed) generateBestEffortClosedShape(points, bounds) else generateForcedShape(points, bounds, ShapeToolMode.LINE)
+        return if (closed) generateBestEffortClosedShape(points, bounds) else generateForcedShape(listOf(points), bounds, ShapeToolMode.LINE)
     }
 
     private fun generateBestEffortClosedShape(points: List<StrokePoint>, bounds: RectF): ShapeRecognitionResult {
         val width = bounds.width().coerceAtLeast(1f)
         val height = bounds.height().coerceAtLeast(1f)
         val ratio = min(width, height) / max(width, height)
-        return if (ratio > 0.82f) {
-            generateForcedShape(points, bounds, ShapeToolMode.CIRCLE)
-        } else {
-            generateForcedShape(points, bounds, ShapeToolMode.RECTANGLE)
+        val maxDim = max(width, height)
+        val corners = chooseClosedCorners(
+            simplify(points, max(6f, maxDim * 0.045f)).withoutClosingDuplicate().cornerCandidates(maxDim),
+            simplify(points, max(4f, maxDim * 0.028f)).withoutClosingDuplicate().cornerCandidates(maxDim)
+        )
+        return when (corners.size) {
+            3 -> ShapeRecognitionResult(RecognizedShapeType.TRIANGLE, polygonPoints(corners, points.first()))
+            4 -> if (cornerAngles(corners).all { abs(it - 90f) <= 42f }) {
+                generateForcedShape(listOf(points), bounds, ShapeToolMode.RECTANGLE)
+            } else {
+                ShapeRecognitionResult(RecognizedShapeType.TRIANGLE, points)
+            }
+            5 -> generateForcedShape(listOf(points), bounds, ShapeToolMode.PENTAGON)
+            6 -> generateForcedShape(listOf(points), bounds, ShapeToolMode.HEXAGON)
+            else -> if (ratio > 0.82f) {
+                generateForcedShape(listOf(points), bounds, ShapeToolMode.CIRCLE)
+            } else {
+                ShapeRecognitionResult(RecognizedShapeType.TRIANGLE, points)
+            }
         }
     }
 
-    private fun generateForcedShape(points: List<StrokePoint>, bounds: RectF, mode: ShapeToolMode): ShapeRecognitionResult {
+    private fun generateForcedShape(strokes: List<List<StrokePoint>>, bounds: RectF, mode: ShapeToolMode): ShapeRecognitionResult {
+        val points = strokes.flatten()
         val template = points.first()
-        val lineStart = points.first()
-        val lineEnd = furthestPointFrom(lineStart, points)
+        val lineEndpoints = dominantLineEndpoints(strokes)
+        val lineStart = lineEndpoints.first
+        val lineEnd = lineEndpoints.second
+        val arrowStart = lineStart
+        val arrowEnd = lineEnd
         return when (mode) {
             ShapeToolMode.AUTO -> generateBestEffortShape(points, bounds)
             ShapeToolMode.LINE -> ShapeRecognitionResult(
@@ -137,22 +160,18 @@ object ShapeRecognizer {
             )
             ShapeToolMode.ARROW -> ShapeRecognitionResult(
                 RecognizedShapeType.ARROW,
-                arrowPoints(lineStart, lineEnd, template, doubleEnded = false)
+                arrowPoints(arrowStart, arrowEnd, template, doubleEnded = false)
             )
             ShapeToolMode.DOUBLE_ARROW -> ShapeRecognitionResult(
                 RecognizedShapeType.DOUBLE_ARROW,
-                arrowPoints(lineStart, lineEnd, template, doubleEnded = true)
+                arrowPoints(arrowStart, arrowEnd, template, doubleEnded = true)
             )
             ShapeToolMode.RECTANGLE -> ShapeRecognitionResult(RecognizedShapeType.RECTANGLE, polygonPoints(rectCorners(bounds, template), template))
-            ShapeToolMode.SQUARE -> ShapeRecognitionResult(RecognizedShapeType.SQUARE, polygonPoints(squareCorners(bounds, template), template))
             ShapeToolMode.CIRCLE -> ShapeRecognitionResult(
                 RecognizedShapeType.CIRCLE,
                 ellipsePoints(bounds.centerX(), bounds.centerY(), bounds.width() * 0.5f, bounds.height() * 0.5f, 96, template)
             )
             ShapeToolMode.TRIANGLE -> ShapeRecognitionResult(RecognizedShapeType.TRIANGLE, polygonPoints(triangleCorners(bounds, template), template))
-            ShapeToolMode.RIGHT_TRIANGLE -> ShapeRecognitionResult(RecognizedShapeType.RIGHT_TRIANGLE, polygonPoints(rightTriangleCorners(bounds, template), template))
-            ShapeToolMode.ISOSCELES_TRIANGLE -> ShapeRecognitionResult(RecognizedShapeType.ISOSCELES_TRIANGLE, polygonPoints(isoscelesTriangleCorners(bounds, template), template))
-            ShapeToolMode.EQUILATERAL_TRIANGLE -> ShapeRecognitionResult(RecognizedShapeType.EQUILATERAL_TRIANGLE, polygonPoints(equilateralTriangleCorners(bounds, template), template))
             ShapeToolMode.PENTAGON -> ShapeRecognitionResult(RecognizedShapeType.PENTAGON, polygonPoints(regularPolygonCorners(bounds, template, 5), template))
             ShapeToolMode.HEXAGON -> ShapeRecognitionResult(RecognizedShapeType.HEXAGON, polygonPoints(regularPolygonCorners(bounds, template, 6), template))
         }
@@ -168,7 +187,11 @@ object ShapeRecognizer {
         return ShapeRecognitionResult(RecognizedShapeType.LINE, linePoints(start, end, samplesForLength(bounds.diagonal())))
     }
 
-    private fun recognizeArrow(points: List<StrokePoint>, bounds: RectF): ShapeRecognitionResult? {
+    private fun recognizeArrow(strokes: List<List<StrokePoint>>, bounds: RectF): ShapeRecognitionResult? {
+        val points = strokes.flatten()
+        if (strokes.size > 1) {
+            recognizeMultiStrokeArrow(strokes, bounds)?.let { return it }
+        }
         val simplified = simplify(points, max(8f, bounds.diagonal() * 0.05f))
         if (simplified.size !in 4..6) return null
         val tail = simplified.first()
@@ -217,13 +240,13 @@ object ShapeRecognizer {
         val isEquilateral = sorted.first() / maxSide > 0.82f
         val isIsosceles = sides.anyIndexedPair { a, b -> abs(a - b) / max(a, b) < 0.16f }
         val isRight = isRightTriangle(sorted)
-        val type = when {
-            isEquilateral -> RecognizedShapeType.EQUILATERAL_TRIANGLE
-            isRight -> RecognizedShapeType.RIGHT_TRIANGLE
-            isIsosceles -> RecognizedShapeType.ISOSCELES_TRIANGLE
-            else -> RecognizedShapeType.TRIANGLE
+        val outputCorners = when {
+            isEquilateral -> equilateralTriangleFromCorners(corners, source.first())
+            isRight -> rightTriangleFromCorners(corners, source.first())
+            isIsosceles -> isoscelesTriangleFromCorners(corners, source.first())
+            else -> corners
         }
-        return ShapeRecognitionResult(type, polygonPoints(corners, source.first()))
+        return ShapeRecognitionResult(RecognizedShapeType.TRIANGLE, polygonPoints(outputCorners, source.first()))
     }
 
     private fun recognizeRectangle(corners: List<StrokePoint>, source: List<StrokePoint>): ShapeRecognitionResult? {
@@ -232,19 +255,18 @@ object ShapeRecognizer {
         if (!fitsPolygon(source, corners, 0.095f)) return null
         val bounds = boundsOf(corners) ?: return null
         val ratio = min(bounds.width(), bounds.height()) / max(bounds.width(), bounds.height()).coerceAtLeast(1f)
-        val type = if (ratio > 0.82f) RecognizedShapeType.SQUARE else RecognizedShapeType.RECTANGLE
-        val cornersOut = if (type == RecognizedShapeType.SQUARE) squareCorners(bounds, source.first()) else rectCorners(bounds, source.first())
-        return ShapeRecognitionResult(type, polygonPoints(cornersOut, source.first()))
+        val cornersOut = if (ratio > 0.82f) squareCorners(bounds, source.first()) else rectCorners(bounds, source.first())
+        return ShapeRecognitionResult(RecognizedShapeType.RECTANGLE, polygonPoints(cornersOut, source.first()))
     }
 
     private fun recognizeRegularPolygon(corners: List<StrokePoint>, source: List<StrokePoint>, sides: Int): ShapeRecognitionResult? {
         val lengths = polygonSideLengths(corners)
         val average = lengths.average().toFloat().coerceAtLeast(1f)
-        if (lengths.any { abs(it - average) / average > 0.22f }) return null
+        if (lengths.any { abs(it - average) / average > 0.30f }) return null
         val expectedAngle = ((sides - 2f) * 180f) / sides
         val angles = cornerAngles(corners)
-        if (angles.any { abs(it - expectedAngle) > 18f }) return null
-        if (!fitsPolygon(source, corners, 0.07f)) return null
+        if (angles.any { abs(it - expectedAngle) > 28f }) return null
+        if (!fitsPolygon(source, corners, 0.11f)) return null
         val bounds = boundsOf(corners) ?: return null
         val generated = regularPolygonCorners(bounds, source.first(), sides)
         val type = if (sides == 5) RecognizedShapeType.PENTAGON else RecognizedShapeType.HEXAGON
@@ -292,6 +314,43 @@ object ShapeRecognizer {
         return simplify(this + first(), max(8f, maxDim * 0.07f)).withoutClosingDuplicate()
     }
 
+    private fun chooseClosedCorners(primary: List<StrokePoint>, tighter: List<StrokePoint>): List<StrokePoint> {
+        return when {
+            primary.size in 3..6 -> primary
+            tighter.size in 3..6 -> tighter
+            else -> primary
+        }
+    }
+
+    private fun List<StrokePoint>.bestCornerCount(count: Int): List<StrokePoint> {
+        if (size == count) return this
+        if (size < count || size < 3) return this
+        return simplify(this + first(), max(1f, (boundsOf(this)?.diagonal() ?: 1f) * 0.02f))
+            .withoutClosingDuplicate()
+            .let { if (it.size == count) it else this }
+    }
+
+    private fun List<StrokePoint>.bestTriangleCorners(source: List<StrokePoint>): List<StrokePoint> {
+        if (size == 3) return this
+        if (size !in 4..6) return this
+        var bestCorners: List<StrokePoint> = this
+        var bestError = Float.MAX_VALUE
+        for (a in indices) {
+            for (b in a + 1 until size) {
+                for (c in b + 1 until size) {
+                    val candidate = listOf(this[a], this[b], this[c])
+                    val error = polygonFitError(source, candidate)
+                    if (error < bestError) {
+                        bestError = error
+                        bestCorners = candidate
+                    }
+                }
+            }
+        }
+        val bounds = boundsOf(source) ?: return this
+        return if (bestError <= max(8f, bounds.diagonal() * 0.14f)) bestCorners else this
+    }
+
     private fun linePoints(start: StrokePoint, end: StrokePoint, samples: Int): List<StrokePoint> {
         return (0 until samples).map { index ->
             val t = index.toFloat() / (samples - 1).coerceAtLeast(1)
@@ -317,39 +376,137 @@ object ShapeRecognizer {
         }
     }
 
+    private data class ArrowHead(
+        val tip: StrokePoint,
+        val baseLeft: StrokePoint,
+        val baseRight: StrokePoint,
+        val baseCenter: StrokePoint,
+    )
+
+    private fun dominantLineEndpoints(strokes: List<List<StrokePoint>>): Pair<StrokePoint, StrokePoint> {
+        val longestStroke = strokes.maxByOrNull { pathLength(it) } ?: strokes.flatten()
+        val start = longestStroke.firstOrNull() ?: strokes.flatten().first()
+        val end = longestStroke.lastOrNull() ?: furthestPointFrom(start, strokes.flatten())
+        return if (distance(start, end) >= MIN_SIZE_PX) {
+            start to end
+        } else {
+            start to furthestPointFrom(start, strokes.flatten())
+        }
+    }
+
+    private fun recognizeMultiStrokeArrow(strokes: List<List<StrokePoint>>, bounds: RectF): ShapeRecognitionResult? {
+        val usableStrokes = strokes.filter { it.size >= 2 }
+        if (usableStrokes.size < 2) return null
+        val shaftStroke = usableStrokes.maxByOrNull { distance(it.first(), it.last()) } ?: return null
+        val shaftStart = shaftStroke.first()
+        val shaftEnd = shaftStroke.last()
+        val shaftLength = distance(shaftStart, shaftEnd)
+        if (shaftLength < MIN_SIZE_PX) return null
+
+        val nearThreshold = max(24f, min(bounds.diagonal() * 0.18f, shaftLength * 0.24f))
+        val headStrokes = usableStrokes.filter { it !== shaftStroke }
+        val headAtStart = headStrokes.count { strokeTouchesTip(it, shaftStart, nearThreshold) } >= 1
+        val headAtEnd = headStrokes.count { strokeTouchesTip(it, shaftEnd, nearThreshold) } >= 1
+        if (!headAtStart && !headAtEnd) return null
+
+        return when {
+            headAtStart && headAtEnd -> ShapeRecognitionResult(
+                RecognizedShapeType.DOUBLE_ARROW,
+                arrowPoints(shaftStart, shaftEnd, strokes.flatten().first(), doubleEnded = true)
+            )
+            headAtStart -> ShapeRecognitionResult(
+                RecognizedShapeType.ARROW,
+                arrowPoints(shaftEnd, shaftStart, strokes.flatten().first(), doubleEnded = false)
+            )
+            else -> ShapeRecognitionResult(
+                RecognizedShapeType.ARROW,
+                arrowPoints(shaftStart, shaftEnd, strokes.flatten().first(), doubleEnded = false)
+            )
+        }
+    }
+
+    private fun strokeTouchesTip(stroke: List<StrokePoint>, tip: StrokePoint, threshold: Float): Boolean {
+        return stroke.any { distance(it, tip) <= threshold }
+    }
+
+    private fun arrowHead(tip: StrokePoint, shaftAngle: Double, headLength: Float, headAngle: Double, template: StrokePoint): ArrowHead {
+        val left = point(
+            x = tip.x - cos(shaftAngle - headAngle).toFloat() * headLength,
+            y = tip.y - sin(shaftAngle - headAngle).toFloat() * headLength,
+            template = template,
+        )
+        val right = point(
+            x = tip.x - cos(shaftAngle + headAngle).toFloat() * headLength,
+            y = tip.y - sin(shaftAngle + headAngle).toFloat() * headLength,
+            template = template,
+        )
+        val baseCenter = point((left.x + right.x) * 0.5f, (left.y + right.y) * 0.5f, template)
+        return ArrowHead(tip = tip, baseLeft = left, baseRight = right, baseCenter = baseCenter)
+    }
+
+    private fun triangleHeadPoints(head: ArrowHead, template: StrokePoint, endAtTip: Boolean): List<StrokePoint> {
+        val points = mutableListOf<StrokePoint>()
+        points += head.baseCenter
+        points += linePoints(head.baseCenter, head.baseLeft, samplesForLength(distance(head.baseCenter, head.baseLeft))).drop(1)
+
+        val baseWidth = distance(head.baseLeft, head.baseRight).coerceAtLeast(1f)
+        val fillSteps = (baseWidth / 4f).toInt().coerceIn(2, 18)
+        for (i in 0..fillSteps) {
+            val t = i.toFloat() / fillSteps
+            val left = point(
+                x = head.baseLeft.x + (head.tip.x - head.baseLeft.x) * t,
+                y = head.baseLeft.y + (head.tip.y - head.baseLeft.y) * t,
+                template = template,
+            )
+            val right = point(
+                x = head.baseRight.x + (head.tip.x - head.baseRight.x) * t,
+                y = head.baseRight.y + (head.tip.y - head.baseRight.y) * t,
+                template = template,
+            )
+            val segment = if (i % 2 == 0) {
+                linePoints(left, right, samplesForLength(distance(left, right)))
+            } else {
+                linePoints(right, left, samplesForLength(distance(left, right)))
+            }
+            points += segment.drop(1)
+        }
+
+        if (!endAtTip) {
+            points += linePoints(head.tip, head.baseRight, samplesForLength(distance(head.tip, head.baseRight))).drop(1)
+            points += linePoints(head.baseRight, head.baseCenter, samplesForLength(distance(head.baseRight, head.baseCenter))).drop(1)
+        }
+
+        return points
+    }
+
     private fun arrowPoints(start: StrokePoint, end: StrokePoint, template: StrokePoint, doubleEnded: Boolean): List<StrokePoint> {
         val shaftLength = distance(start, end).coerceAtLeast(1f)
-        val headLength = (shaftLength * 0.18f).coerceIn(18f, 48f)
         val headAngle = Math.toRadians(28.0)
         val shaftAngle = atan2(end.y - start.y, end.x - start.x).toDouble()
-        val endLeft = point(
-            x = end.x - cos(shaftAngle - headAngle).toFloat() * headLength,
-            y = end.y - sin(shaftAngle - headAngle).toFloat() * headLength,
-            template = template,
-        )
-        val endRight = point(
-            x = end.x - cos(shaftAngle + headAngle).toFloat() * headLength,
-            y = end.y - sin(shaftAngle + headAngle).toFloat() * headLength,
-            template = template,
-        )
-        val points = mutableListOf<StrokePoint>()
-        points += linePoints(start, end, samplesForLength(shaftLength))
-        points += linePoints(end, endLeft, samplesForLength(headLength)).drop(1)
-        points += linePoints(end, endRight, samplesForLength(headLength)).drop(1)
-        if (doubleEnded) {
-            val startLeft = point(
-                x = start.x + cos(shaftAngle - headAngle).toFloat() * headLength,
-                y = start.y + sin(shaftAngle - headAngle).toFloat() * headLength,
-                template = template,
-            )
-            val startRight = point(
-                x = start.x + cos(shaftAngle + headAngle).toFloat() * headLength,
-                y = start.y + sin(shaftAngle + headAngle).toFloat() * headLength,
-                template = template,
-            )
-            points += linePoints(start, startLeft, samplesForLength(headLength)).drop(1)
-            points += linePoints(start, startRight, samplesForLength(headLength)).drop(1)
+        val baseHeadLength = (shaftLength * 0.18f).coerceIn(18f, 48f)
+        val maxHeadLength = shaftLength * if (doubleEnded) 0.35f else 0.45f
+        val headLength = min(baseHeadLength, maxHeadLength)
+
+        val endHead = arrowHead(tip = end, shaftAngle = shaftAngle, headLength = headLength, headAngle = headAngle, template = template)
+        val startHead = if (doubleEnded) {
+            arrowHead(tip = start, shaftAngle = shaftAngle + PI, headLength = headLength, headAngle = headAngle, template = template)
+        } else {
+            null
         }
+
+        val shaftStart = startHead?.baseCenter ?: start
+        val shaftEnd = endHead.baseCenter
+        val points = mutableListOf<StrokePoint>()
+
+        if (startHead != null) {
+            points += triangleHeadPoints(startHead, template, endAtTip = false)
+            points += linePoints(shaftStart, shaftEnd, samplesForLength(distance(shaftStart, shaftEnd))).drop(1)
+        } else {
+            points += linePoints(shaftStart, shaftEnd, samplesForLength(distance(shaftStart, shaftEnd)))
+        }
+
+        points += triangleHeadPoints(endHead, template, endAtTip = true).drop(1)
+
         return points.mapIndexed { index, strokePoint ->
             strokePoint.copy(pressure = template.pressure.coerceAtLeast(0.5f), elapsedTimeMillis = index.toLong() * 8L)
         }
@@ -416,6 +573,60 @@ object ShapeRecognizer {
             point(centerX + side * 0.5f, bottom, template),
             point(centerX - side * 0.5f, bottom, template),
         )
+    }
+
+    private fun equilateralTriangleFromCorners(corners: List<StrokePoint>, template: StrokePoint): List<StrokePoint> {
+        if (corners.size != 3) return corners
+        val centerX = corners.map { it.x }.average().toFloat()
+        val centerY = corners.map { it.y }.average().toFloat()
+        val radius = corners.map { hypot(it.x - centerX, it.y - centerY) }.average().toFloat().coerceAtLeast(1f)
+        val startAngle = atan2(corners.first().y - centerY, corners.first().x - centerX)
+        return (0 until 3).map { index ->
+            val angle = startAngle + 2f * PI.toFloat() * index / 3f
+            point(centerX + cos(angle) * radius, centerY + sin(angle) * radius, template)
+        }
+    }
+
+    private fun isoscelesTriangleFromCorners(corners: List<StrokePoint>, template: StrokePoint): List<StrokePoint> {
+        if (corners.size != 3) return corners
+        val sides = polygonSideLengths(corners)
+        val apexIndex = when {
+            abs(sides[0] - sides[2]) / max(sides[0], sides[2]).coerceAtLeast(1f) < 0.16f -> 0
+            abs(sides[0] - sides[1]) / max(sides[0], sides[1]).coerceAtLeast(1f) < 0.16f -> 1
+            else -> 2
+        }
+        val apex = corners[apexIndex]
+        val baseA = corners[(apexIndex + 1) % 3]
+        val baseB = corners[(apexIndex + 2) % 3]
+        val baseMidX = (baseA.x + baseB.x) * 0.5f
+        val baseMidY = (baseA.y + baseB.y) * 0.5f
+        val axisX = baseMidX - apex.x
+        val axisY = baseMidY - apex.y
+        val axisLength = hypot(axisX, axisY).coerceAtLeast(1f)
+        val perpX = -axisY / axisLength
+        val perpY = axisX / axisLength
+        val halfBase = distance(baseA, baseB) * 0.5f
+        val left = point(baseMidX + perpX * halfBase, baseMidY + perpY * halfBase, template)
+        val right = point(baseMidX - perpX * halfBase, baseMidY - perpY * halfBase, template)
+        return listOf(apex, left, right)
+    }
+
+    private fun rightTriangleFromCorners(corners: List<StrokePoint>, template: StrokePoint): List<StrokePoint> {
+        if (corners.size != 3) return corners
+        val rightIndex = cornerAngles(corners).withIndex().minByOrNull { abs(it.value - 90f) }?.index ?: return corners
+        val right = corners[rightIndex]
+        val previous = corners[(rightIndex - 1 + 3) % 3]
+        val next = corners[(rightIndex + 1) % 3]
+        val vx = previous.x - right.x
+        val vy = previous.y - right.y
+        val vLength = hypot(vx, vy).coerceAtLeast(1f)
+        val nextLength = distance(right, next)
+        val cross = vx * (next.y - right.y) - vy * (next.x - right.x)
+        val sign = if (cross >= 0f) 1f else -1f
+        val perpX = -vy / vLength * sign
+        val perpY = vx / vLength * sign
+        val snappedNext = point(right.x + perpX * nextLength, right.y + perpY * nextLength, template)
+        return listOf(previous, right, snappedNext)
     }
 
     private fun regularPolygonCorners(bounds: RectF, template: StrokePoint, sides: Int): List<StrokePoint> {
@@ -486,15 +697,19 @@ object ShapeRecognizer {
     private fun fitsPolygon(points: List<StrokePoint>, corners: List<StrokePoint>, toleranceRatio: Float): Boolean {
         val bounds = boundsOf(points) ?: return false
         val tolerance = max(6f, bounds.diagonal() * toleranceRatio)
+        return polygonFitError(points, corners) <= tolerance
+    }
+
+    private fun polygonFitError(points: List<StrokePoint>, corners: List<StrokePoint>): Float {
+        if (points.isEmpty() || corners.size < 2) return Float.MAX_VALUE
         val closed = corners + corners.first()
-        val averageError = points.map { point ->
+        return points.map { point ->
             var best = Float.MAX_VALUE
             for (index in 0 until closed.lastIndex) {
                 best = min(best, pointLineDistance(point, closed[index], closed[index + 1]))
             }
             best
         }.average().toFloat()
-        return averageError <= tolerance
     }
 
     private fun cornerAngles(corners: List<StrokePoint>): List<Float> {
