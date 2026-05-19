@@ -32,12 +32,10 @@ class BitmapPool(private val maxSizeBytes: Int) {
             if (pool != null && pool.isNotEmpty()) {
                 val bitmap = pool.removeAt(pool.size - 1)
                 if (bitmap.width == width && bitmap.height == height && bitmap.config == config) {
-                    currentSizeBytes.addAndGet(-bitmap.byteSize())
                     bitmap.eraseColor(Color.TRANSPARENT)
                     return bitmap
                 }
                 // If mismatch, recycle it and decrease current size
-                currentSizeBytes.addAndGet(-bitmap.byteSize())
                 bitmap.recycle()
             }
         }
@@ -48,7 +46,7 @@ class BitmapPool(private val maxSizeBytes: Int) {
     fun recycle(bitmap: Bitmap) {
         val width = bitmap.width
         val height = bitmap.height
-        val size = bitmap.byteSize()
+        val size = width * height * 4
         val key = width xor (height shl 16)
 
         synchronized(pools) {
@@ -69,9 +67,5 @@ class BitmapPool(private val maxSizeBytes: Int) {
             pools.clear()
             currentSizeBytes.set(0)
         }
-    }
-
-    private fun Bitmap.byteSize(): Int {
-        return runCatching { allocationByteCount }.getOrDefault(width * height * 4)
     }
 }

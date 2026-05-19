@@ -231,26 +231,12 @@ object InkBackendFactory {
 
     fun createHistoryRenderer(context: Context): InkHistoryRenderer {
         val activityManager = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val memoryClassMb = activityManager?.let { manager ->
-            maxOf(manager.memoryClass, manager.largeMemoryClass.takeIf { it > 0 } ?: manager.memoryClass)
-        } ?: 256
-        val memoryClassKb = memoryClassMb * 1024
-        val isLowRamDevice = activityManager?.isLowRamDevice == true
-        val cacheFraction = if (isLowRamDevice) HISTORY_CACHE_FRACTION + 4 else HISTORY_CACHE_FRACTION
-        val minCacheKb = if (isLowRamDevice) HISTORY_CACHE_MIN_KB / 2 else HISTORY_CACHE_MIN_KB
-        val maxCacheKb = if (isLowRamDevice) HISTORY_CACHE_MAX_KB / 2 else HISTORY_CACHE_MAX_KB
-        val cacheSizeKb = (memoryClassKb / cacheFraction).coerceIn(minCacheKb, maxCacheKb)
-        val poolMultiplier = when {
-            isLowRamDevice -> 0.75f
-            memoryClassMb >= 512 -> 2f
-            else -> 1.25f
-        }
-        val bitmapPoolSizeKb = (cacheSizeKb * poolMultiplier).toInt().coerceAtLeast(4 * 1024)
+        val memoryClassKb = (activityManager?.memoryClass ?: 256) * 1024
+        val cacheSizeKb = (memoryClassKb / HISTORY_CACHE_FRACTION).coerceIn(HISTORY_CACHE_MIN_KB, HISTORY_CACHE_MAX_KB)
         return TiledInkHistoryRenderer(
             delegate = AndroidxInkHistoryRenderer(),
             tileSizePx = HISTORY_TILE_SIZE_PX,
-            maxCacheSizeKb = cacheSizeKb,
-            bitmapPoolSizeKb = bitmapPoolSizeKb,
+            maxCacheSizeKb = cacheSizeKb
         )
     }
 }

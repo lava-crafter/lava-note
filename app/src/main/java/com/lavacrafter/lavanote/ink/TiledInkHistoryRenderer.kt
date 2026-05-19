@@ -33,10 +33,9 @@ class TiledInkHistoryRenderer(
     private val delegate: InkHistoryRenderer,
     private val tileSizePx: Int,
     maxCacheSizeKb: Int,
-    bitmapPoolSizeKb: Int = maxCacheSizeKb * 2,
     private val scaleBucketStep: Float = 0.125f
 ) : InkHistoryRenderer {
-    private val bitmapPool = BitmapPool(bitmapPoolSizeKb * 1024)
+    private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private val imageObjectRenderer = ImageObjectRenderer()
     private data class TileKey(
         val contentRevision: Long,
@@ -154,11 +153,7 @@ class TiledInkHistoryRenderer(
                     Math.round(tileScreenRect.bottom).toFloat()
                 )
                 val bitmap = obtainTileBitmap(renderState, tileDocumentRect, scaleBucket, tileX, tileY, strokeDrawer)
-                if (bitmap != null) {
-                    canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
-                } else {
-                    drawTileDirect(canvas, renderState, tileDocumentRect, roundedRect, strokeDrawer)
-                }
+                canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
             }
         }
     }
@@ -321,7 +316,7 @@ class TiledInkHistoryRenderer(
         tileX: Int,
         tileY: Int,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
-    ): Bitmap? {
+    ): Bitmap {
         val key = buildTileKey(state, renderDocumentRect, scaleBucket, tileX, tileY)
         synchronized(cache) {
             cache.get(key)?.let {
@@ -329,35 +324,11 @@ class TiledInkHistoryRenderer(
             }
         }
 
-        if (state.isInteracting) {
-            return null
-        }
-
         val bitmap = renderTileBitmap(state, renderDocumentRect, scaleBucket, strokeDrawer)
         synchronized(cache) {
             cache.put(key, bitmap)
         }
         return bitmap
-    }
-
-    private fun drawTileDirect(
-        canvas: Canvas,
-        state: InkHistoryRenderState,
-        renderDocumentRect: RectF,
-        tileScreenRect: RectF,
-        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
-    ) {
-        val saveCount = canvas.save()
-        try {
-            canvas.clipRect(tileScreenRect)
-            delegate.render(
-                canvas,
-                state.copy(viewportRect = RectF(renderDocumentRect)),
-                strokeDrawer
-            )
-        } finally {
-            canvas.restoreToCount(saveCount)
-        }
     }
 
     private fun renderTileBitmap(
