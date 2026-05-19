@@ -854,7 +854,24 @@ fun CanvasScreen(
     }
     
     fun scheduleHistoryPrefetch() {
-        // No-op
+        cancelHistoryPrefetch()
+        val historyView = historyCanvasViewRef.value ?: return
+        val scaleBucket = if (scale < 0f) 1f else scale
+        val renderState = historyView.snapshotRenderState(renderScaleBucket = scaleBucket)
+            ?.copy(isInteracting = false)
+            ?: return
+        val buckets = listOf(
+            scaleBucket,
+            scaleBucket * 0.875f,
+            scaleBucket * 1.125f,
+        )
+        val job = scope.launch {
+            delay(80)
+            withContext(Dispatchers.Default) {
+                historyView.prefetchHistoryCache(renderState, buckets)
+            }
+        }
+        historyPrefetchJobRef.set(job)
     }
 
     fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
@@ -2709,6 +2726,21 @@ fun CanvasScreen(
             return true
         }
 
+        fun beginTouchNavigationTransform() {
+            cancelViewportFling()
+            isTransforming = true
+            historyCanvasViewRef.value?.setInteracting(true)
+            cancelHistoryPrefetch()
+            PdfRenderCoordinator.shared(context)?.cancelNonLowQualityWork(noteId)
+        }
+
+        fun endTouchNavigationTransform() {
+            isTransforming = false
+            historyCanvasViewRef.value?.rebuildHistory()
+            scheduleHistoryPrefetch()
+            historyCanvasViewRef.value?.setInteracting(false)
+        }
+
         fun addNextPage() {
             val layout = pageLayout ?: return
             val currentScale = currentCanvasScale()
@@ -2862,6 +2894,7 @@ fun CanvasScreen(
                                 isTransforming = true
                                 historyCanvasViewRef.value?.setInteracting(true)
                                 cancelHistoryPrefetch()
+                                PdfRenderCoordinator.shared(context)?.cancelNonLowQualityWork(noteId)
                             }
                             if (isMultiTouch) {
                                 gestureHadMultiTouch = true
@@ -2968,7 +3001,9 @@ fun CanvasScreen(
                         view.pivotX = 0f
                         view.pivotY = 0f
                         view.setViewportTransform(viewportTransform)
-                        view.setRenderScaleBucket(viewportTransform.safeScale)
+                        if (!isTransforming) {
+                            view.setRenderScaleBucket(viewportTransform.safeScale)
+                        }
 
                         view.canvasConfig = canvasConfig
                         view.canvasDimensions = canvasDimensions
@@ -3043,11 +3078,12 @@ fun CanvasScreen(
 
                                      if (isStylusOnlyNavigationCandidate && !isStylusLikeTool && !isActivePointerStylus) {
                                          when (event.actionMasked) {
-                                             MotionEvent.ACTION_DOWN,
-                                             MotionEvent.ACTION_POINTER_DOWN -> {
-                                                 updateTouchNavigationTracking(touchNavigationPoints(event))
-                                                 return@setOnTouchListener true
-                                             }
+                                              MotionEvent.ACTION_DOWN,
+                                              MotionEvent.ACTION_POINTER_DOWN -> {
+                                                  beginTouchNavigationTransform()
+                                                  updateTouchNavigationTracking(touchNavigationPoints(event))
+                                                  return@setOnTouchListener true
+                                              }
 
                                              MotionEvent.ACTION_MOVE -> {
                                                  if (touchNavigationActive) {
@@ -3056,20 +3092,25 @@ fun CanvasScreen(
                                                  }
                                              }
 
-                                             MotionEvent.ACTION_UP,
-                                             MotionEvent.ACTION_POINTER_UP -> {
-                                                 if (touchNavigationActive) {
-                                                     updateTouchNavigationTracking(touchNavigationPoints(event, excludeActionIndex = true))
-                                                     return@setOnTouchListener true
-                                                 }
-                                             }
+                                              MotionEvent.ACTION_UP,
+                                              MotionEvent.ACTION_POINTER_UP -> {
+                                                  if (touchNavigationActive) {
+                                                      val remainingPoints = touchNavigationPoints(event, excludeActionIndex = true)
+                                                      updateTouchNavigationTracking(remainingPoints)
+                                                      if (remainingPoints.isEmpty()) {
+                                                          endTouchNavigationTransform()
+                                                      }
+                                                      return@setOnTouchListener true
+                                                  }
+                                              }
 
-                                             MotionEvent.ACTION_CANCEL -> {
-                                                 if (touchNavigationActive) {
-                                                     updateTouchNavigationTracking(emptyList())
-                                                     return@setOnTouchListener true
-                                                 }
-                                             }
+                                              MotionEvent.ACTION_CANCEL -> {
+                                                  if (touchNavigationActive) {
+                                                      updateTouchNavigationTracking(emptyList())
+                                                      endTouchNavigationTransform()
+                                                      return@setOnTouchListener true
+                                                  }
+                                              }
                                          }
                                      }
 

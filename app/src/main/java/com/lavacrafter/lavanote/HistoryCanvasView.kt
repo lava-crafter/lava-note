@@ -60,11 +60,18 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var lastSnapshotInvalidateUptimeMs: Long = 0L
     @Volatile
     private var pendingSettleInvalidate: Boolean = false
+    @Volatile
+    private var pendingSnapshotInvalidate: Boolean = false
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
             postInvalidateOnAnimation()
         }
+    }
+    private val snapshotInvalidateRunnable = Runnable {
+        pendingSnapshotInvalidate = false
+        lastSnapshotInvalidateUptimeMs = SystemClock.uptimeMillis()
+        postInvalidateOnAnimation()
     }
     var noteId: Long? = null
     var pageContents: List<PageContentData> = emptyList()
@@ -131,20 +138,10 @@ class HistoryCanvasView @JvmOverloads constructor(
         setWillNotDraw(false)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
-            val now = SystemClock.uptimeMillis()
-            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
-                return@setOnSnapshotCachedListener
-            }
-            lastSnapshotInvalidateUptimeMs = now
-            postInvalidateOnAnimation()
+            requestSnapshotInvalidate()
         }
         com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared().setOnSnapshotCachedListener {
-            val now = SystemClock.uptimeMillis()
-            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
-                return@setOnSnapshotCachedListener
-            }
-            lastSnapshotInvalidateUptimeMs = now
-            postInvalidateOnAnimation()
+            requestSnapshotInvalidate()
         }
     }
 
@@ -293,6 +290,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         cancelSettleInvalidate()
+        cancelSnapshotInvalidate()
         super.onDetachedFromWindow()
     }
 
@@ -320,6 +318,30 @@ class HistoryCanvasView @JvmOverloads constructor(
         }
         removeCallbacks(settleInvalidateRunnable)
         pendingSettleInvalidate = false
+    }
+
+    private fun requestSnapshotInvalidate() {
+        val now = SystemClock.uptimeMillis()
+        val elapsedMs = now - lastSnapshotInvalidateUptimeMs
+        if (elapsedMs >= SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
+            cancelSnapshotInvalidate()
+            lastSnapshotInvalidateUptimeMs = now
+            postInvalidateOnAnimation()
+            return
+        }
+        if (pendingSnapshotInvalidate) {
+            return
+        }
+        pendingSnapshotInvalidate = true
+        postDelayed(snapshotInvalidateRunnable, SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS - elapsedMs)
+    }
+
+    private fun cancelSnapshotInvalidate() {
+        if (!pendingSnapshotInvalidate) {
+            return
+        }
+        removeCallbacks(snapshotInvalidateRunnable)
+        pendingSnapshotInvalidate = false
     }
 
     private fun Matrix.toCanvasViewportTransform(fallback: CanvasViewportTransform): CanvasViewportTransform {

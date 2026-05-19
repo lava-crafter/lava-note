@@ -21,6 +21,7 @@ import java.io.File
 
 internal enum class PdfRenderQuality {
     LOW,
+    MEDIUM,
     HIGH,
 }
 

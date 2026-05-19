@@ -7,8 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
 @RunWith(AndroidJUnit4::class)
 class ShapeRecognizerTest {
@@ -80,6 +83,23 @@ class ShapeRecognizerTest {
         assertTrue("ratio=${metrics.shortToLongRatio} rightErr=${metrics.rightError}", metrics.shortToLongRatio < 0.75f)
     }
 
+    @Test
+    fun recognizesNearCircleAndNormalizesOutputToTrueCircle() {
+        val nearCircle = sampledEllipseStroke(
+            centerX = 120f,
+            centerY = 120f,
+            radiusX = 80f,
+            radiusY = 60f,
+        )
+
+        val result = ShapeRecognizer.recognize(nearCircle)
+        val bounds = boundsOf(result.points)
+        val ratio = min(bounds.second, bounds.first) / max(bounds.first, bounds.second)
+
+        assertEquals(RecognizedShapeType.CIRCLE, result.type)
+        assertTrue("outputRatio=$ratio width=${bounds.first} height=${bounds.second}", ratio > 0.98f)
+    }
+
     private fun stroke(vararg coordinates: Pair<Float, Float>): List<StrokePoint> {
         return coordinates.mapIndexed { index, (x, y) ->
             StrokePoint(
@@ -110,6 +130,23 @@ class ShapeRecognizerTest {
         return stroke(*sampled.toTypedArray())
     }
 
+    private fun sampledEllipseStroke(
+        centerX: Float,
+        centerY: Float,
+        radiusX: Float,
+        radiusY: Float,
+        samples: Int = 48,
+    ): List<StrokePoint> {
+        return stroke(*Array(samples + 1) { index ->
+            val angle = index * 2.0 * Math.PI / samples
+            (
+                centerX + cos(angle).toFloat() * radiusX
+            ) to (
+                centerY + sin(angle).toFloat() * radiusY
+            )
+        })
+    }
+
     private fun triangleMetrics(points: List<StrokePoint>): TriangleMetrics {
         val corners = points
             .groupBy { it.x to it.y }
@@ -129,6 +166,14 @@ class ShapeRecognizerTest {
 
     private fun distance(a: Pair<Float, Float>, b: Pair<Float, Float>): Float {
         return hypot(a.first - b.first, a.second - b.second)
+    }
+
+    private fun boundsOf(points: List<StrokePoint>): Pair<Float, Float> {
+        val minX = points.minOf { it.x }
+        val maxX = points.maxOf { it.x }
+        val minY = points.minOf { it.y }
+        val maxY = points.maxOf { it.y }
+        return (maxX - minX) to (maxY - minY)
     }
 
     private data class TriangleMetrics(

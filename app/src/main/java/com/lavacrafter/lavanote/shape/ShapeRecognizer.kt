@@ -147,7 +147,7 @@ object ShapeRecognizer {
             }
             5 -> generateForcedShape(listOf(points), bounds, ShapeToolMode.PENTAGON)
             6 -> generateForcedShape(listOf(points), bounds, ShapeToolMode.HEXAGON)
-            else -> if (ratio > 0.82f) {
+            else -> if (ratio > 0.76f) {
                 generateForcedShape(listOf(points), bounds, ShapeToolMode.CIRCLE)
             } else {
                 ShapeRecognitionResult(RecognizedShapeType.TRIANGLE, points)
@@ -180,7 +180,7 @@ object ShapeRecognizer {
             ShapeToolMode.RECTANGLE -> ShapeRecognitionResult(RecognizedShapeType.RECTANGLE, polygonPoints(rectCorners(bounds, template), template))
             ShapeToolMode.CIRCLE -> ShapeRecognitionResult(
                 RecognizedShapeType.CIRCLE,
-                ellipsePoints(bounds.centerX(), bounds.centerY(), bounds.width() * 0.5f, bounds.height() * 0.5f, 96, template)
+                circlePoints(bounds, template)
             )
             ShapeToolMode.TRIANGLE -> ShapeRecognitionResult(RecognizedShapeType.TRIANGLE, polygonPoints(triangleCorners(bounds, template), template))
             ShapeToolMode.PENTAGON -> ShapeRecognitionResult(RecognizedShapeType.PENTAGON, polygonPoints(regularPolygonCorners(bounds, template, 5), template))
@@ -224,7 +224,7 @@ object ShapeRecognizer {
     }
 
     private fun recognizeCircle(points: List<StrokePoint>, bounds: RectF, minDim: Float, maxDim: Float, cornerCount: Int): ShapeRecognitionResult? {
-        if (minDim <= 0f || minDim / maxDim < 0.78f) return null
+        if (minDim <= 0f || minDim / maxDim < 0.72f) return null
         if (cornerCount in 3..6) return null
         val centerX = bounds.centerX()
         val centerY = bounds.centerY()
@@ -239,7 +239,7 @@ object ShapeRecognizer {
         if (perimeterRatio !in 0.82f..1.18f) return null
         return ShapeRecognitionResult(
             RecognizedShapeType.CIRCLE,
-            ellipsePoints(centerX, centerY, bounds.width() * 0.5f, bounds.height() * 0.5f, 96, points.first())
+            circlePoints(bounds, points.first())
         )
     }
 
@@ -674,6 +674,11 @@ object ShapeRecognizer {
                 elapsedTimeMillis = index.toLong() * 8L,
             )
         }
+    }
+
+    private fun circlePoints(bounds: RectF, template: StrokePoint): List<StrokePoint> {
+        val radius = min(bounds.width(), bounds.height()) * 0.5f
+        return ellipsePoints(bounds.centerX(), bounds.centerY(), radius, radius, 96, template)
     }
 
     private fun rectCorners(bounds: RectF, template: StrokePoint): List<StrokePoint> {

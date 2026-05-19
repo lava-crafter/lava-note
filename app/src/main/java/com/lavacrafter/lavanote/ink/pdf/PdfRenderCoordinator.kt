@@ -21,6 +21,7 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
+import android.app.ActivityManager
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
@@ -62,6 +63,7 @@ internal class PdfRenderCoordinator private constructor(
         private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_PER_PAGE: Int = 4
         private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_TOTAL: Int = 12
         private const val VERBOSE_LOGS: Boolean = false
+        private const val ENABLE_RENDER_LOGS: Boolean = true
 
         @Volatile
         private var instance: PdfRenderCoordinator? = null
@@ -105,24 +107,37 @@ internal class PdfRenderCoordinator private constructor(
     private val snapshotRevisionCounter: AtomicLong = AtomicLong(0L)
     private val renderSemaphore = Semaphore(MAX_ACTIVE_RENDERS)
     private val lowQualityKeysByIdentity: ConcurrentHashMap<PdfPageIdentity, LinkedHashSet<PdfBitmapCacheKey>> = ConcurrentHashMap()
+    private val mediumQualityKeysByIdentity: ConcurrentHashMap<PdfPageIdentity, LinkedHashSet<PdfBitmapCacheKey>> = ConcurrentHashMap()
     private val highQualityKeysByIdentity: ConcurrentHashMap<PdfPageIdentity, LinkedHashSet<PdfBitmapCacheKey>> = ConcurrentHashMap()
 
     private val lowQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
+    private val mediumQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
     private val highQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
 
     init {
-        val activityManager = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-        val memoryClassMb: Int = activityManager?.memoryClass ?: 128
+        val activityManager = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memoryClassMb: Int = activityManager?.let { manager ->
+            max(manager.memoryClass, manager.largeMemoryClass.takeIf { it > 0 } ?: manager.memoryClass)
+        } ?: 128
+        val isLowRamDevice = activityManager?.isLowRamDevice == true
+        val budgetDivisor = if (isLowRamDevice) CACHE_BUDGET_DIVISOR * 2 else CACHE_BUDGET_DIVISOR
+        val maxCacheBytes = if (isLowRamDevice) MAX_CACHE_MB * 1024L * 1024L / 2L else MAX_CACHE_MB * 1024L * 1024L
+        val minCacheBytes = if (isLowRamDevice) MIN_CACHE_MB * 1024L * 1024L / 2L else MIN_CACHE_MB * 1024L * 1024L
         val cacheBudgetBytes: Long = max(
-            MIN_CACHE_MB * 1024L * 1024L,
+            minCacheBytes,
             min(
-                MAX_CACHE_MB * 1024L * 1024L,
-                (memoryClassMb.toLong() * 1024L * 1024L) / CACHE_BUDGET_DIVISOR,
+                maxCacheBytes,
+                (memoryClassMb.toLong() * 1024L * 1024L) / budgetDivisor,
             ),
         )
-        val lowBudget: Int = max(8L * 1024L * 1024L, cacheBudgetBytes / 3L).toInt()
-        val highBudget: Int = max(8L * 1024L * 1024L, cacheBudgetBytes - lowBudget.toLong()).toInt()
+        val minLowBudget = if (isLowRamDevice) 4L * 1024L * 1024L else 6L * 1024L * 1024L
+        val minMediumBudget = if (isLowRamDevice) 4L * 1024L * 1024L else 8L * 1024L * 1024L
+        val minHighBudget = if (isLowRamDevice) 6L * 1024L * 1024L else 8L * 1024L * 1024L
+        val lowBudget: Int = max(minLowBudget, cacheBudgetBytes / 5L).toInt()
+        val mediumBudget: Int = max(minMediumBudget, cacheBudgetBytes / 3L).toInt()
+        val highBudget: Int = max(minHighBudget, cacheBudgetBytes - lowBudget.toLong() - mediumBudget.toLong()).toInt()
         lowQualityCache = buildCache(lowBudget, PdfRenderQuality.LOW)
+        mediumQualityCache = buildCache(mediumBudget, PdfRenderQuality.MEDIUM)
         highQualityCache = buildCache(highBudget, PdfRenderQuality.HIGH)
     }
 
@@ -320,6 +335,7 @@ internal class PdfRenderCoordinator private constructor(
     fun clear(noteId: Long? = null) {
         snapshotRevisionCounter.incrementAndGet()
         clearCache(lowQualityCache, noteId)
+        clearCache(mediumQualityCache, noteId)
         clearCache(highQualityCache, noteId)
 
         if (noteId == null) {
@@ -352,6 +368,35 @@ internal class PdfRenderCoordinator private constructor(
                     iterator.remove()
                 }
             }
+        }
+    }
+
+    fun cancelNonLowQualityWork(noteId: Long? = null) {
+        inFlightRequests.entries.forEach { entry ->
+            val key = entry.key
+            if (key.quality == PdfRenderQuality.LOW) {
+                return@forEach
+            }
+            if (noteId != null && key.identity.noteId != noteId) {
+                return@forEach
+            }
+            entry.value.cancel()
+            inFlightRequests.remove(key, entry.value)
+        }
+    }
+
+    fun hasCachedSnapshot(identity: PdfPageIdentity, quality: PdfRenderQuality): Boolean {
+        return snapshotsForIdentity(cacheFor(quality), indexFor(quality), identity).isNotEmpty()
+    }
+
+    fun cancelLowerQualityWork(identity: PdfPageIdentity) {
+        inFlightRequests.entries.forEach { entry ->
+            val key = entry.key
+            if (key.identity != identity || key.quality == PdfRenderQuality.HIGH) {
+                return@forEach
+            }
+            entry.value.cancel()
+            inFlightRequests.remove(key, entry.value)
         }
     }
 
@@ -580,6 +625,14 @@ internal class PdfRenderCoordinator private constructor(
         indexCacheKey(snapshot.cacheKey)
         snapshotRevisionCounter.incrementAndGet()
         onSnapshotCached?.invoke(snapshot.cacheKey)
+        if (BuildConfig.DEBUG && ENABLE_RENDER_LOGS) {
+            val key = snapshot.cacheKey
+            Log.d(
+                TAG,
+                "cached quality=${key.quality} page=${key.identity.pageIndex} noteId=${key.identity.noteId} size=${key.widthPx}x${key.heightPx} " +
+                    "scale=${"%.2f".format(key.scaleBucket)} wholePage=${key.isWholePage}"
+            )
+        }
     }
 
     private fun clearCache(
@@ -611,6 +664,8 @@ internal class PdfRenderCoordinator private constructor(
     private fun cacheFor(quality: PdfRenderQuality): LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> {
         return if (quality == PdfRenderQuality.HIGH) {
             highQualityCache
+        } else if (quality == PdfRenderQuality.MEDIUM) {
+            mediumQualityCache
         } else {
             lowQualityCache
         }
@@ -642,9 +697,15 @@ internal class PdfRenderCoordinator private constructor(
     ): List<PdfBitmapSnapshot> {
         return if (quality == PdfRenderQuality.HIGH) {
             snapshotsForIdentity(highQualityCache, highQualityKeysByIdentity, identity)
+        } else if (quality == PdfRenderQuality.MEDIUM) {
+            buildList {
+                addAll(snapshotsForIdentity(mediumQualityCache, mediumQualityKeysByIdentity, identity))
+                addAll(snapshotsForIdentity(highQualityCache, highQualityKeysByIdentity, identity))
+            }
         } else {
             buildList {
                 addAll(snapshotsForIdentity(lowQualityCache, lowQualityKeysByIdentity, identity))
+                addAll(snapshotsForIdentity(mediumQualityCache, mediumQualityKeysByIdentity, identity))
                 addAll(snapshotsForIdentity(highQualityCache, highQualityKeysByIdentity, identity))
             }
         }
@@ -692,6 +753,8 @@ internal class PdfRenderCoordinator private constructor(
     private fun indexFor(quality: PdfRenderQuality): ConcurrentHashMap<PdfPageIdentity, LinkedHashSet<PdfBitmapCacheKey>> {
         return if (quality == PdfRenderQuality.HIGH) {
             highQualityKeysByIdentity
+        } else if (quality == PdfRenderQuality.MEDIUM) {
+            mediumQualityKeysByIdentity
         } else {
             lowQualityKeysByIdentity
         }

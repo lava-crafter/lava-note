@@ -27,6 +27,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -47,6 +51,7 @@ fun RightFastScrollIndicator(
 ) {
     val thumbHeight = 42.dp
     val density = LocalDensity.current
+    var dragAnchorOffsetPx by remember { mutableFloatStateOf(0f) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -60,14 +65,21 @@ fun RightFastScrollIndicator(
                     onDragStart = { offset ->
                         onDragStateChange(true)
                         val trackHeight = size.height.toFloat().coerceAtLeast(1f)
-                        onProgressChange((offset.y / trackHeight).coerceIn(0f, 1f))
+                        val thumbHeightPx = with(density) { thumbHeight.toPx() }
+                        val thumbTravelPx = (trackHeight - thumbHeightPx).coerceAtLeast(1f)
+                        val currentThumbTopPx = progress.coerceIn(0f, 1f) * thumbTravelPx
+                        dragAnchorOffsetPx = (offset.y - currentThumbTopPx).coerceIn(0f, thumbHeightPx)
+                        onProgressChange((currentThumbTopPx / thumbTravelPx).coerceIn(0f, 1f))
                     },
                     onDragEnd = { onDragStateChange(false) },
                     onDragCancel = { onDragStateChange(false) },
                 ) { change, _ ->
                     change.consume()
                     val trackHeight = size.height.toFloat().coerceAtLeast(1f)
-                    onProgressChange((change.position.y / trackHeight).coerceIn(0f, 1f))
+                    val thumbHeightPx = with(density) { thumbHeight.toPx() }
+                    val thumbTravelPx = (trackHeight - thumbHeightPx).coerceAtLeast(1f)
+                    val thumbTopPx = (change.position.y - dragAnchorOffsetPx).coerceIn(0f, thumbTravelPx)
+                    onProgressChange((thumbTopPx / thumbTravelPx).coerceIn(0f, 1f))
                 }
             },
     ) {
