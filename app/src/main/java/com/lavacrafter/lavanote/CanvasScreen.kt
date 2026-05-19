@@ -174,6 +174,20 @@ import kotlin.math.roundToInt
 
 private const val MAX_UNDO_STEPS = 50
 private const val SHAPE_RECOGNITION_IDLE_MS = 2_000L
+
+private fun defaultPdfExportFileName(noteTitle: String?): String {
+    val safeTitle = noteTitle
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+        ?.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+        ?.replace(Regex("\\s+"), "_")
+        ?.trim('_', '.', ' ')
+        ?.takeIf { it.isNotBlank() }
+        ?: "note"
+    val date = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+    return "${safeTitle}_$date.pdf"
+}
+
 private fun colorBrightness(color: ComposeColor): Float {
     val hsv = FloatArray(3)
     Color.colorToHSV(color.toArgb(), hsv)
@@ -674,6 +688,7 @@ fun CanvasScreen(
     val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
     val pageContents = remember(noteId) { mutableStateListOf<PageContentData>() }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
+    val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     var activeMathPageIndex by remember(noteId) { mutableStateOf(0) }
     var selectedMathWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
@@ -706,6 +721,8 @@ fun CanvasScreen(
     var pdfImportRefreshToken by rememberSaveable { mutableIntStateOf(0) }
     var pdfImportAnchorPageIndex by rememberSaveable { mutableIntStateOf(0) }
     var pdfImportAnchorPageCount by rememberSaveable { mutableIntStateOf(0) }
+    var pdfExportErrorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var pdfExportInFlight by rememberSaveable { mutableStateOf(false) }
     var toolbarBoundsPx by remember(noteId) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
 
     fun refreshInProgressOverlayVisibility() {
@@ -2117,6 +2134,61 @@ fun CanvasScreen(
         canvasConfig.dimensions
     }
 
+    val pdfExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri: Uri? ->
+        if (uri == null) {
+            return@rememberLauncherForActivityResult
+        }
+
+        scope.launch {
+            pdfExportInFlight = true
+            pdfExportErrorMessage = null
+            try {
+                compactNow()?.join()
+                val exportPageLayout = currentPageLayout()
+                    ?: throw IllegalStateException("Unable to resolve page layout for PDF export.")
+                val exportMathWidgets = mathWidgets.toList()
+                val exportPageContents = pageContents.toList()
+
+                withContext(Dispatchers.IO) {
+                    notePdfExporter.exportToUri(
+                        targetUri = uri,
+                        noteId = noteId,
+                        drawingData = drawingData,
+                        mathWidgets = exportMathWidgets,
+                        pageLayout = exportPageLayout,
+                        canvasConfig = canvasConfig,
+                        pageContents = exportPageContents,
+                        noteContentFileStore = noteContentFileStore,
+                    )
+                }
+                Toast.makeText(context, "PDF exported.", Toast.LENGTH_SHORT).show()
+            } catch (throwable: Throwable) {
+                if (throwable is java.util.concurrent.CancellationException) {
+                    throw throwable
+                }
+                android.util.Log.e("CanvasScreen", "exportPdf failed noteId=$noteId", throwable)
+                pdfExportErrorMessage = throwable.message?.takeIf { it.isNotBlank() }
+                    ?: "Unable to export PDF."
+            } finally {
+                pdfExportInFlight = false
+            }
+        }
+    }
+
+    fun exportPdfWithFilePicker() {
+        if (pdfExportInFlight) {
+            return
+        }
+        scope.launch {
+            val noteTitle = withContext(Dispatchers.IO) {
+                noteDao.getNoteById(noteId)?.title
+            }
+            pdfExportLauncher.launch(defaultPdfExportFileName(noteTitle))
+        }
+    }
+
     LaunchedEffect(pageLayout) {
         persistCanvasMetrics(pageLayout)
     }
@@ -3396,6 +3468,21 @@ fun CanvasScreen(
                     leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) }
                 )
                 DropdownMenuItem(
+                    text = { Text(if (pdfExportInFlight) "Exporting PDF..." else "Export PDF") },
+                    onClick = {
+                        exportPdfWithFilePicker()
+                        showMoreMenu = false
+                    },
+                    enabled = !pdfExportInFlight,
+                    leadingIcon = {
+                        if (pdfExportInFlight) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.PictureAsPdf, null)
+                        }
+                    }
+                )
+                DropdownMenuItem(
                     text = { Text("Math page") },
                     onClick = {
                         onNavigateToMathPage()
@@ -3440,6 +3527,21 @@ fun CanvasScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = { pdfImportErrorMessage = null }) {
+                        Text(text = "OK")
+                    }
+                },
+            )
+        }
+
+        if (pdfExportErrorMessage != null) {
+            AlertDialog(
+                onDismissRequest = { pdfExportErrorMessage = null },
+                title = { Text(text = "PDF export failed") },
+                text = {
+                    Text(text = pdfExportErrorMessage ?: "Unable to export PDF.")
+                },
+                confirmButton = {
+                    TextButton(onClick = { pdfExportErrorMessage = null }) {
                         Text(text = "OK")
                     }
                 },

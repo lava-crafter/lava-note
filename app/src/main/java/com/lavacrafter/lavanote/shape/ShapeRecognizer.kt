@@ -380,7 +380,6 @@ object ShapeRecognizer {
         val tip: StrokePoint,
         val baseLeft: StrokePoint,
         val baseRight: StrokePoint,
-        val baseCenter: StrokePoint,
     )
 
     private fun dominantLineEndpoints(strokes: List<List<StrokePoint>>): Pair<StrokePoint, StrokePoint> {
@@ -440,48 +439,33 @@ object ShapeRecognizer {
             y = tip.y - sin(shaftAngle + headAngle).toFloat() * headLength,
             template = template,
         )
-        val baseCenter = point((left.x + right.x) * 0.5f, (left.y + right.y) * 0.5f, template)
-        return ArrowHead(tip = tip, baseLeft = left, baseRight = right, baseCenter = baseCenter)
+        return ArrowHead(tip = tip, baseLeft = left, baseRight = right)
     }
 
-    private fun triangleHeadPoints(head: ArrowHead, template: StrokePoint, endAtTip: Boolean): List<StrokePoint> {
+    private fun openArrowHeadPoints(head: ArrowHead, template: StrokePoint, tipAtStart: Boolean): List<StrokePoint> {
         val points = mutableListOf<StrokePoint>()
-        points += head.baseCenter
-        points += linePoints(head.baseCenter, head.baseLeft, samplesForLength(distance(head.baseCenter, head.baseLeft))).drop(1)
-
-        val baseWidth = distance(head.baseLeft, head.baseRight).coerceAtLeast(1f)
-        val fillSteps = (baseWidth / 4f).toInt().coerceIn(2, 18)
-        for (i in 0..fillSteps) {
-            val t = i.toFloat() / fillSteps
-            val left = point(
-                x = head.baseLeft.x + (head.tip.x - head.baseLeft.x) * t,
-                y = head.baseLeft.y + (head.tip.y - head.baseLeft.y) * t,
-                template = template,
-            )
-            val right = point(
-                x = head.baseRight.x + (head.tip.x - head.baseRight.x) * t,
-                y = head.baseRight.y + (head.tip.y - head.baseRight.y) * t,
-                template = template,
-            )
-            val segment = if (i % 2 == 0) {
-                linePoints(left, right, samplesForLength(distance(left, right)))
-            } else {
-                linePoints(right, left, samplesForLength(distance(left, right)))
-            }
-            points += segment.drop(1)
+        val wing1 = head.baseLeft
+        val wing2 = head.baseRight
+        if (tipAtStart) {
+            points += head.tip
+            points += linePoints(head.tip, wing1, samplesForLength(distance(head.tip, wing1))).drop(1)
+            points += linePoints(wing1, head.tip, samplesForLength(distance(head.tip, wing1))).drop(1)
+            points += linePoints(head.tip, wing2, samplesForLength(distance(head.tip, wing2))).drop(1)
+        } else {
+            points += wing1
+            points += linePoints(wing1, head.tip, samplesForLength(distance(head.tip, wing1))).drop(1)
+            points += linePoints(head.tip, wing2, samplesForLength(distance(head.tip, wing2))).drop(1)
+            points += linePoints(wing2, head.tip, samplesForLength(distance(head.tip, wing2))).drop(1)
         }
 
-        if (!endAtTip) {
-            points += linePoints(head.tip, head.baseRight, samplesForLength(distance(head.tip, head.baseRight))).drop(1)
-            points += linePoints(head.baseRight, head.baseCenter, samplesForLength(distance(head.baseRight, head.baseCenter))).drop(1)
+        return points.mapIndexed { index, strokePoint ->
+            strokePoint.copy(pressure = template.pressure.coerceAtLeast(0.5f), elapsedTimeMillis = index.toLong() * 8L)
         }
-
-        return points
     }
 
     private fun arrowPoints(start: StrokePoint, end: StrokePoint, template: StrokePoint, doubleEnded: Boolean): List<StrokePoint> {
         val shaftLength = distance(start, end).coerceAtLeast(1f)
-        val headAngle = Math.toRadians(28.0)
+        val headAngle = Math.toRadians(30.0)
         val shaftAngle = atan2(end.y - start.y, end.x - start.x).toDouble()
         val baseHeadLength = (shaftLength * 0.18f).coerceIn(18f, 48f)
         val maxHeadLength = shaftLength * if (doubleEnded) 0.35f else 0.45f
@@ -494,18 +478,16 @@ object ShapeRecognizer {
             null
         }
 
-        val shaftStart = startHead?.baseCenter ?: start
-        val shaftEnd = endHead.baseCenter
         val points = mutableListOf<StrokePoint>()
 
         if (startHead != null) {
-            points += triangleHeadPoints(startHead, template, endAtTip = false)
-            points += linePoints(shaftStart, shaftEnd, samplesForLength(distance(shaftStart, shaftEnd))).drop(1)
+            points += openArrowHeadPoints(startHead, template, tipAtStart = false)
+            points += linePoints(startHead.tip, endHead.tip, samplesForLength(distance(startHead.tip, endHead.tip))).drop(1)
         } else {
-            points += linePoints(shaftStart, shaftEnd, samplesForLength(distance(shaftStart, shaftEnd)))
+            points += linePoints(start, endHead.tip, samplesForLength(distance(start, endHead.tip)))
         }
 
-        points += triangleHeadPoints(endHead, template, endAtTip = true).drop(1)
+        points += openArrowHeadPoints(endHead, template, tipAtStart = true).drop(1)
 
         return points.mapIndexed { index, strokePoint ->
             strokePoint.copy(pressure = template.pressure.coerceAtLeast(0.5f), elapsedTimeMillis = index.toLong() * 8L)

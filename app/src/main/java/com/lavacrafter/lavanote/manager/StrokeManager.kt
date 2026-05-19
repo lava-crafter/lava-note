@@ -385,17 +385,44 @@ class StrokeManager {
         var lastX = Float.NaN
         var lastY = Float.NaN
         var lastTime = -1L
+        var adjustedElapsedTimeCount = 0
+        val sanitizedPoints = ArrayList<StrokePoint>(points.size)
 
         points.forEach { point ->
-            if (point.x == lastX && point.y == lastY && point.elapsedTimeMillis == lastTime) {
+            val sanitizedElapsedTime = when {
+                lastTime < 0L -> point.elapsedTimeMillis.coerceAtLeast(0L)
+                else -> point.elapsedTimeMillis.coerceAtLeast(lastTime)
+            }
+            if (sanitizedElapsedTime != point.elapsedTimeMillis) {
+                adjustedElapsedTimeCount += 1
+            }
+            val sanitizedPoint = if (sanitizedElapsedTime == point.elapsedTimeMillis) {
+                point
+            } else {
+                point.copy(elapsedTimeMillis = sanitizedElapsedTime)
+            }
+
+            if (sanitizedPoint.x == lastX && sanitizedPoint.y == lastY && sanitizedPoint.elapsedTimeMillis == lastTime) {
                 return@forEach
             }
 
-            inputBatch.add(createStrokeInput(point, toolType, strokeUnitLengthCm))
+            sanitizedPoints.add(sanitizedPoint)
+            inputBatch.add(createStrokeInput(sanitizedPoint, toolType, strokeUnitLengthCm))
             
-            lastX = point.x
-            lastY = point.y
-            lastTime = point.elapsedTimeMillis
+            lastX = sanitizedPoint.x
+            lastY = sanitizedPoint.y
+            lastTime = sanitizedPoint.elapsedTimeMillis
+        }
+
+        if (sanitizedPoints.isEmpty()) {
+            Log.w(TAG, "buildStrokeFromPoints dropped all points strokeId=$strokeId pageIndex=$pageIndex")
+            return null
+        }
+        if (adjustedElapsedTimeCount > 0) {
+            Log.w(
+                TAG,
+                "buildStrokeFromPoints adjusted non-monotonic elapsed times strokeId=$strokeId adjustedPoints=$adjustedElapsedTimeCount inputPoints=${points.size}"
+            )
         }
 
         inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
@@ -417,7 +444,7 @@ class StrokeManager {
             inkStroke = inkStroke,
             geomData = geomData,
             bounds = bounds,
-            points = points,
+            points = sanitizedPoints,
             pageIndex = pageIndex,
             strokeUnitLengthCm = strokeUnitLengthCm
         )
