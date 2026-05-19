@@ -808,6 +808,9 @@ fun CanvasScreen(
     var imageImportAnchorPageHeight by rememberSaveable { mutableStateOf(0f) }
     var pdfExportErrorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var pdfExportInFlight by rememberSaveable { mutableStateOf(false) }
+    var showPdfExportScreen by rememberSaveable { mutableStateOf(false) }
+    var pdfExportDefaultFileName by rememberSaveable { mutableStateOf(defaultPdfExportFileName(null)) }
+    var pendingPdfExportOptions by remember { mutableStateOf<NotePdfExportOptions?>(null) }
     var toolbarBoundsPx by remember(noteId) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
 
     fun refreshInProgressOverlayVisibility() {
@@ -2470,6 +2473,9 @@ fun CanvasScreen(
                 val exportMathWidgets = mathWidgets.toList()
                 val exportPageContents = pageContents.toList()
                 val exportImageObjects = imageObjects.toList()
+                val exportOptions = pendingPdfExportOptions ?: NotePdfExportOptions(
+                    pageIndices = exportPageLayout.orderedPageSpecs().map { it.index }
+                )
 
                 withContext(Dispatchers.IO) {
                     notePdfExporter.exportToUri(
@@ -2482,9 +2488,11 @@ fun CanvasScreen(
                         pageContents = exportPageContents,
                         imageObjects = exportImageObjects,
                         noteContentFileStore = noteContentFileStore,
+                        options = exportOptions,
                     )
                 }
                 Toast.makeText(context, "PDF exported.", Toast.LENGTH_SHORT).show()
+                showPdfExportScreen = false
             } catch (throwable: Throwable) {
                 if (throwable is java.util.concurrent.CancellationException) {
                     throw throwable
@@ -2494,11 +2502,12 @@ fun CanvasScreen(
                     ?: "Unable to export PDF."
             } finally {
                 pdfExportInFlight = false
+                pendingPdfExportOptions = null
             }
         }
     }
 
-    fun exportPdfWithFilePicker() {
+    fun openPdfExportScreen() {
         if (pdfExportInFlight) {
             return
         }
@@ -2506,8 +2515,17 @@ fun CanvasScreen(
             val noteTitle = withContext(Dispatchers.IO) {
                 noteDao.getNoteById(noteId)?.title
             }
-            pdfExportLauncher.launch(defaultPdfExportFileName(noteTitle))
+            pdfExportDefaultFileName = defaultPdfExportFileName(noteTitle)
+            showPdfExportScreen = true
         }
+    }
+
+    fun exportPdfWithFilePicker(fileName: String, options: NotePdfExportOptions) {
+        if (pdfExportInFlight) {
+            return
+        }
+        pendingPdfExportOptions = options
+        pdfExportLauncher.launch(fileName)
     }
 
     LaunchedEffect(pageLayout) {
@@ -3820,7 +3838,7 @@ fun CanvasScreen(
                 DropdownMenuItem(
                     text = { Text(if (pdfExportInFlight) "Exporting PDF..." else "Export PDF") },
                     onClick = {
-                        exportPdfWithFilePicker()
+                        openPdfExportScreen()
                         showMoreMenu = false
                     },
                     enabled = !pdfExportInFlight,
@@ -3866,6 +3884,31 @@ fun CanvasScreen(
                     pdfImportLauncher.launch(arrayOf("application/pdf"))
                 },
             )
+        }
+
+        if (showPdfExportScreen) {
+            val exportPageLayout = pageLayout
+            if (exportPageLayout != null) {
+                PdfExportScreen(
+                    noteId = noteId,
+                    defaultFileName = pdfExportDefaultFileName,
+                    drawingData = drawingData,
+                    pageLayout = exportPageLayout,
+                    canvasConfig = canvasConfig,
+                    pageContents = pageContents.toList(),
+                    imageObjects = imageObjects.toList(),
+                    noteContentFileStore = noteContentFileStore,
+                    exporting = pdfExportInFlight,
+                    onDismiss = {
+                        if (!pdfExportInFlight) {
+                            showPdfExportScreen = false
+                        }
+                    },
+                    onConfirm = { fileName, options ->
+                        exportPdfWithFilePicker(fileName, options)
+                    },
+                )
+            }
         }
 
         if (pdfImportErrorMessage != null) {

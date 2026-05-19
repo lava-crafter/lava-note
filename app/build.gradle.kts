@@ -76,6 +76,7 @@ extensions.configure<ApplicationExtension> {
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".debug"
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
         }
         release {

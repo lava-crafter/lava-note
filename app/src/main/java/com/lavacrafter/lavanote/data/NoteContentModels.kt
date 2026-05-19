@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import androidx.ink.strokes.StrokeInput
+import android.graphics.RectF
 import com.lavacrafter.notes.model.PenMode
 import kotlinx.serialization.Serializable
 
@@ -106,6 +107,34 @@ data class ImageImportResult(
     val imageObject: ImageObjectData,
     val sourcePath: String
 )
+
+@Serializable
+data class ImageObjectData(
+    val id: Long,
+    val pageIndex: Int,
+    val sourcePath: String,
+    val xOnPage: Float,
+    val yOnPage: Float,
+    val width: Float,
+    val height: Float,
+    val intrinsicWidth: Int = 0,
+    val intrinsicHeight: Int = 0,
+)
+
+@Serializable
+data class ImageObjectSnapshot(
+    val version: Int = 1,
+    val objects: List<ImageObjectData> = emptyList()
+)
+
+fun ImageObjectData.documentBounds(pageTopPx: Float): RectF {
+    return RectF(
+        xOnPage,
+        pageTopPx + yOnPage,
+        xOnPage + width,
+        pageTopPx + yOnPage + height,
+    )
+}
 
 @Serializable
 data class PdfRectData(
