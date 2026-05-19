@@ -22,7 +22,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Log
-import android.os.SystemClock
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentType
@@ -40,7 +39,6 @@ import kotlin.math.roundToInt
 class PageBackgroundRenderer(context: Context) {
     companion object {
         private const val TAG: String = "PageBackgroundRenderer"
-        private const val ENABLE_PDF_RENDER_LOGS: Boolean = true
         private const val RENDER_SCALE_STEP: Float = 0.25f
         private const val LOW_QUALITY_WHOLE_PAGE_SCALE: Float = 0.5f
         private const val HIGH_QUALITY_PREFETCH_PAGE_FRACTION: Float = 0.5f
@@ -51,11 +49,6 @@ class PageBackgroundRenderer(context: Context) {
 
     private val applicationContext: Context = context.applicationContext
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private var lastRenderLogUptimeMs: Long = 0L
-    private var renderLogFrame: Long = 0L
-    private var lastPrefetchSignature: String? = null
-    private var lastStableHighSignature: String? = null
-    private var lastStableHighOverlays: List<Pair<RectF, com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot>> = emptyList()
 
     val cacheRevision: Long
         get() = PdfRenderCoordinator.shared(applicationContext)?.snapshotRevision ?: 0L
@@ -103,8 +96,7 @@ class PageBackgroundRenderer(context: Context) {
             return
         }
 
-        val shouldPrefetch = !state.isInteracting && !state.preferLowQualityPdf && viewportRect != null && pageRect.containsViewportCenter(viewportRect)
-        if (shouldPrefetch) {
+        if (!state.isInteracting && !state.preferLowQualityPdf) {
             prefetchPdfAroundViewport(
                 state = state,
                 coordinator = coordinator,
@@ -150,69 +142,20 @@ class PageBackgroundRenderer(context: Context) {
             pageRect = pageRect,
         )
         val allowHighRender = !isInteracting && !preferLowQualityPdf
-        val pageIdentity = PdfPageIdentity(
-            noteId = noteId,
-            sourcePath = sourcePath,
-            pageIndex = sourcePageIndex,
-        )
-        val renderSignature = buildString {
-            append(noteId)
-            append(':')
-            append(sourcePageIndex)
-            append(':')
-            append(scaleBucket.toBits())
+        val lowQualitySnapshot = snapshotForRequest(coordinator, lowQualityRequest, allowRender = !isInteracting)
+        if (lowQualitySnapshot != null) {
+            drawTileBitmap(
+                canvas = canvas,
+                snapshot = lowQualitySnapshot,
+                pageRect = pageRect,
+                destinationRect = visibleRect,
+            )
         }
-        val shouldLockHigh = !isInteracting && !preferLowQualityPdf && lastStableHighSignature == renderSignature && lastStableHighOverlays.isNotEmpty()
 
         if (preferLowQualityPdf) {
-            val lowQualitySnapshot = snapshotForRequest(coordinator, lowQualityRequest, allowRender = !isInteracting)
-            if (lowQualitySnapshot != null) {
-                drawTileBitmap(
-                    canvas = canvas,
-                    snapshot = lowQualitySnapshot,
-                    pageRect = pageRect,
-                    destinationRect = visibleRect,
-                )
-            }
             return
         }
 
-        val highOverlays = ArrayList<Pair<RectF, com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot>>()
-        val highTileRects = visibleRectTiles(visibleRect, resolvedHighQualityRenderScale(scaleBucket))
-        highTileRects.forEach { tileRect ->
-            val request = buildRenderRequest(
-                noteId = noteId,
-                sourcePath = sourcePath,
-                sourceFile = sourceFile,
-                sourcePageIndex = sourcePageIndex,
-                pageRect = pageRect,
-                visibleRect = tileRect,
-                scaleBucket = scaleBucket,
-                quality = PdfRenderQuality.HIGH,
-            ) ?: return@forEach
-            val resolvedSnapshot = if (shouldLockHigh) {
-                coordinator.peekSnapshot(request)
-            } else {
-                snapshotForRequest(coordinator, request, allowHighRender)
-            }
-                ?: return@forEach
-            highOverlays += RectF(tileRect) to resolvedSnapshot
-        }
-
-        val effectiveHighOverlays = when {
-            highOverlays.isNotEmpty() -> {
-                lastStableHighSignature = renderSignature
-                lastStableHighOverlays = highOverlays.map { (destinationRect, snapshot) -> RectF(destinationRect) to snapshot }
-                highOverlays
-            }
-            shouldLockHigh -> {
-                lastStableHighOverlays
-            }
-            else -> emptyList()
-        }
-
-        val highCoveredRects = effectiveHighOverlays.map { (destinationRect, _) -> destinationRect }
-        val mediumOverlays = ArrayList<Pair<RectF, com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot>>()
         val mediumTileRects = visibleRectTiles(visibleRect, resolvedMediumQualityRenderScale(scaleBucket))
         mediumTileRects.forEach { tileRect ->
             val request = buildRenderRequest(
@@ -226,66 +169,34 @@ class PageBackgroundRenderer(context: Context) {
                 quality = PdfRenderQuality.MEDIUM,
             ) ?: return@forEach
             val resolvedSnapshot = coordinator.peekSnapshot(request) ?: return@forEach
-            val uncoveredRects = subtractCoveredRects(RectF(tileRect), highCoveredRects)
-            uncoveredRects.forEach { uncoveredRect ->
-                mediumOverlays += uncoveredRect to resolvedSnapshot
-            }
-        }
-
-        val lowQualitySnapshot = coordinator.peekSnapshot(lowQualityRequest)
-        var lowCoveredRects: List<RectF> = emptyList()
-        if (lowQualitySnapshot != null) {
-            val uncoveredRects = subtractCoveredRects(
-                baseRect = visibleRect,
-                coveredRects = highCoveredRects + mediumOverlays.map { (destinationRect, _) -> destinationRect }
-            )
-            lowCoveredRects = uncoveredRects
-            uncoveredRects.forEach { uncoveredRect ->
-                drawTileBitmap(
-                    canvas = canvas,
-                    snapshot = lowQualitySnapshot,
-                    pageRect = pageRect,
-                    destinationRect = uncoveredRect,
-                )
-            }
-        }
-
-        mediumOverlays.forEach { (destinationRect, snapshot) ->
             drawTileBitmap(
                 canvas = canvas,
-                snapshot = snapshot,
+                snapshot = resolvedSnapshot,
                 pageRect = pageRect,
-                destinationRect = destinationRect,
+                destinationRect = tileRect,
             )
         }
 
-        effectiveHighOverlays.forEach { (destinationRect, snapshot) ->
+        val tileRects = visibleRectTiles(visibleRect, resolvedHighQualityRenderScale(scaleBucket))
+        tileRects.forEach { tileRect ->
+            val request = buildRenderRequest(
+                noteId = noteId,
+                sourcePath = sourcePath,
+                sourceFile = sourceFile,
+                sourcePageIndex = sourcePageIndex,
+                pageRect = pageRect,
+                visibleRect = tileRect,
+                scaleBucket = scaleBucket,
+                quality = PdfRenderQuality.HIGH,
+            ) ?: return@forEach
+            val resolvedSnapshot = snapshotForRequest(coordinator, request, allowHighRender)
+                ?: return@forEach
             drawTileBitmap(
                 canvas = canvas,
-                snapshot = snapshot,
+                snapshot = resolvedSnapshot,
                 pageRect = pageRect,
-                destinationRect = destinationRect,
+                destinationRect = tileRect,
             )
-        }
-
-        if (BuildConfig.DEBUG && ENABLE_PDF_RENDER_LOGS) {
-            val now = SystemClock.uptimeMillis()
-            if (now - lastRenderLogUptimeMs >= 200L) {
-                lastRenderLogUptimeMs = now
-                renderLogFrame += 1
-                val mediumCoveredRects = mediumOverlays.map { (destinationRect, _) -> destinationRect }
-                val blankRects = subtractCoveredRects(
-                    baseRect = visibleRect,
-                    coveredRects = highCoveredRects + mediumCoveredRects + lowCoveredRects
-                )
-                Log.d(
-                    TAG,
-                    "pdfRender frame=$renderLogFrame noteId=$noteId page=$sourcePageIndex scale=$scaleBucket " +
-                        "interacting=$isInteracting preferLow=$preferLowQualityPdf highCached=${coordinator.hasCachedSnapshot(pageIdentity, PdfRenderQuality.HIGH)} " +
-                        "highTiles=${highOverlays.size} stickyHigh=${effectiveHighOverlays.size - highOverlays.size} medTiles=${mediumOverlays.size} lowTiles=${lowCoveredRects.size} blankRects=${blankRects.size} lockHigh=$shouldLockHigh " +
-                        "visible=${visibleRect.width().roundToInt()}x${visibleRect.height().roundToInt()}"
-                )
-            }
         }
     }
 
@@ -310,25 +221,6 @@ class PageBackgroundRenderer(context: Context) {
     ) {
         val pageLayout = state.pageLayout ?: return
         val viewportRect = state.viewportRect ?: return
-        val prefetchSignature = buildString {
-            append(noteId)
-            append(':')
-            append(centerPageIndex)
-            append(':')
-            append(scaleBucket.toBits())
-            append(':')
-            append(viewportRect.left.roundToInt())
-            append(',')
-            append(viewportRect.top.roundToInt())
-            append(',')
-            append(viewportRect.right.roundToInt())
-            append(',')
-            append(viewportRect.bottom.roundToInt())
-        }
-        if (prefetchSignature == lastPrefetchSignature) {
-            return
-        }
-        lastPrefetchSignature = prefetchSignature
         val startPage = (centerPageIndex - LOW_QUALITY_PREFETCH_RADIUS).coerceAtLeast(0)
         val endPage = min(centerPageIndex + LOW_QUALITY_PREFETCH_RADIUS, pageLayout.pageCount - 1)
         for (pageIndex in startPage..endPage) {
@@ -347,11 +239,10 @@ class PageBackgroundRenderer(context: Context) {
             val pageSpec = pageLayout.pageSpec(pageIndex) ?: continue
             val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
             val verticalDistance = verticalDistance(pageRect, viewportRect)
-            val isCenterPage = pageIndex == centerPageIndex
             val highDistancePx = pageSpec.heightPx * HIGH_QUALITY_PREFETCH_PAGE_FRACTION
             val mediumDistancePx = pageSpec.heightPx * MEDIUM_QUALITY_PREFETCH_PAGE_RADIUS
             when {
-                isCenterPage && verticalDistance <= highDistancePx -> {
+                verticalDistance <= highDistancePx -> {
                     val expandedViewport = RectF(viewportRect).apply {
                         top -= highDistancePx
                         bottom += highDistancePx
@@ -448,43 +339,6 @@ class PageBackgroundRenderer(context: Context) {
         }
     }
 
-    private fun subtractCoveredRects(
-        baseRect: RectF,
-        coveredRects: List<RectF>,
-    ): List<RectF> {
-        if (coveredRects.isEmpty()) {
-            return listOf(RectF(baseRect))
-        }
-        var remaining = mutableListOf(RectF(baseRect))
-        for (coveredRect in coveredRects) {
-            val next = ArrayList<RectF>()
-            for (candidate in remaining) {
-                val intersection = RectF(candidate)
-                if (!intersection.intersect(coveredRect)) {
-                    next += candidate
-                    continue
-                }
-                if (intersection.top > candidate.top) {
-                    next += RectF(candidate.left, candidate.top, candidate.right, intersection.top)
-                }
-                if (intersection.bottom < candidate.bottom) {
-                    next += RectF(candidate.left, intersection.bottom, candidate.right, candidate.bottom)
-                }
-                if (intersection.left > candidate.left) {
-                    next += RectF(candidate.left, intersection.top, intersection.left, intersection.bottom)
-                }
-                if (intersection.right < candidate.right) {
-                    next += RectF(intersection.right, intersection.top, candidate.right, intersection.bottom)
-                }
-            }
-            remaining = next.filterTo(mutableListOf()) { it.width() > 0f && it.height() > 0f }
-            if (remaining.isEmpty()) {
-                return emptyList()
-            }
-        }
-        return remaining
-    }
-
     private fun visibleRectForPage(pageRect: RectF, viewportRect: RectF?): RectF? {
         val visibleRect = if (viewportRect != null) {
             RectF(pageRect).apply { intersect(viewportRect) }
@@ -492,11 +346,6 @@ class PageBackgroundRenderer(context: Context) {
             RectF(pageRect)
         }
         return visibleRect.takeIf { it.width() > 0f && it.height() > 0f }
-    }
-
-    private fun RectF.containsViewportCenter(viewportRect: RectF): Boolean {
-        val centerY = viewportRect.centerY()
-        return centerY >= top && centerY <= bottom
     }
 
     private fun drawTileBitmap(

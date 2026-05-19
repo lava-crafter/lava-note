@@ -63,7 +63,6 @@ internal class PdfRenderCoordinator private constructor(
         private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_PER_PAGE: Int = 4
         private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_TOTAL: Int = 12
         private const val VERBOSE_LOGS: Boolean = false
-        private const val ENABLE_RENDER_LOGS: Boolean = true
 
         @Volatile
         private var instance: PdfRenderCoordinator? = null
@@ -385,21 +384,6 @@ internal class PdfRenderCoordinator private constructor(
         }
     }
 
-    fun hasCachedSnapshot(identity: PdfPageIdentity, quality: PdfRenderQuality): Boolean {
-        return snapshotsForIdentity(cacheFor(quality), indexFor(quality), identity).isNotEmpty()
-    }
-
-    fun cancelLowerQualityWork(identity: PdfPageIdentity) {
-        inFlightRequests.entries.forEach { entry ->
-            val key = entry.key
-            if (key.identity != identity || key.quality == PdfRenderQuality.HIGH) {
-                return@forEach
-            }
-            entry.value.cancel()
-            inFlightRequests.remove(key, entry.value)
-        }
-    }
-
     fun shutdown() {
         scope.cancel()
         clear()
@@ -625,14 +609,6 @@ internal class PdfRenderCoordinator private constructor(
         indexCacheKey(snapshot.cacheKey)
         snapshotRevisionCounter.incrementAndGet()
         onSnapshotCached?.invoke(snapshot.cacheKey)
-        if (BuildConfig.DEBUG && ENABLE_RENDER_LOGS) {
-            val key = snapshot.cacheKey
-            Log.d(
-                TAG,
-                "cached quality=${key.quality} page=${key.identity.pageIndex} noteId=${key.identity.noteId} size=${key.widthPx}x${key.heightPx} " +
-                    "scale=${"%.2f".format(key.scaleBucket)} wholePage=${key.isWholePage}"
-            )
-        }
     }
 
     private fun clearCache(
