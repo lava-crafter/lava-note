@@ -18,11 +18,13 @@ limitations under the License.
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import com.lavacrafter.notes.StrokePreviewRenderer
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
@@ -148,9 +150,10 @@ class NoteContentRepository(
             val operations = readOperations(noteId)
             val mathWidgets = readMathWidgets(noteId)
             val pageContents = refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
+            val imageObjects = readImageObjects(noteId)
             android.util.Log.d(
                 TAG,
-                "loadNote done noteId=$noteId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} ops=${operations.size} (${operationSummary(operations)})"
+                "loadNote done noteId=$noteId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})"
             )
             if (rebuilt.isEmpty() && (snapshotFile.exists() || operationFile.exists())) {
                 android.util.Log.w(
@@ -164,6 +167,7 @@ class NoteContentRepository(
                 strokes = rebuilt,
                 mathWidgets = mathWidgets,
                 pageContents = pageContents,
+                imageObjects = imageObjects,
                 pendingOperationCount = operations.size
             )
         }
@@ -288,6 +292,90 @@ class NoteContentRepository(
         }
     }
 
+    override suspend fun saveImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                fileStore.ensureNoteDir(noteId)
+                writeImageObjectSnapshotAtomically(
+                    imageObjectFile = fileStore.imageObjectFile(noteId),
+                    snapshot = ImageObjectSnapshot(objects = imageObjects.normalizedImageObjects())
+                )
+                android.util.Log.d(TAG, "saveImageObjects noteId=$noteId images=${imageObjects.size}")
+            }
+        }
+    }
+
+    override suspend fun importImage(
+        noteId: Long,
+        sourceUri: Uri,
+        pageIndex: Int,
+        pageWidthPx: Float,
+        pageHeightPx: Float
+    ): ImageImportResult? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            if (pageWidthPx <= 0f || pageHeightPx <= 0f) {
+                return@withLock null
+            }
+            val imageExtension = resolveSupportedImageExtension(sourceUri) ?: run {
+                android.util.Log.w(TAG, "importImage unsupported source uri=$sourceUri type=${context.contentResolver.getType(sourceUri)}")
+                return@withLock null
+            }
+            val imageAssetsDir = fileStore.ensureImageAssetsDir(noteId)
+            val targetFileName = "image_${UUID.randomUUID()}.$imageExtension"
+            val targetFile = File(imageAssetsDir, targetFileName)
+
+            try {
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: run {
+                    android.util.Log.w(TAG, "importImage failed: cannot open input stream uri=$sourceUri")
+                    return@withLock null
+                }
+            } catch (t: Throwable) {
+                android.util.Log.e(TAG, "importImage failed during file copy noteId=$noteId", t)
+                targetFile.delete()
+                return@withLock null
+            }
+
+            val dimensions = readBitmapDimensions(targetFile) ?: run {
+                android.util.Log.w(TAG, "importImage failed: unable to decode bounds file=${targetFile.absolutePath}")
+                targetFile.delete()
+                return@withLock null
+            }
+
+            val existingObjects = readImageObjects(noteId)
+            val nextId = (existingObjects.maxOfOrNull { it.id } ?: 0L) + 1L
+            val targetSize = fitImageSize(
+                intrinsicWidth = dimensions.first,
+                intrinsicHeight = dimensions.second,
+                pageWidthPx = pageWidthPx,
+                pageHeightPx = pageHeightPx,
+            )
+            val imageObject = ImageObjectData(
+                id = nextId,
+                pageIndex = pageIndex.coerceAtLeast(0),
+                sourcePath = "images/$targetFileName",
+                xOnPage = ((pageWidthPx - targetSize.first) * 0.5f).coerceAtLeast(0f),
+                yOnPage = ((pageHeightPx - targetSize.second) * 0.5f).coerceAtLeast(0f),
+                width = targetSize.first,
+                height = targetSize.second,
+                intrinsicWidth = dimensions.first,
+                intrinsicHeight = dimensions.second,
+            )
+            val updatedObjects = (existingObjects + imageObject).normalizedImageObjects()
+            fileStore.ensureNoteDir(noteId)
+            writeImageObjectSnapshotAtomically(
+                imageObjectFile = fileStore.imageObjectFile(noteId),
+                snapshot = ImageObjectSnapshot(objects = updatedObjects)
+            )
+
+            android.util.Log.d(TAG, "importImage success noteId=$noteId path=${imageObject.sourcePath} page=${imageObject.pageIndex} size=${imageObject.width}x${imageObject.height}")
+            ImageImportResult(imageObject = imageObject, sourcePath = imageObject.sourcePath)
+        }
+    }
+
     override suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val pdfAssetsDir = fileStore.ensurePdfAssetsDir(noteId)
@@ -340,10 +428,12 @@ class NoteContentRepository(
             val existingContents = readPageContents(noteId)
             val mergedStrokeData = readMergedStrokeData(noteId).values.toList()
             val mathWidgets = readMathWidgets(noteId)
+            val imageObjects = readImageObjects(noteId)
             val highestKnownPageIndex = maxOf(
                 existingContents.maxOfOrNull { it.pageIndex } ?: -1,
                 mergedStrokeData.maxOfOrNull { it.pageIndex } ?: -1,
-                mathWidgets.maxOfOrNull { it.pageIndex } ?: -1
+                mathWidgets.maxOfOrNull { it.pageIndex } ?: -1,
+                imageObjects.maxOfOrNull { it.pageIndex } ?: -1
             )
             val explicitExistingContents = PageLayout.canonicalPageContents(
                 pageContents = existingContents,
@@ -418,6 +508,15 @@ class NoteContentRepository(
                     }.toSnapshot()
                 }
             )
+            val shiftedImageSnapshot = ImageObjectSnapshot(
+                objects = imageObjects.map { imageObject ->
+                    if (imageObject.pageIndex >= insertedPageStart) {
+                        imageObject.copy(pageIndex = imageObject.pageIndex + pageCount)
+                    } else {
+                        imageObject
+                    }
+                }.normalizedImageObjects()
+            )
 
             fileStore.ensureNoteDir(noteId)
             writeSnapshotAtomically(
@@ -432,6 +531,10 @@ class NoteContentRepository(
             writePageContentSnapshotAtomically(
                 pageContentFile = fileStore.pageContentFile(noteId),
                 snapshot = PageContentSnapshot(entries = updatedPageContents)
+            )
+            writeImageObjectSnapshotAtomically(
+                imageObjectFile = fileStore.imageObjectFile(noteId),
+                snapshot = shiftedImageSnapshot
             )
 
             handle.close()
@@ -596,6 +699,23 @@ class NoteContentRepository(
             }
         } catch (t: Throwable) {
             android.util.Log.w(TAG, "readPageContents failed noteId=$noteId", t)
+            emptyList()
+        }
+    }
+
+    private fun readImageObjects(noteId: Long): List<ImageObjectData> {
+        val imageObjectFile = fileStore.imageObjectFile(noteId)
+        if (!imageObjectFile.exists()) {
+            return emptyList()
+        }
+        return try {
+            GZIPInputStream(BufferedInputStream(FileInputStream(imageObjectFile))).use { input ->
+                val bytes = input.readBytes()
+                val snapshot = proto.decodeFromByteArray(ImageObjectSnapshot.serializer(), bytes)
+                snapshot.objects.normalizedImageObjects()
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w(TAG, "readImageObjects failed noteId=$noteId", t)
             emptyList()
         }
     }
@@ -937,6 +1057,97 @@ class NoteContentRepository(
         }
     }
 
+    private fun writeImageObjectSnapshotAtomically(imageObjectFile: File, snapshot: ImageObjectSnapshot) {
+        val parentFile = imageObjectFile.parentFile ?: throw IOException("image object file missing parent directory")
+        val tempFile = File(parentFile, "image_objects.bin.tmp")
+        val backupFile = File(parentFile, "image_objects.bin.bak")
+
+        if (backupFile.exists() && !backupFile.delete()) {
+            throw IOException("Unable to clear stale image object backup")
+        }
+
+        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
+            outputStream.write(proto.encodeToByteArray(ImageObjectSnapshot.serializer(), snapshot))
+            outputStream.flush()
+        }
+
+        var replacedSnapshot = false
+        try {
+            if (imageObjectFile.exists() && !imageObjectFile.renameTo(backupFile)) {
+                throw IOException("Unable to back up existing image object snapshot")
+            }
+            if (!tempFile.renameTo(imageObjectFile)) {
+                throw IOException("Unable to replace image object snapshot")
+            }
+            replacedSnapshot = true
+        } catch (exception: Exception) {
+            if (exception is java.util.concurrent.CancellationException) {
+                throw exception
+            }
+            if (replacedSnapshot) {
+                imageObjectFile.delete()
+                if (backupFile.exists()) {
+                    backupFile.renameTo(imageObjectFile)
+                }
+            }
+            throw exception
+        } finally {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+            if (backupFile.exists() && replacedSnapshot) {
+                backupFile.delete()
+            }
+        }
+    }
+
+    private fun resolveSupportedImageExtension(uri: Uri): String? {
+        val sourceName = runCatching { resolveSourceFileName(uri) }.getOrNull().orEmpty()
+        val nameExtension = sourceName.substringAfterLast('.', missingDelimiterValue = "")
+            .lowercase()
+            .takeIf { it.isNotBlank() }
+        normalizedSupportedImageExtension(nameExtension)?.let { return it }
+
+        val mimeType = context.contentResolver.getType(uri)?.lowercase().orEmpty()
+        val mimeExtension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)?.lowercase()
+        normalizedSupportedImageExtension(mimeExtension)?.let { return it }
+
+        return when (mimeType) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/bmp", "image/x-ms-bmp" -> "bmp"
+            else -> null
+        }
+    }
+
+    private fun readBitmapDimensions(file: File): Pair<Int, Int>? {
+        val options = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        val width = options.outWidth
+        val height = options.outHeight
+        if (width <= 0 || height <= 0) {
+            return null
+        }
+        return width to height
+    }
+
+    private fun fitImageSize(
+        intrinsicWidth: Int,
+        intrinsicHeight: Int,
+        pageWidthPx: Float,
+        pageHeightPx: Float,
+    ): Pair<Float, Float> {
+        val safeWidth = intrinsicWidth.coerceAtLeast(1).toFloat()
+        val safeHeight = intrinsicHeight.coerceAtLeast(1).toFloat()
+        val maxWidth = pageWidthPx * 0.7f
+        val maxHeight = pageHeightPx * 0.7f
+        val scale = minOf(1f, maxWidth / safeWidth, maxHeight / safeHeight).coerceAtLeast(0.001f)
+        return (safeWidth * scale).coerceAtLeast(1f) to (safeHeight * scale).coerceAtLeast(1f)
+    }
+
     private fun generatePreview(noteId: Long, strokes: List<Stroke>, mathWidgets: List<MathWidget> = emptyList()): String? {
         if (strokes.isEmpty() && mathWidgets.isEmpty()) {
             android.util.Log.d(TAG, "generatePreview skipped noteId=$noteId no strokes/math")
@@ -1034,6 +1245,33 @@ class NoteContentRepository(
 
 private fun String.sanitizeFileName(): String {
     return replace(Regex("[^A-Za-z0-9._-]"), "_")
+}
+
+private fun normalizedSupportedImageExtension(extension: String?): String? {
+    return when (extension?.lowercase()) {
+        "jpg", "jpeg" -> "jpg"
+        "png" -> "png"
+        "webp" -> "webp"
+        "bmp" -> "bmp"
+        else -> null
+    }
+}
+
+private fun List<ImageObjectData>.normalizedImageObjects(): List<ImageObjectData> {
+    return asSequence()
+        .filter { imageObject ->
+            imageObject.id > 0L &&
+                imageObject.sourcePath.isNotBlank() &&
+                imageObject.pageIndex >= 0 &&
+                imageObject.width > 0f &&
+                imageObject.height > 0f &&
+                imageObject.xOnPage.isFinite() &&
+                imageObject.yOnPage.isFinite() &&
+                imageObject.width.isFinite() &&
+                imageObject.height.isFinite()
+        }
+        .sortedWith(compareBy<ImageObjectData> { it.pageIndex }.thenBy { it.id })
+        .toList()
 }
 
 private fun NoteContentRepository.resolveSourceFileName(uri: Uri): String {

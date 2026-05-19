@@ -97,6 +97,16 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun renameNote(note: NoteEntity, title: String) {
+        val trimmedTitle = title.trim()
+        if (trimmedTitle.isBlank()) {
+            return
+        }
+        viewModelScope.launch {
+            dao.updateNote(note.copy(title = trimmedTitle))
+        }
+    }
+
     fun duplicateNote(note: NoteEntity) {
         viewModelScope.launch {
             val draftNote = note.copy(

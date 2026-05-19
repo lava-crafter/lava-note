@@ -25,10 +25,12 @@ import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.util.Size
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.AndroidxInkHistoryRenderer
+import com.lavacrafter.notes.ink.ImageObjectRenderer
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
@@ -51,6 +53,7 @@ class NotePdfExporter(
 
     private val applicationContext: Context = context.applicationContext
     private val inkRenderer = AndroidxInkHistoryRenderer()
+    private val imageObjectRenderer = ImageObjectRenderer()
     private val mathRenderer = MathWidgetRenderer()
     private val pdfiumBackend = PdfiumBackend(applicationContext)
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -64,6 +67,7 @@ class NotePdfExporter(
         pageLayout: PageLayout,
         canvasConfig: CanvasConfig,
         pageContents: List<PageContentData>,
+        imageObjects: List<ImageObjectData>,
         noteContentFileStore: NoteContentFileStore?,
     ) {
         val document = PdfDocument()
@@ -87,6 +91,16 @@ class NotePdfExporter(
                         noteContentFileStore = noteContentFileStore,
                         handlesByPath = handlesByPath,
                     )
+                    drawImageObjects(
+                        canvas = pageCanvas,
+                        noteId = noteId,
+                        imageObjects = imageObjects,
+                        noteContentFileStore = noteContentFileStore,
+                        pageIndex = pageSpec.index,
+                        pageTop = pageSpec.topPx,
+                        pageWidth = pageSpec.widthPx,
+                        pageHeight = pageSpec.heightPx,
+                    )
                     drawInkPage(
                         canvas = pageCanvas,
                         noteId = noteId,
@@ -94,6 +108,7 @@ class NotePdfExporter(
                         pageLayout = pageLayout,
                         canvasConfig = canvasConfig,
                         pageContents = pageContents,
+                        imageObjects = imageObjects,
                         noteContentFileStore = noteContentFileStore,
                         pageTop = pageSpec.topPx,
                         pageWidth = pageSpec.widthPx,
@@ -167,6 +182,7 @@ class NotePdfExporter(
         pageLayout: PageLayout,
         canvasConfig: CanvasConfig,
         pageContents: List<PageContentData>,
+        imageObjects: List<ImageObjectData>,
         noteContentFileStore: NoteContentFileStore?,
         pageTop: Float,
         pageWidth: Float,
@@ -190,11 +206,46 @@ class NotePdfExporter(
                 contentRevision = drawingData.contentRevision,
                 noteId = noteId,
                 pageContents = pageContents,
+                imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
                 pageBackgroundRenderer = PageBackgroundRenderer(applicationContext),
+                renderImageObjects = false,
                 renderPageBackgrounds = false,
             )
         )
+    }
+
+    private fun drawImageObjects(
+        canvas: Canvas,
+        noteId: Long,
+        imageObjects: List<ImageObjectData>,
+        noteContentFileStore: NoteContentFileStore?,
+        pageIndex: Int,
+        pageTop: Float,
+        pageWidth: Float,
+        pageHeight: Float,
+    ) {
+        val pageImages = imageObjects.filter { it.pageIndex == pageIndex }
+        if (pageImages.isEmpty()) {
+            return
+        }
+        val saveCount = canvas.save()
+        try {
+            canvas.translate(0f, -pageTop)
+            canvas.clipRect(RectF(0f, pageTop, pageWidth, pageTop + pageHeight))
+            pageImages.forEach { imageObject ->
+                imageObjectRenderer.renderImage(
+                    canvas = canvas,
+                    imageObject = imageObject,
+                    noteId = noteId,
+                    fileStore = noteContentFileStore,
+                    pageTopPx = pageTop,
+                    scale = 2f,
+                )
+            }
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
     }
 
     private fun drawMathPage(

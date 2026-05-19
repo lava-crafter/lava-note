@@ -68,15 +68,15 @@ object ShapeRecognizer {
             return generateForcedShape(normalizedStrokes, bounds, preferredMode)
         }
 
-        if (normalized.size < MIN_POINTS) {
-            return generateBestEffortShape(normalized, bounds)
-        }
-
         val width = bounds.width()
         val height = bounds.height()
         val maxDim = max(width, height)
         val minDim = min(width, height)
         if (maxDim < MIN_SIZE_PX) {
+            return generateForcedShape(normalizedStrokes, bounds, ShapeToolMode.LINE)
+        }
+
+        if (normalized.size < MIN_POINTS) {
             return generateBestEffortShape(normalized, bounds)
         }
 
@@ -95,10 +95,18 @@ object ShapeRecognizer {
         val tightCorners = tightSimplified.cornerCandidates(maxDim)
         val corners = chooseClosedCorners(simplified.cornerCandidates(maxDim), tightCorners)
 
+        val arrowCandidate = recognizeArrow(normalizedStrokes, bounds)
         if (!closed) {
-            recognizeArrow(normalizedStrokes, bounds)?.let { return it }
+            arrowCandidate?.let { return it }
             recognizeLine(normalized, pathLength, bounds)?.let { return it }
             return generateForcedShape(normalizedStrokes, bounds, ShapeToolMode.LINE)
+        }
+
+        // Left and double arrows often start and end around the same head, which can look "closed"
+        // even though the dominant geometry is still a shaft plus arrowhead(s).
+        val arrowClosureOverrideThreshold = max(14f, min(36f, maxDim * 0.12f))
+        if (endDistance >= arrowClosureOverrideThreshold) {
+            arrowCandidate?.let { return it }
         }
 
         recognizeTriangle(tightCorners.bestTriangleCorners(normalized), normalized)?.let { return it }
@@ -192,7 +200,8 @@ object ShapeRecognizer {
         if (strokes.size > 1) {
             recognizeMultiStrokeArrow(strokes, bounds)?.let { return it }
         }
-        val simplified = simplify(points, max(8f, bounds.diagonal() * 0.05f))
+        recognizeAxisArrow(points, bounds)?.let { return it }
+        val simplified = simplify(points, max(8f, bounds.diagonal() * 0.05f)).withoutClosingDuplicate()
         if (simplified.size !in 4..6) return null
         val tail = simplified.first()
         val tip = simplified.maxByOrNull { distance(it, tail) } ?: return null
@@ -232,6 +241,7 @@ object ShapeRecognizer {
     }
 
     private fun recognizeTriangle(corners: List<StrokePoint>, source: List<StrokePoint>): ShapeRecognitionResult? {
+        if (corners.size != 3) return null
         val sides = polygonSideLengths(corners)
         if (sides.any { it < MIN_SIZE_PX }) return null
         if (!fitsPolygon(source, corners, 0.11f)) return null
@@ -250,6 +260,7 @@ object ShapeRecognizer {
     }
 
     private fun recognizeRectangle(corners: List<StrokePoint>, source: List<StrokePoint>): ShapeRecognitionResult? {
+        if (corners.size != 4) return null
         val angles = cornerAngles(corners)
         if (angles.any { abs(it - 90f) > 35f }) return null
         if (!fitsPolygon(source, corners, 0.095f)) return null
@@ -260,6 +271,7 @@ object ShapeRecognizer {
     }
 
     private fun recognizeRegularPolygon(corners: List<StrokePoint>, source: List<StrokePoint>, sides: Int): ShapeRecognitionResult? {
+        if (corners.size != sides) return null
         val lengths = polygonSideLengths(corners)
         val average = lengths.average().toFloat().coerceAtLeast(1f)
         if (lengths.any { abs(it - average) / average > 0.30f }) return null
@@ -382,6 +394,16 @@ object ShapeRecognizer {
         val baseRight: StrokePoint,
     )
 
+    private data class AxisSample(
+        val point: StrokePoint,
+        val projection: Float,
+        val lateral: Float,
+    )
+
+    private data class AxisArrowHeadEvidence(
+        val tip: StrokePoint,
+    )
+
     private fun dominantLineEndpoints(strokes: List<List<StrokePoint>>): Pair<StrokePoint, StrokePoint> {
         val longestStroke = strokes.maxByOrNull { pathLength(it) } ?: strokes.flatten()
         val start = longestStroke.firstOrNull() ?: strokes.flatten().first()
@@ -426,6 +448,151 @@ object ShapeRecognizer {
 
     private fun strokeTouchesTip(stroke: List<StrokePoint>, tip: StrokePoint, threshold: Float): Boolean {
         return stroke.any { distance(it, tip) <= threshold }
+    }
+
+    private fun recognizeAxisArrow(points: List<StrokePoint>, bounds: RectF): ShapeRecognitionResult? {
+        val axis = principalAxis(points) ?: return null
+        val template = points.first()
+        val centerX = points.sumOf { it.x.toDouble() }.toFloat() / points.size
+        val centerY = points.sumOf { it.y.toDouble() }.toFloat() / points.size
+        val axisX = axis.first
+        val axisY = axis.second
+        val perpX = -axisY
+        val perpY = axisX
+        val samples = points.map { point ->
+            val dx = point.x - centerX
+            val dy = point.y - centerY
+            AxisSample(
+                point = point,
+                projection = dx * axisX + dy * axisY,
+                lateral = dx * perpX + dy * perpY,
+            )
+        }
+
+        val minProjection = samples.minOfOrNull { it.projection } ?: return null
+        val maxProjection = samples.maxOfOrNull { it.projection } ?: return null
+        val shaftLength = maxProjection - minProjection
+        if (shaftLength < MIN_SIZE_PX) return null
+
+        val headBand = (shaftLength * 0.22f).coerceIn(18f, 56f)
+        val wingThreshold = max(8f, min(bounds.width(), bounds.height()).coerceAtLeast(shaftLength * 0.12f) * 0.22f)
+        val shaftSamples = samples.filter { sample ->
+            sample.projection >= minProjection + headBand * 0.7f && sample.projection <= maxProjection - headBand * 0.7f
+        }
+        if (shaftSamples.size < 4) return null
+        if (shaftSamples.map { abs(it.lateral) }.average().toFloat() > max(10f, shaftLength * 0.045f)) return null
+
+        val headAtStart = axisArrowHeadEvidence(
+            samples = samples,
+            centerX = centerX,
+            centerY = centerY,
+            axisX = axisX,
+            axisY = axisY,
+            extremeProjection = minProjection,
+            headBand = headBand,
+            wingThreshold = wingThreshold,
+            template = template,
+            useMinProjection = true,
+        )
+        val headAtEnd = axisArrowHeadEvidence(
+            samples = samples,
+            centerX = centerX,
+            centerY = centerY,
+            axisX = axisX,
+            axisY = axisY,
+            extremeProjection = maxProjection,
+            headBand = headBand,
+            wingThreshold = wingThreshold,
+            template = template,
+            useMinProjection = false,
+        )
+        if (headAtStart == null && headAtEnd == null) return null
+
+        val shaftStart = axisProjectedPoint(centerX, centerY, axisX, axisY, minProjection, template)
+        val shaftEnd = axisProjectedPoint(centerX, centerY, axisX, axisY, maxProjection, template)
+        return when {
+            headAtStart != null && headAtEnd != null -> ShapeRecognitionResult(
+                RecognizedShapeType.DOUBLE_ARROW,
+                arrowPoints(headAtStart.tip, headAtEnd.tip, template, doubleEnded = true)
+            )
+            headAtStart != null -> ShapeRecognitionResult(
+                RecognizedShapeType.ARROW,
+                arrowPoints(shaftEnd, headAtStart.tip, template, doubleEnded = false)
+            )
+            else -> ShapeRecognitionResult(
+                RecognizedShapeType.ARROW,
+                arrowPoints(shaftStart, headAtEnd!!.tip, template, doubleEnded = false)
+            )
+        }
+    }
+
+    private fun axisArrowHeadEvidence(
+        samples: List<AxisSample>,
+        centerX: Float,
+        centerY: Float,
+        axisX: Float,
+        axisY: Float,
+        extremeProjection: Float,
+        headBand: Float,
+        wingThreshold: Float,
+        template: StrokePoint,
+        useMinProjection: Boolean,
+    ): AxisArrowHeadEvidence? {
+        val headSamples = samples.filter { sample ->
+            if (useMinProjection) {
+                sample.projection <= extremeProjection + headBand
+            } else {
+                sample.projection >= extremeProjection - headBand
+            }
+        }
+        if (headSamples.size < 4) return null
+
+        val maxLateral = headSamples.maxOfOrNull { it.lateral } ?: return null
+        val minLateral = headSamples.minOfOrNull { it.lateral } ?: return null
+        if (maxLateral < wingThreshold || minLateral > -wingThreshold) return null
+
+        val centerlineCandidates = headSamples.filter { abs(it.lateral) <= wingThreshold * 0.9f }
+        val tipProjection = when {
+            centerlineCandidates.isNotEmpty() && useMinProjection -> centerlineCandidates.minOf { it.projection }
+            centerlineCandidates.isNotEmpty() -> centerlineCandidates.maxOf { it.projection }
+            else -> extremeProjection
+        }
+        val wingSamples = headSamples.count { abs(it.lateral) >= wingThreshold * 0.65f }
+        if (wingSamples < 2) return null
+
+        return AxisArrowHeadEvidence(
+            tip = axisProjectedPoint(centerX, centerY, axisX, axisY, tipProjection, template)
+        )
+    }
+
+    private fun axisProjectedPoint(
+        centerX: Float,
+        centerY: Float,
+        axisX: Float,
+        axisY: Float,
+        projection: Float,
+        template: StrokePoint,
+    ): StrokePoint {
+        return point(centerX + axisX * projection, centerY + axisY * projection, template)
+    }
+
+    private fun principalAxis(points: List<StrokePoint>): Pair<Float, Float>? {
+        if (points.size < 2) return null
+        val centerX = points.sumOf { it.x.toDouble() }.toFloat() / points.size
+        val centerY = points.sumOf { it.y.toDouble() }.toFloat() / points.size
+        var covarianceXX = 0f
+        var covarianceYY = 0f
+        var covarianceXY = 0f
+        for (point in points) {
+            val dx = point.x - centerX
+            val dy = point.y - centerY
+            covarianceXX += dx * dx
+            covarianceYY += dy * dy
+            covarianceXY += dx * dy
+        }
+        if (covarianceXX == 0f && covarianceYY == 0f) return null
+        val angle = 0.5 * atan2((2f * covarianceXY).toDouble(), (covarianceXX - covarianceYY).toDouble())
+        return cos(angle).toFloat() to sin(angle).toFloat()
     }
 
     private fun arrowHead(tip: StrokePoint, shaftAngle: Double, headLength: Float, headAngle: Double, template: StrokePoint): ArrowHead {
@@ -715,6 +882,7 @@ object ShapeRecognizer {
     }
 
     private fun isRightTriangle(sortedSides: List<Float>): Boolean {
+        if (sortedSides.size < 3) return false
         val a = sortedSides[0]
         val b = sortedSides[1]
         val c = sortedSides[2]

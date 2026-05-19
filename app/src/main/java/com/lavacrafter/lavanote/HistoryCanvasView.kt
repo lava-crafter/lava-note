@@ -24,6 +24,7 @@ import android.util.AttributeSet
 import android.util.Size
 import android.view.View
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.ink.InkBackendFactory
@@ -67,6 +68,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
     var noteId: Long? = null
     var pageContents: List<PageContentData> = emptyList()
+    var imageObjects: List<ImageObjectData> = emptyList()
     var noteContentFileStore: NoteContentFileStore? = null
 
     var hiddenStrokeIds: Set<Int> = emptySet()
@@ -136,6 +138,14 @@ class HistoryCanvasView @JvmOverloads constructor(
             lastSnapshotInvalidateUptimeMs = now
             postInvalidateOnAnimation()
         }
+        com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared().setOnSnapshotCachedListener {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
+                return@setOnSnapshotCachedListener
+            }
+            lastSnapshotInvalidateUptimeMs = now
+            postInvalidateOnAnimation()
+        }
     }
 
     fun initData(data: DrawingData) {
@@ -198,6 +208,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             contentRevision = currentDrawingData.contentRevision,
             noteId = noteId,
             pageContents = pageContents,
+            imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
             pageBackgroundRenderer = pageBackgroundRenderer
         )
@@ -264,6 +275,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 contentRevision = currentRevision,
                 noteId = noteId,
                 pageContents = pageContents,
+                imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
                 pageBackgroundRenderer = pageBackgroundRenderer
             )

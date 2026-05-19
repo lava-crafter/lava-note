@@ -56,6 +56,19 @@ interface DocumentSource {
         return null
     }
 
+    suspend fun importImage(
+        noteId: Long,
+        sourceUri: Uri,
+        pageIndex: Int,
+        pageWidthPx: Float,
+        pageHeightPx: Float
+    ): ImageImportResult? {
+        return null
+    }
+
+    suspend fun saveImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
+    }
+
     suspend fun appendAdd(noteId: Long, stroke: Stroke)
 
     suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>)

@@ -36,11 +36,13 @@ class TiledInkHistoryRenderer(
     private val scaleBucketStep: Float = 0.125f
 ) : InkHistoryRenderer {
     private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
+    private val imageObjectRenderer = ImageObjectRenderer()
     private data class TileKey(
         val contentRevision: Long,
         val backgroundRendererType: String,
         val backgroundRevision: Long,
         val pageContentsHash: Int,
+        val imageObjectsHash: Int,
         val hiddenStrokeIdsHash: Int,
         val canvasWidthBits: Int,
         val canvasHeightBits: Int,
@@ -100,11 +102,18 @@ class TiledInkHistoryRenderer(
         val startTileY = floor(clippedVisibleDocumentRect.top / tileDocumentSize).toInt()
         val endTileY = floor((clippedVisibleDocumentRect.bottom - 0.0001f) / tileDocumentSize).toInt()
         val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
-        val renderState = if (state.hasPdfBackground()) {
+        val drawBackgroundOutsideTiles = state.hasPdfBackground() || state.imageObjects.isNotEmpty()
+        val backgroundRenderState = if (drawBackgroundOutsideTiles) {
             drawVisiblePageBackgrounds(canvas, state, clippedVisibleDocumentRect)
             state.copy(renderPageBackgrounds = false)
         } else {
             state
+        }
+        val renderState = if (backgroundRenderState.renderImageObjects && backgroundRenderState.imageObjects.isNotEmpty()) {
+            drawVisibleImageObjects(canvas, backgroundRenderState, clippedVisibleDocumentRect)
+            backgroundRenderState.copy(renderImageObjects = false)
+        } else {
+            backgroundRenderState
         }
 
         for (tileX in startTileX..endTileX) {
@@ -154,23 +163,89 @@ class TiledInkHistoryRenderer(
         state: InkHistoryRenderState,
         visibleDocumentRect: RectF,
     ) {
-        val pageLayout = state.pageLayout ?: return
+        val pageLayout = state.pageLayout
         val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
         canvas.save()
         try {
             canvas.concat(documentToScreenMatrix)
-            pageLayout.orderedPageSpecs().forEach { pageSpec ->
-                val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
-                if (!intersects(pageRect, visibleDocumentRect)) {
-                    return@forEach
+            if (pageLayout != null) {
+                pageLayout.orderedPageSpecs().forEach { pageSpec ->
+                    val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                    if (!intersects(pageRect, visibleDocumentRect)) {
+                        return@forEach
+                    }
+                    state.pageBackgroundRenderer.renderPage(
+                        canvas = canvas,
+                        pageIndex = pageSpec.index,
+                        pageRect = pageRect,
+                        viewportRect = visibleDocumentRect,
+                        state = state,
+                    )
                 }
+                return
+            }
+
+            val documentBounds = resolveDocumentBounds(state) ?: return
+            if (intersects(documentBounds, visibleDocumentRect)) {
                 state.pageBackgroundRenderer.renderPage(
                     canvas = canvas,
-                    pageIndex = pageSpec.index,
-                    pageRect = pageRect,
+                    pageIndex = 0,
+                    pageRect = documentBounds,
                     viewportRect = visibleDocumentRect,
                     state = state,
                 )
+            }
+        } finally {
+            canvas.restore()
+        }
+    }
+
+    private fun drawVisibleImageObjects(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+    ) {
+        val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
+        canvas.save()
+        try {
+            canvas.concat(documentToScreenMatrix)
+            val pageLayout = state.pageLayout
+            if (pageLayout != null) {
+                pageLayout.orderedPageSpecs().forEach { pageSpec ->
+                    val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                    if (!intersects(pageRect, visibleDocumentRect)) {
+                        return@forEach
+                    }
+                    val saveCount = canvas.save()
+                    try {
+                        canvas.clipRect(pageRect)
+                        imageObjectRenderer.renderPageImages(
+                            canvas = canvas,
+                            pageIndex = pageSpec.index,
+                            pageTopPx = pageSpec.topPx,
+                            viewportRect = visibleDocumentRect,
+                            state = state,
+                        )
+                    } finally {
+                        canvas.restoreToCount(saveCount)
+                    }
+                }
+                return
+            }
+
+            val documentBounds = resolveDocumentBounds(state) ?: return
+            val saveCount = canvas.save()
+            try {
+                canvas.clipRect(documentBounds)
+                imageObjectRenderer.renderPageImages(
+                    canvas = canvas,
+                    pageIndex = 0,
+                    pageTopPx = 0f,
+                    viewportRect = visibleDocumentRect,
+                    state = state,
+                )
+            } finally {
+                canvas.restoreToCount(saveCount)
             }
         } finally {
             canvas.restore()
@@ -310,6 +385,7 @@ class TiledInkHistoryRenderer(
             backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
             backgroundRevision = if (state.renderPageBackgrounds) backgroundRenderer.cacheRevision else 0L,
             pageContentsHash = state.pageContents.hashCode(),
+            imageObjectsHash = if (state.renderImageObjects) state.imageObjects.hashCode() else 0,
             hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
             canvasWidthBits = canvasDimensions?.width?.toFloat()?.toBits() ?: 0,
             canvasHeightBits = canvasDimensions?.height?.toFloat()?.toBits() ?: 0,

@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import android.graphics.RectF
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -234,6 +235,9 @@ sealed class HistoryAction {
     data class AddStroke(val stroke: Stroke) : HistoryAction()
     data class RemoveStrokes(val strokes: List<Stroke>) : HistoryAction()
     data class ReplaceStrokes(val removed: List<Stroke>, val added: List<Stroke>) : HistoryAction()
+    data class AddImageObject(val imageObject: ImageObjectData) : HistoryAction()
+    data class RemoveImageObjects(val imageObjects: List<ImageObjectData>) : HistoryAction()
+    data class ReplaceImageObject(val before: ImageObjectData, val after: ImageObjectData) : HistoryAction()
 }
 
 class DrawingData {

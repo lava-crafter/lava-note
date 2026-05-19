@@ -25,6 +25,7 @@ import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -44,8 +45,10 @@ data class InkHistoryRenderState(
     val contentRevision: Long,
     val noteId: Long? = null,
     val pageContents: List<PageContentData> = emptyList(),
+    val imageObjects: List<ImageObjectData> = emptyList(),
     val noteContentFileStore: NoteContentFileStore? = null,
     val pageBackgroundRenderer: PageBackgroundRenderer,
+    val renderImageObjects: Boolean = true,
     val renderPageBackgrounds: Boolean = true,
 )
 
@@ -67,6 +70,7 @@ interface InkHistoryRenderer {
 class AndroidxInkHistoryRenderer : InkHistoryRenderer {
     private val strokeRenderer = CanvasStrokeRenderer.create()
     private val identityMatrix = Matrix()
+    private val imageObjectRenderer = ImageObjectRenderer()
 
     override fun render(
         canvas: Canvas,
@@ -127,6 +131,16 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                             }
                             canvas.clipRect(paperRectDocument)
 
+                            if (state.renderImageObjects) {
+                                imageObjectRenderer.renderPageImages(
+                                    canvas = canvas,
+                                    pageIndex = pageSpec.index,
+                                    pageTopPx = pageSpec.topPx,
+                                    viewportRect = visibleRect,
+                                    state = state,
+                                )
+                            }
+
                             val pageStrokes = drawingData.strokesInPage(pageSpec.index)
                             if (pageStrokes.isNotEmpty()) {
                                 pageStrokes.forEach strokeLoop@{ stroke ->
@@ -174,6 +188,16 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                         }
                         canvas.clipRect(paperRect)
 
+                        if (state.renderImageObjects) {
+                            imageObjectRenderer.renderPageImages(
+                                canvas = canvas,
+                                pageIndex = 0,
+                                pageTopPx = 0f,
+                                viewportRect = visibleRect,
+                                state = state,
+                            )
+                        }
+
                         val readLock = drawingData.lock.readLock()
                         readLock.lock()
                         try {
@@ -214,6 +238,10 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 "render complete revision=${state.contentRevision} strokes=${drawingData.strokes.size} rendered=$renderedStrokeCount skippedHidden=$skippedHiddenStrokeCount skippedViewport=$skippedViewportStrokeCount canvasHw=${canvas.isHardwareAccelerated}"
             )
         }
+    }
+
+    override fun clearCache() {
+        imageObjectRenderer.clearCache()
     }
 
     private fun intersects(left: RectF, right: RectF): Boolean {

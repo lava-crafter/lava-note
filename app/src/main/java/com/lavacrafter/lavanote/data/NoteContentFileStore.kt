@@ -33,12 +33,22 @@ class NoteContentFileStore(private val context: Context) {
 
     fun pageContentFile(noteId: Long): File = File(noteDir(noteId), "page_content.bin")
 
+    fun imageObjectFile(noteId: Long): File = File(noteDir(noteId), "image_objects.bin")
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")
 
+    fun imageAssetsDir(noteId: Long): File = File(noteDir(noteId), "images")
+
     fun ensurePdfAssetsDir(noteId: Long): File {
         val directory = pdfAssetsDir(noteId)
+        directory.mkdirs()
+        return directory
+    }
+
+    fun ensureImageAssetsDir(noteId: Long): File {
+        val directory = imageAssetsDir(noteId)
         directory.mkdirs()
         return directory
     }

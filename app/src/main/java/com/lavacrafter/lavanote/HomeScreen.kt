@@ -164,6 +164,9 @@ fun HomeScreenContent(
     folderPickerMode: PickerMode,
     setFolderPickerMode: (PickerMode) -> Unit
 ) {
+    var showCreateNoteDialog by remember { mutableStateOf(false) }
+    var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
+
     Scaffold(
         topBar = {
             LargeTopAppBar(
@@ -189,11 +192,7 @@ fun HomeScreenContent(
         },
         floatingActionButton = {
             FloatingActionButton(onClick = {
-                scope.launch {
-                    viewModel.createNote("New Note", selectedFolderId).collect { noteId ->
-                        onNavigateToCanvas(noteId)
-                    }
-                }
+                showCreateNoteDialog = true
             }) {
                 Icon(Icons.Default.Add, contentDescription = "New Note")
             }
@@ -248,6 +247,10 @@ fun HomeScreenContent(
                         viewModel.duplicateNote(noteForOptions!!)
                         setNoteForOptions(null)
                     },
+                    onRename = {
+                        noteForRename = noteForOptions
+                        setNoteForOptions(null)
+                    },
                     onDelete = {
                         viewModel.deleteNote(noteForOptions!!)
                         setNoteForOptions(null)
@@ -263,6 +266,36 @@ fun HomeScreenContent(
                     onCopy = {
                         setFolderPickerMode(PickerMode.Copy)
                         setShowFolderPicker(true)
+                    }
+                )
+            }
+
+            if (showCreateNoteDialog) {
+                NoteNameDialog(
+                    title = "New Note",
+                    initialName = "New Note",
+                    confirmLabel = "Create",
+                    onDismiss = { showCreateNoteDialog = false },
+                    onConfirm = { noteTitle ->
+                        showCreateNoteDialog = false
+                        scope.launch {
+                            viewModel.createNote(noteTitle, selectedFolderId).collect { noteId ->
+                                onNavigateToCanvas(noteId)
+                            }
+                        }
+                    }
+                )
+            }
+
+            noteForRename?.let { note ->
+                NoteNameDialog(
+                    title = "Rename Note",
+                    initialName = note.title,
+                    confirmLabel = "Rename",
+                    onDismiss = { noteForRename = null },
+                    onConfirm = { noteTitle ->
+                        viewModel.renameNote(note, noteTitle)
+                        noteForRename = null
                     }
                 )
             }
@@ -355,6 +388,7 @@ fun NoteOptionsDialog(
     note: NoteEntity,
     onDismiss: () -> Unit,
     onDuplicate: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit,
     onRestore: () -> Unit,
     onMove: () -> Unit,
@@ -366,6 +400,10 @@ fun NoteOptionsDialog(
         text = {
             Column {
                 if (note.deletedAt == null) {
+                    ListItem(
+                        headlineContent = { Text("Rename") },
+                        modifier = Modifier.clickable { onRename() }
+                    )
                     ListItem(
                         headlineContent = { Text("Duplicate") },
                         modifier = Modifier.clickable { onDuplicate() }
@@ -395,6 +433,43 @@ fun NoteOptionsDialog(
             }
         },
         confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun NoteNameDialog(
+    title: String,
+    initialName: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var noteName by remember(initialName) { mutableStateOf(initialName) }
+    val trimmedName = noteName.trim()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = noteName,
+                onValueChange = { noteName = it },
+                label = { Text("Note name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmedName) },
+                enabled = trimmedName.isNotBlank()
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )

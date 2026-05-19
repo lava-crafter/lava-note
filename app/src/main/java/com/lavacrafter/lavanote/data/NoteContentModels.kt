@@ -70,6 +70,7 @@ data class NoteLoadResult(
     val strokes: List<com.lavacrafter.notes.manager.Stroke>,
     val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val pageContents: List<PageContentData> = emptyList(),
+    val imageObjects: List<ImageObjectData> = emptyList(),
     val pendingOperationCount: Int
 )
 
@@ -98,6 +99,11 @@ data class PageContentSnapshot(
 data class PdfImportResult(
     val insertedPageStart: Int,
     val insertedPageCount: Int,
+    val sourcePath: String
+)
+
+data class ImageImportResult(
+    val imageObject: ImageObjectData,
     val sourcePath: String
 )
 

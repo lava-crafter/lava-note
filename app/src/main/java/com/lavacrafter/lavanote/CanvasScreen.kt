@@ -143,6 +143,8 @@ import com.lavacrafter.notes.ink.*
 import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.model.*
+import com.lavacrafter.notes.shape.RecognizedShapeType
+import com.lavacrafter.notes.shape.ShapeDebugRecorder
 import com.lavacrafter.notes.shape.ShapeRecognizer
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.system.WindowExperienceController
@@ -174,6 +176,11 @@ import kotlin.math.roundToInt
 
 private const val MAX_UNDO_STEPS = 50
 private const val SHAPE_RECOGNITION_IDLE_MS = 2_000L
+
+private data class RegularizedShapeStroke(
+    val recognizedType: RecognizedShapeType,
+    val stroke: Stroke,
+)
 
 private fun defaultPdfExportFileName(noteTitle: String?): String {
     val safeTitle = noteTitle
@@ -454,6 +461,76 @@ private fun resolveStrokePageIndex(
     return layout.pageSpecForCanvasY(pageCenterY)?.index ?: fallbackPageIndex
 }
 
+private fun imageObjectSelectionBounds(imageObject: ImageObjectData, pageLayout: PageLayout?): SelectionBounds? {
+    val pageTop = pageLayout?.pageTop(imageObject.pageIndex) ?: 0f
+    val bounds = imageObject.documentBounds(pageTop)
+    if (bounds.width() <= 0f || bounds.height() <= 0f) {
+        return null
+    }
+    return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+}
+
+private fun hitTestImageObject(
+    imageObjects: List<ImageObjectData>,
+    pageLayout: PageLayout?,
+    point: Offset
+): ImageObjectData? {
+    return imageObjects.asReversed().firstOrNull { imageObject ->
+        imageObjectSelectionBounds(imageObject, pageLayout)?.toRectF()?.contains(point.x, point.y) == true
+    }
+}
+
+private fun isImageTransformHandle(handle: SelectionHandle): Boolean {
+    return handle == SelectionHandle.MOVE ||
+        handle == SelectionHandle.TOP_LEFT ||
+        handle == SelectionHandle.TOP_RIGHT ||
+        handle == SelectionHandle.BOTTOM_RIGHT ||
+        handle == SelectionHandle.BOTTOM_LEFT
+}
+
+private fun transformImageObject(
+    imageObject: ImageObjectData,
+    startBounds: SelectionBounds,
+    transform: SelectionTransform,
+    pageLayout: PageLayout?
+): ImageObjectData {
+    val matrix = buildSelectionMatrix(startBounds, transform)
+    val points = floatArrayOf(
+        startBounds.left, startBounds.top,
+        startBounds.right, startBounds.top,
+        startBounds.right, startBounds.bottom,
+        startBounds.left, startBounds.bottom,
+    )
+    matrix.mapPoints(points)
+    var left = points[0]
+    var top = points[1]
+    var right = points[0]
+    var bottom = points[1]
+    var index = 2
+    while (index < points.size) {
+        val x = points[index]
+        val y = points[index + 1]
+        left = minOf(left, x)
+        top = minOf(top, y)
+        right = maxOf(right, x)
+        bottom = maxOf(bottom, y)
+        index += 2
+    }
+    val width = (right - left).coerceAtLeast(16f)
+    val height = (bottom - top).coerceAtLeast(16f)
+    val center = Offset(left + width * 0.5f, top + height * 0.5f)
+    val targetPage = pageLayout?.pageSpecForCanvasY(center.y)
+    val targetPageIndex = targetPage?.index ?: imageObject.pageIndex
+    val pageTop = targetPage?.topPx ?: pageLayout?.pageTop(targetPageIndex) ?: 0f
+    return imageObject.copy(
+        pageIndex = targetPageIndex,
+        xOnPage = left,
+        yOnPage = top - pageTop,
+        width = width,
+        height = height,
+    )
+}
+
 private enum class BrushPresetId {
     PEN_1,
     PEN_2,
@@ -687,10 +764,13 @@ fun CanvasScreen(
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
     val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
     val pageContents = remember(noteId) { mutableStateListOf<PageContentData>() }
+    val imageObjects = remember(noteId) { mutableStateListOf<ImageObjectData>() }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     var activeMathPageIndex by remember(noteId) { mutableStateOf(0) }
     var selectedMathWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var selectedImageObjectId by remember(noteId) { mutableStateOf<Long?>(null) }
+    var imageTransformStartObject by remember(noteId) { mutableStateOf<ImageObjectData?>(null) }
     var selectionOverlayLongPressDetector by remember { mutableStateOf<GestureDetector?>(null) }
     var savedCanvasPageHeight by remember(noteId) { mutableStateOf(defaultCanvasConfig.dimensions?.height?.toFloat()) }
     var viewportFlingJob by remember(noteId) { mutableStateOf<Job?>(null) }
@@ -721,6 +801,11 @@ fun CanvasScreen(
     var pdfImportRefreshToken by rememberSaveable { mutableIntStateOf(0) }
     var pdfImportAnchorPageIndex by rememberSaveable { mutableIntStateOf(0) }
     var pdfImportAnchorPageCount by rememberSaveable { mutableIntStateOf(0) }
+    var imageImportErrorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var imageImportInFlight by rememberSaveable { mutableStateOf(false) }
+    var imageImportAnchorPageIndex by rememberSaveable { mutableIntStateOf(0) }
+    var imageImportAnchorPageWidth by rememberSaveable { mutableStateOf(0f) }
+    var imageImportAnchorPageHeight by rememberSaveable { mutableStateOf(0f) }
     var pdfExportErrorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var pdfExportInFlight by rememberSaveable { mutableStateOf(false) }
     var toolbarBoundsPx by remember(noteId) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
@@ -766,6 +851,20 @@ fun CanvasScreen(
             contentRepository.saveMathWidgets(noteId, mathWidgets.toList())
         }
     }
+
+    fun persistImageObjects() {
+        persistChanges("saveImageObjects noteId=$noteId") {
+            contentRepository.saveImageObjects(noteId, imageObjects.toList())
+        }
+    }
+
+    fun replaceImageObject(updated: ImageObjectData) {
+        val index = imageObjects.indexOfFirst { it.id == updated.id }
+        if (index != -1) {
+            imageObjects[index] = updated
+        }
+    }
+
 
     fun onHistoryStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
         // No-op
@@ -943,6 +1042,8 @@ fun CanvasScreen(
         mathWidgets.addAll(result.mathWidgets)
         pageContents.clear()
         pageContents.addAll(result.pageContents)
+        imageObjects.clear()
+        imageObjects.addAll(result.imageObjects)
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()
         selectionMenuVisible = false
@@ -951,6 +1052,7 @@ fun CanvasScreen(
         selectionOverlayViewRef.value?.clearSelection()
         selectionOverlayViewRef.value?.visibility = android.view.View.GONE
         selectedMathWidgetIndex = null
+        selectedImageObjectId = null
         pendingOperationCount.set(result.pendingOperationCount)
         loadVersion += 1
         historyCanvasViewRef.value?.rebuildHistory()
@@ -1053,6 +1155,7 @@ fun CanvasScreen(
         val minimumPageCount = maxOf(
             1,
             (pageContents.maxOfOrNull { it.pageIndex } ?: -1) + 1,
+            (imageObjects.maxOfOrNull { it.pageIndex } ?: -1) + 1,
             (mathWidgets.maxOfOrNull { it.pageIndex } ?: -1) + 1,
             synchronized(drawingData.lock) { (drawingData.strokes.maxOfOrNull { it.pageIndex } ?: -1) + 1 }
         )
@@ -1330,6 +1433,8 @@ fun CanvasScreen(
         if (selectedToolType != ToolType.LASSO) {
             selectionController.clearSelection()
             strokeSelectionState.clearSelectedStrokes()
+            selectedImageObjectId = null
+            imageTransformStartObject = null
             selectionMenuVisible = false
             selectionMenuAnchor = null
             historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
@@ -1417,10 +1522,71 @@ fun CanvasScreen(
         }
     }
 
+    fun selectedImageObject(): ImageObjectData? {
+        val selectedId = selectedImageObjectId ?: return null
+        return imageObjects.firstOrNull { it.id == selectedId }
+    }
+
+    fun selectImageObject(imageObject: ImageObjectData, showMenu: Boolean = false) {
+        val bounds = imageObjectSelectionBounds(imageObject, currentPageLayout()) ?: return
+        strokeSelectionState.clearSelectedStrokes()
+        selectedImageObjectId = imageObject.id
+        imageTransformStartObject = null
+        selectionController.setSelection(bounds)
+        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
+        refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
+        if (showMenu) {
+            selectionMenuAnchor = selectionMenuAnchorForBounds(bounds, selectionController.transform, viewportTransform)
+            selectionMenuVisible = selectionMenuAnchor != null
+        }
+    }
+
+    val imageImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) {
+            return@rememberLauncherForActivityResult
+        }
+
+        scope.launch {
+            imageImportInFlight = true
+            imageImportErrorMessage = null
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    contentRepository.importImage(
+                        noteId = noteId,
+                        sourceUri = uri,
+                        pageIndex = imageImportAnchorPageIndex,
+                        pageWidthPx = imageImportAnchorPageWidth,
+                        pageHeightPx = imageImportAnchorPageHeight,
+                    )
+                } ?: throw IllegalStateException("Unable to import image. Supported formats: JPG, PNG, WEBP, BMP.")
+                imageObjects.add(result.imageObject)
+                synchronized(drawingData.lock) {
+                    addUndoAction(drawingData, HistoryAction.AddImageObject(result.imageObject))
+                    drawingData.redoStack.clear()
+                }
+                historyCanvasViewRef.value?.rebuildHistory()
+                selectImageObject(result.imageObject, showMenu = true)
+                Toast.makeText(context, "Image imported.", Toast.LENGTH_SHORT).show()
+            } catch (throwable: Throwable) {
+                if (throwable is java.util.concurrent.CancellationException) {
+                    throw throwable
+                }
+                imageImportErrorMessage = throwable.message?.takeIf { it.isNotBlank() }
+                    ?: "Unable to import image."
+            } finally {
+                imageImportInFlight = false
+            }
+        }
+    }
+
     fun clearSelectionUi() {
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()
         strokeSelectionState.clearSelectedStrokes()
+        selectedImageObjectId = null
+        imageTransformStartObject = null
         selectionMenuVisible = false
         selectionMenuAnchor = null
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
@@ -1536,8 +1702,12 @@ fun CanvasScreen(
         selectionMenuVisible = false
         selectionMenuAnchor = null
         activeLassoPageIndex = null
+        if (selectedImageObjectId != null && !isImageTransformHandle(handle)) {
+            return
+        }
+        imageTransformStartObject = selectedImageObject()
         selectionController.beginTransform(handle, pointerCanvas)
-        historyCanvasViewRef.value?.hiddenStrokeIds = strokeSelectionState.selectedStrokeIds.toSet()
+        historyCanvasViewRef.value?.hiddenStrokeIds = if (selectedImageObjectId == null) strokeSelectionState.selectedStrokeIds.toSet() else emptySet()
         refreshSelectionOverlay(previewVisible = true, isLassoTool = selectedToolType == ToolType.LASSO)
     }
 
@@ -1608,6 +1778,24 @@ fun CanvasScreen(
     fun commitSelectionTransform() {
         val gestureStart = selectionController.gestureStart ?: return
         val currentBounds = selectionController.selectionBounds ?: return
+        val selectedImageId = selectedImageObjectId
+        if (selectedImageId != null) {
+            val before = imageTransformStartObject
+            val after = imageObjects.firstOrNull { it.id == selectedImageId }
+            if (before != null && after != null && before != after) {
+                synchronized(drawingData.lock) {
+                    addUndoAction(drawingData, HistoryAction.ReplaceImageObject(before, after))
+                    drawingData.redoStack.clear()
+                }
+                persistImageObjects()
+            }
+            imageTransformStartObject = null
+            selectionController.finishTransform()
+            selectionController.setSelection(after?.let { imageObjectSelectionBounds(it, currentPageLayout()) } ?: currentBounds)
+            historyCanvasViewRef.value?.rebuildHistory()
+            refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
+            return
+        }
         val selectedIds = strokeSelectionState.selectedStrokeIds.toList()
         if (selectedIds.isEmpty()) {
             clearSelectionUi()
@@ -1662,6 +1850,12 @@ fun CanvasScreen(
     }
 
     fun cancelSelectionTransform() {
+        val startImage = imageTransformStartObject
+        if (startImage != null && selectedImageObjectId != null) {
+            replaceImageObject(startImage)
+            historyCanvasViewRef.value?.rebuildHistory()
+        }
+        imageTransformStartObject = null
         selectionController.cancelTransform()
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         selectionMenuVisible = false
@@ -1733,6 +1927,12 @@ fun CanvasScreen(
                     }
                 }
 
+                val hitImageObject = hitTestImageObject(imageObjects.toList(), currentPageLayout(), currentPoint)
+                if (hitImageObject != null) {
+                    selectImageObject(hitImageObject, showMenu = true)
+                    return true
+                }
+
                 if (pageSpec == null) {
                     activePointerId = -1
                     selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
@@ -1752,8 +1952,25 @@ fun CanvasScreen(
                             SelectionMode.TRANSFORMING -> {
                                 val gestureStart = selectionController.gestureStart
                                 if (gestureStart != null) {
-                                    selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
-        refreshSelectionOverlay(previewVisible = true, isLassoTool = selectedToolType == ToolType.LASSO)
+                                    if (selectedImageObjectId != null) {
+                                        val startImage = imageTransformStartObject
+                                        if (startImage != null) {
+                                            val imageTransform = computeSelectionTransform(gestureStart, movePoint)
+                                            val updatedImage = transformImageObject(
+                                                imageObject = startImage,
+                                                startBounds = gestureStart.bounds,
+                                                transform = imageTransform,
+                                                pageLayout = currentPageLayout()
+                                            )
+                                            replaceImageObject(updatedImage)
+                                            selectionController.selectionBounds = imageObjectSelectionBounds(updatedImage, currentPageLayout())
+                                            selectionController.transform = SelectionTransform()
+                                            historyCanvasViewRef.value?.rebuildHistory()
+                                        }
+                                    } else {
+                                        selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
+                                    }
+                                    refreshSelectionOverlay(previewVisible = selectedImageObjectId == null, isLassoTool = selectedToolType == ToolType.LASSO)
                                 }
                             }
 
@@ -1791,6 +2008,10 @@ fun CanvasScreen(
     }
 
     fun copySelection() {
+        if (selectedImageObjectId != null) {
+            selectionMenuVisible = false
+            return
+        }
         val selectedStrokes = selectedStrokesSnapshot()
         if (selectedStrokes.isEmpty()) {
             return
@@ -1800,6 +2021,24 @@ fun CanvasScreen(
     }
 
     fun deleteSelection(keepClipboard: Boolean = false) {
+        val selectedImageId = selectedImageObjectId
+        if (selectedImageId != null) {
+            val removedImage = imageObjects.firstOrNull { it.id == selectedImageId } ?: return
+            imageObjects.removeAll { it.id == selectedImageId }
+            synchronized(drawingData.lock) {
+                addUndoAction(drawingData, HistoryAction.RemoveImageObjects(listOf(removedImage)))
+                drawingData.redoStack.clear()
+            }
+            persistImageObjects()
+            selectedImageObjectId = null
+            imageTransformStartObject = null
+            selectionController.clearSelection()
+            historyCanvasViewRef.value?.rebuildHistory()
+            selectionMenuVisible = false
+            selectionMenuAnchor = null
+            selectionOverlayViewRef.value?.clearSelection()
+            return
+        }
         val selectedStrokes = selectedStrokesSnapshot()
         if (selectedStrokes.isEmpty()) {
             return
@@ -1830,6 +2069,7 @@ fun CanvasScreen(
         flushPendingShapeStrokesRef.get().invoke("undo")
         var removedIds: List<Int> = emptyList()
         var addedStrokes: List<Stroke> = emptyList()
+        var imageObjectsChanged = false
         synchronized(drawingData.lock) {
             if (drawingData.undoStack.isEmpty()) {
                 return
@@ -1852,6 +2092,22 @@ fun CanvasScreen(
                     removedIds = action.added.map { it.id }
                     addedStrokes = action.removed
                 }
+
+                is HistoryAction.AddImageObject -> {
+                    imageObjects.removeAll { it.id == action.imageObject.id }
+                    selectedImageObjectId = null
+                    imageObjectsChanged = true
+                }
+
+                is HistoryAction.RemoveImageObjects -> {
+                    imageObjects.addAll(action.imageObjects)
+                    imageObjectsChanged = true
+                }
+
+                is HistoryAction.ReplaceImageObject -> {
+                    replaceImageObject(action.before)
+                    imageObjectsChanged = true
+                }
             }
             drawingData.redoStack.add(action)
             historyCanvasViewRef.value?.rebuildHistory()
@@ -1859,6 +2115,9 @@ fun CanvasScreen(
 
         if (removedIds.isNotEmpty() || addedStrokes.isNotEmpty()) {
             persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
+        }
+        if (imageObjectsChanged) {
+            persistImageObjects()
         }
         selectionMenuVisible = false
         rebuildSelectionFromCurrentStrokes(showMenu = false)
@@ -1868,6 +2127,7 @@ fun CanvasScreen(
         flushPendingShapeStrokesRef.get().invoke("redo")
         var removedIds: List<Int> = emptyList()
         var addedStrokes: List<Stroke> = emptyList()
+        var imageObjectsChanged = false
         synchronized(drawingData.lock) {
             if (drawingData.redoStack.isEmpty()) {
                 return
@@ -1890,6 +2150,22 @@ fun CanvasScreen(
                     removedIds = action.removed.map { it.id }
                     addedStrokes = action.added
                 }
+
+                is HistoryAction.AddImageObject -> {
+                    imageObjects.add(action.imageObject)
+                    imageObjectsChanged = true
+                }
+
+                is HistoryAction.RemoveImageObjects -> {
+                    imageObjects.removeAll { existing -> action.imageObjects.any { it.id == existing.id } }
+                    selectedImageObjectId = null
+                    imageObjectsChanged = true
+                }
+
+                is HistoryAction.ReplaceImageObject -> {
+                    replaceImageObject(action.after)
+                    imageObjectsChanged = true
+                }
             }
             addUndoAction(drawingData, action)
             historyCanvasViewRef.value?.rebuildHistory()
@@ -1897,6 +2173,9 @@ fun CanvasScreen(
 
         if (removedIds.isNotEmpty() || addedStrokes.isNotEmpty()) {
             persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
+        }
+        if (imageObjectsChanged) {
+            persistImageObjects()
         }
         selectionMenuVisible = false
         rebuildSelectionFromCurrentStrokes(showMenu = false)
@@ -1929,26 +2208,58 @@ fun CanvasScreen(
         }
     }
 
-    fun regularizeShapeStrokes(strokes: List<Stroke>, mode: ShapeToolMode): Stroke? {
+    fun regularizeShapeStrokes(strokes: List<Stroke>, mode: ShapeToolMode): RegularizedShapeStroke? {
         val firstStroke = strokes.firstOrNull() ?: return null
         if (firstStroke.brush.type != ToolType.SHAPES) {
-            return firstStroke
+            return null
         }
         val result = ShapeRecognizer.recognizeStrokes(strokes.map { it.points }, mode)
-        return strokeManager.buildStrokeFromPoints(
+        val regularizedStroke = strokeManager.buildStrokeFromPoints(
             strokeId = firstStroke.id,
             brush = firstStroke.brush.copy(type = ToolType.PEN),
             points = result.points,
             pageIndex = firstStroke.pageIndex,
             strokeUnitLengthCm = firstStroke.strokeUnitLengthCm
         ) ?: firstStroke.copy(brush = firstStroke.brush.copy(type = ToolType.PEN), points = result.points)
+        return RegularizedShapeStroke(
+            recognizedType = result.type,
+            stroke = regularizedStroke,
+        )
     }
 
     fun regularizeShapeStroke(stroke: Stroke): Stroke {
         if (stroke.brush.type != ToolType.SHAPES) {
             return stroke
         }
-        return regularizeShapeStrokes(listOf(stroke), selectedShapeMode) ?: stroke
+        return regularizeShapeStrokes(listOf(stroke), selectedShapeMode)?.stroke ?: stroke
+    }
+
+    fun recordShapeDebugSession(
+        reason: String,
+        mode: ShapeToolMode,
+        inputStrokes: List<Stroke>,
+        recognizedType: RecognizedShapeType?,
+        outputStroke: Stroke?,
+    ) {
+        val fileStore = contentRepository.noteContentFileStore() ?: return
+        if (!ShapeDebugRecorder.isEnabled(fileStore)) {
+            return
+        }
+        shapeRecognitionScope.launch(Dispatchers.IO) {
+            runCatching {
+                ShapeDebugRecorder.appendSession(
+                    noteId = noteId,
+                    fileStore = fileStore,
+                    reason = reason,
+                    mode = mode,
+                    inputStrokes = inputStrokes,
+                    recognizedType = recognizedType,
+                    outputStroke = outputStroke,
+                )
+            }.onFailure { throwable ->
+                android.util.Log.w("CanvasScreen", "recordShapeDebugSession failed noteId=$noteId reason=$reason", throwable)
+            }
+        }
     }
 
     fun flushPendingShapeStrokes(reason: String = "manual") {
@@ -1970,7 +2281,15 @@ fun CanvasScreen(
         synchronized(drawingData.lock) {
             removeStrokesById(drawingData.strokes, strokesToRecognize)
         }
-        val recognizedStroke = regularizeShapeStrokes(strokesToRecognize, mode)
+        val recognition = regularizeShapeStrokes(strokesToRecognize, mode)
+        val recognizedStroke = recognition?.stroke
+        recordShapeDebugSession(
+            reason = reason,
+            mode = mode,
+            inputStrokes = strokesToRecognize,
+            recognizedType = recognition?.recognizedType,
+            outputStroke = recognizedStroke,
+        )
         if (recognizedStroke != null) {
             android.util.Log.d(
                 "CanvasScreen",
@@ -2150,6 +2469,7 @@ fun CanvasScreen(
                     ?: throw IllegalStateException("Unable to resolve page layout for PDF export.")
                 val exportMathWidgets = mathWidgets.toList()
                 val exportPageContents = pageContents.toList()
+                val exportImageObjects = imageObjects.toList()
 
                 withContext(Dispatchers.IO) {
                     notePdfExporter.exportToUri(
@@ -2160,6 +2480,7 @@ fun CanvasScreen(
                         pageLayout = exportPageLayout,
                         canvasConfig = canvasConfig,
                         pageContents = exportPageContents,
+                        imageObjects = exportImageObjects,
                         noteContentFileStore = noteContentFileStore,
                     )
                 }
@@ -2487,9 +2808,10 @@ fun CanvasScreen(
                             this.viewportRect = viewportRect
                             this.pageLayout = pageLayout
                             this.pageGapPx = canvasPageGapPx
-                            this.noteId = noteId
-                            this.pageContents = pageContents.toList()
-                            this.noteContentFileStore = noteContentFileStore
+                        this.noteId = noteId
+                        this.pageContents = pageContents.toList()
+                        this.imageObjects = imageObjects.toList()
+                        this.noteContentFileStore = noteContentFileStore
                             historyCanvasViewRef.value = this
                         }
                     },
@@ -2510,6 +2832,7 @@ fun CanvasScreen(
                         view.pageGapPx = canvasPageGapPx
                         view.noteId = noteId
                         view.pageContents = pageContents.toList()
+                        view.imageObjects = imageObjects.toList()
                         view.noteContentFileStore = noteContentFileStore
 
                         if (appliedLoadVersion != loadVersion) {
@@ -3157,17 +3480,20 @@ fun CanvasScreen(
                     offset = DpOffset(0.dp, 0.dp),
                     properties = PopupProperties(focusable = true)
                 ) {
+                    val imageSelected = selectedImageObjectId != null
                     DropdownMenuItem(
                         text = { Text("剪切") },
                         onClick = {
                             cutSelection()
-                        }
+                        },
+                        enabled = !imageSelected
                     )
                     DropdownMenuItem(
                         text = { Text("复制") },
                         onClick = {
                             copySelection()
-                        }
+                        },
+                        enabled = !imageSelected
                     )
                     DropdownMenuItem(
                         text = { Text("删除") },
@@ -3228,6 +3554,7 @@ fun CanvasScreen(
                     canvasPageGapPx = canvasPageGapPx,
                     noteId = noteId,
                     pageContents = pageContents,
+                    imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
                     onPageSelected = { index ->
                         val layout = pageLayout ?: return@PageThumbnailList
@@ -3468,6 +3795,29 @@ fun CanvasScreen(
                     leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) }
                 )
                 DropdownMenuItem(
+                    text = { Text(if (imageImportInFlight) "Importing image..." else "Import Image") },
+                    onClick = {
+                        val targetPageSpec = pageLayout?.pageSpec(currentPageIndex)
+                        if (targetPageSpec == null) {
+                            imageImportErrorMessage = "Unable to resolve current page."
+                        } else {
+                            imageImportAnchorPageIndex = targetPageSpec.index
+                            imageImportAnchorPageWidth = targetPageSpec.widthPx
+                            imageImportAnchorPageHeight = targetPageSpec.heightPx
+                            imageImportLauncher.launch(arrayOf("image/*"))
+                        }
+                        showMoreMenu = false
+                    },
+                    enabled = !imageImportInFlight,
+                    leadingIcon = {
+                        if (imageImportInFlight) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Add, null)
+                        }
+                    }
+                )
+                DropdownMenuItem(
                     text = { Text(if (pdfExportInFlight) "Exporting PDF..." else "Export PDF") },
                     onClick = {
                         exportPdfWithFilePicker()
@@ -3527,6 +3877,21 @@ fun CanvasScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = { pdfImportErrorMessage = null }) {
+                        Text(text = "OK")
+                    }
+                },
+            )
+        }
+
+        if (imageImportErrorMessage != null) {
+            AlertDialog(
+                onDismissRequest = { imageImportErrorMessage = null },
+                title = { Text(text = "Image import failed") },
+                text = {
+                    Text(text = imageImportErrorMessage ?: "Unable to import image.")
+                },
+                confirmButton = {
+                    TextButton(onClick = { imageImportErrorMessage = null }) {
                         Text(text = "OK")
                     }
                 },
@@ -4042,6 +4407,7 @@ private fun PageThumbnailList(
     canvasPageGapPx: Float,
     noteId: Long,
     pageContents: List<PageContentData>,
+    imageObjects: List<ImageObjectData>,
     noteContentFileStore: NoteContentFileStore?,
     onPageSelected: (Int) -> Unit
 ) {
@@ -4064,6 +4430,7 @@ private fun PageThumbnailList(
                 canvasPageGapPx = canvasPageGapPx,
                 noteId = noteId,
                 pageContents = pageContents,
+                imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
                 renderer = sharedRenderer,
                 onPageSelected = onPageSelected
@@ -4081,12 +4448,14 @@ private fun PageThumbnailItem(
     canvasPageGapPx: Float,
     noteId: Long,
     pageContents: List<PageContentData>,
+    imageObjects: List<ImageObjectData>,
     noteContentFileStore: NoteContentFileStore?,
     renderer: com.lavacrafter.notes.ink.InkHistoryRenderer,
     onPageSelected: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    val bitmapState = produceState<android.graphics.Bitmap?>(initialValue = null, spec, drawingData.contentRevision) {
+    val thumbnailImageRenderer = remember { com.lavacrafter.notes.ink.ImageObjectRenderer() }
+    val bitmapState = produceState<android.graphics.Bitmap?>(initialValue = null, spec, drawingData.contentRevision, imageObjects.hashCode()) {
         delay(300)
         withContext(Dispatchers.Default) {
             val layout = pageLayout
@@ -4123,10 +4492,30 @@ private fun PageThumbnailItem(
                     contentRevision = drawingData.contentRevision,
                     noteId = noteId,
                     pageContents = pageContents,
+                    imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
-                    pageBackgroundRenderer = PageBackgroundRenderer(context)
+                    pageBackgroundRenderer = PageBackgroundRenderer(context),
+                    renderImageObjects = false,
                 )
             )
+            canvas.save()
+            try {
+                canvas.concat(transform.documentToScreenMatrix())
+                imageObjects
+                    .filter { it.pageIndex == spec.index }
+                    .forEach { imageObject ->
+                        thumbnailImageRenderer.renderImage(
+                            canvas = canvas,
+                            imageObject = imageObject,
+                            noteId = noteId,
+                            fileStore = noteContentFileStore,
+                            pageTopPx = pageTop,
+                            scale = scale,
+                        )
+                    }
+            } finally {
+                canvas.restore()
+            }
             value = bitmap
         }
     }
