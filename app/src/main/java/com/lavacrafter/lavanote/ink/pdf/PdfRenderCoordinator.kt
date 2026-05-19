@@ -37,6 +37,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.LinkedHashMap
+import java.util.LinkedHashSet
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -60,6 +61,7 @@ internal class PdfRenderCoordinator private constructor(
         private const val MAX_ACTIVE_RENDERS: Int = 2
         private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_PER_PAGE: Int = 4
         private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_TOTAL: Int = 12
+        private const val VERBOSE_LOGS: Boolean = false
 
         @Volatile
         private var instance: PdfRenderCoordinator? = null
@@ -102,6 +104,8 @@ internal class PdfRenderCoordinator private constructor(
     private val failureCooldowns: ConcurrentHashMap<PdfBitmapCacheKey, Long> = ConcurrentHashMap()
     private val snapshotRevisionCounter: AtomicLong = AtomicLong(0L)
     private val renderSemaphore = Semaphore(MAX_ACTIVE_RENDERS)
+    private val lowQualityKeysByIdentity: ConcurrentHashMap<PdfPageIdentity, LinkedHashSet<PdfBitmapCacheKey>> = ConcurrentHashMap()
+    private val highQualityKeysByIdentity: ConcurrentHashMap<PdfPageIdentity, LinkedHashSet<PdfBitmapCacheKey>> = ConcurrentHashMap()
 
     private val lowQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
     private val highQualityCache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>
@@ -118,8 +122,8 @@ internal class PdfRenderCoordinator private constructor(
         )
         val lowBudget: Int = max(8L * 1024L * 1024L, cacheBudgetBytes / 3L).toInt()
         val highBudget: Int = max(8L * 1024L * 1024L, cacheBudgetBytes - lowBudget.toLong()).toInt()
-        lowQualityCache = buildCache(lowBudget)
-        highQualityCache = buildCache(highBudget)
+        lowQualityCache = buildCache(lowBudget, PdfRenderQuality.LOW)
+        highQualityCache = buildCache(highBudget, PdfRenderQuality.HIGH)
     }
 
     private var onSnapshotCached: ((PdfBitmapCacheKey) -> Unit)? = null
@@ -164,26 +168,9 @@ internal class PdfRenderCoordinator private constructor(
             return null
         }
         val minScale = request.scaleBucket * minFallbackScaleRatio(request.quality, isWholePage = false)
-        val candidates = mutableListOf<PdfBitmapSnapshot>()
-
-        listOf(lowQualityCache, highQualityCache).forEach { cache ->
-            synchronized(cache) {
-                cache.snapshot().forEach { (key, snapshot) ->
-                    if (key.identity != request.identity || key.isWholePage) {
-                        return@forEach
-                    }
-                    if (request.quality == PdfRenderQuality.HIGH && key.quality != PdfRenderQuality.HIGH) {
-                        return@forEach
-                    }
-                    if (key.scaleBucket < minScale) {
-                        return@forEach
-                    }
-                    if (overlapDocumentArea(requestKey, key) <= 0f) {
-                        return@forEach
-                    }
-                    candidates.add(snapshot)
-                }
-            }
+        val candidates = candidateSnapshotsForIdentity(request.identity, request.quality).filter { snapshot ->
+            val key = snapshot.cacheKey
+            !key.isWholePage && key.scaleBucket >= minScale && overlapDocumentArea(requestKey, key) > 0f
         }
 
         return candidates.maxByOrNull { snapshot ->
@@ -203,20 +190,9 @@ internal class PdfRenderCoordinator private constructor(
         if (request.isWholePage) {
             return null
         }
-        val candidates = mutableListOf<PdfBitmapSnapshot>()
-        synchronized(highQualityCache) {
-            highQualityCache.snapshot().forEach { (key, snapshot) ->
-                if (key.identity != request.identity || key.isWholePage) {
-                    return@forEach
-                }
-                if (key.quality != PdfRenderQuality.HIGH || key.scaleBucket < request.scaleBucket) {
-                    return@forEach
-                }
-                if (overlapDocumentArea(requestKey, key) <= 0f) {
-                    return@forEach
-                }
-                candidates.add(snapshot)
-            }
+        val candidates = snapshotsForIdentity(highQualityCache, highQualityKeysByIdentity, request.identity).filter { snapshot ->
+            val key = snapshot.cacheKey
+            !key.isWholePage && key.scaleBucket >= request.scaleBucket && overlapDocumentArea(requestKey, key) > 0f
         }
         return candidates.maxByOrNull { snapshot ->
             val key = snapshot.cacheKey
@@ -229,26 +205,9 @@ internal class PdfRenderCoordinator private constructor(
         val identity = request.identity
         val minScaleRatio = minFallbackScaleRatio(request.quality, request.isWholePage)
         val minScale = request.scaleBucket * minScaleRatio
-        val candidates = mutableListOf<PdfBitmapSnapshot>()
-
-        listOf(lowQualityCache, highQualityCache).forEach { cache ->
-            synchronized(cache) {
-                cache.snapshot().forEach { (key, snapshot) ->
-                    if (key.identity != identity || !key.isWholePage) {
-                        return@forEach
-                    }
-                    if (request.quality == PdfRenderQuality.HIGH && key.quality != PdfRenderQuality.HIGH) {
-                        return@forEach
-                    }
-                    if (key.scaleBucket > request.scaleBucket) {
-                        return@forEach
-                    }
-                    if (key.scaleBucket < minScale) {
-                        return@forEach
-                    }
-                    candidates.add(snapshot)
-                }
-            }
+        val candidates = candidateSnapshotsForIdentity(identity, request.quality).filter { snapshot ->
+            val key = snapshot.cacheKey
+            key.isWholePage && key.scaleBucket <= request.scaleBucket && key.scaleBucket >= minScale
         }
 
         // Return the one with the largest scale <= request.scaleBucket,
@@ -258,20 +217,10 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     private fun findAnyHighQualityFallback(request: PdfRenderRequest): PdfBitmapSnapshot? {
-        val wholePageCandidates = mutableListOf<PdfBitmapSnapshot>()
-        val viewportCandidates = mutableListOf<PdfBitmapSnapshot>()
-
-        synchronized(highQualityCache) {
-            highQualityCache.snapshot().forEach { (key, snapshot) ->
-                if (key.identity != request.identity) {
-                    return@forEach
-                }
-                if (key.isWholePage) {
-                    wholePageCandidates.add(snapshot)
-                } else if (!request.isWholePage && overlapDocumentArea(request.cacheKey(), key) > 0f) {
-                    viewportCandidates.add(snapshot)
-                }
-            }
+        val highQualitySnapshots = snapshotsForIdentity(highQualityCache, highQualityKeysByIdentity, request.identity)
+        val wholePageCandidates = highQualitySnapshots.filter { it.cacheKey.isWholePage }
+        val viewportCandidates = highQualitySnapshots.filter { snapshot ->
+            !snapshot.cacheKey.isWholePage && !request.isWholePage && overlapDocumentArea(request.cacheKey(), snapshot.cacheKey) > 0f
         }
 
         if (wholePageCandidates.isNotEmpty()) {
@@ -293,17 +242,6 @@ internal class PdfRenderCoordinator private constructor(
             isWholePage -> 0.8f
             else -> 0.9f
         }
-    }
-
-    private fun overlapArea(first: PdfBitmapCacheKey, second: PdfBitmapCacheKey): Long {
-        val left = max(first.offsetX, second.offsetX)
-        val top = max(first.offsetY, second.offsetY)
-        val right = min(first.offsetX + first.widthPx, second.offsetX + second.widthPx)
-        val bottom = min(first.offsetY + first.heightPx, second.offsetY + second.heightPx)
-        if (right <= left || bottom <= top) {
-            return 0L
-        }
-        return (right - left).toLong() * (bottom - top).toLong()
     }
 
     private fun overlapDocumentArea(first: PdfBitmapCacheKey, second: PdfBitmapCacheKey): Float {
@@ -337,8 +275,9 @@ internal class PdfRenderCoordinator private constructor(
 
         val normalizedRequest: PdfRenderRequest = request.normalizeViewportRequest()
         val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
-        val exactSnapshot: PdfBitmapSnapshot? = synchronized(cacheFor(normalizedRequest.quality)) {
-            cacheFor(normalizedRequest.quality).get(exactKey)
+        val cache = cacheFor(normalizedRequest.quality)
+        val exactSnapshot: PdfBitmapSnapshot? = synchronized(cache) {
+            cache.get(exactKey)
         }
         
         if (exactSnapshot == null) {
@@ -439,7 +378,9 @@ internal class PdfRenderCoordinator private constructor(
             return
         }
 
-        Log.d(TAG, "Scheduling render: ${request.identity} quality=${request.quality} size=${request.widthPx}x${request.heightPx} inFlight=${inFlightRequests.size}")
+        if (BuildConfig.DEBUG && VERBOSE_LOGS) {
+            Log.d(TAG, "Scheduling render: ${request.identity} quality=${request.quality} size=${request.widthPx}x${request.heightPx} inFlight=${inFlightRequests.size}")
+        }
         cancelStaleWork(request)
 
         val versionedKey: PdfBitmapCacheKey = request.cacheKey()
@@ -482,7 +423,7 @@ internal class PdfRenderCoordinator private constructor(
                 return@forEach
             }
 
-            if (BuildConfig.DEBUG) {
+            if (BuildConfig.DEBUG && VERBOSE_LOGS) {
                 Log.d(TAG, "Cancelling stale render: ${key.identity} quality=${key.quality} size=${key.widthPx}x${key.heightPx} wholePage=${key.isWholePage}")
             }
             entry.value.cancel()
@@ -515,7 +456,7 @@ internal class PdfRenderCoordinator private constructor(
         }
 
         candidates.forEach { (key, deferred) ->
-            if (BuildConfig.DEBUG) {
+            if (BuildConfig.DEBUG && VERBOSE_LOGS) {
                 Log.d(TAG, "Cancelling queued viewport render: ${key.identity} quality=${key.quality} size=${key.widthPx}x${key.heightPx}")
             }
             deferred.cancel()
@@ -558,7 +499,9 @@ internal class PdfRenderCoordinator private constructor(
                 recordFailure(request.cacheKey())
                 return null
             }
-            Log.d(TAG, "Starting actual render: ${request.identity} quality=${request.quality}")
+            if (BuildConfig.DEBUG && VERBOSE_LOGS) {
+                Log.d(TAG, "Starting actual render: ${request.identity} quality=${request.quality}")
+            }
             val snapshot: PdfBitmapSnapshot? = renderSnapshotForQuality(handle, request, versionedKey, version)
             if (snapshot != null) {
                 if (!currentCoroutineContext().isActive) {
@@ -634,6 +577,7 @@ internal class PdfRenderCoordinator private constructor(
         synchronized(cache) {
             cache.put(snapshot.cacheKey, snapshot)
         }
+        indexCacheKey(snapshot.cacheKey)
         snapshotRevisionCounter.incrementAndGet()
         onSnapshotCached?.invoke(snapshot.cacheKey)
     }
@@ -672,11 +616,84 @@ internal class PdfRenderCoordinator private constructor(
         }
     }
 
-    private fun buildCache(maxSizeBytes: Int): LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> {
+    private fun buildCache(
+        maxSizeBytes: Int,
+        quality: PdfRenderQuality,
+    ): LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> {
         return object : LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>(maxSizeBytes) {
             override fun sizeOf(key: PdfBitmapCacheKey, value: PdfBitmapSnapshot): Int {
                 return value.bitmap.byteCount
             }
+
+            override fun entryRemoved(
+                evicted: Boolean,
+                key: PdfBitmapCacheKey,
+                oldValue: PdfBitmapSnapshot,
+                newValue: PdfBitmapSnapshot?,
+            ) {
+                removeIndexedCacheKey(quality, key)
+            }
+        }
+    }
+
+    private fun candidateSnapshotsForIdentity(
+        identity: PdfPageIdentity,
+        quality: PdfRenderQuality,
+    ): List<PdfBitmapSnapshot> {
+        return if (quality == PdfRenderQuality.HIGH) {
+            snapshotsForIdentity(highQualityCache, highQualityKeysByIdentity, identity)
+        } else {
+            buildList {
+                addAll(snapshotsForIdentity(lowQualityCache, lowQualityKeysByIdentity, identity))
+                addAll(snapshotsForIdentity(highQualityCache, highQualityKeysByIdentity, identity))
+            }
+        }
+    }
+
+    private fun snapshotsForIdentity(
+        cache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>,
+        index: ConcurrentHashMap<PdfPageIdentity, LinkedHashSet<PdfBitmapCacheKey>>,
+        identity: PdfPageIdentity,
+    ): List<PdfBitmapSnapshot> {
+        val keys = synchronized(index) {
+            index[identity]?.toList().orEmpty()
+        }
+        if (keys.isEmpty()) {
+            return emptyList()
+        }
+        return synchronized(cache) {
+            keys.mapNotNull { key -> cache.get(key) }
+        }
+    }
+
+    private fun indexCacheKey(cacheKey: PdfBitmapCacheKey) {
+        val index = indexFor(cacheKey.quality)
+        synchronized(index) {
+            val keys = index.getOrPut(cacheKey.identity) { LinkedHashSet() }
+            keys.remove(cacheKey)
+            keys.add(cacheKey)
+        }
+    }
+
+    private fun removeIndexedCacheKey(
+        quality: PdfRenderQuality,
+        cacheKey: PdfBitmapCacheKey,
+    ) {
+        val index = indexFor(quality)
+        synchronized(index) {
+            val keys = index[cacheKey.identity] ?: return
+            keys.remove(cacheKey)
+            if (keys.isEmpty()) {
+                index.remove(cacheKey.identity)
+            }
+        }
+    }
+
+    private fun indexFor(quality: PdfRenderQuality): ConcurrentHashMap<PdfPageIdentity, LinkedHashSet<PdfBitmapCacheKey>> {
+        return if (quality == PdfRenderQuality.HIGH) {
+            highQualityKeysByIdentity
+        } else {
+            lowQualityKeysByIdentity
         }
     }
 

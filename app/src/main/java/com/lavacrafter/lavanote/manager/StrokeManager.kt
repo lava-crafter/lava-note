@@ -49,6 +49,7 @@ import kotlin.math.sqrt
 class StrokeManager {
     private companion object {
         const val TAG = "StrokeManager"
+        const val ENABLE_VERBOSE_STROKE_LOGS = false
         const val POSITION_SMOOTHING = 0.18f
         const val PRESSURE_SMOOTHING = 0.28f
         const val MIN_SIZE_RATIO = 0.68f
@@ -136,10 +137,12 @@ class StrokeManager {
         translationX: Float = 0f,
         translationY: Float = 0f
     ): Stroke? {
-        Log.d(
-            TAG,
-            "buildStrokeFromData input strokeId=$strokeId points=${strokeData.points.size} pageIndex=${strokeData.pageIndex} width=${strokeData.width} toolType=${strokeData.toolType} translationX=$translationX translationY=$translationY"
-        )
+        if (ENABLE_VERBOSE_STROKE_LOGS) {
+            Log.d(
+                TAG,
+                "buildStrokeFromData input strokeId=$strokeId points=${strokeData.points.size} pageIndex=${strokeData.pageIndex} width=${strokeData.width} toolType=${strokeData.toolType} translationX=$translationX translationY=$translationY"
+            )
+        }
         val toolType = when (strokeData.toolType) {
             0 -> ToolType.PEN
             1 -> ToolType.HIGHLIGHTER
@@ -177,7 +180,7 @@ class StrokeManager {
         )
         if (rebuiltStroke == null) {
             Log.w(TAG, "buildStrokeFromData dropped strokeId=$strokeId points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
-        } else {
+        } else if (ENABLE_VERBOSE_STROKE_LOGS) {
             Log.d(
                 TAG,
                 "buildStrokeFromData output strokeId=$strokeId points=${rebuiltStroke.points.size} bounds=${rebuiltStroke.bounds} hasGeom=${rebuiltStroke.geomData != null} geomCount=${rebuiltStroke.geomData?.size ?: 0}"
@@ -432,10 +435,12 @@ class StrokeManager {
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = if (box != null) RectF(box.xMin, box.yMin, box.xMax, box.yMax) else null
         val geomData = extractMeshFromInkStroke(inkStroke)
-        Log.d(
-            TAG,
-            "buildStrokeFromPoints output strokeId=$strokeId inputPoints=${points.size} bounds=$bounds box=$box geomCount=${geomData?.size ?: 0}"
-        )
+        if (ENABLE_VERBOSE_STROKE_LOGS) {
+            Log.d(
+                TAG,
+                "buildStrokeFromPoints output strokeId=$strokeId inputPoints=${points.size} bounds=$bounds box=$box geomCount=${geomData.size}"
+            )
+        }
 
         ensureNextIdAtLeast(strokeId + 1)
         return Stroke(

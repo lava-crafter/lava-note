@@ -48,9 +48,14 @@ data class InkHistoryRenderState(
     val imageObjects: List<ImageObjectData> = emptyList(),
     val noteContentFileStore: NoteContentFileStore? = null,
     val pageBackgroundRenderer: PageBackgroundRenderer,
+    val preferLowQualityPdf: Boolean = false,
     val renderImageObjects: Boolean = true,
     val renderPageBackgrounds: Boolean = true,
-)
+) {
+    val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
+        pageContents.associateBy(PageContentData::pageIndex)
+    }
+}
 
 interface InkHistoryRenderer {
     fun render(
@@ -87,11 +92,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
         canvas.save()
         try {
-            android.util.Log.d(
-                "AndroidxInkHistoryRenderer",
-                "render: documentToScreenMatrix=$documentToScreenMatrix"
-            )
-
             canvas.concat(documentToScreenMatrix)
 
             if (pageLayout != null) {
@@ -110,10 +110,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                 bottom += 500f
                             }
                             if (!intersects(paperRectDocument, expandedVisibleRect)) {
-                                android.util.Log.d(
-                                    "AndroidxInkHistoryRenderer",
-                                    "skip page pageSpec.index=${pageSpec.index} paperRectDocument=$paperRectDocument visibleRect=$visibleRect"
-                                )
                                 return@pageLoop
                             }
                         }
@@ -141,7 +137,10 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                 )
                             }
 
-                            val pageStrokes = drawingData.strokesInPage(pageSpec.index)
+                            val pageStrokeViewport = visibleRect?.let { visible ->
+                                RectF(visible).apply { intersect(paperRectDocument) }
+                            }
+                            val pageStrokes = drawingData.strokesInPage(pageSpec.index, pageStrokeViewport)
                             if (pageStrokes.isNotEmpty()) {
                                 pageStrokes.forEach strokeLoop@{ stroke ->
                                     if (stroke.id in state.hiddenStrokeIds) {
@@ -201,7 +200,10 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                         val readLock = drawingData.lock.readLock()
                         readLock.lock()
                         try {
-                            val pageStrokes = drawingData.strokesInPage(0)
+                            val pageStrokeViewport = visibleRect?.let { visible ->
+                                RectF(visible).apply { intersect(paperRect) }
+                            }
+                            val pageStrokes = drawingData.strokesInPage(0, pageStrokeViewport)
                             if (pageStrokes.isNotEmpty()) {
                                 pageStrokes.forEach strokeLoop@{ stroke ->
                                     if (stroke.id in state.hiddenStrokeIds) {
@@ -233,10 +235,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
             }
         } finally {
             canvas.restore()
-            android.util.Log.d(
-                "AndroidxInkHistoryRenderer",
-                "render complete revision=${state.contentRevision} strokes=${drawingData.strokes.size} rendered=$renderedStrokeCount skippedHidden=$skippedHiddenStrokeCount skippedViewport=$skippedViewportStrokeCount canvasHw=${canvas.isHardwareAccelerated}"
-            )
         }
     }
 
@@ -250,12 +248,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
     private fun drawStroke(canvas: Canvas, stroke: Stroke) {
         try {
-            val bounds = stroke.bounds
-            val inkStroke = stroke.inkStroke
-            android.util.Log.d(
-                "AndroidxInkHistoryRenderer",
-                "drawStroke: strokeId=${stroke.id} bounds=$bounds inkStroke=$inkStroke"
-            )
             // Canvas is already transformed to document space, so use identity matrix
             // textureAnimationProgress=0f means no animation
             strokeRenderer.draw(canvas, stroke.inkStroke, identityMatrix, 0f)

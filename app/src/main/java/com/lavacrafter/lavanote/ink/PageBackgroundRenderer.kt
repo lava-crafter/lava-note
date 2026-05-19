@@ -17,7 +17,6 @@ limitations under the License.
 
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -31,7 +30,6 @@ import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
 import java.io.File
-import java.util.LinkedHashMap
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -41,7 +39,6 @@ import kotlin.math.roundToInt
 class PageBackgroundRenderer(context: Context) {
     companion object {
         private const val TAG: String = "PageBackgroundRenderer"
-        private const val LAST_REQUEST_CACHE_LIMIT: Int = 12
         private const val RENDER_SCALE_STEP: Float = 0.25f
         private const val LOW_QUALITY_WHOLE_PAGE_SCALE: Float = 0.5f
         private const val LOW_QUALITY_PREFETCH_RADIUS: Int = 1
@@ -50,15 +47,6 @@ class PageBackgroundRenderer(context: Context) {
 
     private val applicationContext: Context = context.applicationContext
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val lastSuccessfulRequestsByIdentity = object : LinkedHashMap<PdfPageIdentity, PdfRenderRequest>(
-        LAST_REQUEST_CACHE_LIMIT,
-        0.75f,
-        true,
-    ) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PdfPageIdentity, PdfRenderRequest>?): Boolean {
-            return size > LAST_REQUEST_CACHE_LIMIT
-        }
-    }
 
     val cacheRevision: Long
         get() = PdfRenderCoordinator.shared(applicationContext)?.snapshotRevision ?: 0L
@@ -70,10 +58,7 @@ class PageBackgroundRenderer(context: Context) {
         viewportRect: RectF?,
         state: InkHistoryRenderState,
     ) {
-        if (BuildConfig.DEBUG) {
-            Log.d(TAG, "renderPage: page=$pageIndex isInteracting=${state.isInteracting} scaleBucket=${state.renderScaleBucket}")
-        }
-        val pageContent = state.pageContents.firstOrNull { it.pageIndex == pageIndex }
+        val pageContent = state.pageContentsByPageIndex[pageIndex]
         val coordinator = PdfRenderCoordinator.shared(applicationContext)
 
         drawPaperBackground(canvas, pageRect)
@@ -85,9 +70,6 @@ class PageBackgroundRenderer(context: Context) {
         val noteId = state.noteId
         val sourcePath = pageContent.sourcePath
         if (!BuildConfig.ENABLE_PDF_BACKEND || coordinator == null || noteId == null || sourcePath.isNullOrBlank()) {
-            if (coordinator == null) {
-                Log.d(TAG, "PDF backend unavailable for pageIndex=$pageIndex; using paper background")
-            }
             return
         }
 
@@ -130,6 +112,7 @@ class PageBackgroundRenderer(context: Context) {
             visibleRect = visibleRect,
             scaleBucket = renderRequest.scaleBucket,
             isInteracting = state.isInteracting,
+            preferLowQualityPdf = state.preferLowQualityPdf,
         )
     }
 
@@ -144,6 +127,7 @@ class PageBackgroundRenderer(context: Context) {
         visibleRect: RectF,
         scaleBucket: Float,
         isInteracting: Boolean,
+        preferLowQualityPdf: Boolean,
     ) {
         val lowQualityRequest = buildLowQualityWholePageRequest(
             noteId = noteId,
@@ -158,11 +142,13 @@ class PageBackgroundRenderer(context: Context) {
             drawTileBitmap(
                 canvas = canvas,
                 snapshot = lowQualitySnapshot,
-                request = lowQualityRequest,
                 pageRect = pageRect,
                 destinationRect = visibleRect,
             )
-            recordSuccessfulRequest(lowQualityRequest)
+        }
+
+        if (isInteracting || preferLowQualityPdf) {
+            return
         }
 
         val tileRects = visibleRectTiles(visibleRect, scaleBucket)
@@ -176,23 +162,11 @@ class PageBackgroundRenderer(context: Context) {
                 visibleRect = tileRect,
                 scaleBucket = scaleBucket,
             ) ?: return@forEach
-            if (BuildConfig.DEBUG) {
-                Log.d(
-                    TAG,
-                    "renderPage tile request page=$sourcePageIndex scaleBucket=${request.scaleBucket} tile=${request.widthPx}x${request.heightPx} offset=(${request.offsetX},${request.offsetY}) visibleRect=$tileRect pageRect=$pageRect"
-                )
-            }
-            val resolvedSnapshot = if (isInteracting) {
-                coordinator.peekSnapshot(request)
-            } else {
-                coordinator.requestSnapshot(request) ?: coordinator.peekSnapshot(request)
-            }
+            val resolvedSnapshot = coordinator.requestSnapshot(request) ?: coordinator.peekSnapshot(request)
                 ?: return@forEach
-            recordSuccessfulRequest(request)
             drawTileBitmap(
                 canvas = canvas,
                 snapshot = resolvedSnapshot,
-                request = request,
                 pageRect = pageRect,
                 destinationRect = tileRect,
             )
@@ -209,7 +183,7 @@ class PageBackgroundRenderer(context: Context) {
         val startPage = (centerPageIndex - LOW_QUALITY_PREFETCH_RADIUS).coerceAtLeast(0)
         val endPage = min(centerPageIndex + LOW_QUALITY_PREFETCH_RADIUS, pageLayout.pageCount - 1)
         for (pageIndex in startPage..endPage) {
-            val pageContent = state.pageContents.firstOrNull { it.pageIndex == pageIndex }
+            val pageContent = state.pageContentsByPageIndex[pageIndex]
             if (pageContent?.type != PageContentType.PDF) {
                 continue
             }
@@ -235,12 +209,6 @@ class PageBackgroundRenderer(context: Context) {
         }
     }
 
-    private fun recordSuccessfulRequest(request: PdfRenderRequest) {
-        synchronized(lastSuccessfulRequestsByIdentity) {
-            lastSuccessfulRequestsByIdentity[request.identity] = request
-        }
-    }
-
     private fun visibleRectForPage(pageRect: RectF, viewportRect: RectF?): RectF? {
         val visibleRect = if (viewportRect != null) {
             RectF(pageRect).apply { intersect(viewportRect) }
@@ -253,7 +221,6 @@ class PageBackgroundRenderer(context: Context) {
     private fun drawTileBitmap(
         canvas: Canvas,
         snapshot: com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot,
-        request: PdfRenderRequest,
         pageRect: RectF,
         destinationRect: RectF,
     ): Boolean {
@@ -305,7 +272,7 @@ class PageBackgroundRenderer(context: Context) {
         visibleRect: RectF,
         scaleBucket: Float,
     ): PdfRenderRequest? {
-        val renderScale = bucketRenderScale(max(2.0f, scaleBucket))
+        val renderScale = resolvedHighQualityRenderScale(scaleBucket)
         val rawPageLocalLeft = visibleRect.left - pageRect.left
         val rawPageLocalTop = visibleRect.top - pageRect.top
         val rawPageLocalRight = visibleRect.right - pageRect.left
@@ -418,6 +385,16 @@ class PageBackgroundRenderer(context: Context) {
 
     private fun bucketRenderScale(scale: Float): Float {
         return (scale / RENDER_SCALE_STEP).roundToInt().coerceAtLeast(1) * RENDER_SCALE_STEP
+    }
+
+    private fun resolvedHighQualityRenderScale(scale: Float): Float {
+        val safeScale = scale.coerceAtLeast(0.001f)
+        val minimumScale = when {
+            safeScale >= 3f -> 2f
+            safeScale >= 2f -> 1.75f
+            else -> 1.5f
+        }
+        return bucketRenderScale(max(minimumScale, safeScale))
     }
 
     private fun visibleRectTiles(visibleRect: RectF, renderScale: Float): List<RectF> {

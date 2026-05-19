@@ -96,6 +96,9 @@ object ShapeRecognizer {
         val corners = chooseClosedCorners(simplified.cornerCandidates(maxDim), tightCorners)
 
         val arrowCandidate = recognizeArrow(normalizedStrokes, bounds)
+        if (arrowCandidate?.type == RecognizedShapeType.DOUBLE_ARROW) {
+            return arrowCandidate
+        }
         if (!closed) {
             arrowCandidate?.let { return it }
             recognizeLine(normalized, pathLength, bounds)?.let { return it }
@@ -247,7 +250,7 @@ object ShapeRecognizer {
         if (!fitsPolygon(source, corners, 0.11f)) return null
         val sorted = sides.sorted()
         val maxSide = sorted.last()
-        val isEquilateral = sorted.first() / maxSide > 0.82f
+        val isEquilateral = sorted.first() / maxSide > 0.80f
         val isIsosceles = sides.anyIndexedPair { a, b -> abs(a - b) / max(a, b) < 0.16f }
         val isRight = isRightTriangle(sorted)
         val outputCorners = when {
