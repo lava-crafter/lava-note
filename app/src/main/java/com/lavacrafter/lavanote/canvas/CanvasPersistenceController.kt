@@ -55,6 +55,25 @@ internal class CanvasPersistenceController(
         pendingOperationCount.incrementAndGet()
     }
 
+    fun persistSelectionMutation(removedIds: List<Int> = emptyList(), addedStrokes: List<Stroke> = emptyList()) {
+        if (removedIds.isEmpty() && addedStrokes.isEmpty()) {
+            return
+        }
+        persistChanges("selection mutation noteId=$noteId") {
+            if (removedIds.isNotEmpty()) {
+                contentRepository.appendRemoveMany(noteId, removedIds)
+                recordPendingOperation()
+            }
+            for (stroke in addedStrokes) {
+                contentRepository.appendAdd(noteId, stroke)
+                recordPendingOperation()
+            }
+            if (pendingOperationCount.get() >= 50) {
+                compactNow()
+            }
+        }
+    }
+
     fun setPendingOperationCount(value: Int) {
         pendingOperationCount.set(value)
     }

@@ -1,0 +1,115 @@
+package com.lavacrafter.notes.canvas.input
+
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import com.lavacrafter.notes.canvas.CanvasUiState
+
+internal suspend fun PointerInputScope.handleViewportGestures(
+    state: CanvasUiState,
+    touchNavigationActive: () -> Boolean,
+    palmRejectionEnabled: () -> Boolean,
+    fastScrollDragging: () -> Boolean,
+    currentCanvasScale: () -> Float,
+    minCanvasScale: () -> Float,
+    viewportWidth: () -> Float,
+    viewportHeight: () -> Float,
+    cancelViewportFling: () -> Unit,
+    normalizedViewportOffsets: (Float, Float, Float, Float, Float) -> Offset,
+    startViewportFling: (Float, Float, Float, Float) -> Unit,
+    cancelHistoryPrefetch: () -> Unit,
+    scheduleHistoryPrefetch: () -> Unit,
+    setTransforming: (Boolean) -> Unit,
+    setHistoryCanvasInteracting: (Boolean) -> Unit,
+    canStartViewportFling: () -> Boolean,
+) {
+    awaitEachGesture {
+        cancelViewportFling()
+        val firstDown = awaitFirstDown(requireUnconsumed = false)
+        val velocityTracker = VelocityTracker()
+        velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
+        var canvasTransformActive = false
+        var gestureHadMultiTouch = false
+
+        do {
+            val event = awaitPointerEvent()
+            val validChanges = event.changes.filter { !it.isConsumed }
+            val hasStylus = validChanges.any { it.type == PointerType.Stylus || it.type == PointerType.Eraser }
+            val isMultiTouch = validChanges.size >= 2
+            val isSingleFingerTouch = validChanges.size == 1 && validChanges.firstOrNull()?.type == PointerType.Touch
+            val isViewportGesture =
+                !touchNavigationActive() &&
+                    !fastScrollDragging() &&
+                    validChanges.isNotEmpty() &&
+                    !hasStylus &&
+                    (isMultiTouch || (palmRejectionEnabled() && isSingleFingerTouch))
+
+            if (isViewportGesture) {
+                if (!canvasTransformActive) {
+                    canvasTransformActive = true
+                    setTransforming(true)
+                    setHistoryCanvasInteracting(true)
+                    cancelHistoryPrefetch()
+                }
+                if (isMultiTouch) {
+                    gestureHadMultiTouch = true
+                }
+
+                val zoom = if (isMultiTouch) event.calculateZoom() else 1f
+                val pan = event.calculatePan()
+
+                if (zoom != 1f || pan != Offset.Zero) {
+                    val oldScale = currentCanvasScale()
+                    val newScale = (oldScale * zoom).coerceIn(minCanvasScale(), 10f)
+                    val centroid = event.calculateCentroid(useCurrent = false)
+                    val scaleRatio = newScale / oldScale
+                    val proposedOffsetX = (state.offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
+                    val proposedOffsetY = (state.offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
+                    val normalizedOffsets = normalizedViewportOffsets(
+                        proposedOffsetX,
+                        proposedOffsetY,
+                        newScale,
+                        viewportWidth(),
+                        viewportHeight(),
+                    )
+                    state.scale = newScale
+                    state.offsetX = normalizedOffsets.x
+                    state.offsetY = normalizedOffsets.y
+                    validChanges.forEach { it.consume() }
+                }
+            }
+        } while (event.changes.any { it.pressed })
+
+        if (canvasTransformActive) {
+            setTransforming(false)
+            setHistoryCanvasInteracting(false)
+            scheduleHistoryPrefetch()
+            if (!gestureHadMultiTouch && !fastScrollDragging() && canStartViewportFling()) {
+                val velocity = velocityTracker.calculateVelocity()
+                startViewportFling(velocity.x, velocity.y, viewportWidth(), viewportHeight())
+            }
+        }
+    }
+}

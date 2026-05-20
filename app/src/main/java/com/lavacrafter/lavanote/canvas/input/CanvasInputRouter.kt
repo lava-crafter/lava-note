@@ -20,12 +20,14 @@ import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.selection.SelectionSessionController
-import kotlin.math.sqrt
 
 internal class CanvasInputRouter(
     private val state: CanvasUiState,
     private val selectionSessionController: SelectionSessionController,
 ) {
+    private val touchNavigationHandler = TouchNavigationHandler(state)
+    private val lassoInputHandler = LassoInputHandler(selectionSessionController)
+
     fun isStylusLikeToolType(toolType: Int): Boolean {
         return toolType == MotionEvent.TOOL_TYPE_STYLUS ||
             toolType == MotionEvent.TOOL_TYPE_ERASER ||
@@ -33,47 +35,11 @@ internal class CanvasInputRouter(
     }
 
     fun touchNavigationPoints(event: MotionEvent, excludeActionIndex: Boolean = false): List<Offset> {
-        val points = ArrayList<Offset>(event.pointerCount)
-        for (index in 0 until event.pointerCount) {
-            if (excludeActionIndex && index == event.actionIndex) {
-                continue
-            }
-            val toolType = event.getToolType(index)
-            if (toolType == MotionEvent.TOOL_TYPE_FINGER || toolType == MotionEvent.TOOL_TYPE_UNKNOWN) {
-                points += Offset(event.getX(index), event.getY(index))
-            }
-        }
-        return points
+        return touchNavigationHandler.touchNavigationPoints(event, excludeActionIndex)
     }
 
     fun updateTouchNavigationTracking(points: List<Offset>) {
-        if (points.isEmpty()) {
-            state.touchNavigationActive = false
-            state.touchNavigationCentroid = null
-            state.touchNavigationSpan = null
-            state.touchNavigationPointerCount = 0
-            return
-        }
-
-        val centroid = Offset(
-            x = points.sumOf { it.x.toDouble() }.toFloat() / points.size,
-            y = points.sumOf { it.y.toDouble() }.toFloat() / points.size,
-        )
-        val span = if (points.size >= 2) {
-            val averageSquaredDistance = points.sumOf { point ->
-                val dx = (point.x - centroid.x).toDouble()
-                val dy = (point.y - centroid.y).toDouble()
-                dx * dx + dy * dy
-            } / points.size
-            sqrt(averageSquaredDistance).toFloat()
-        } else {
-            null
-        }
-
-        state.touchNavigationActive = true
-        state.touchNavigationCentroid = centroid
-        state.touchNavigationSpan = span
-        state.touchNavigationPointerCount = points.size
+        touchNavigationHandler.updateTouchNavigationTracking(points)
     }
 
     fun isAllowedLassoInput(
@@ -83,7 +49,7 @@ internal class CanvasInputRouter(
         palmRejectionEnabled: Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
     ): Boolean {
-        return selectionSessionController.isAllowedLassoInput(
+        return lassoInputHandler.isAllowedLassoInput(
             event = event,
             pointerIndex = pointerIndex,
             selectedToolIsLasso = selectedToolIsLasso,
@@ -116,7 +82,7 @@ internal class CanvasInputRouter(
         onClearActiveLassoPageIndex: () -> Unit,
         selectionHandleTouchRadiusPx: Float,
     ): Boolean {
-        return selectionSessionController.handleLassoTouchEvent(
+        return lassoInputHandler.handleLassoTouchEvent(
             event = event,
             activePointerId = activePointerId,
             selectedToolIsLasso = selectedToolIsLasso,
@@ -152,57 +118,15 @@ internal class CanvasInputRouter(
         setScale: (Float) -> Unit,
         setOffsets: (Float, Float) -> Unit,
     ): Boolean {
-        val points = touchNavigationPoints(event)
-        if (points.isEmpty()) {
-            updateTouchNavigationTracking(emptyList())
-            return false
-        }
-
-        val centroid = Offset(
-            x = points.sumOf { it.x.toDouble() }.toFloat() / points.size,
-            y = points.sumOf { it.y.toDouble() }.toFloat() / points.size,
+        return touchNavigationHandler.applyTouchNavigationGesture(
+            event = event,
+            currentScale = currentScale,
+            minCanvasScale = minCanvasScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            normalizeViewportOffsets = normalizeViewportOffsets,
+            setScale = setScale,
+            setOffsets = setOffsets,
         )
-        val pan = state.touchNavigationCentroid?.let { previousCentroid ->
-            Offset(centroid.x - previousCentroid.x, centroid.y - previousCentroid.y)
-        } ?: Offset.Zero
-        val span = if (points.size >= 2) {
-            val averageSquaredDistance = points.sumOf { point ->
-                val dx = (point.x - centroid.x).toDouble()
-                val dy = (point.y - centroid.y).toDouble()
-                dx * dx + dy * dy
-            } / points.size
-            sqrt(averageSquaredDistance).toFloat()
-        } else {
-            null
-        }
-        val zoom = if (points.size >= 2 && state.touchNavigationPointerCount >= 2) {
-            val previousSpan = state.touchNavigationSpan
-            if (previousSpan != null && previousSpan > 0f && span != null && span > 0f) {
-                span / previousSpan
-            } else {
-                1f
-            }
-        } else {
-            1f
-        }
-
-        if (zoom != 1f || pan != Offset.Zero) {
-            val nextScale = (currentScale * zoom).coerceIn(minCanvasScale, 10f)
-            val scaleRatio = nextScale / currentScale
-            val proposedOffsetX = (state.offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
-            val proposedOffsetY = (state.offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
-            val normalizedOffsets = normalizeViewportOffsets(
-                proposedOffsetX,
-                proposedOffsetY,
-                nextScale,
-                viewportWidth,
-                viewportHeight,
-            )
-            setScale(nextScale)
-            setOffsets(normalizedOffsets.x, normalizedOffsets.y)
-        }
-
-        updateTouchNavigationTracking(points)
-        return true
     }
 }
