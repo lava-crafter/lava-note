@@ -27,10 +27,20 @@ plugins {
 }
 
 val releaseSigningPropertiesFile = File(System.getProperty("user.home"), ".android/release-signing.properties")
-val releaseSigningProperties = Properties().apply {
-    releaseSigningPropertiesFile.inputStream().use { load(it) }
-}
 val releaseKeystoreFile = File(System.getProperty("user.home"), ".android/my-release-key.jks")
+
+val releaseSigningProperties = Properties()
+
+val hasReleaseSigning =
+    releaseSigningPropertiesFile.exists() && releaseKeystoreFile.exists()
+
+if (hasReleaseSigning) {
+    releaseSigningPropertiesFile.inputStream().use {
+        releaseSigningProperties.load(it)
+    }
+} else {
+    println("Release signing files not found. Release builds will be unsigned.")
+}
 
 extensions.configure<ApplicationExtension> {
     namespace = "com.lavacrafter.notes"
@@ -44,7 +54,6 @@ extensions.configure<ApplicationExtension> {
         versionName = "1.0"
 
         ndk {
-            // Keep APK size under control when adding Pdfium native libs.
             abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
@@ -66,11 +75,13 @@ extensions.configure<ApplicationExtension> {
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = releaseKeystoreFile
-            storePassword = releaseSigningProperties.getProperty("storePassword")
-            keyAlias = releaseSigningProperties.getProperty("keyAlias")
-            keyPassword = releaseSigningProperties.getProperty("keyPassword")
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseSigningProperties.getProperty("storePassword")
+                keyAlias = releaseSigningProperties.getProperty("keyAlias")
+                keyPassword = releaseSigningProperties.getProperty("keyPassword")
+            }
         }
     }
 
@@ -79,9 +90,14 @@ extensions.configure<ApplicationExtension> {
             applicationIdSuffix = ".debug"
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
         }
+
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
         }
     }
@@ -114,7 +130,9 @@ dependencies {
     implementation("androidx.ink:ink-strokes:1.0.0")
     implementation("androidx.ink:ink-rendering:1.0.0")
     implementation("androidx.ink:ink-nativeloader:1.0.0")
+
     val roomVersion = "2.8.4"
+
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
