@@ -16,25 +16,144 @@ limitations under the License.
 
 # lava_note
 
-Lava Note is a Jetpack Compose whiteboard focused on fast handwriting, per-brush presets, and low-latency stroke rendering.
+Lava Note is a Jetpack Compose whiteboard and PDF annotation app focused on low-latency handwriting, stylus prediction, large-document support, and future extensibility.
+
+## Current focus
+
+Primary areas under active development:
+
+- low-latency handwriting
+- motion prediction
+- large PDF support
+- multi-annotation-set PDF workflows
+- shape recognition
+- scalable rendering architecture
 
 ## Requirements
 
-1. **Java Development Kit:** On Linux you can `sudo apt install openjdk-17-jdk-headless` and then `export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64` (add the export to your shell profile so Gradle always picks it up).
-2. **Android SDK:** After `sudo apt install android-sdk`, export `ANDROID_SDK_ROOT=/usr/lib/android-sdk` (or `ANDROID_HOME=/usr/lib/android-sdk`) and add it to your shell profile. Use `sdkmanager --install "platform-tools" "platforms;android-34"` to pull in SDK 34 and `yes | sdkmanager --licenses` to accept licenses. Create `local.properties` beside `build.gradle.kts` with `sdk.dir=/usr/lib/android-sdk` so Gradle can find the SDK.
-3. **Gradle:** Either install Gradle locally or generate the Gradle wrapper once via `gradle wrapper`. After that you can run `./gradlew assembleDebug`.
+1. Install JDK 17.
+2. Install Android SDK with SDK 34+.
+3. Configure `local.properties` with `sdk.dir`.
+4. Use the Gradle wrapper via `./gradlew`.
 
-## Building the Debug APK
+## Debug builds
 
-1. Confirm `local.properties` exists with `sdk.dir` and that your `JAVA_HOME` references JDK 17.
-2. From the project root, run `./gradlew assembleDebug`. The APK will appear under `app/build/outputs/apk/debug/app-debug.apk`.
-3. This build uses `com.lavacrafter.notes` as the `applicationId` and targets SDK 34 with a `minSdkVersion` of 24.
+Debug builds should work even if release signing files are missing.
+
+Optional release signing files:
+
+```text
+~/.android/release-signing.properties
+~/.android/my-release-key.jks
+```
+
+These are only required for signed release builds.
+
+## Build commands
+
+### Debug APK
+
+```bash
+./gradlew assembleDebug
+```
+
+### Release APK
+
+```bash
+./gradlew assembleRelease
+```
+
+The debug APK is generated at:
+
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+## Architecture overview
+
+The project is evolving toward separated systems for:
+
+- input collection
+- ink rendering
+- PDF rendering
+- tools
+- undo/redo history
+- persistence
+- performance testing
+
+See:
+
+- `docs/architecture.md`
+- `docs/storage-format.md`
+- `docs/pdf-annotation-model.md`
+
+## Rendering model
+
+The rendering pipeline is separated into:
+
+```text
+PDF/page background
+ -> committed strokes
+ -> active editing overlay
+ -> selection overlay
+ -> prediction overlay
+```
+
+Predicted strokes are transient and are never written into history or storage.
+
+## PDF support
+
+The long-term PDF model supports:
+
+- large PDF rendering
+- cached page/tile rendering
+- multiple annotation sets per PDF
+- fast annotation layer switching
+- future flattened export
+
+## Tool roadmap
+
+Planned or in-progress tools:
+
+- pen
+- pencil
+- highlighter
+- eraser
+- lasso select
+- shape auto-recognition
+- forced shape mode
+- ruler
+- dashed lines
+- tabs
+- PDF annotation set switcher
+
+See `docs/tools.md`.
+
+## Performance goals
+
+Target workloads:
+
+- 120Hz stylus devices
+- 1000-page PDFs
+- 50k+ stroke notes
+
+Performance targets and methodology are documented in:
+
+- `docs/performance.md`
+- `docs/testing.md`
 
 ## Development notes
 
-- The entry point is `MainActivity` which simply renders `CanvasScreen` (see `app/src/main/java/com/lavacrafter/lavanote/CanvasScreen.kt`).
-- Brush presets are slot-based: pen 1, pen 2, pencil, highlighter 1, and highlighter 2 each keep their own color, size, and opacity.
-- Brush preset settings are stored locally via DataStore and restored when a note is reopened.
-- `CanvasScreen` feeds `androidx.input.motionprediction` predicted events into the in-progress layer, while only the real stroke is committed to history and storage.
-- The prediction profile is tuned from the current display refresh rate so 60 Hz, 90 Hz, 120 Hz, and 144 Hz devices can use different prediction windows.
-- UI colors and theme styles live in `app/src/main/res/values`, and the manifest declares `Theme.LavaNote` as the launcher theme.
+- `CanvasScreen` should gradually become a coordinator rather than a giant owner of all logic.
+- Undo/redo is moving toward a command-based architecture.
+- PDF rendering and annotation rendering should remain independent.
+- Heavy note payloads should use protobuf-backed storage.
+
+## Documentation index
+
+- `docs/architecture.md`
+- `docs/pdf-annotation-model.md`
+- `docs/performance.md`
+- `docs/tools.md`
+- `docs/storage-format.md`
+- `docs/testing.md`
