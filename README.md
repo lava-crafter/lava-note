@@ -144,7 +144,7 @@ Performance targets and methodology are documented in:
 
 ## Development notes
 
-- `CanvasScreen` should gradually become a coordinator rather than a giant owner of all logic.
+- `CanvasScreen` has already moved state, controllers, and UI layers into `canvas/*`; input routing and final coordinator cleanup are still in progress.
 - Undo/redo is moving toward a command-based architecture.
 - PDF rendering and annotation rendering should remain independent.
 - Heavy note payloads should use protobuf-backed storage.

@@ -1,0 +1,356 @@
+package com.lavacrafter.notes.canvas.ui
+
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.Hexagon
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupProperties
+import com.lavacrafter.notes.math.MathEditorOperation
+import com.lavacrafter.notes.PdfImportInsertionPoint
+import com.lavacrafter.notes.canvas.tools.BrushPresetId
+import com.lavacrafter.notes.canvas.tools.BrushPresetState
+import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.shape.ShapeToolMode
+import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
+import com.lavacrafter.notes.ui.toolbar.MaterialLassoSelect
+import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
+
+@Composable
+internal fun BoxScope.CanvasToolbarLayer(
+    toolbarConfig: ToolbarLayoutConfig,
+    onToolbarPositionChanged: (ToolbarPosition) -> Unit,
+    onToolbarBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit,
+    selectedToolType: ToolType,
+    activeMenuTool: ToolType?,
+    onActiveMenuToolChange: (ToolType?) -> Unit,
+    onSelectedToolTypeChange: (ToolType) -> Unit,
+    onShapesModeEnabled: () -> Unit,
+    selectedPenPresetId: BrushPresetId,
+    onSelectedPenPresetIdChange: (BrushPresetId) -> Unit,
+    selectedHighlighterPresetId: BrushPresetId,
+    onSelectedHighlighterPresetIdChange: (BrushPresetId) -> Unit,
+    penPreset1: BrushPresetState,
+    penPreset2: BrushPresetState,
+    pencilPreset: BrushPresetState,
+    highlighterPreset1: BrushPresetState,
+    highlighterPreset2: BrushPresetState,
+    eraserSize: Float,
+    onEraserSizeChange: (Float) -> Unit,
+    pdfImportInFlight: Boolean,
+    onOpenPdfImport: () -> Unit,
+    onNavigateToMathPage: () -> Unit,
+    onOpenMathEditor: (MathEditorOperation) -> Unit,
+    selectedShapeMode: ShapeToolMode,
+    onSelectedShapeModeChange: (ShapeToolMode) -> Unit,
+    onFlushPendingShapeStrokesForModeChange: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onAddPage: () -> Unit,
+    imageImportInFlight: Boolean,
+    onImportImage: () -> Unit,
+    pdfExportInFlight: Boolean,
+    onOpenPdfExport: () -> Unit,
+) {
+    FloatingNoteToolbar(
+        config = toolbarConfig,
+        onPositionChanged = onToolbarPositionChanged,
+        onBoundsChanged = onToolbarBoundsChanged,
+    ) { action ->
+        when (action) {
+            ToolbarAction.PEN -> {
+                ToolButtonWithMenu(
+                    icon = Icons.Default.Draw,
+                    isSelected = selectedToolType == ToolType.PEN,
+                    onClick = {
+                        if (selectedToolType == ToolType.PEN) onActiveMenuToolChange(ToolType.PEN)
+                        onSelectedToolTypeChange(ToolType.PEN)
+                    },
+                    showMenu = activeMenuTool == ToolType.PEN,
+                    onDismissMenu = { onActiveMenuToolChange(null) }
+                ) {
+                    BrushSettingsPanel(
+                        toolType = ToolType.PEN,
+                        selectedPenPresetId = selectedPenPresetId,
+                        onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
+                        selectedHighlighterPresetId = selectedHighlighterPresetId,
+                        onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
+                        penPreset1 = penPreset1,
+                        penPreset2 = penPreset2,
+                        pencilPreset = pencilPreset,
+                        highlighterPreset1 = highlighterPreset1,
+                        highlighterPreset2 = highlighterPreset2,
+                        onClose = { onActiveMenuToolChange(null) }
+                    )
+                }
+            }
+
+            ToolbarAction.HIGHLIGHTER -> {
+                ToolButtonWithMenu(
+                    icon = Icons.Default.Brush,
+                    isSelected = selectedToolType == ToolType.HIGHLIGHTER,
+                    onClick = {
+                        if (selectedToolType == ToolType.HIGHLIGHTER) onActiveMenuToolChange(ToolType.HIGHLIGHTER)
+                        onSelectedToolTypeChange(ToolType.HIGHLIGHTER)
+                    },
+                    showMenu = activeMenuTool == ToolType.HIGHLIGHTER,
+                    onDismissMenu = { onActiveMenuToolChange(null) }
+                ) {
+                    BrushSettingsPanel(
+                        toolType = ToolType.HIGHLIGHTER,
+                        selectedPenPresetId = selectedPenPresetId,
+                        onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
+                        selectedHighlighterPresetId = selectedHighlighterPresetId,
+                        onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
+                        penPreset1 = penPreset1,
+                        penPreset2 = penPreset2,
+                        pencilPreset = pencilPreset,
+                        highlighterPreset1 = highlighterPreset1,
+                        highlighterPreset2 = highlighterPreset2,
+                        onClose = { onActiveMenuToolChange(null) }
+                    )
+                }
+            }
+
+            ToolbarAction.ERASER -> {
+                ToolButtonWithMenu(
+                    icon = Icons.Default.CleaningServices,
+                    isSelected = selectedToolType == ToolType.ERASER,
+                    onClick = {
+                        if (selectedToolType == ToolType.ERASER) onActiveMenuToolChange(ToolType.ERASER)
+                        onSelectedToolTypeChange(ToolType.ERASER)
+                    },
+                    showMenu = activeMenuTool == ToolType.ERASER,
+                    onDismissMenu = { onActiveMenuToolChange(null) }
+                ) {
+                    EraserSettingsPanel(eraserSize = eraserSize, onEraserSizeChange = onEraserSizeChange)
+                }
+            }
+
+            ToolbarAction.ADD_PAGE -> {
+                IconButton(onClick = onAddPage) {
+                    Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
+                }
+            }
+
+            ToolbarAction.PDF_IMPORT -> {
+                if (pdfImportInFlight) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = ComposeColor.White)
+                } else {
+                    IconButton(onClick = onOpenPdfImport) {
+                        Icon(Icons.Filled.PictureAsPdf, contentDescription = "Import PDF", tint = ComposeColor.White)
+                    }
+                }
+            }
+
+            ToolbarAction.LASSO -> {
+                IconToggleButton(
+                    checked = selectedToolType == ToolType.LASSO,
+                    onCheckedChange = { checked -> onSelectedToolTypeChange(if (checked) ToolType.LASSO else ToolType.PEN) }
+                ) {
+                    Icon(imageVector = MaterialLassoSelect, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
+                }
+            }
+
+            ToolbarAction.MATH_PAGE -> {
+                IconButton(onClick = onNavigateToMathPage) {
+                    Icon(Icons.Default.Functions, contentDescription = "数学页", tint = ComposeColor.White)
+                }
+            }
+
+            ToolbarAction.MATH_EDITOR -> {
+                IconButton(onClick = { onOpenMathEditor(MathEditorOperation.FUNCTION) }) {
+                    Icon(Icons.Default.Calculate, contentDescription = "数学编辑", tint = ComposeColor.White)
+                }
+            }
+
+            ToolbarAction.SHAPES -> {
+                ToolButtonWithMenu(
+                    icon = Icons.Default.Hexagon,
+                    isSelected = selectedToolType == ToolType.SHAPES,
+                    onClick = {
+                        if (selectedToolType == ToolType.SHAPES) onActiveMenuToolChange(ToolType.SHAPES)
+                        onShapesModeEnabled()
+                        onSelectedToolTypeChange(ToolType.SHAPES)
+                    },
+                    showMenu = activeMenuTool == ToolType.SHAPES,
+                    onDismissMenu = { onActiveMenuToolChange(null) }
+                ) {
+                    ShapeSettingsPanel(
+                        selectedMode = selectedShapeMode,
+                        onModeSelected = {
+                            onFlushPendingShapeStrokesForModeChange()
+                            onSelectedShapeModeChange(it)
+                        },
+                        onClose = { onActiveMenuToolChange(null) }
+                    )
+                }
+            }
+
+            ToolbarAction.UNDO -> {
+                IconButton(onClick = onUndo) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
+                }
+            }
+
+            ToolbarAction.REDO -> {
+                IconButton(onClick = onRedo) {
+                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
+                }
+            }
+        }
+    }
+
+    var showMoreMenu by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(16.dp)
+    ) {
+        FloatingActionButton(
+            onClick = { showMoreMenu = true },
+            shape = CircleShape,
+            containerColor = ComposeColor(0xD9303030),
+            contentColor = ComposeColor.White,
+            modifier = Modifier.size(48.dp)
+        ) {
+            Icon(Icons.Default.MoreVert, contentDescription = "More options")
+        }
+
+        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+            DropdownMenuItem(text = { Text("Add page") }, onClick = { onAddPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Add, null) })
+            DropdownMenuItem(text = { Text("Import PDF") }, onClick = { onOpenPdfImport(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) })
+            DropdownMenuItem(
+                text = { Text(if (imageImportInFlight) "Importing image..." else "Import Image") },
+                onClick = { onImportImage(); showMoreMenu = false },
+                enabled = !imageImportInFlight,
+                leadingIcon = {
+                    if (imageImportInFlight) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Add, null)
+                    }
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(if (pdfExportInFlight) "Exporting PDF..." else "Export PDF") },
+                onClick = { onOpenPdfExport(); showMoreMenu = false },
+                enabled = !pdfExportInFlight,
+                leadingIcon = {
+                    if (pdfExportInFlight) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.PictureAsPdf, null)
+                    }
+                }
+            )
+            DropdownMenuItem(text = { Text("Math page") }, onClick = { onNavigateToMathPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Functions, null) })
+            DropdownMenuItem(text = { Text("Math editor") }, onClick = { onOpenMathEditor(MathEditorOperation.FUNCTION); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Calculate, null) })
+        }
+    }
+}
+
+@Composable
+private fun EraserSettingsPanel(
+    eraserSize: Float,
+    onEraserSizeChange: (Float) -> Unit,
+) {
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val menuWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(220.dp, 320.dp)
+    val maxMenuHeight = (configuration.screenHeightDp.dp * 0.7f).coerceAtLeast(220.dp)
+    Column(
+        modifier = Modifier
+            .widthIn(max = menuWidth)
+            .heightIn(max = maxMenuHeight)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+        Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        Slider(value = eraserSize, onValueChange = onEraserSizeChange, valueRange = 10f..100f)
+    }
+}
+
+@Composable
+internal fun ToolButtonWithMenu(
+    icon: ImageVector,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    showMenu: Boolean,
+    onDismissMenu: () -> Unit,
+    menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    Box {
+        IconButton(onClick = onClick) {
+            Icon(imageVector = icon, contentDescription = null, tint = if (isSelected) ComposeColor.Yellow else ComposeColor.White)
+        }
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = onDismissMenu,
+            offset = DpOffset(0.dp, 10.dp),
+            properties = PopupProperties(focusable = true)
+        ) {
+            menuContent()
+        }
+    }
+}

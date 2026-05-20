@@ -137,6 +137,7 @@ import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.*
+import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.rememberCanvasUiState
@@ -146,6 +147,10 @@ import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
 import com.lavacrafter.notes.canvas.selection.ImageSelectionController
 import com.lavacrafter.notes.canvas.selection.SelectionSessionController
+import com.lavacrafter.notes.canvas.ui.CanvasDialogs
+import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
+import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
+import com.lavacrafter.notes.canvas.ui.CanvasToolbarLayer
 import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.canvas.page.resolveStrokePageIndex
 import com.lavacrafter.notes.canvas.pdf.defaultPdfExportFileName
@@ -193,44 +198,6 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-
-private const val ENABLE_VERBOSE_TOUCH_LOGS = false
-
-private inline fun logCanvasDebug(tag: String = "CanvasScreen", message: () -> String) {
-    if (ENABLE_VERBOSE_TOUCH_LOGS) {
-        android.util.Log.d(tag, message())
-    }
-}
-
-internal class LowLatencyInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context) {
-    private var lastClipRect: Rect? = null
-
-    val inProgressView: InProgressStrokesView = InProgressStrokesView(context).apply {
-        setBackgroundColor(Color.TRANSPARENT)
-        isClickable = false
-        isFocusable = false
-        isFocusableInTouchMode = false
-        importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
-
-    init {
-        clipChildren = false
-        clipToPadding = false
-        addView(inProgressView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        inProgressView.eagerInit()
-    }
-
-    fun setClipRect(value: Rect?) {
-        if (lastClipRect != value) {
-            lastClipRect = value?.let { Rect(it) }
-            inProgressView.requestHandoff()
-        }
-    }
-
-    fun render() {
-        inProgressView.requestHandoff()
-    }
-}
 
 private fun rebuildDependentMathWidgets(
     widgets: MutableList<MathWidget>,
@@ -774,12 +741,12 @@ fun CanvasScreen(
     val pdfImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) {
+        val selectedUri = uri ?: run {
             return@rememberLauncherForActivityResult
         }
 
         pdfImportController.importPdf(
-            sourceUri = uri,
+            sourceUri = selectedUri,
             insertionPoint = pdfImportInsertionPoint,
             currentPageIndex = pdfImportAnchorPageIndex,
             pageCount = pdfImportAnchorPageCount,
@@ -1209,7 +1176,7 @@ fun CanvasScreen(
     val imageImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) {
+        val selectedUri = uri ?: run {
             return@rememberLauncherForActivityResult
         }
 
@@ -1220,7 +1187,7 @@ fun CanvasScreen(
                 val result = withContext(Dispatchers.IO) {
                     contentRepository.importImage(
                         noteId = noteId,
-                        sourceUri = uri,
+                        sourceUri = selectedUri,
                         pageIndex = imageImportAnchorPageIndex,
                         pageWidthPx = imageImportAnchorPageWidth,
                         pageHeightPx = imageImportAnchorPageHeight,
@@ -1392,7 +1359,8 @@ fun CanvasScreen(
             clearSelectionUi()
             return
         }
-        logCanvasDebug("LassoDebug") { "selectedStrokesCount=${finalizedSelection.selectedIds.size}" }
+        val appliedSelection = finalizedSelection ?: return
+        logCanvasDebug("LassoDebug") { "selectedStrokesCount=${appliedSelection.selectedIds.size}" }
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
         openSelectionMenu()
@@ -1443,9 +1411,10 @@ fun CanvasScreen(
             refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
             return
         }
+        val committedTransform = transformResult ?: return
         persistSelectionMutation(
-            removedIds = transformResult.removedIds,
-            addedStrokes = transformResult.transformedStrokes
+            removedIds = committedTransform.removedIds,
+            addedStrokes = committedTransform.transformedStrokes
         )
         historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         historyCanvasViewRef.value?.rebuildHistory()
@@ -1453,7 +1422,7 @@ fun CanvasScreen(
         selectionMenuAnchor = null
         activeLassoPageIndex = null
         refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
-        logCanvasDebug { "commitSelectionTransform handle=${gestureStart.handle} strokes=${transformResult.transformedStrokes.size}" }
+        logCanvasDebug { "commitSelectionTransform handle=${gestureStart.handle} strokes=${committedTransform.transformedStrokes.size}" }
     }
 
     fun cancelSelectionTransform() {
@@ -1831,12 +1800,12 @@ fun CanvasScreen(
     val pdfExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf"),
     ) { uri: Uri? ->
-        if (uri == null) {
+        val targetUri = uri ?: run {
             return@rememberLauncherForActivityResult
         }
 
         pdfExportController.exportToUri(
-            targetUri = uri,
+            targetUri = targetUri,
             options = pendingPdfExportOptions,
             onStarted = {
                 pdfExportInFlight = true
@@ -2186,12 +2155,7 @@ fun CanvasScreen(
         contentAlignment = Alignment.TopStart
     ) {
 
-        // content...
-
-            Box(modifier = Modifier
-                .fillMaxSize()
-                .clipToBounds()
-            ) {
+        CanvasSurfaceLayer {
                 AndroidView(
                     modifier = drawingSurfaceModifier.pointerInteropFilter { false },
                     factory = { ctx ->
@@ -2877,732 +2841,200 @@ fun CanvasScreen(
 
                     }
                 )
-            }
         }
-
-
-        if (pageLayout != null && pageCount > 0) {
-            ComposeCanvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = viewportScale,
-                        scaleY = viewportScale,
-                        translationX = offsetX,
-                        translationY = offsetY,
-                        transformOrigin = TransformOrigin(0f, 0f)
-                    )
-            ) {
-                val textPaint = android.graphics.Paint().apply {
-                    isAntiAlias = true
-                    color = android.graphics.Color.argb(210, 50, 50, 50)
-                    textAlign = android.graphics.Paint.Align.RIGHT
-                    textSize = (15f / viewportScale).coerceAtLeast(8f)
-                }
-                val totalPages = pageCount.coerceAtLeast(1)
-                pageLayout.pageSpecs.forEach { spec ->
-                    val label = "${spec.index + 1}/$totalPages"
-                    val x = spec.widthPx - (14f / viewportScale)
-                    val y = spec.bottomPx - (12f / viewportScale)
-                    drawContext.canvas.nativeCanvas.drawText(label, x, y, textPaint)
-                }
-            }
-        }
-
-        if (isEraserActive && cursorPosition != null) {
-            ComposeCanvas(modifier = Modifier.fillMaxSize().graphicsLayer(
-                scaleX = viewportScale,
-                scaleY = viewportScale,
-                translationX = offsetX,
-                translationY = offsetY,
-                transformOrigin = TransformOrigin(0f, 0f)
-            )) {
-                drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = eraserSize / 2, center = cursorPosition!!)
-                drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition!!, style = ComposeStroke(width = 1.dp.toPx() / viewportScale))
-            }
-        }
-
-        if (selectionMenuVisible && selectionMenuAnchor != null) {
-            val menuAnchor = selectionMenuAnchor!!
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset {
-                        androidx.compose.ui.unit.IntOffset(menuAnchor.x.toInt(), menuAnchor.y.toInt())
-                    }
-            ) {
-                DropdownMenu(
-                    expanded = true,
-                    onDismissRequest = {
-                        selectionMenuVisible = false
-                    },
-                    offset = DpOffset(0.dp, 0.dp),
-                    properties = PopupProperties(focusable = true)
-                ) {
-                    val imageSelected = selectedImageObjectId != null
-                    DropdownMenuItem(
-                        text = { Text("剪切") },
-                        onClick = {
-                            cutSelection()
-                        },
-                        enabled = !imageSelected
-                    )
-                    DropdownMenuItem(
-                        text = { Text("复制") },
-                        onClick = {
-                            copySelection()
-                        },
-                        enabled = !imageSelected
-                    )
-                    DropdownMenuItem(
-                        text = { Text("删除") },
-                        onClick = {
-                            deleteSelection()
-                        }
-                    )
-                }
-            }
-        }
-
-        RightFastScrollIndicator(
-            visible = fastScrollVisible,
-            progress = scrollProgress,
-            onDragStateChange = { dragging ->
+        CanvasOverlayLayer(
+            pageLayout = pageLayout,
+            pageCount = pageCount,
+            viewportScale = viewportScale,
+            offsetX = offsetX,
+            offsetY = offsetY,
+            isEraserActive = isEraserActive,
+            cursorPosition = cursorPosition,
+            eraserSize = eraserSize,
+            selectionMenuVisible = selectionMenuVisible,
+            selectionMenuAnchor = selectionMenuAnchor,
+            selectedImageObjectId = selectedImageObjectId,
+            onDismissSelectionMenu = { selectionMenuVisible = false },
+            onCutSelection = ::cutSelection,
+            onCopySelection = ::copySelection,
+            onDeleteSelection = { deleteSelection() },
+            fastScrollVisible = fastScrollVisible,
+            scrollProgress = scrollProgress,
+            onFastScrollDragStateChange = { dragging ->
                 fastScrollDragging = dragging
                 if (dragging) {
                     cancelViewportFling()
                 }
                 historyCanvasViewRef.value?.setInteracting(dragging)
             },
-            onProgressChange = { progress ->
-                if (scrollRangePx <= 0f) {
-                    return@RightFastScrollIndicator
+            onFastScrollProgressChange = { progress ->
+                if (scrollRangePx > 0f) {
+                    val targetOffsetY = topAnchorY - (progress.coerceIn(0f, 1f) * scrollRangePx)
+                    val normalizedOffsets = normalizedViewportOffsets(
+                        proposedOffsetX = offsetX,
+                        proposedOffsetY = targetOffsetY,
+                        currentScale = currentScale,
+                        viewportWidth = maxWidth,
+                        viewportHeight = maxHeight
+                    )
+                    offsetY = normalizedOffsets.y
+                    fastScrollVisible = true
+                    fastScrollVisibleUntilMs = SystemClock.uptimeMillis() + 900L
                 }
-                val targetOffsetY = topAnchorY - (progress.coerceIn(0f, 1f) * scrollRangePx)
-                val normalizedOffsets = normalizedViewportOffsets(
-                    proposedOffsetX = offsetX,
-                    proposedOffsetY = targetOffsetY,
-                    currentScale = currentScale,
-                    viewportWidth = maxWidth,
-                    viewportHeight = maxHeight
-                )
-                offsetY = normalizedOffsets.y
-                fastScrollVisible = true
-                fastScrollVisibleUntilMs = SystemClock.uptimeMillis() + 900L
             },
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
+            sidebarVisible = sidebarVisible,
+            onSidebarVisibleChange = { sidebarVisible = it },
+            drawingData = drawingData,
+            canvasConfig = canvasConfig,
+            canvasPageGapPx = canvasPageGapPx,
+            noteId = noteId,
+            pageContents = pageContents,
+            imageObjects = imageObjects,
+            noteContentFileStore = noteContentFileStore,
+            onPageSelected = { index ->
+                val layout = pageLayout
+                if (layout != null) {
+                    val targetOffsetY = topAnchorY - layout.pageTop(index) * currentScale
+                    val normalizedOffsets = normalizedViewportOffsets(
+                        proposedOffsetX = offsetX,
+                        proposedOffsetY = targetOffsetY,
+                        currentScale = currentScale,
+                        viewportWidth = maxWidth,
+                        viewportHeight = maxHeight
+                    )
+                    offsetX = normalizedOffsets.x
+                    offsetY = normalizedOffsets.y
+                    sidebarVisible = false
+                }
+            },
         )
 
-        AnimatedVisibility(
-            visible = sidebarVisible,
-            enter = slideInHorizontally(initialOffsetX = { -it }),
-            exit = slideOutHorizontally(targetOffsetX = { -it })
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(280.dp),
-                color = ComposeColor(0xFF303030)
-            ) {
-                PageThumbnailList(
-                    pageLayout = pageLayout,
-                    drawingData = drawingData,
-                    canvasConfig = canvasConfig,
-                    canvasPageGapPx = canvasPageGapPx,
-                    noteId = noteId,
-                    pageContents = pageContents,
-                    imageObjects = imageObjects,
-                    noteContentFileStore = noteContentFileStore,
-                    onPageSelected = { index ->
-                        val layout = pageLayout ?: return@PageThumbnailList
-                        val targetOffsetY = topAnchorY - layout.pageTop(index) * currentScale
-                        val normalizedOffsets = normalizedViewportOffsets(
-                            proposedOffsetX = offsetX,
-                            proposedOffsetY = targetOffsetY,
-                            currentScale = currentScale,
-                            viewportWidth = maxWidth,
-                            viewportHeight = maxHeight
-                        )
-                        offsetX = normalizedOffsets.x
-                        offsetY = normalizedOffsets.y
-                        sidebarVisible = false
-                    }
-                )
-            }
-        }
-
-        IconButton(
-            onClick = { sidebarVisible = !sidebarVisible },
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(top = 12.dp, start = 12.dp)
-                .background(ComposeColor(0xFF303030).copy(alpha = 0.6f), CircleShape)
-        ) {
-            Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
-        }
-
-        FloatingNoteToolbar(
-            config = toolbarConfig,
-            onPositionChanged = { newPos ->
+        CanvasToolbarLayer(
+            toolbarConfig = toolbarConfig,
+            onToolbarPositionChanged = { newPos ->
                 scope.launch {
                     appPreferences.setToolbarConfig(toolbarConfig.copy(position = newPos))
                 }
             },
-            onBoundsChanged = { bounds ->
-                toolbarBoundsPx = bounds
-            }
-        ) { action ->
-            when (action) {
-                ToolbarAction.PEN -> {
-                    ToolButtonWithMenu(
-                        icon = Icons.Default.Draw,
-                        isSelected = selectedToolType == ToolType.PEN,
-                        onClick = {
-                            if (selectedToolType == ToolType.PEN) activeMenuTool = ToolType.PEN
-                            selectedToolType = ToolType.PEN
-                        },
-                        showMenu = activeMenuTool == ToolType.PEN,
-                        onDismissMenu = { activeMenuTool = null }
-                    ) {
-                        BrushSettingsPanel(
-                            toolType = ToolType.PEN,
-                            selectedPenPresetId = selectedPenPresetId,
-                            onSelectedPenPresetIdChange = { selectedPenPresetId = it },
-                            selectedHighlighterPresetId = selectedHighlighterPresetId,
-                            onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
-                            penPreset1 = penPreset1,
-                            penPreset2 = penPreset2,
-                            pencilPreset = pencilPreset,
-                            highlighterPreset1 = highlighterPreset1,
-                            highlighterPreset2 = highlighterPreset2,
-                            onClose = { activeMenuTool = null }
-                        )
-                    }
+            onToolbarBoundsChanged = { bounds -> toolbarBoundsPx = bounds },
+            selectedToolType = selectedToolType,
+            activeMenuTool = activeMenuTool,
+            onActiveMenuToolChange = { activeMenuTool = it },
+            onSelectedToolTypeChange = { selectedToolType = it },
+            onShapesModeEnabled = { shapesModeEnabled = true },
+            selectedPenPresetId = selectedPenPresetId,
+            onSelectedPenPresetIdChange = { selectedPenPresetId = it },
+            selectedHighlighterPresetId = selectedHighlighterPresetId,
+            onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
+            penPreset1 = penPreset1,
+            penPreset2 = penPreset2,
+            pencilPreset = pencilPreset,
+            highlighterPreset1 = highlighterPreset1,
+            highlighterPreset2 = highlighterPreset2,
+            eraserSize = eraserSize,
+            onEraserSizeChange = { eraserSize = it },
+            pdfImportInFlight = pdfImportInFlight,
+            onOpenPdfImport = {
+                pdfImportAnchorPageIndex = currentPageIndex
+                pdfImportAnchorPageCount = pageCount
+                pdfImportInsertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
+                showPdfImportDialog = true
+            },
+            onNavigateToMathPage = onNavigateToMathPage,
+            onOpenMathEditor = ::openMathEditor,
+            selectedShapeMode = selectedShapeMode,
+            onSelectedShapeModeChange = { selectedShapeMode = it },
+            onFlushPendingShapeStrokesForModeChange = { flushPendingShapeStrokes("shape-mode-changed") },
+            onUndo = ::performUndo,
+            onRedo = ::performRedo,
+            onAddPage = ::addNextPage,
+            imageImportInFlight = imageImportInFlight,
+            onImportImage = {
+                val targetPageSpec = pageLayout?.pageSpec(currentPageIndex)
+                if (targetPageSpec == null) {
+                    imageImportErrorMessage = "Unable to resolve current page."
+                } else {
+                    imageImportAnchorPageIndex = targetPageSpec.index
+                    imageImportAnchorPageWidth = targetPageSpec.widthPx
+                    imageImportAnchorPageHeight = targetPageSpec.heightPx
+                    imageImportLauncher.launch(arrayOf("image/*"))
                 }
-                ToolbarAction.HIGHLIGHTER -> {
-                    ToolButtonWithMenu(
-                        icon = Icons.Default.Brush,
-                        isSelected = selectedToolType == ToolType.HIGHLIGHTER,
-                        onClick = {
-                            if (selectedToolType == ToolType.HIGHLIGHTER) activeMenuTool = ToolType.HIGHLIGHTER
-                            selectedToolType = ToolType.HIGHLIGHTER
-                        },
-                        showMenu = activeMenuTool == ToolType.HIGHLIGHTER,
-                        onDismissMenu = { activeMenuTool = null }
-                    ) {
-                        BrushSettingsPanel(
-                            toolType = ToolType.HIGHLIGHTER,
-                            selectedPenPresetId = selectedPenPresetId,
-                            onSelectedPenPresetIdChange = { selectedPenPresetId = it },
-                            selectedHighlighterPresetId = selectedHighlighterPresetId,
-                            onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
-                            penPreset1 = penPreset1,
-                            penPreset2 = penPreset2,
-                            pencilPreset = pencilPreset,
-                            highlighterPreset1 = highlighterPreset1,
-                            highlighterPreset2 = highlighterPreset2,
-                            onClose = { activeMenuTool = null }
-                        )
-                    }
-                }
-                ToolbarAction.ERASER -> {
-                    ToolButtonWithMenu(
-                        icon = Icons.Default.CleaningServices,
-                        isSelected = selectedToolType == ToolType.ERASER,
-                        onClick = {
-                            if (selectedToolType == ToolType.ERASER) activeMenuTool = ToolType.ERASER
-                            selectedToolType = ToolType.ERASER
-                        },
-                        showMenu = activeMenuTool == ToolType.ERASER,
-                        onDismissMenu = { activeMenuTool = null }
-                    ) {
-                        val configuration = LocalConfiguration.current
-                        val menuWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(220.dp, 320.dp)
-                        val maxMenuHeight = (configuration.screenHeightDp.dp * 0.7f).coerceAtLeast(220.dp)
-                        Column(
-                            modifier = Modifier
-                                .widthIn(max = menuWidth)
-                                .heightIn(max = maxMenuHeight)
-                                .verticalScroll(rememberScrollState())
-                                .padding(16.dp)
-                        ) {
-                            Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                            Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-                            Slider(value = eraserSize, onValueChange = { eraserSize = it }, valueRange = 10f..100f)
-                        }
-                    }
-                }
-                ToolbarAction.ADD_PAGE -> {
-                    IconButton(onClick = { addNextPage() }) {
-                        Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
-                    }
-                }
-                ToolbarAction.PDF_IMPORT -> {
-                    if (pdfImportInFlight) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp,
-                            color = ComposeColor.White,
-                        )
-                    } else {
-                        IconButton(
-                            onClick = {
-                                pdfImportAnchorPageIndex = currentPageIndex
-                                pdfImportAnchorPageCount = pageCount
-                                pdfImportInsertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
-                                showPdfImportDialog = true
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PictureAsPdf,
-                                contentDescription = "Import PDF",
-                                tint = ComposeColor.White,
-                            )
-                        }
-                    }
-                }
-                ToolbarAction.LASSO -> {
-                    IconToggleButton(checked = selectedToolType == ToolType.LASSO, onCheckedChange = { checked -> selectedToolType = if (checked) ToolType.LASSO else ToolType.PEN }) {
-                        Icon(imageVector = MaterialLassoSelect, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
-                    }
-                }
-                ToolbarAction.MATH_PAGE -> {
-                    IconButton(onClick = onNavigateToMathPage) {
-                        Icon(imageVector = Icons.Default.Functions, contentDescription = "数学页", tint = ComposeColor.White)
-                    }
-                }
-                ToolbarAction.MATH_EDITOR -> {
-                    IconButton(onClick = { openMathEditor(MathEditorOperation.FUNCTION) }) {
-                        Icon(imageVector = Icons.Default.Calculate, contentDescription = "数学编辑", tint = ComposeColor.White)
-                    }
-                }
-                ToolbarAction.SHAPES -> {
-                    ToolButtonWithMenu(
-                        icon = Icons.Default.Hexagon,
-                        isSelected = selectedToolType == ToolType.SHAPES,
-                        onClick = {
-                            if (selectedToolType == ToolType.SHAPES) activeMenuTool = ToolType.SHAPES
-                            shapesModeEnabled = true
-                            selectedToolType = ToolType.SHAPES
-                        },
-                        showMenu = activeMenuTool == ToolType.SHAPES,
-                        onDismissMenu = { activeMenuTool = null }
-                    ) {
-                        ShapeSettingsPanel(
-                            selectedMode = selectedShapeMode,
-                            onModeSelected = {
-                                flushPendingShapeStrokes("shape-mode-changed")
-                                selectedShapeMode = it
-                            },
-                            onClose = { activeMenuTool = null }
-                        )
-                    }
-                }
-                ToolbarAction.UNDO -> {
-                    IconButton(onClick = { performUndo() }) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
-                    }
-                }
-                ToolbarAction.REDO -> {
-                    IconButton(onClick = { performRedo() }) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
-                    }
-                }
-            }
-        }
+            },
+            pdfExportInFlight = pdfExportInFlight,
+            onOpenPdfExport = ::openPdfExportScreen,
+        )
 
-        var showMoreMenu by remember { mutableStateOf(false) }
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(16.dp)
-        ) {
-            FloatingActionButton(
-                onClick = { showMoreMenu = true },
-                shape = CircleShape,
-                containerColor = ComposeColor(0xD9303030),
-                contentColor = ComposeColor.White,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(Icons.Default.MoreVert, contentDescription = "More options")
-            }
-
-            DropdownMenu(
-                expanded = showMoreMenu,
-                onDismissRequest = { showMoreMenu = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Add page") },
-                    onClick = {
-                        addNextPage()
-                        showMoreMenu = false
-                    },
-                    leadingIcon = { Icon(Icons.Default.Add, null) }
-                )
-                DropdownMenuItem(
-                    text = { Text("Import PDF") },
-                    onClick = {
-                        pdfImportAnchorPageIndex = currentPageIndex
-                        pdfImportAnchorPageCount = pageCount
-                        pdfImportInsertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
-                        showPdfImportDialog = true
-                        showMoreMenu = false
-                    },
-                    leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) }
-                )
-                DropdownMenuItem(
-                    text = { Text(if (imageImportInFlight) "Importing image..." else "Import Image") },
-                    onClick = {
-                        val targetPageSpec = pageLayout?.pageSpec(currentPageIndex)
-                        if (targetPageSpec == null) {
-                            imageImportErrorMessage = "Unable to resolve current page."
-                        } else {
-                            imageImportAnchorPageIndex = targetPageSpec.index
-                            imageImportAnchorPageWidth = targetPageSpec.widthPx
-                            imageImportAnchorPageHeight = targetPageSpec.heightPx
-                            imageImportLauncher.launch(arrayOf("image/*"))
-                        }
-                        showMoreMenu = false
-                    },
-                    enabled = !imageImportInFlight,
-                    leadingIcon = {
-                        if (imageImportInFlight) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.Add, null)
-                        }
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(if (pdfExportInFlight) "Exporting PDF..." else "Export PDF") },
-                    onClick = {
-                        openPdfExportScreen()
-                        showMoreMenu = false
-                    },
-                    enabled = !pdfExportInFlight,
-                    leadingIcon = {
-                        if (pdfExportInFlight) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.PictureAsPdf, null)
-                        }
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Math page") },
-                    onClick = {
-                        onNavigateToMathPage()
-                        showMoreMenu = false
-                    },
-                    leadingIcon = { Icon(Icons.Default.Functions, null) }
-                )
-                DropdownMenuItem(
-                    text = { Text("Math editor") },
-                    onClick = {
-                        openMathEditor(MathEditorOperation.FUNCTION)
-                        showMoreMenu = false
-                    },
-                    leadingIcon = { Icon(Icons.Default.Calculate, null) }
-                )
-
-            }
-        }
-
-        
-        if (showPdfImportDialog) {
-            PdfImportDialog(
-                currentPageIndex = pdfImportAnchorPageIndex,
-                pageCount = pdfImportAnchorPageCount,
-                selectedInsertionPoint = pdfImportInsertionPoint,
-                onSelectedInsertionPointChange = { pdfImportInsertionPoint = it },
-                onDismissRequest = { showPdfImportDialog = false },
-                onChoosePdf = {
-                    showPdfImportDialog = false
-                    pdfImportErrorMessage = null
-                    pdfImportLauncher.launch(arrayOf("application/pdf"))
-                },
-            )
-        }
-
-        if (showPdfExportScreen) {
-            val exportPageLayout = pageLayout
-            if (exportPageLayout != null) {
-                PdfExportScreen(
-                    noteId = noteId,
-                    defaultFileName = pdfExportDefaultFileName,
-                    drawingData = drawingData,
-                    pageLayout = exportPageLayout,
-                    canvasConfig = canvasConfig,
-                    pageContents = pageContents.toList(),
-                    imageObjects = imageObjects.toList(),
-                    noteContentFileStore = noteContentFileStore,
-                    exporting = pdfExportInFlight,
-                    onDismiss = {
-                        if (!pdfExportInFlight) {
-                            showPdfExportScreen = false
-                        }
-                    },
-                    onConfirm = { fileName, options ->
-                        exportPdfWithFilePicker(fileName, options)
-                    },
-                )
-            }
-        }
-
-        if (pdfImportErrorMessage != null) {
-            AlertDialog(
-                onDismissRequest = { pdfImportErrorMessage = null },
-                title = { Text(text = "PDF import failed") },
-                text = {
-                    Text(text = pdfImportErrorMessage ?: "Unable to import PDF.")
-                },
-                confirmButton = {
-                    TextButton(onClick = { pdfImportErrorMessage = null }) {
-                        Text(text = "OK")
-                    }
-                },
-            )
-        }
-
-        if (imageImportErrorMessage != null) {
-            AlertDialog(
-                onDismissRequest = { imageImportErrorMessage = null },
-                title = { Text(text = "Image import failed") },
-                text = {
-                    Text(text = imageImportErrorMessage ?: "Unable to import image.")
-                },
-                confirmButton = {
-                    TextButton(onClick = { imageImportErrorMessage = null }) {
-                        Text(text = "OK")
-                    }
-                },
-            )
-        }
-
-        if (pdfExportErrorMessage != null) {
-            AlertDialog(
-                onDismissRequest = { pdfExportErrorMessage = null },
-                title = { Text(text = "PDF export failed") },
-                text = {
-                    Text(text = pdfExportErrorMessage ?: "Unable to export PDF.")
-                },
-                confirmButton = {
-                    TextButton(onClick = { pdfExportErrorMessage = null }) {
-                        Text(text = "OK")
-                    }
-                },
-            )
-        }
-
-        if (showMathEditor) {
-            MathEditorDialog(
-                visible = showMathEditor,
-                request = mathEditorRequest,
-                widgets = currentMathPageWidgets(),
-                pageIndex = activeMathPageIndex,
-                onDismiss = {
-                    showMathEditor = false
-                    mathModeEnabled = false
+        CanvasDialogs(
+            showPdfImportDialog = showPdfImportDialog,
+            pdfImportAnchorPageIndex = pdfImportAnchorPageIndex,
+            pdfImportAnchorPageCount = pdfImportAnchorPageCount,
+            pdfImportInsertionPoint = pdfImportInsertionPoint,
+            onPdfImportInsertionPointChange = { pdfImportInsertionPoint = it },
+            onDismissPdfImportDialog = { showPdfImportDialog = false },
+            onChoosePdfImport = {
+                showPdfImportDialog = false
+                pdfImportErrorMessage = null
+                pdfImportLauncher.launch(arrayOf("application/pdf"))
+            },
+            showPdfExportScreen = showPdfExportScreen,
+            pageLayout = pageLayout,
+            noteId = noteId,
+            pdfExportDefaultFileName = pdfExportDefaultFileName,
+            drawingData = drawingData,
+            canvasConfig = canvasConfig,
+            pageContents = pageContents.toList(),
+            imageObjects = imageObjects.toList(),
+            noteContentFileStore = noteContentFileStore,
+            pdfExportInFlight = pdfExportInFlight,
+            onDismissPdfExportScreen = {
+                if (!pdfExportInFlight) {
+                    showPdfExportScreen = false
+                }
+            },
+            onConfirmPdfExport = ::exportPdfWithFilePicker,
+            pdfImportErrorMessage = pdfImportErrorMessage,
+            onDismissPdfImportError = { pdfImportErrorMessage = null },
+            imageImportErrorMessage = imageImportErrorMessage,
+            onDismissImageImportError = { imageImportErrorMessage = null },
+            pdfExportErrorMessage = pdfExportErrorMessage,
+            onDismissPdfExportError = { pdfExportErrorMessage = null },
+            showMathEditor = showMathEditor,
+            mathEditorRequest = mathEditorRequest,
+            currentMathPageWidgets = currentMathPageWidgets(),
+            activeMathPageIndex = activeMathPageIndex,
+            onDismissMathEditor = {
+                showMathEditor = false
+                mathModeEnabled = false
+                stylusPointPreviewPinned = false
+                setMathSelectionPreview(null)
+            },
+            onMathEditorRequestChange = { newRequest ->
+                val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
+                val supportsPinnedPointHover =
+                    newRequest.operation == MathEditorOperation.POINT &&
+                        newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+                if (!supportsPinnedPointHover) {
                     stylusPointPreviewPinned = false
-                    setMathSelectionPreview(null)
-                },
-                onRequestChange = { newRequest ->
-                    val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
-                    val supportsPinnedPointHover =
-                        newRequest.operation == MathEditorOperation.POINT &&
-                            newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
-                    if (!supportsPinnedPointHover) {
-                        stylusPointPreviewPinned = false
-                    }
-                    mathEditorRequest = newRequest
-                    mathEditorOperation = newRequest.operation
-                    selectedMathWidgetIndex = newRequest.selectedWidgetIndex
-                    if (selectionChanged) {
-                        setMathSelectionPreview(null)
-                        refreshMathOverlay()
-                    }
-                },
-                onCreateWidgets = { newWidgets ->
-                    addMathWidgets(newWidgets)
+                }
+                mathEditorRequest = newRequest
+                mathEditorOperation = newRequest.operation
+                selectedMathWidgetIndex = newRequest.selectedWidgetIndex
+                if (selectionChanged) {
                     setMathSelectionPreview(null)
                     refreshMathOverlay()
-                },
-                onRenameSelectedWidget = { newLabel ->
-                    val index = selectedMathWidgetIndex ?: return@MathEditorDialog
+                }
+            },
+            onCreateMathWidgets = { newWidgets ->
+                addMathWidgets(newWidgets)
+                setMathSelectionPreview(null)
+                refreshMathOverlay()
+            },
+            onRenameSelectedWidget = { newLabel ->
+                selectedMathWidgetIndex?.let { index ->
                     updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
-                },
-                modifier = Modifier.align(Alignment.TopStart)
-            )
-        }
-    }
-}
-
-@Composable
-fun ToolButtonWithMenu(icon: androidx.compose.ui.graphics.vector.ImageVector, isSelected: Boolean, onClick: () -> Unit, showMenu: Boolean, onDismissMenu: () -> Unit, menuContent: @Composable ColumnScope.() -> Unit) {
-    Box { IconButton(onClick = onClick) { Icon(imageVector = icon, contentDescription = null, tint = if (isSelected) ComposeColor.Yellow else ComposeColor.White) }; DropdownMenu(expanded = showMenu, onDismissRequest = onDismissMenu, offset = DpOffset(0.dp, 10.dp), properties = PopupProperties(focusable = true)) { menuContent() } }
-}
-
-@Composable
-private fun PageThumbnailList(
-    pageLayout: PageLayout?,
-    drawingData: DrawingData,
-    canvasConfig: CanvasConfig,
-    canvasPageGapPx: Float,
-    noteId: Long,
-    pageContents: List<PageContentData>,
-    imageObjects: List<ImageObjectData>,
-    noteContentFileStore: NoteContentFileStore?,
-    onPageSelected: (Int) -> Unit
-) {
-    if (pageLayout == null) return
-    
-    val context = LocalContext.current
-    val sharedRenderer = remember(context) { com.lavacrafter.notes.ink.InkBackendFactory.createHistoryRenderer(context) }
-    
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(vertical = 8.dp)
-    ) {
-        items(pageLayout.pageSpecs) { spec ->
-            PageThumbnailItem(
-                spec = spec,
-                pageLayout = pageLayout,
-                drawingData = drawingData,
-                canvasConfig = canvasConfig,
-                canvasPageGapPx = canvasPageGapPx,
-                noteId = noteId,
-                pageContents = pageContents,
-                imageObjects = imageObjects,
-                noteContentFileStore = noteContentFileStore,
-                renderer = sharedRenderer,
-                onPageSelected = onPageSelected
-            )
-        }
-    }
-}
-
-@Composable
-private fun PageThumbnailItem(
-    spec: PageSpec,
-    pageLayout: PageLayout?,
-    drawingData: DrawingData,
-    canvasConfig: CanvasConfig,
-    canvasPageGapPx: Float,
-    noteId: Long,
-    pageContents: List<PageContentData>,
-    imageObjects: List<ImageObjectData>,
-    noteContentFileStore: NoteContentFileStore?,
-    renderer: com.lavacrafter.notes.ink.InkHistoryRenderer,
-    onPageSelected: (Int) -> Unit
-) {
-    val context = LocalContext.current
-    val thumbnailImageRenderer = remember { com.lavacrafter.notes.ink.ImageObjectRenderer() }
-    val bitmapState = produceState<android.graphics.Bitmap?>(initialValue = null, spec, drawingData.contentRevision, imageObjects.hashCode()) {
-        delay(300)
-        withContext(Dispatchers.Default) {
-            val layout = pageLayout
-            val pageWidth = layout?.documentWidthPx ?: 800f
-            val pageSpec = layout?.pageSpecs?.getOrNull(spec.index)
-            val pageHeight = pageSpec?.bottomPx ?: 1200f
-            val pageTop = pageSpec?.topPx ?: 0f
-            
-            val thumbWidth = 120
-            val thumbHeight = (120 * (pageHeight / pageWidth)).toInt().coerceAtLeast(1)
-            
-            val bitmap = android.graphics.Bitmap.createBitmap(thumbWidth, thumbHeight, android.graphics.Bitmap.Config.ARGB_8888)
-            val canvas = android.graphics.Canvas(bitmap)
-            canvas.drawColor(ComposeColor(0xFFF0F0F0).toArgb())
-            
-            val scale = thumbWidth / pageWidth
-            val transform = CanvasViewportTransform(
-                scale = scale,
-                offsetX = 0f,
-                offsetY = -pageTop * scale
-            )
-            
-            renderer.render(
-                canvas,
-                InkHistoryRenderState(
-                    drawingData = drawingData,
-                    hiddenStrokeIds = emptySet(),
-                    canvasConfig = canvasConfig,
-                    canvasDimensions = android.util.Size(pageWidth.toInt(), pageHeight.toInt()),
-                    pageLayout = layout,
-                    pageGapPx = canvasPageGapPx,
-                    viewportTransform = transform,
-                    viewportRect = RectF(0f, pageTop, pageWidth, pageHeight),
-                    contentRevision = drawingData.contentRevision,
-                    noteId = noteId,
-                    pageContents = pageContents,
-                    imageObjects = imageObjects,
-                    noteContentFileStore = noteContentFileStore,
-                    pageBackgroundRenderer = PageBackgroundRenderer(context),
-                    preferLowQualityPdf = true,
-                    renderImageObjects = false,
-                )
-            )
-            canvas.save()
-            try {
-                canvas.concat(transform.documentToScreenMatrix())
-                imageObjects
-                    .filter { it.pageIndex == spec.index }
-                    .forEach { imageObject ->
-                        thumbnailImageRenderer.renderImage(
-                            canvas = canvas,
-                            imageObject = imageObject,
-                            noteId = noteId,
-                            fileStore = noteContentFileStore,
-                            pageTopPx = pageTop,
-                            scale = scale,
-                        )
-                    }
-            } finally {
-                canvas.restore()
-            }
-            value = bitmap
-        }
-    }
-    
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onPageSelected(spec.index) },
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .width(120.dp)
-                .height(120.dp * (spec.heightPx / spec.widthPx))
-                .clip(RoundedCornerShape(4.dp))
-                .background(ComposeColor(0xFFF0F0F0))
-                .border(1.dp, ComposeColor.Gray, RoundedCornerShape(4.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            if (bitmapState.value != null) {
-                Image(
-                    bitmap = bitmapState.value!!.asImageBitmap(),
-                    contentDescription = "Page ${spec.index + 1} thumbnail",
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    Icons.Default.Description,
-                    contentDescription = null,
-                    tint = ComposeColor.Gray,
-                    modifier = Modifier.size(40.dp)
-                )
-            }
-        }
-        Text(
-            text = "Page ${spec.index + 1}",
-            style = MaterialTheme.typography.labelSmall,
-            color = ComposeColor.White,
-            modifier = Modifier.padding(top = 4.dp)
+                }
+            },
         )
     }
+}
 }
