@@ -141,6 +141,9 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.rememberCanvasUiState
 import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
+import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
+import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
+import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
 import com.lavacrafter.notes.canvas.selection.ImageSelectionController
 import com.lavacrafter.notes.canvas.selection.SelectionSessionController
 import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
@@ -583,6 +586,14 @@ fun CanvasScreen(
     var initialViewportSet by canvasUiState::initialViewportSet
     var lastViewportSize by canvasUiState::lastViewportSize
 
+    val pdfImportController = remember(noteId, contentRepository, scope) {
+        CanvasPdfImportController(
+            noteId = noteId,
+            contentRepository = contentRepository,
+            scope = scope,
+        )
+    }
+
     fun refreshInProgressOverlayVisibility() {
         lowLatencyHostRef.value?.visibility = if (inProgressOverlayVisible && !isTransforming) android.view.View.VISIBLE else android.view.View.INVISIBLE
     }
@@ -767,40 +778,27 @@ fun CanvasScreen(
             return@rememberLauncherForActivityResult
         }
 
-        val insertionPageIndex = resolvePdfImportInsertAtPageIndex(
+        pdfImportController.importPdf(
+            sourceUri = uri,
             insertionPoint = pdfImportInsertionPoint,
             currentPageIndex = pdfImportAnchorPageIndex,
             pageCount = pdfImportAnchorPageCount,
-        )
-
-        scope.launch {
-            pdfImportInFlight = true
-            pdfImportErrorMessage = null
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    contentRepository.importPdf(
-                        noteId = noteId,
-                        sourceUri = uri,
-                        insertAtPageIndex = insertionPageIndex,
-                    )
-                }
+            resolveInsertAtPageIndex = ::resolvePdfImportInsertAtPageIndex,
+            onStarted = {
+                pdfImportInFlight = true
+                pdfImportErrorMessage = null
+            },
+            onImported = { successMessage ->
                 pdfImportRefreshToken += 1
-                val successMessage = if (result?.insertedPageCount ?: 0 > 0) {
-                    "Imported ${result?.insertedPageCount ?: 0} PDF page(s) starting at page ${result?.insertedPageStart ?: 0 + 1}."
-                } else {
-                    "PDF import completed."
-                }
                 Toast.makeText(context, successMessage, Toast.LENGTH_SHORT).show()
-            } catch (throwable: Throwable) {
-                if (throwable is java.util.concurrent.CancellationException) {
-                    throw throwable
-                }
-                pdfImportErrorMessage = throwable.message?.takeIf { it.isNotBlank() }
-                    ?: "Unable to import PDF."
-            } finally {
+            },
+            onError = { errorMessage ->
+                pdfImportErrorMessage = errorMessage
+            },
+            onFinished = {
                 pdfImportInFlight = false
-            }
-        }
+            },
+        )
     }
 
     LaunchedEffect(noteId, pdfImportRefreshToken) {
@@ -1804,6 +1802,32 @@ fun CanvasScreen(
         canvasConfig.dimensions
     }
 
+    val pdfExportController = remember(noteId, scope, noteDao, notePdfExporter, pageLayout, canvasConfig, noteContentFileStore) {
+        CanvasPdfExportController(
+            noteId = noteId,
+            scope = scope,
+            noteDao = noteDao,
+            notePdfExporter = notePdfExporter,
+            compactNow = { compactNow()?.join() },
+            getExportSnapshot = {
+                val exportPageLayout = currentPageLayout()
+                if (exportPageLayout == null) {
+                    null
+                } else {
+                    CanvasPdfExportSnapshot(
+                        drawingData = drawingData,
+                        mathWidgets = mathWidgets.toList(),
+                        pageLayout = exportPageLayout,
+                        canvasConfig = canvasConfig,
+                        pageContents = pageContents.toList(),
+                        imageObjects = imageObjects.toList(),
+                        noteContentFileStore = noteContentFileStore,
+                    )
+                }
+            },
+        )
+    }
+
     val pdfExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf"),
     ) { uri: Uri? ->
@@ -1811,59 +1835,33 @@ fun CanvasScreen(
             return@rememberLauncherForActivityResult
         }
 
-        scope.launch {
-            pdfExportInFlight = true
-            pdfExportErrorMessage = null
-            try {
-                compactNow()?.join()
-                val exportPageLayout = currentPageLayout()
-                    ?: throw IllegalStateException("Unable to resolve page layout for PDF export.")
-                val exportMathWidgets = mathWidgets.toList()
-                val exportPageContents = pageContents.toList()
-                val exportImageObjects = imageObjects.toList()
-                val exportOptions = pendingPdfExportOptions ?: NotePdfExportOptions(
-                    pageIndices = exportPageLayout.orderedPageSpecs().map { it.index }
-                )
-
-                withContext(Dispatchers.IO) {
-                    notePdfExporter.exportToUri(
-                        targetUri = uri,
-                        noteId = noteId,
-                        drawingData = drawingData,
-                        mathWidgets = exportMathWidgets,
-                        pageLayout = exportPageLayout,
-                        canvasConfig = canvasConfig,
-                        pageContents = exportPageContents,
-                        imageObjects = exportImageObjects,
-                        noteContentFileStore = noteContentFileStore,
-                        options = exportOptions,
-                    )
-                }
+        pdfExportController.exportToUri(
+            targetUri = uri,
+            options = pendingPdfExportOptions,
+            onStarted = {
+                pdfExportInFlight = true
+                pdfExportErrorMessage = null
+            },
+            onSuccess = {
                 Toast.makeText(context, "PDF exported.", Toast.LENGTH_SHORT).show()
                 showPdfExportScreen = false
-            } catch (throwable: Throwable) {
-                if (throwable is java.util.concurrent.CancellationException) {
-                    throw throwable
-                }
-                android.util.Log.e("CanvasScreen", "exportPdf failed noteId=$noteId", throwable)
-                pdfExportErrorMessage = throwable.message?.takeIf { it.isNotBlank() }
-                    ?: "Unable to export PDF."
-            } finally {
+            },
+            onError = { errorMessage ->
+                pdfExportErrorMessage = errorMessage
+            },
+            onFinished = {
                 pdfExportInFlight = false
                 pendingPdfExportOptions = null
-            }
-        }
+            },
+        )
     }
 
     fun openPdfExportScreen() {
         if (pdfExportInFlight) {
             return
         }
-        scope.launch {
-            val noteTitle = withContext(Dispatchers.IO) {
-                noteDao.getNoteById(noteId)?.title
-            }
-            pdfExportDefaultFileName = defaultPdfExportFileName(noteTitle)
+        pdfExportController.loadDefaultFileName { fileName ->
+            pdfExportDefaultFileName = fileName
             showPdfExportScreen = true
         }
     }
