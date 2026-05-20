@@ -140,6 +140,7 @@ import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
+import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.rememberCanvasUiState
 import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
@@ -834,6 +835,7 @@ fun CanvasScreen(
             isSamsungSpenLike = false
         )
     }
+    val canvasInputRouter = remember(noteId, selectionSessionController) { CanvasInputRouter(canvasUiState, selectionSessionController) }
 
     fun brushSettingsSnapshot(): BrushSettingsSnapshot {
         return BrushSettingsSnapshot(
@@ -1443,78 +1445,6 @@ fun CanvasScreen(
         refreshSelectionOverlay(previewVisible = false, isLassoTool = selectedToolType == ToolType.LASSO)
     }
 
-    fun isAllowedLassoInput(event: MotionEvent, pointerIndex: Int): Boolean {
-        if (selectedToolTypeState.value != ToolType.LASSO || pointerIndex == -1) {
-            return false
-        }
-        if (!palmRejectionEnabledState.value) {
-            return true
-        }
-
-        val toolType = event.getToolType(pointerIndex)
-        return toolType == MotionEvent.TOOL_TYPE_STYLUS ||
-            toolType == MotionEvent.TOOL_TYPE_ERASER ||
-            event.isFromSource(InputDevice.SOURCE_STYLUS) ||
-            isSamsungSpenLike(event)
-    }
-
-    fun handleLassoTouchEvent(event: MotionEvent): Boolean {
-        return selectionSessionController.handleLassoTouchEvent(
-            event = event,
-            activePointerId = activePointerId,
-            selectedToolIsLasso = selectedToolTypeState.value == ToolType.LASSO,
-            palmRejectionEnabled = palmRejectionEnabledState.value,
-            isSamsungSpenLike = ::isSamsungSpenLike,
-            currentScale = currentCanvasScale(),
-            screenToDocument = { point -> viewportTransform.screenToDocument(point) },
-            resolvePageIndexForPoint = { point ->
-                resolvePageSpecForPoint(
-                    pageLayout = currentPageLayout(),
-                    documentPoint = point,
-                    fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
-                    fallbackPageHeightPx = currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat(),
-                )?.index
-            },
-            hitSelectionHandle = ::hitTestSelectionTouchHandle,
-            hitImageObject = { point -> hitTestImageObject(imageObjects.toList(), currentPageLayout(), point) },
-            onRequestDisallowIntercept = { disallow ->
-                selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(disallow)
-            },
-            onSetActivePointerId = { activePointerId = it },
-            onBeginSelectionMoveOrTransform = ::beginSelectionMoveOrTransform,
-            onSelectImageObject = { image -> selectImageObject(image, showMenu = true) },
-            onBeginNewLasso = ::beginNewLasso,
-            onTransformingMove = { movePoint ->
-                val gestureStart = selectionController.gestureStart ?: return@handleLassoTouchEvent
-                if (selectedImageObjectId != null) {
-                    val startImage = imageTransformStartObject
-                    if (startImage != null) {
-                        val imageTransform = computeSelectionTransform(gestureStart, movePoint)
-                        val updatedImage = transformImageObject(
-                            imageObject = startImage,
-                            startBounds = gestureStart.bounds,
-                            transform = imageTransform,
-                            pageLayout = currentPageLayout()
-                        )
-                        replaceImageObject(updatedImage)
-                        selectionController.selectionBounds = imageObjectSelectionBounds(updatedImage, currentPageLayout())
-                        selectionController.transform = SelectionTransform()
-                        historyCanvasViewRef.value?.rebuildHistory()
-                    }
-                } else {
-                    selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
-                }
-                refreshSelectionOverlay(previewVisible = selectedImageObjectId == null, isLassoTool = selectedToolType == ToolType.LASSO)
-            },
-            onFinalizeLassoSelection = ::finalizeLassoSelection,
-            onCommitSelectionTransform = ::commitSelectionTransform,
-            onClearSelectionUi = ::clearSelectionUi,
-            onCancelSelectionTransform = ::cancelSelectionTransform,
-            onClearActiveLassoPageIndex = { activeLassoPageIndex = null },
-            selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
-        )
-    }
-
     fun copySelection() {
         val copied = selectionSessionController.copySelection(
             selectedImageObjectId = selectedImageObjectId,
@@ -1904,117 +1834,6 @@ fun CanvasScreen(
             syncMathOverlay()
         }
 
-        fun isStylusLikeToolType(toolType: Int): Boolean {
-            return toolType == MotionEvent.TOOL_TYPE_STYLUS ||
-                toolType == MotionEvent.TOOL_TYPE_ERASER ||
-                toolType == MotionEvent.TOOL_TYPE_MOUSE
-        }
-
-        fun touchNavigationPoints(event: MotionEvent, excludeActionIndex: Boolean = false): List<Offset> {
-            val points = ArrayList<Offset>(event.pointerCount)
-            for (index in 0 until event.pointerCount) {
-                if (excludeActionIndex && index == event.actionIndex) {
-                    continue
-                }
-                val toolType = event.getToolType(index)
-                if (toolType == MotionEvent.TOOL_TYPE_FINGER || toolType == MotionEvent.TOOL_TYPE_UNKNOWN) {
-                    points += Offset(event.getX(index), event.getY(index))
-                }
-            }
-            return points
-        }
-
-        fun updateTouchNavigationTracking(points: List<Offset>) {
-            if (points.isEmpty()) {
-                touchNavigationActive = false
-                touchNavigationCentroid = null
-                touchNavigationSpan = null
-                touchNavigationPointerCount = 0
-                return
-            }
-
-            val centroid = Offset(
-                x = points.sumOf { it.x.toDouble() }.toFloat() / points.size,
-                y = points.sumOf { it.y.toDouble() }.toFloat() / points.size
-            )
-            val span = if (points.size >= 2) {
-                val averageSquaredDistance = points.sumOf { point ->
-                    val dx = (point.x - centroid.x).toDouble()
-                    val dy = (point.y - centroid.y).toDouble()
-                    dx * dx + dy * dy
-                } / points.size
-                kotlin.math.sqrt(averageSquaredDistance).toFloat()
-            } else {
-                null
-            }
-
-            touchNavigationActive = true
-            touchNavigationCentroid = centroid
-            touchNavigationSpan = span
-            touchNavigationPointerCount = points.size
-        }
-
-        fun applyViewportPanZoom(pan: Offset, zoom: Float, centroid: Offset) {
-            if (zoom == 1f && pan == Offset.Zero) {
-                return
-            }
-
-            val previousScale = scale
-            scale = (scale * zoom).coerceIn(minCanvasScale, 10f)
-            val scaleRatio = scale / previousScale
-            val proposedOffsetX = (offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
-            val proposedOffsetY = (offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
-            val normalizedOffsets = normalizedViewportOffsets(
-                proposedOffsetX = proposedOffsetX,
-                proposedOffsetY = proposedOffsetY,
-                currentScale = scale,
-                viewportWidth = maxWidth,
-                viewportHeight = maxHeight
-            )
-            offsetX = normalizedOffsets.x
-            offsetY = normalizedOffsets.y
-        }
-
-        fun applyTouchNavigationGesture(event: MotionEvent): Boolean {
-            val points = touchNavigationPoints(event)
-            if (points.isEmpty()) {
-                updateTouchNavigationTracking(emptyList())
-                return false
-            }
-
-            val centroid = Offset(
-                x = points.sumOf { it.x.toDouble() }.toFloat() / points.size,
-                y = points.sumOf { it.y.toDouble() }.toFloat() / points.size
-            )
-            val pan = touchNavigationCentroid?.let { previousCentroid ->
-                Offset(centroid.x - previousCentroid.x, centroid.y - previousCentroid.y)
-            } ?: Offset.Zero
-            val span = if (points.size >= 2) {
-                val averageSquaredDistance = points.sumOf { point ->
-                    val dx = (point.x - centroid.x).toDouble()
-                    val dy = (point.y - centroid.y).toDouble()
-                    dx * dx + dy * dy
-                } / points.size
-                kotlin.math.sqrt(averageSquaredDistance).toFloat()
-            } else {
-                null
-            }
-            val zoom = if (points.size >= 2 && touchNavigationPointerCount >= 2) {
-                val previousSpan = touchNavigationSpan
-                if (previousSpan != null && previousSpan > 0f && span != null && span > 0f) {
-                    span / previousSpan
-                } else {
-                    1f
-                }
-            } else {
-                1f
-            }
-
-            applyViewportPanZoom(pan = pan, zoom = zoom, centroid = centroid)
-            updateTouchNavigationTracking(points)
-            return true
-        }
-
         fun addNextPage() {
             val layout = pageLayout ?: return
             val currentScale = currentCanvasScale()
@@ -2272,32 +2091,52 @@ fun CanvasScreen(
                                      val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
                                      val deviceName = event.device?.name?.orEmpty().orEmpty()
                                      val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
-                                     val isStylusLikeTool = isStylusLikeToolType(toolType) || isStylusSource || isSamsungSpenLike(event)
+                                      val isStylusLikeTool = canvasInputRouter.isStylusLikeToolType(toolType) || isStylusSource || isSamsungSpenLike(event)
                                      val isStylusOnlyNavigationCandidate = palmRejectionEnabledState.value && selectedToolTypeState.value != ToolType.LASSO
 
                                      val isActivePointerStylus = if (activePointerId != -1) {
                                          val idx = event.findPointerIndex(activePointerId)
                                          if (idx != -1) {
                                              val type = event.getToolType(idx)
-                                             isStylusLikeToolType(type)
+                                              canvasInputRouter.isStylusLikeToolType(type)
                                          } else false
                                      } else false
 
                                      if (touchNavigationActive && isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
-                                         updateTouchNavigationTracking(emptyList())
+                        canvasInputRouter.updateTouchNavigationTracking(emptyList())
                                      }
 
                                       if (isStylusOnlyNavigationCandidate && !isStylusLikeTool && !isActivePointerStylus) {
                                           when (event.actionMasked) {
                                              MotionEvent.ACTION_DOWN,
                                              MotionEvent.ACTION_POINTER_DOWN -> {
-                                                 updateTouchNavigationTracking(touchNavigationPoints(event))
+                                                  canvasInputRouter.updateTouchNavigationTracking(canvasInputRouter.touchNavigationPoints(event))
                                                  return@setOnTouchListener true
                                              }
 
                                              MotionEvent.ACTION_MOVE -> {
                                                  if (touchNavigationActive) {
-                                                     applyTouchNavigationGesture(event)
+                                                       canvasInputRouter.applyTouchNavigationGesture(
+                                                          event = event,
+                                                          currentScale = currentCanvasScale(),
+                                                          minCanvasScale = minCanvasScale,
+                                                          viewportWidth = maxWidth,
+                                                          viewportHeight = maxHeight,
+                                                          normalizeViewportOffsets = { proposedOffsetX, proposedOffsetY, currentScale, viewportWidth, viewportHeight ->
+                                                              normalizedViewportOffsets(
+                                                                  proposedOffsetX = proposedOffsetX,
+                                                                  proposedOffsetY = proposedOffsetY,
+                                                                  currentScale = currentScale,
+                                                                  viewportWidth = viewportWidth,
+                                                                  viewportHeight = viewportHeight
+                                                              )
+                                                          },
+                                                          setScale = { scale = it },
+                                                          setOffsets = { newOffsetX, newOffsetY ->
+                                                              offsetX = newOffsetX
+                                                              offsetY = newOffsetY
+                                                          }
+                                                      )
                                                      return@setOnTouchListener true
                                                  }
                                              }
@@ -2305,14 +2144,14 @@ fun CanvasScreen(
                                              MotionEvent.ACTION_UP,
                                              MotionEvent.ACTION_POINTER_UP -> {
                                                  if (touchNavigationActive) {
-                                                     updateTouchNavigationTracking(touchNavigationPoints(event, excludeActionIndex = true))
+                                                      canvasInputRouter.updateTouchNavigationTracking(canvasInputRouter.touchNavigationPoints(event, excludeActionIndex = true))
                                                      return@setOnTouchListener true
                                                  }
                                              }
 
                                              MotionEvent.ACTION_CANCEL -> {
                                                  if (touchNavigationActive) {
-                                                     updateTouchNavigationTracking(emptyList())
+                                                      canvasInputRouter.updateTouchNavigationTracking(emptyList())
                                                      return@setOnTouchListener true
                                                  }
                                              }
@@ -2576,7 +2415,7 @@ fun CanvasScreen(
                                                         documentEvent.recycle(); return@setOnTouchListener false
                                                     }
                                                     activePointerId = pointerId
-                                                    updateTouchNavigationTracking(emptyList())
+                                                     canvasInputRouter.updateTouchNavigationTracking(emptyList())
                                                     val strokeEventToDocumentMatrix = Matrix(eventToDocumentMatrix)
                                                     activeStrokeEventToDocumentMatrix = Matrix(strokeEventToDocumentMatrix)
                                                     val activeBrush = currentBrushState.value
@@ -2784,9 +2623,62 @@ fun CanvasScreen(
                                 MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else event.actionIndex
                                 else -> event.actionIndex
                             }
-                            if (isAllowedLassoInput(event, pointerIndex)) {
+                             if (canvasInputRouter.isAllowedLassoInput(event, pointerIndex, selectedToolTypeState.value == ToolType.LASSO, palmRejectionEnabledState.value, ::isSamsungSpenLike)) {
                                 selectionOverlayLongPressDetector?.onTouchEvent(event)
-                                handleLassoTouchEvent(event)
+                                canvasInputRouter.handleLassoTouchEvent(
+                                    event = event,
+                                    activePointerId = activePointerId,
+                                    selectedToolIsLasso = selectedToolTypeState.value == ToolType.LASSO,
+                                    palmRejectionEnabled = palmRejectionEnabledState.value,
+                                    isSamsungSpenLike = ::isSamsungSpenLike,
+                                    currentScale = currentCanvasScale(),
+                                    screenToDocument = { point -> viewportTransform.screenToDocument(point) },
+                                    resolvePageIndexForPoint = { point ->
+                                        resolvePageSpecForPoint(
+                                            pageLayout = currentPageLayout(),
+                                            documentPoint = point,
+                                            fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
+                                            fallbackPageHeightPx = currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat(),
+                                        )?.index
+                                    },
+                                    hitSelectionHandle = ::hitTestSelectionTouchHandle,
+                                    hitImageObject = { point -> hitTestImageObject(imageObjects.toList(), currentPageLayout(), point) },
+                                    onRequestDisallowIntercept = { disallow ->
+                                        selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(disallow)
+                                    },
+                                    onSetActivePointerId = { activePointerId = it },
+                                    onBeginSelectionMoveOrTransform = ::beginSelectionMoveOrTransform,
+                                    onSelectImageObject = { image -> selectImageObject(image, showMenu = true) },
+                                    onBeginNewLasso = ::beginNewLasso,
+                                    onTransformingMove = { movePoint ->
+                                        val gestureStart = selectionController.gestureStart ?: return@handleLassoTouchEvent
+                                        if (selectedImageObjectId != null) {
+                                            val startImage = imageTransformStartObject
+                                            if (startImage != null) {
+                                                val imageTransform = computeSelectionTransform(gestureStart, movePoint)
+                                                val updatedImage = transformImageObject(
+                                                    imageObject = startImage,
+                                                    startBounds = gestureStart.bounds,
+                                                    transform = imageTransform,
+                                                    pageLayout = currentPageLayout()
+                                                )
+                                                replaceImageObject(updatedImage)
+                                                selectionController.selectionBounds = imageObjectSelectionBounds(updatedImage, currentPageLayout())
+                                                selectionController.transform = SelectionTransform()
+                                                historyCanvasViewRef.value?.rebuildHistory()
+                                            }
+                                        } else {
+                                            selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
+                                        }
+                                        refreshSelectionOverlay(previewVisible = selectedImageObjectId == null, isLassoTool = selectedToolType == ToolType.LASSO)
+                                    },
+                                    onFinalizeLassoSelection = ::finalizeLassoSelection,
+                                    onCommitSelectionTransform = ::commitSelectionTransform,
+                                    onClearSelectionUi = ::clearSelectionUi,
+                                    onCancelSelectionTransform = ::cancelSelectionTransform,
+                                    onClearActiveLassoPageIndex = { activeLassoPageIndex = null },
+                                    selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
+                                )
                             } else {
                                 false
                             }
@@ -2803,9 +2695,62 @@ fun CanvasScreen(
                             isFocusableInTouchMode = false
                             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                             onLassoTouchEvent = { event ->
-                                selectionOverlayLongPressDetector?.onTouchEvent(event)
-                                handleLassoTouchEvent(event)
-                            }
+                                 selectionOverlayLongPressDetector?.onTouchEvent(event)
+                                 canvasInputRouter.handleLassoTouchEvent(
+                                     event = event,
+                                     activePointerId = activePointerId,
+                                     selectedToolIsLasso = selectedToolTypeState.value == ToolType.LASSO,
+                                     palmRejectionEnabled = palmRejectionEnabledState.value,
+                                     isSamsungSpenLike = ::isSamsungSpenLike,
+                                     currentScale = currentCanvasScale(),
+                                     screenToDocument = { point -> viewportTransform.screenToDocument(point) },
+                                     resolvePageIndexForPoint = { point ->
+                                         resolvePageSpecForPoint(
+                                             pageLayout = currentPageLayout(),
+                                             documentPoint = point,
+                                             fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
+                                             fallbackPageHeightPx = currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat(),
+                                         )?.index
+                                     },
+                                     hitSelectionHandle = ::hitTestSelectionTouchHandle,
+                                     hitImageObject = { point -> hitTestImageObject(imageObjects.toList(), currentPageLayout(), point) },
+                                     onRequestDisallowIntercept = { disallow ->
+                                         selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(disallow)
+                                     },
+                                     onSetActivePointerId = { activePointerId = it },
+                                     onBeginSelectionMoveOrTransform = ::beginSelectionMoveOrTransform,
+                                     onSelectImageObject = { image -> selectImageObject(image, showMenu = true) },
+                                     onBeginNewLasso = ::beginNewLasso,
+                                     onTransformingMove = { movePoint ->
+                                         val gestureStart = selectionController.gestureStart ?: return@handleLassoTouchEvent
+                                         if (selectedImageObjectId != null) {
+                                             val startImage = imageTransformStartObject
+                                             if (startImage != null) {
+                                                 val imageTransform = computeSelectionTransform(gestureStart, movePoint)
+                                                 val updatedImage = transformImageObject(
+                                                     imageObject = startImage,
+                                                     startBounds = gestureStart.bounds,
+                                                     transform = imageTransform,
+                                                     pageLayout = currentPageLayout()
+                                                 )
+                                                 replaceImageObject(updatedImage)
+                                                 selectionController.selectionBounds = imageObjectSelectionBounds(updatedImage, currentPageLayout())
+                                                 selectionController.transform = SelectionTransform()
+                                                 historyCanvasViewRef.value?.rebuildHistory()
+                                             }
+                                         } else {
+                                             selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
+                                         }
+                                         refreshSelectionOverlay(previewVisible = selectedImageObjectId == null, isLassoTool = selectedToolType == ToolType.LASSO)
+                                     },
+                                     onFinalizeLassoSelection = ::finalizeLassoSelection,
+                                     onCommitSelectionTransform = ::commitSelectionTransform,
+                                     onClearSelectionUi = ::clearSelectionUi,
+                                     onCancelSelectionTransform = ::cancelSelectionTransform,
+                                     onClearActiveLassoPageIndex = { activeLassoPageIndex = null },
+                                     selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
+                                 )
+                             }
                             selectionOverlayLongPressDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
                                 override fun onDown(e: MotionEvent): Boolean {
                                     return true
