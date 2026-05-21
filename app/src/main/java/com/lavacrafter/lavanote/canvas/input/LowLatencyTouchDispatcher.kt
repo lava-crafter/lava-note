@@ -21,25 +21,16 @@ import android.graphics.RectF
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
-import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
-import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.notes.canvas.CanvasUiState
-import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.ink.InkInputBackend
-import com.lavacrafter.notes.manager.StrokePredictionSession
-import com.lavacrafter.notes.manager.resolveStrokePredictionProfile
-import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.model.ToolType
-import java.util.concurrent.atomic.AtomicInteger
 
 internal class LowLatencyTouchDispatcher(
-    private val state: CanvasUiState,
+    private val state: StrokeInputState,
     private val isStylusLikeToolType: (Int) -> Boolean,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
     private val viewportTransformProvider: () -> CanvasViewportTransform,
@@ -53,80 +44,11 @@ internal class LowLatencyTouchDispatcher(
     private val currentStrokeUnitLengthCm: () -> Float,
     private val selectedToolType: () -> ToolType,
     private val palmRejectionEnabled: () -> Boolean,
-    private val onTouchNavigationPoints: (MotionEvent, Boolean) -> List<Offset>,
-    private val onUpdateTouchNavigationTracking: (List<Offset>) -> Unit,
+    private val touchNavigationController: TouchNavigationController,
     private val onApplyTouchNavigationGesture: (MotionEvent) -> Boolean,
-    private val commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int,
-    private val commitOrQueueFinishedStroke: (Stroke) -> Unit,
-    private val eraseStrokesAt: (Float, Float, Float, Int) -> List<Stroke>,
-    private val noteId: Long,
-    private val contentRepository: DocumentSource,
-    private val pendingOperationCount: AtomicInteger,
-    private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
-    private val recordPendingOperation: () -> Unit,
-    private val compactNow: () -> kotlinx.coroutines.Job?,
-    private val onActivePointerIdChanged: (Int) -> Unit,
-    private val onActivePredictionSessionChanged: (StrokePredictionSession?) -> Unit,
-    private val onInProgressInkIdChanged: (InProgressStrokeId?) -> Unit,
-    private val onInProgressStrokeIdChanged: (Int?) -> Unit,
-    private val onActiveStrokePageIndexChanged: (Int?) -> Unit,
-    private val onActiveStrokePageBoundsChanged: (RectF?) -> Unit,
-    private val onActiveStrokeEventToDocumentMatrixChanged: (Matrix?) -> Unit,
-    private val onInProgressOverlayVisibleChanged: (Boolean) -> Unit,
-    private val onCursorPositionChanged: (Offset?) -> Unit,
-    private val onIsEraserActiveChanged: (Boolean) -> Unit,
-    private val onRefreshInProgressOverlayVisibility: () -> Unit,
-    private val onLowLatencyHostRender: () -> Unit,
-    private val inProgressInkBrushes: MutableMap<InProgressStrokeId, Brush>,
-    private val committedInkIds: MutableMap<InProgressStrokeId, Boolean>,
-    private val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
-    private val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
-    private val inkBackend: InkInputBackend,
+    private val strokeInputController: CanvasStrokeInputController,
+    private val eraserController: CanvasEraserController,
 ) {
-    private val eraserInputHandler = EraserInputHandler(
-        state = state,
-        eraseStrokesAt = eraseStrokesAt,
-        onActivePredictionSessionChanged = onActivePredictionSessionChanged,
-        onCursorPositionChanged = onCursorPositionChanged,
-        onIsEraserActiveChanged = onIsEraserActiveChanged,
-        onActivePointerIdChanged = onActivePointerIdChanged,
-        onActiveStrokePageIndexChanged = onActiveStrokePageIndexChanged,
-        onActiveStrokePageBoundsChanged = onActiveStrokePageBoundsChanged,
-        onActiveStrokeEventToDocumentMatrixChanged = onActiveStrokeEventToDocumentMatrixChanged,
-        persistChanges = persistChanges,
-        recordPendingOperation = recordPendingOperation,
-        compactNow = compactNow,
-        noteId = noteId,
-        contentRepository = contentRepository,
-        pendingOperationCount = pendingOperationCount,
-    )
-    private val inkStrokeInputHandler = InkStrokeInputHandler(
-        state = state,
-        currentBrush = currentBrush,
-        currentStrokeUnitLengthCm = currentStrokeUnitLengthCm,
-        displayRefreshRate = displayRefreshRate,
-        isSamsungSpenLike = isSamsungSpenLike,
-        commitAndDrainFinishedSdkStrokes = commitAndDrainFinishedSdkStrokes,
-        commitOrQueueFinishedStroke = commitOrQueueFinishedStroke,
-        onUpdateTouchNavigationTracking = onUpdateTouchNavigationTracking,
-        onActivePointerIdChanged = onActivePointerIdChanged,
-        onActivePredictionSessionChanged = onActivePredictionSessionChanged,
-        onInProgressInkIdChanged = onInProgressInkIdChanged,
-        onInProgressStrokeIdChanged = onInProgressStrokeIdChanged,
-        onActiveStrokePageIndexChanged = onActiveStrokePageIndexChanged,
-        onActiveStrokePageBoundsChanged = onActiveStrokePageBoundsChanged,
-        onActiveStrokeEventToDocumentMatrixChanged = onActiveStrokeEventToDocumentMatrixChanged,
-        onInProgressOverlayVisibleChanged = onInProgressOverlayVisibleChanged,
-        onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
-        onLowLatencyHostRender = onLowLatencyHostRender,
-        viewportProvider = viewportTransformProvider,
-        inkBackend = inkBackend,
-        inProgressInkBrushes = inProgressInkBrushes,
-        committedInkIds = committedInkIds,
-        pendingStrokesByInkId = pendingStrokesByInkId,
-        pendingFinishedInkIds = pendingFinishedInkIds,
-    )
-
     fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent, activePointerId: Int): Boolean {
         val event = rawEvent
         val actionIndex = event.actionIndex
@@ -149,7 +71,7 @@ internal class LowLatencyTouchDispatcher(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN,
                 MotionEvent.ACTION_POINTER_DOWN -> {
-                    onUpdateTouchNavigationTracking(onTouchNavigationPoints(event, false))
+                    touchNavigationController.updateTouchNavigationTracking(touchNavigationController.touchNavigationPoints(event, false))
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> if (state.touchNavigationActive) {
@@ -158,26 +80,25 @@ internal class LowLatencyTouchDispatcher(
                 }
                 MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_POINTER_UP -> if (state.touchNavigationActive) {
-                    onUpdateTouchNavigationTracking(onTouchNavigationPoints(event, true))
+                    touchNavigationController.updateTouchNavigationTracking(touchNavigationController.touchNavigationPoints(event, true))
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> if (state.touchNavigationActive) {
-                    onUpdateTouchNavigationTracking(emptyList())
+                    touchNavigationController.updateTouchNavigationTracking(emptyList())
                     return true
                 }
             }
         }
 
         if (rawEvent.pointerCount >= 2 && !isStylusLikeTool && !isActivePointerStylus) {
-            onActivePredictionSessionChanged(null)
-            onInProgressInkIdChanged(null)
-            onInProgressStrokeIdChanged(null)
-            onActiveStrokePageIndexChanged(null)
-            onActiveStrokePageBoundsChanged(null)
-            onActivePointerIdChanged(-1)
-            onActiveStrokeEventToDocumentMatrixChanged(null)
-            onInProgressOverlayVisibleChanged(false)
-            onRefreshInProgressOverlayVisibility()
+            state.activePredictionSession = null
+            state.inProgressInkId = null
+            state.inProgressStrokeId = null
+            state.activeStrokePageIndex = null
+            state.activeStrokePageBounds = null
+            state.activePointerId = -1
+            state.activeStrokeEventToDocumentMatrix = null
+            state.inProgressOverlayVisible = false
             return false
         }
 
@@ -191,7 +112,7 @@ internal class LowLatencyTouchDispatcher(
         val effectivelyEraser = selectedToolType() == ToolType.ERASER || isSideButtonPressed
         val pageSpec = resolvePageSpecForPoint(documentPoint)
 
-        eraserInputHandler.updateCursorState(
+        eraserController.updateCursorState(
             event = event,
             rawEvent = rawEvent,
             activePointerId = activePointerId,
@@ -201,80 +122,37 @@ internal class LowLatencyTouchDispatcher(
 
         var handled = true
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (state.inProgressInkId == null) {
-                    if (effectivelyEraser) {
-                        eraserInputHandler.handleDown(actionIndex, pointerId, eventToDocumentMatrix, currentScale, pageSpec, documentEvent)
-                    } else {
-                        inkStrokeInputHandler.handleTouchEvent(
-                            inkView = inkView,
-                            event = event,
-                            rawEvent = rawEvent,
-                            activePointerId = activePointerId,
-                            actionIndex = actionIndex,
-                            pointerId = pointerId,
-                            documentEvent = documentEvent,
-                            pageSpec = pageSpec,
-                            eventToDocumentMatrix = eventToDocumentMatrix,
-                            isStylusLikeTool = isStylusLikeTool,
-                        )
-                    }
-                }
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (activePointerId != -1) {
-                    val pointerIndex = event.findPointerIndex(activePointerId)
-                    if (pointerIndex != -1) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (state.inProgressInkId == null) {
                         if (effectivelyEraser) {
-                            val eraserPageIndex = state.activeStrokePageIndex ?: return false
-                            eraserInputHandler.handleMove(pointerIndex, eraserPageIndex, currentScale, documentEvent)
+                            val spec = pageSpec ?: return false
+                            eraserController.handleDown(actionIndex, pointerId, eventToDocumentMatrix, currentScale, spec.index, RectF(0f, spec.topPx, spec.widthPx, spec.bottomPx), documentEvent)
                         } else {
-                            inkStrokeInputHandler.handleTouchEvent(
-                                inkView = inkView,
-                                event = event,
-                                rawEvent = rawEvent,
-                                activePointerId = activePointerId,
-                                actionIndex = actionIndex,
-                                pointerId = pointerId,
-                                documentEvent = documentEvent,
-                                pageSpec = pageSpec,
-                                eventToDocumentMatrix = eventToDocumentMatrix,
-                                isStylusLikeTool = isStylusLikeTool,
-                            )
+                            strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
                         }
                     }
                 }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                if (pointerId == activePointerId) {
-                    inkStrokeInputHandler.handleTouchEvent(
-                        inkView = inkView,
-                        event = event,
-                        rawEvent = rawEvent,
-                        activePointerId = activePointerId,
-                        actionIndex = actionIndex,
-                        pointerId = pointerId,
-                        documentEvent = documentEvent,
-                        pageSpec = pageSpec,
-                        eventToDocumentMatrix = eventToDocumentMatrix,
-                        isStylusLikeTool = isStylusLikeTool,
-                    )
+                MotionEvent.ACTION_MOVE -> {
+                    if (activePointerId != -1) {
+                        val pointerIndex = event.findPointerIndex(activePointerId)
+                        if (pointerIndex != -1) {
+                            if (effectivelyEraser) {
+                                val eraserPageIndex = state.activeStrokePageIndex ?: return false
+                                eraserController.handleMove(pointerIndex, eraserPageIndex, currentScale, documentEvent)
+                            } else {
+                                strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                            }
+                        }
+                    }
                 }
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                inkStrokeInputHandler.handleTouchEvent(
-                    inkView = inkView,
-                    event = event,
-                    rawEvent = rawEvent,
-                    activePointerId = activePointerId,
-                    actionIndex = actionIndex,
-                    pointerId = pointerId,
-                    documentEvent = documentEvent,
-                    pageSpec = pageSpec,
-                    eventToDocumentMatrix = eventToDocumentMatrix,
-                    isStylusLikeTool = isStylusLikeTool,
-                )
-            }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                    if (pointerId == activePointerId) {
+                        strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                }
             else -> handled = false
         }
 

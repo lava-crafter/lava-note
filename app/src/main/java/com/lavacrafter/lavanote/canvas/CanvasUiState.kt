@@ -109,6 +109,7 @@ internal class CanvasUiState(
     var brushSettingsLoaded by mutableStateOf(false)
 
     var cursorPosition by mutableStateOf<Offset?>(null)
+    var isEraserActive by mutableStateOf(false)
     var initialViewportSet by mutableStateOf(false)
     var lastViewportSize by mutableStateOf<Size?>(null)
 }
