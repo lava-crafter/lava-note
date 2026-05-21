@@ -16,22 +16,256 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import androidx.compose.foundation.layout.Box
+import android.graphics.Color
+import android.content.Context
+import android.view.GestureDetector
+import android.view.MotionEvent
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.viewinterop.AndroidView
+import com.lavacrafter.notes.HistoryCanvasView
+import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
+import com.lavacrafter.notes.SelectionOverlayView
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.math.MathOverlayView
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.model.ToolType
+import androidx.ink.authoring.InProgressStrokeId
+import androidx.ink.authoring.InProgressStrokesView
+import androidx.ink.strokes.Stroke as InkStroke
+
+internal data class CanvasSurfaceContentState(
+    val drawingData: DrawingData,
+    val canvasConfig: CanvasConfig,
+    val canvasDimensions: android.util.Size?,
+    val pageLayout: PageLayout?,
+    val canvasPageGapPx: Float,
+    val noteId: Long,
+    val pageContents: List<PageContentData>,
+    val imageObjects: List<ImageObjectData>,
+    val noteContentFileStore: NoteContentFileStore?,
+)
+
+internal data class CanvasSurfaceMathState(
+    val currentMathPageWidgets: List<MathWidget>,
+    val selectedMathWidgetIndex: Int?,
+    val mathSelectionPreviewWidgetIndex: Int?,
+    val mathModeEnabled: Boolean,
+    val showMathEditor: Boolean,
+)
+
+internal data class CanvasSurfaceRenderState(
+    val viewportTransform: CanvasViewportTransform,
+    val viewportRect: android.graphics.RectF,
+    val isTransforming: Boolean,
+    val loadVersion: Int,
+    val appliedLoadVersion: Int,
+    val useAndroidxInkBackend: Boolean,
+    val inProgressStrokeClipBounds: android.graphics.Rect?,
+    val inProgressOverlayVisible: Boolean,
+    val selectedToolType: ToolType,
+)
+
+internal data class CanvasSurfaceCallbacks(
+    val onAppliedLoadVersionChange: (Int) -> Unit,
+    val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
+    val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
+    val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
+    val onLowLatencyHostCreated: (LowLatencyInProgressStrokesHost?) -> Unit,
+    val onInProgressViewCreated: (InProgressStrokesView?) -> Unit,
+    val onLowLatencyTouchEvent: (InProgressStrokesView, MotionEvent) -> Boolean,
+    val onDrainFinishedInkCleanupQueue: (InProgressStrokesView) -> Unit,
+    val onLowLatencyHostRender: () -> Unit,
+    val onSelectionOverlayTouchEvent: (MotionEvent) -> Boolean,
+    val selectionOverlayLongPressDetectorFactory: (Context) -> GestureDetector?,
+    val onSelectionOverlayLongPressDetectorCreated: (GestureDetector?) -> Unit,
+    val onSelectionOverlayViewCreated: (SelectionOverlayView?) -> Unit,
+)
 
 @Composable
-internal fun CanvasSurfaceLayer(
+internal fun BoxScope.CanvasSurfaceLayer(
     modifier: Modifier = Modifier,
-    content: @Composable BoxScope.() -> Unit,
+    contentState: CanvasSurfaceContentState,
+    mathState: CanvasSurfaceMathState,
+    renderState: CanvasSurfaceRenderState,
+    callbacks: CanvasSurfaceCallbacks,
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .clipToBounds(),
-        content = content,
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            MathOverlayView(ctx).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                isClickable = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                this.viewportTransform = renderState.viewportTransform
+                this.viewportRect = renderState.viewportRect
+                mathWidgets = mathState.currentMathPageWidgets
+                selectedWidgetIndex = mathState.selectedMathWidgetIndex
+                previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
+                showAnchors = mathState.mathModeEnabled
+                visibility = if (
+                    mathState.mathModeEnabled ||
+                    mathState.showMathEditor ||
+                    mathState.currentMathPageWidgets.isNotEmpty() ||
+                    mathState.mathSelectionPreviewWidgetIndex != null
+                ) {
+                    android.view.View.VISIBLE
+                } else {
+                    android.view.View.INVISIBLE
+                }
+                callbacks.onMathOverlayViewCreated(this)
+            }
+        },
+        update = { view ->
+            val mathOverlayVisible = mathState.mathModeEnabled ||
+                mathState.showMathEditor ||
+                mathState.currentMathPageWidgets.isNotEmpty() ||
+                mathState.mathSelectionPreviewWidgetIndex != null
+            view.visibility = if (mathOverlayVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.translationX = 0f
+            view.translationY = 0f
+            view.pivotX = 0f
+            view.pivotY = 0f
+            view.viewportTransform = renderState.viewportTransform
+            view.viewportRect = renderState.viewportRect
+            view.mathWidgets = mathState.currentMathPageWidgets
+            view.selectedWidgetIndex = mathState.selectedMathWidgetIndex
+            view.previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
+            view.showAnchors = mathState.mathModeEnabled
+            if (!renderState.isTransforming) {
+                view.invalidate()
+            }
+            callbacks.onMathOverlayViewCreated(view)
+        }
+    )
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            HistoryCanvasView(ctx).apply {
+                initData(contentState.drawingData)
+                this.canvasConfig = contentState.canvasConfig
+                this.canvasDimensions = contentState.canvasDimensions
+                this.viewportRect = renderState.viewportRect
+                this.pageLayout = contentState.pageLayout
+                this.pageGapPx = contentState.canvasPageGapPx
+                this.noteId = contentState.noteId
+                this.pageContents = contentState.pageContents
+                this.imageObjects = contentState.imageObjects
+                this.noteContentFileStore = contentState.noteContentFileStore
+                callbacks.onHistoryCanvasViewCreated(this)
+            }
+        },
+        update = { view ->
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.translationX = 0f
+            view.translationY = 0f
+            view.pivotX = 0f
+            view.pivotY = 0f
+            view.setViewportTransform(renderState.viewportTransform)
+            view.setRenderScaleBucket(renderState.viewportTransform.safeScale)
+            view.canvasConfig = contentState.canvasConfig
+            view.canvasDimensions = contentState.canvasDimensions
+            view.viewportRect = renderState.viewportRect
+            view.pageLayout = contentState.pageLayout
+            view.pageGapPx = contentState.canvasPageGapPx
+            view.noteId = contentState.noteId
+            view.pageContents = contentState.pageContents
+            view.imageObjects = contentState.imageObjects
+            view.noteContentFileStore = contentState.noteContentFileStore
+            if (renderState.appliedLoadVersion != renderState.loadVersion) {
+                callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
+                view.rebuildHistory()
+            } else if (!renderState.isTransforming) {
+                view.invalidate()
+            }
+            view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
+            callbacks.onHistoryCanvasViewCreated(view)
+        }
+    )
+
+    if (renderState.useAndroidxInkBackend) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                LowLatencyInProgressStrokesHost(ctx).apply {
+                    val inkView = inProgressView
+                    callbacks.onLowLatencyHostCreated(this)
+                    callbacks.onInProgressViewCreated(inkView)
+                    inkView.addFinishedStrokesListener(object : androidx.ink.authoring.InProgressStrokesFinishedListener {
+                        override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
+                            if (strokes.isNotEmpty()) {
+                                callbacks.onLowLatencyHostRender()
+                            }
+                        }
+                    })
+                    inkView.setOnTouchListener { _, rawEvent ->
+                        callbacks.onLowLatencyTouchEvent(inkView, rawEvent)
+                    }
+                }
+            },
+            update = { host ->
+                val inkView = host.inProgressView
+                val screenClipRect = renderState.inProgressStrokeClipBounds
+                host.setClipRect(screenClipRect)
+                inkView.clipBounds = screenClipRect
+                inkView.maskPath = screenClipRect?.let {
+                    android.graphics.Path().apply {
+                        fillType = android.graphics.Path.FillType.EVEN_ODD
+                        addRect(0f, 0f, host.width.toFloat(), host.height.toFloat(), android.graphics.Path.Direction.CW)
+                        addRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat(), android.graphics.Path.Direction.CW)
+                    }
+                }
+                callbacks.onDrainFinishedInkCleanupQueue(inkView)
+                val shouldBeVisible = renderState.inProgressOverlayVisible
+                host.visibility = android.view.View.VISIBLE
+                host.alpha = if (shouldBeVisible) 1f else 0f
+                inkView.visibility = android.view.View.VISIBLE
+            }
+        )
+    }
+
+    AndroidView(
+        modifier = if (renderState.selectedToolType == ToolType.LASSO) {
+            modifier.pointerInteropFilter { event -> callbacks.onSelectionOverlayTouchEvent(event) }
+        } else {
+            modifier
+        },
+        factory = { ctx ->
+            SelectionOverlayView(ctx).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                visibility = android.view.View.GONE
+                isClickable = true
+                isFocusable = false
+                isFocusableInTouchMode = false
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                callbacks.onSelectionOverlayLongPressDetectorCreated(callbacks.selectionOverlayLongPressDetectorFactory(ctx))
+                callbacks.onSelectionOverlayViewCreated(this)
+            }
+        },
+        update = { overlayView ->
+            overlayView.scaleX = 1f
+            overlayView.scaleY = 1f
+            overlayView.translationX = 0f
+            overlayView.translationY = 0f
+            overlayView.pivotX = 0f
+            overlayView.pivotY = 0f
+            overlayView.isClickable = renderState.selectedToolType == ToolType.LASSO
+            overlayView.bringToFront()
+        }
     )
 }

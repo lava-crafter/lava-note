@@ -16,9 +16,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 
 @Composable
@@ -27,4 +30,35 @@ internal fun CanvasRoute(
     content: @Composable BoxWithConstraintsScope.() -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier, content = content)
+}
+
+@Composable
+internal fun BoxWithConstraintsScope.CanvasRouteLayers(
+    modifier: Modifier = Modifier,
+    contentAlignment: Alignment = Alignment.TopStart,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = contentAlignment,
+        content = content,
+    )
+}
+
+@Composable
+internal fun BoxWithConstraintsScope.CanvasRouteSlots(
+    modifier: Modifier = Modifier,
+    contentAlignment: Alignment = Alignment.TopStart,
+    surfaceLayer: @Composable BoxScope.() -> Unit,
+    overlayLayer: @Composable BoxScope.() -> Unit,
+    chromeLayer: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = contentAlignment,
+    ) {
+        surfaceLayer()
+        overlayLayer()
+        chromeLayer()
+    }
 }

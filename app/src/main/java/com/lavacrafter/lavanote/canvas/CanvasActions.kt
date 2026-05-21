@@ -85,6 +85,8 @@ internal fun rememberCanvasController(
     onSelectedHighlighterPresetIdChange: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
     onEraserSizeChange: (Float) -> Unit,
     onPdfImportInsertionPointChange: (PdfImportInsertionPoint) -> Unit,
+    onSetPdfImportAnchorPageIndex: (Int) -> Unit,
+    onSetPdfImportAnchorPageCount: (Int) -> Unit,
     onSetPdfImportDialogVisible: (Boolean) -> Unit,
     onChoosePdfImport: () -> Unit,
     onNavigateToMathPage: () -> Unit,
@@ -122,6 +124,8 @@ internal fun rememberCanvasController(
                 onEraserSizeChange = onEraserSizeChange,
                 onOpenPdfImport = {
                     onPdfImportInsertionPointChange(PdfImportInsertionPoint.AFTER_CURRENT_PAGE)
+                    onSetPdfImportAnchorPageIndex(currentPageIndex)
+                    onSetPdfImportAnchorPageCount(pageCount)
                     onSetPdfImportDialogVisible(true)
                 },
                 onNavigateToMathPage = onNavigateToMathPage,
