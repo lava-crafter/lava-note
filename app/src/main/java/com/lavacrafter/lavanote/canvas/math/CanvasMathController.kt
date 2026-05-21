@@ -77,7 +77,7 @@ internal class CanvasMathController(
 
     fun onMathEditorRequestChange(newRequest: MathEditorRequest): Boolean {
         val previous = state.mathEditorRequest
-        val selectionChanged = previous?.let { newRequest.selectionChangedComparedTo(it) } ?: true
+        val selectionChanged = newRequest.selectionChangedComparedTo(previous)
         val supportsPinnedPointHover = newRequest.operation == MathEditorOperation.POINT &&
             newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
         if (!supportsPinnedPointHover) {

@@ -119,6 +119,75 @@ internal class CanvasViewportController(
         return if (state.scale < 0f) 1f else state.scale
     }
 
+    fun fastScrollProgress(
+        offsetY: Float,
+        currentScale: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+    ): Float {
+        val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
+        val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(0f) ?: return 0f
+        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
+        val scrollRangePx = (documentHeightPx * currentScale - visibleHeightPx).coerceAtLeast(0f)
+        return if (scrollRangePx <= 0f) {
+            0f
+        } else {
+            ((topAnchorY - offsetY) / scrollRangePx).coerceIn(0f, 1f)
+        }
+    }
+
+    fun offsetForFastScrollProgress(
+        progress: Float,
+        currentOffsetX: Float,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+    ): Offset? {
+        val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
+        val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(0f) ?: return null
+        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
+        val scrollRangePx = (documentHeightPx * currentScale - visibleHeightPx).coerceAtLeast(0f)
+        if (scrollRangePx <= 0f) {
+            return null
+        }
+        val targetOffsetY = topAnchorY - (progress.coerceIn(0f, 1f) * scrollRangePx)
+        return normalizedViewportOffsets(
+            proposedOffsetX = currentOffsetX,
+            proposedOffsetY = targetOffsetY,
+            currentScale = currentScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )
+    }
+
+    fun offsetForPageIndex(
+        pageIndex: Int,
+        currentOffsetX: Float,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+    ): Offset? {
+        val layout = currentPageLayout() ?: return null
+        val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
+        val targetOffsetY = topAnchorY - layout.pageTop(pageIndex) * currentScale
+        return normalizedViewportOffsets(
+            proposedOffsetX = currentOffsetX,
+            proposedOffsetY = targetOffsetY,
+            currentScale = currentScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )
+    }
+
     fun normalizedViewportOffsets(
         proposedOffsetX: Float,
         proposedOffsetY: Float,

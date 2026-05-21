@@ -77,6 +77,36 @@ internal class CanvasStrokeController(
         }
     }
 
+    fun finishActiveStrokeForCompaction(): Stroke? {
+        val activeStrokeId = state.inProgressStrokeId ?: return null
+        val unfinishedStroke = inkBackend.finishStroke(activeStrokeId, null)
+        val activeInkId = state.inProgressInkId
+        if (activeInkId != null) {
+            committedInkIds[activeInkId] = true
+            inProgressInkBrushes.remove(activeInkId)
+            pendingStrokesByInkId.remove(activeInkId)
+        }
+        state.activePredictionSession = null
+        state.inProgressStrokeId = null
+        state.inProgressInkId = null
+        state.activePointerId = -1
+        state.activeStrokeEventToDocumentMatrix = null
+        state.inProgressOverlayVisible = false
+        onRefreshInProgressOverlayVisibility()
+
+        unfinishedStroke?.let { stroke ->
+            synchronized(drawingData.lock) {
+                if (drawingData.strokes.none { it.id == stroke.id }) {
+                    drawingData.strokes.add(stroke)
+                    historyController.addUndoAction(HistoryAction.AddStroke(stroke))
+                    historyController.clearRedo()
+                }
+            }
+            historyCanvasViewProvider()?.addStroke(stroke)
+        }
+        return unfinishedStroke
+    }
+
     fun commitAndDrainFinishedSdkStrokes(
         inkView: InProgressStrokesView,
         finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null,

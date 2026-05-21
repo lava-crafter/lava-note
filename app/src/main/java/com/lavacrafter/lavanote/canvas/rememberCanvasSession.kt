@@ -16,24 +16,39 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import android.widget.OverScroller
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.CoroutineScope
-import com.lavacrafter.notes.data.AppPreferences
-import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.manager.StrokeManager
-import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.NotePdfExporter
+import com.lavacrafter.notes.SelectionController
+import com.lavacrafter.notes.StrokeSelectionState
+import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.image.CanvasImageImportController
+import com.lavacrafter.notes.canvas.input.CanvasInputRouter
+import com.lavacrafter.notes.canvas.math.CanvasMathController
+import com.lavacrafter.notes.canvas.math.rememberCanvasMathState
+import com.lavacrafter.notes.canvas.page.CanvasPageController
+import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
+import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
 import com.lavacrafter.notes.canvas.selection.ImageSelectionController
-import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.canvas.selection.SelectionSessionController
 import com.lavacrafter.notes.canvas.tools.CanvasBrushController
-import com.lavacrafter.notes.canvas.tools.rememberCanvasBrushState
-import com.lavacrafter.notes.canvas.math.rememberCanvasMathState
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
-import com.lavacrafter.notes.canvas.math.CanvasMathState
-import com.lavacrafter.notes.StrokeSelectionState
+import com.lavacrafter.notes.canvas.tools.rememberCanvasBrushState
+import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.NoteDao
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.math.MathEditorOperation
+import com.lavacrafter.notes.math.defaultMathEditorRequest
+import com.lavacrafter.notes.model.CanvasConfig
 
 @Composable
 internal fun rememberCanvasSession(
@@ -42,11 +57,19 @@ internal fun rememberCanvasSession(
     appPreferences: AppPreferences,
     strokeManager: StrokeManager,
     canvasConfig: CanvasConfig,
+    canvasUiState: CanvasUiState,
+    noteDao: NoteDao,
+    viewportScroller: OverScroller,
+    notePdfExporter: NotePdfExporter,
+    canvasPageGapPx: Float,
+    noteContentFileStore: NoteContentFileStore?,
+    historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
+    finishActiveStrokeForCompaction: () -> Stroke?,
+    onPreviewPathUpdated: (String?) -> Unit,
     scope: CoroutineScope,
 ): CanvasSession {
     val documentState = rememberCanvasDocumentState(noteId)
     val brushState = rememberCanvasBrushState(noteId)
-    val mathState = rememberCanvasMathState(noteId)
     val selectionController = remember(noteId) { SelectionController() }
     val strokeSelectionState = remember(noteId) { StrokeSelectionState() }
     val historyController = remember(noteId, documentState.drawingData, documentState.imageObjects) {
@@ -65,6 +88,16 @@ internal fun rememberCanvasSession(
             scope = scope,
         )
     }
+    val dialogState = rememberCanvasDialogState(noteId)
+    val mathState = rememberCanvasMathState(
+        noteId = noteId,
+        initialMathEditorRequest = defaultMathEditorRequest(
+            operation = MathEditorOperation.FUNCTION,
+            workspaceOrigin = Offset.Zero,
+            selectedWidgetIndex = null,
+            widgets = documentState.currentMathPageWidgets(0),
+        ),
+    )
     val imageSelectionController = remember(noteId, documentState.imageObjects) {
         ImageSelectionController(imageObjects = documentState.imageObjects)
     }
@@ -76,6 +109,99 @@ internal fun rememberCanvasSession(
             historyController = historyController,
         )
     }
+    val persistenceController = remember(noteId, scope, contentRepository, finishActiveStrokeForCompaction, onPreviewPathUpdated) {
+        CanvasPersistenceController(
+            noteId = noteId,
+            persistenceScope = scope,
+            contentRepository = contentRepository,
+            onPreviewPathUpdated = onPreviewPathUpdated,
+            currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
+            finishActiveStrokeForCompaction = finishActiveStrokeForCompaction,
+            snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
+        )
+    }
+    val viewportController = remember(noteId, canvasUiState, scope, viewportScroller, noteDao, canvasConfig, canvasPageGapPx, historyCanvasViewProvider, persistenceController) {
+        CanvasViewportController(
+            noteId = noteId,
+            state = canvasUiState,
+            scope = scope,
+            viewportScroller = viewportScroller,
+            defaultCanvasConfigProvider = { canvasConfig },
+            canvasPageGapPxProvider = { canvasPageGapPx },
+            pageContentsProvider = { documentState.pageContents.toList() },
+            imageObjectsProvider = { documentState.imageObjects.toList() },
+            mathWidgetsProvider = { documentState.mathWidgets.toList() },
+            strokePageCountProvider = {
+                synchronized(documentState.drawingData.lock) {
+                    (documentState.drawingData.strokes.maxOfOrNull { it.pageIndex } ?: -1) + 1
+                }
+            },
+            noteDao = noteDao,
+            persistChanges = persistenceController::persistChanges,
+            historyCanvasViewProvider = historyCanvasViewProvider,
+            onViewportFlingFinished = {
+                historyCanvasViewProvider()?.rebuildHistory()
+            },
+        )
+    }
+    val pageController = remember(noteId, documentState, viewportController, contentRepository, persistenceController) {
+        CanvasPageController(
+            noteId = noteId,
+            documentState = documentState,
+            viewportController = viewportController,
+            contentRepository = contentRepository,
+            persistChanges = persistenceController::persistChanges,
+        )
+    }
+    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, scope) {
+        CanvasImageImportController(
+            noteId = noteId,
+            contentRepository = contentRepository,
+            documentState = documentState,
+            historyController = historyController,
+            historyCanvasViewProvider = historyCanvasViewProvider,
+            scope = scope,
+        )
+    }
+    val mathController = remember(noteId, mathState, documentState, contentRepository, persistenceController) {
+        CanvasMathController(
+            noteId = noteId,
+            state = mathState,
+            documentState = documentState,
+            contentRepository = contentRepository,
+            persistChanges = persistenceController::persistChanges,
+            scope = scope,
+        )
+    }
+    val canvasInputRouter = remember(noteId, canvasUiState, selectionSessionController) {
+        CanvasInputRouter(canvasUiState, selectionSessionController)
+    }
+    val pdfExportController = remember(noteId, scope, noteDao, notePdfExporter, viewportController, canvasConfig, noteContentFileStore, persistenceController) {
+        CanvasPdfExportController(
+            noteId = noteId,
+            scope = scope,
+            noteDao = noteDao,
+            notePdfExporter = notePdfExporter,
+            compactNow = { persistenceController.compactNow()?.join() },
+            getExportSnapshot = {
+                val exportPageLayout = viewportController.currentPageLayout()
+                if (exportPageLayout == null) {
+                    null
+                } else {
+                    CanvasPdfExportSnapshot(
+                        drawingData = documentState.drawingData,
+                        mathWidgets = documentState.mathWidgets.toList(),
+                        pageLayout = exportPageLayout,
+                        canvasConfig = canvasConfig,
+                        pageContents = documentState.pageContents.toList(),
+                        imageObjects = documentState.imageObjects.toList(),
+                        noteContentFileStore = noteContentFileStore,
+                    )
+                }
+            },
+        )
+    }
+
     return CanvasSession(
         documentState = documentState,
         brushState = brushState,
@@ -87,5 +213,13 @@ internal fun rememberCanvasSession(
         selectionSessionController = selectionSessionController,
         brushController = brushController,
         pdfImportController = pdfImportController,
+        dialogState = dialogState,
+        persistenceController = persistenceController,
+        viewportController = viewportController,
+        pageController = pageController,
+        imageImportController = imageImportController,
+        mathController = mathController,
+        pdfExportController = pdfExportController,
+        canvasInputRouter = canvasInputRouter,
     )
 }

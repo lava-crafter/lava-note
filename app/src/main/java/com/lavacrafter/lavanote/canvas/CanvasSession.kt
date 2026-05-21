@@ -17,14 +17,21 @@ limitations under the License.
 */
 
 import androidx.compose.runtime.Stable
+import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.selection.ImageSelectionController
 import com.lavacrafter.notes.canvas.selection.SelectionSessionController
+import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
+import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
 import com.lavacrafter.notes.canvas.tools.CanvasBrushController
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
-import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.math.CanvasMathState
+import com.lavacrafter.notes.canvas.page.CanvasPageController
+import com.lavacrafter.notes.canvas.input.CanvasInputRouter
+import com.lavacrafter.notes.canvas.CanvasPersistenceController
+import com.lavacrafter.notes.canvas.CanvasDialogState
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.StrokeSelectionState
 
@@ -40,4 +47,12 @@ internal data class CanvasSession(
     val selectionSessionController: SelectionSessionController,
     val brushController: CanvasBrushController,
     val pdfImportController: CanvasPdfImportController,
+    val dialogState: CanvasDialogState,
+    val persistenceController: CanvasPersistenceController,
+    val viewportController: CanvasViewportController,
+    val pageController: CanvasPageController,
+    val imageImportController: CanvasImageImportController,
+    val mathController: CanvasMathController,
+    val pdfExportController: CanvasPdfExportController,
+    val canvasInputRouter: CanvasInputRouter,
 )
