@@ -22,28 +22,13 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokesView
-import com.lavacrafter.notes.model.Brush
-import com.lavacrafter.notes.model.CanvasConfig
-import com.lavacrafter.notes.model.CanvasViewportTransform
-import com.lavacrafter.notes.model.PageLayout
-import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.model.ToolType
 
 internal class LowLatencyTouchDispatcher(
     private val state: StrokeInputState,
     private val isStylusLikeToolType: (Int) -> Boolean,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
-    private val viewportTransformProvider: () -> CanvasViewportTransform,
-    private val currentCanvasScale: () -> Float,
-    private val currentPageLayout: () -> PageLayout?,
-    private val currentDocumentHeightPx: () -> Float?,
-    private val canvasConfig: () -> CanvasConfig,
-    private val resolvePageSpecForPoint: (Offset) -> PageSpec?,
-    private val displayRefreshRate: () -> Float,
-    private val currentBrush: () -> Brush,
-    private val currentStrokeUnitLengthCm: () -> Float,
-    private val selectedToolType: () -> ToolType,
-    private val palmRejectionEnabled: () -> Boolean,
+    private val environment: CanvasInputEnvironment,
     private val touchNavigationController: TouchNavigationController,
     private val onApplyTouchNavigationGesture: (MotionEvent) -> Boolean,
     private val strokeInputController: CanvasStrokeInputController,
@@ -60,7 +45,7 @@ internal class LowLatencyTouchDispatcher(
         val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
         val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
         val isStylusLikeTool = isStylusLikeToolType(toolType) || isStylusSource || isSamsungSpenLike(event)
-        val isStylusOnlyNavigationCandidate = palmRejectionEnabled() && selectedToolType() != ToolType.LASSO
+        val isStylusOnlyNavigationCandidate = environment.palmRejectionEnabled() && environment.selectedToolType() != ToolType.LASSO
 
         val isActivePointerStylus = if (activePointerId != -1) {
             val idx = event.findPointerIndex(activePointerId)
@@ -102,15 +87,15 @@ internal class LowLatencyTouchDispatcher(
             return false
         }
 
-        val viewport = viewportTransformProvider()
+        val viewport = environment.viewportTransformProvider()
         val currentScale = viewport.safeScale
         val eventToDocumentMatrix = state.activeStrokeEventToDocumentMatrix ?: viewport.screenToDocumentMatrix()
         val documentEvent = MotionEvent.obtain(event)
         documentEvent.transform(eventToDocumentMatrix)
         val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
         val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-        val effectivelyEraser = selectedToolType() == ToolType.ERASER || isSideButtonPressed
-        val pageSpec = resolvePageSpecForPoint(documentPoint)
+        val effectivelyEraser = environment.selectedToolType() == ToolType.ERASER || isSideButtonPressed
+        val pageSpec = environment.resolvePageSpecForPoint(documentPoint)
 
         eraserController.updateCursorState(
             event = event,
