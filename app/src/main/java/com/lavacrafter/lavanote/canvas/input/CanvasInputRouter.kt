@@ -180,6 +180,60 @@ internal class CanvasInputRouter(
         )
     }
 
+    fun handleSelectionOverlayTouchEvent(
+        event: MotionEvent,
+        activePointerId: Int,
+        selectedToolIsLasso: Boolean,
+        palmRejectionEnabled: Boolean,
+        isSamsungSpenLike: (MotionEvent) -> Boolean,
+        currentScale: Float,
+        screenToDocument: (Offset) -> Offset,
+        resolvePageIndexForPoint: (Offset) -> Int?,
+        hitSelectionHandle: (Offset, SelectionBounds, SelectionTransform, Float, Float, Float, Float) -> SelectionHandle,
+        hitImageObject: (Offset) -> ImageObjectData?,
+        onRequestDisallowIntercept: (Boolean) -> Unit,
+        onSetActivePointerId: (Int) -> Unit,
+        onBeginSelectionMoveOrTransform: (SelectionHandle, Offset) -> Unit,
+        onSelectImageObject: (ImageObjectData) -> Unit,
+        onBeginNewLasso: (Offset, Int) -> Unit,
+        onTransformingMove: (Offset) -> Unit,
+        onFinalizeLassoSelection: () -> Unit,
+        onCommitSelectionTransform: () -> Unit,
+        onClearSelectionUi: () -> Unit,
+        onCancelSelectionTransform: () -> Unit,
+        onClearActiveLassoPageIndex: () -> Unit,
+        selectionHandleTouchRadiusPx: Float,
+        onSelectionOverlayRawEvent: (MotionEvent) -> Unit = {},
+    ): Boolean {
+        return handleSelectionOverlayInput(
+            CanvasSelectionOverlayInput(
+                event = event,
+                activePointerId = activePointerId,
+                selectedToolIsLasso = selectedToolIsLasso,
+                palmRejectionEnabled = palmRejectionEnabled,
+                isSamsungSpenLike = isSamsungSpenLike,
+                currentScale = currentScale,
+                screenToDocument = screenToDocument,
+                resolvePageIndexForPoint = resolvePageIndexForPoint,
+                hitSelectionHandle = hitSelectionHandle,
+                hitImageObject = hitImageObject,
+                onRequestDisallowIntercept = onRequestDisallowIntercept,
+                onSetActivePointerId = onSetActivePointerId,
+                onBeginSelectionMoveOrTransform = onBeginSelectionMoveOrTransform,
+                onSelectImageObject = onSelectImageObject,
+                onBeginNewLasso = onBeginNewLasso,
+                onTransformingMove = onTransformingMove,
+                onFinalizeLassoSelection = onFinalizeLassoSelection,
+                onCommitSelectionTransform = onCommitSelectionTransform,
+                onClearSelectionUi = onClearSelectionUi,
+                onCancelSelectionTransform = onCancelSelectionTransform,
+                onClearActiveLassoPageIndex = onClearActiveLassoPageIndex,
+                selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
+                onSelectionOverlayRawEvent = onSelectionOverlayRawEvent,
+            )
+        )
+    }
+
     fun applyTouchNavigationGesture(
         event: MotionEvent,
         currentScale: Float,

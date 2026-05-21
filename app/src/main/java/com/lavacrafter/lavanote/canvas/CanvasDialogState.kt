@@ -37,40 +37,58 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 
 @Stable
-internal class CanvasDialogState(
-    showPdfImportDialogState: androidx.compose.runtime.MutableState<Boolean>,
-    pdfImportInsertionPointState: androidx.compose.runtime.MutableState<PdfImportInsertionPoint>,
-    pdfImportErrorMessageState: androidx.compose.runtime.MutableState<String?>,
-    pdfImportInFlightState: androidx.compose.runtime.MutableState<Boolean>,
-    pdfImportRefreshTokenState: androidx.compose.runtime.MutableIntState,
-    pdfImportAnchorPageIndexState: androidx.compose.runtime.MutableIntState,
-    pdfImportAnchorPageCountState: androidx.compose.runtime.MutableIntState,
-    imageImportErrorMessageState: androidx.compose.runtime.MutableState<String?>,
-    imageImportInFlightState: androidx.compose.runtime.MutableState<Boolean>,
-    imageImportAnchorPageIndexState: androidx.compose.runtime.MutableIntState,
-    imageImportAnchorPageWidthState: androidx.compose.runtime.MutableState<Float>,
-    imageImportAnchorPageHeightState: androidx.compose.runtime.MutableState<Float>,
-    pdfExportErrorMessageState: androidx.compose.runtime.MutableState<String?>,
-    pdfExportInFlightState: androidx.compose.runtime.MutableState<Boolean>,
-    showPdfExportScreenState: androidx.compose.runtime.MutableState<Boolean>,
-    pdfExportDefaultFileNameState: androidx.compose.runtime.MutableState<String>,
+internal class PdfImportDialogState(
+    showDialogState: androidx.compose.runtime.MutableState<Boolean>,
+    insertionPointState: androidx.compose.runtime.MutableState<PdfImportInsertionPoint>,
+    errorMessageState: androidx.compose.runtime.MutableState<String?>,
+    inFlightState: androidx.compose.runtime.MutableState<Boolean>,
+    refreshTokenState: androidx.compose.runtime.MutableIntState,
+    anchorPageIndexState: androidx.compose.runtime.MutableIntState,
+    anchorPageCountState: androidx.compose.runtime.MutableIntState,
 ) {
-    var showPdfImportDialog by showPdfImportDialogState
-    var pdfImportInsertionPoint by pdfImportInsertionPointState
-    var pdfImportErrorMessage by pdfImportErrorMessageState
-    var pdfImportInFlight by pdfImportInFlightState
-    var pdfImportRefreshToken by pdfImportRefreshTokenState
-    var pdfImportAnchorPageIndex by pdfImportAnchorPageIndexState
-    var pdfImportAnchorPageCount by pdfImportAnchorPageCountState
-    var imageImportErrorMessage by imageImportErrorMessageState
-    var imageImportInFlight by imageImportInFlightState
-    var imageImportAnchorPageIndex by imageImportAnchorPageIndexState
-    var imageImportAnchorPageWidth by imageImportAnchorPageWidthState
-    var imageImportAnchorPageHeight by imageImportAnchorPageHeightState
-    var pdfExportErrorMessage by pdfExportErrorMessageState
-    var pdfExportInFlight by pdfExportInFlightState
-    var showPdfExportScreen by showPdfExportScreenState
-    var pdfExportDefaultFileName by pdfExportDefaultFileNameState
+    var showDialog by showDialogState
+    var insertionPoint by insertionPointState
+    var errorMessage by errorMessageState
+    var inFlight by inFlightState
+    var refreshToken by refreshTokenState
+    var anchorPageIndex by anchorPageIndexState
+    var anchorPageCount by anchorPageCountState
+}
+
+@Stable
+internal class ImageImportDialogState(
+    errorMessageState: androidx.compose.runtime.MutableState<String?>,
+    inFlightState: androidx.compose.runtime.MutableState<Boolean>,
+    anchorPageIndexState: androidx.compose.runtime.MutableIntState,
+    anchorPageWidthState: androidx.compose.runtime.MutableState<Float>,
+    anchorPageHeightState: androidx.compose.runtime.MutableState<Float>,
+) {
+    var errorMessage by errorMessageState
+    var inFlight by inFlightState
+    var anchorPageIndex by anchorPageIndexState
+    var anchorPageWidth by anchorPageWidthState
+    var anchorPageHeight by anchorPageHeightState
+}
+
+@Stable
+internal class PdfExportDialogState(
+    errorMessageState: androidx.compose.runtime.MutableState<String?>,
+    inFlightState: androidx.compose.runtime.MutableState<Boolean>,
+    showExportScreenState: androidx.compose.runtime.MutableState<Boolean>,
+    defaultFileNameState: androidx.compose.runtime.MutableState<String>,
+) {
+    var errorMessage by errorMessageState
+    var inFlight by inFlightState
+    var showExportScreen by showExportScreenState
+    var defaultFileName by defaultFileNameState
+}
+
+@Stable
+internal class CanvasDialogState(
+    val pdfImport: PdfImportDialogState,
+    val imageImport: ImageImportDialogState,
+    val pdfExport: PdfExportDialogState,
+) {
 
     fun toCanvasDialogsUiState(
         noteId: Long,
@@ -86,21 +104,21 @@ internal class CanvasDialogState(
         return CanvasDialogsUiState(
             pageLayout = pageLayout,
             noteId = noteId,
-            pdfExportDefaultFileName = pdfExportDefaultFileName,
+            pdfExportDefaultFileName = pdfExport.defaultFileName,
             drawingData = drawingData,
             canvasConfig = canvasConfig,
             pageContents = pageContents,
             imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
-            pdfExportInFlight = pdfExportInFlight,
-            pdfImportAnchorPageIndex = pdfImportAnchorPageIndex,
-            pdfImportAnchorPageCount = pdfImportAnchorPageCount,
-            pdfImportInsertionPoint = pdfImportInsertionPoint,
-            showPdfImportDialog = showPdfImportDialog,
-            showPdfExportScreen = showPdfExportScreen,
-            pdfImportErrorMessage = pdfImportErrorMessage,
-            imageImportErrorMessage = imageImportErrorMessage,
-            pdfExportErrorMessage = pdfExportErrorMessage,
+            pdfExportInFlight = pdfExport.inFlight,
+            pdfImportAnchorPageIndex = pdfImport.anchorPageIndex,
+            pdfImportAnchorPageCount = pdfImport.anchorPageCount,
+            pdfImportInsertionPoint = pdfImport.insertionPoint,
+            showPdfImportDialog = pdfImport.showDialog,
+            showPdfExportScreen = pdfExport.showExportScreen,
+            pdfImportErrorMessage = pdfImport.errorMessage,
+            imageImportErrorMessage = imageImport.errorMessage,
+            pdfExportErrorMessage = pdfExport.errorMessage,
             showMathEditor = mathState.showMathEditor,
             mathEditorRequest = mathState.mathEditorRequest,
             currentMathPageWidgets = currentMathPageWidgets,
@@ -134,22 +152,28 @@ internal fun rememberCanvasDialogState(noteId: Long): CanvasDialogState {
 
     return remember(noteId) {
         CanvasDialogState(
-            showPdfImportDialogState = showPdfImportDialogState,
-            pdfImportInsertionPointState = pdfImportInsertionPointState,
-            pdfImportErrorMessageState = pdfImportErrorMessageState,
-            pdfImportInFlightState = pdfImportInFlightState,
-            pdfImportRefreshTokenState = pdfImportRefreshTokenState,
-            pdfImportAnchorPageIndexState = pdfImportAnchorPageIndexState,
-            pdfImportAnchorPageCountState = pdfImportAnchorPageCountState,
-            imageImportErrorMessageState = imageImportErrorMessageState,
-            imageImportInFlightState = imageImportInFlightState,
-            imageImportAnchorPageIndexState = imageImportAnchorPageIndexState,
-            imageImportAnchorPageWidthState = imageImportAnchorPageWidthState,
-            imageImportAnchorPageHeightState = imageImportAnchorPageHeightState,
-            pdfExportErrorMessageState = pdfExportErrorMessageState,
-            pdfExportInFlightState = pdfExportInFlightState,
-            showPdfExportScreenState = showPdfExportScreenState,
-            pdfExportDefaultFileNameState = pdfExportDefaultFileNameState,
+            pdfImport = PdfImportDialogState(
+                showDialogState = showPdfImportDialogState,
+                insertionPointState = pdfImportInsertionPointState,
+                errorMessageState = pdfImportErrorMessageState,
+                inFlightState = pdfImportInFlightState,
+                refreshTokenState = pdfImportRefreshTokenState,
+                anchorPageIndexState = pdfImportAnchorPageIndexState,
+                anchorPageCountState = pdfImportAnchorPageCountState,
+            ),
+            imageImport = ImageImportDialogState(
+                errorMessageState = imageImportErrorMessageState,
+                inFlightState = imageImportInFlightState,
+                anchorPageIndexState = imageImportAnchorPageIndexState,
+                anchorPageWidthState = imageImportAnchorPageWidthState,
+                anchorPageHeightState = imageImportAnchorPageHeightState,
+            ),
+            pdfExport = PdfExportDialogState(
+                errorMessageState = pdfExportErrorMessageState,
+                inFlightState = pdfExportInFlightState,
+                showExportScreenState = showPdfExportScreenState,
+                defaultFileNameState = pdfExportDefaultFileNameState,
+            ),
         )
     }
 }

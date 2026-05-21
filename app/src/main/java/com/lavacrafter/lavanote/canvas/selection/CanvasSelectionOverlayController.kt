@@ -127,4 +127,134 @@ internal class CanvasSelectionOverlayController(
             isLassoTool = selectedToolTypeProvider() == ToolType.LASSO,
         )
     }
+
+    fun handleTouchEvent(
+        event: android.view.MotionEvent,
+        activePointerId: Int,
+        selectedToolIsLasso: Boolean,
+        palmRejectionEnabled: Boolean,
+        isSamsungSpenLike: (android.view.MotionEvent) -> Boolean,
+        currentScale: Float,
+        screenToDocument: (Offset) -> Offset,
+        resolvePageIndexForPoint: (Offset) -> Int?,
+        hitSelectionHandle: (Offset, com.lavacrafter.notes.SelectionBounds, SelectionTransform, Float, Float, Float, Float) -> com.lavacrafter.notes.SelectionHandle,
+        hitImageObject: (Offset) -> ImageObjectData?,
+        onRequestDisallowIntercept: (Boolean) -> Unit,
+        onSetActivePointerId: (Int) -> Unit,
+        onBeginSelectionMoveOrTransform: (com.lavacrafter.notes.SelectionHandle, Offset) -> Unit,
+        onSelectImageObject: (ImageObjectData) -> Unit,
+        onBeginNewLasso: (Offset, Int) -> Unit,
+        onTransformingMove: (Offset) -> Unit,
+        onFinalizeLassoSelection: () -> Unit,
+        onCommitSelectionTransform: () -> Unit,
+        onClearSelectionUi: () -> Unit,
+        onCancelSelectionTransform: () -> Unit,
+        onClearActiveLassoPageIndex: () -> Unit,
+        selectionHandleTouchRadiusPx: Float,
+        onSelectionOverlayRawEvent: (android.view.MotionEvent) -> Unit = {},
+    ): Boolean {
+        val actionIndex = event.actionIndex
+        val pointerId = event.getPointerId(actionIndex)
+        val pointerIndex = when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+            else -> actionIndex
+        }
+        if (!selectedToolIsLasso || pointerIndex == -1) {
+            return false
+        }
+        if (palmRejectionEnabled) {
+            val toolType = event.getToolType(pointerIndex)
+            val allowed = toolType == android.view.MotionEvent.TOOL_TYPE_STYLUS ||
+                toolType == android.view.MotionEvent.TOOL_TYPE_ERASER ||
+                event.isFromSource(android.view.InputDevice.SOURCE_STYLUS) ||
+                isSamsungSpenLike(event)
+            if (!allowed) {
+                return false
+            }
+        }
+        if (!selectedToolIsLasso || pointerIndex == -1) {
+            return false
+        }
+        onSelectionOverlayRawEvent(event)
+
+        val currentPoint = screenToDocument(Offset(event.getX(actionIndex), event.getY(actionIndex)))
+        val pageIndex = resolvePageIndexForPoint(currentPoint)
+
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                onRequestDisallowIntercept(true)
+                onSetActivePointerId(pointerId)
+                val bounds = selectionController.selectionBounds
+                if (bounds != null && selectionController.hasSelection()) {
+                    val handle = hitSelectionHandle(
+                        currentPoint,
+                        bounds,
+                        selectionController.transform,
+                        selectionHandleTouchRadiusPx / currentScale,
+                        (selectionHandleTouchRadiusPx * 0.58f) / currentScale,
+                        (selectionHandleTouchRadiusPx * 0.48f) / currentScale,
+                        34f / currentScale,
+                    )
+                    if (handle != com.lavacrafter.notes.SelectionHandle.NONE) {
+                        onBeginSelectionMoveOrTransform(handle, currentPoint)
+                        return true
+                    }
+                }
+
+                val imageObject = hitImageObject(currentPoint)
+                if (imageObject != null) {
+                    onSelectImageObject(imageObject)
+                    return true
+                }
+
+                if (pageIndex == null) {
+                    onSetActivePointerId(-1)
+                    onRequestDisallowIntercept(false)
+                    return false
+                }
+
+                onBeginNewLasso(currentPoint, pageIndex)
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (activePointerId != -1) {
+                    val pointerPosition = event.findPointerIndex(activePointerId)
+                    if (pointerPosition != -1) {
+                        val movePoint = screenToDocument(Offset(event.getX(pointerPosition), event.getY(pointerPosition)))
+                        when (selectionController.mode) {
+                            SelectionMode.LASSOING -> {
+                                if (selectionUiController.appendLassoPoint(movePoint)) {
+                                    refreshSelectionOverlay(false, true)
+                                }
+                            }
+                            SelectionMode.TRANSFORMING -> onTransformingMove(movePoint)
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_POINTER_UP -> {
+                if (pointerId == activePointerId) {
+                    when (selectionController.mode) {
+                        SelectionMode.LASSOING -> onFinalizeLassoSelection()
+                        SelectionMode.TRANSFORMING -> onCommitSelectionTransform()
+                        else -> Unit
+                    }
+                    onSetActivePointerId(-1)
+                }
+                onRequestDisallowIntercept(false)
+            }
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                when (selectionController.mode) {
+                    SelectionMode.LASSOING -> onClearSelectionUi()
+                    SelectionMode.TRANSFORMING -> onCancelSelectionTransform()
+                    else -> Unit
+                }
+                onSetActivePointerId(-1)
+                onClearActiveLassoPageIndex()
+                onRequestDisallowIntercept(false)
+            }
+        }
+
+        return true
+    }
 }

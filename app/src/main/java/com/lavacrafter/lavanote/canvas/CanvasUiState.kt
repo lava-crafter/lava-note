@@ -42,6 +42,72 @@ import com.lavacrafter.notes.shape.ShapeToolMode
 import kotlinx.coroutines.Job
 
 @Stable
+internal class CanvasViewportState(private val state: CanvasUiState) {
+    var loadVersion by state::loadVersion
+    var appliedLoadVersion by state::appliedLoadVersion
+    var scale by state::scale
+    var offsetX by state::offsetX
+    var offsetY by state::offsetY
+    var isTransforming by state::isTransforming
+    var savedCanvasWidth by state::savedCanvasWidth
+    var savedCanvasHeight by state::savedCanvasHeight
+    var savedCanvasPageHeight by state::savedCanvasPageHeight
+    var toolbarBoundsPx by state::toolbarBoundsPx
+    var statusBarHeightPx by state::statusBarHeightPx
+    var viewportFlingJob by state::viewportFlingJob
+    var initialViewportSet by state::initialViewportSet
+    var lastViewportSize by state::lastViewportSize
+}
+
+@Stable
+internal class CanvasToolState(private val state: CanvasUiState) {
+    var activeMenuTool by state::activeMenuTool
+    var shapesModeEnabled by state::shapesModeEnabled
+    var sidebarVisible by state::sidebarVisible
+    var selectedToolType by state::selectedToolType
+    var selectedShapeMode by state::selectedShapeMode
+    var selectedPenPresetId by state::selectedPenPresetId
+    var selectedHighlighterPresetId by state::selectedHighlighterPresetId
+    var brushSettingsLoaded by state::brushSettingsLoaded
+}
+
+@Stable
+internal class CanvasSelectionUiState(private val state: CanvasUiState) {
+    var selectionMenuVisible by state::selectionMenuVisible
+    var selectionMenuAnchor by state::selectionMenuAnchor
+    var activeLassoPageIndex by state::activeLassoPageIndex
+    var selectedImageObjectId by state::selectedImageObjectId
+    var imageTransformStartObject by state::imageTransformStartObject
+}
+
+@Stable
+internal class CanvasInputState(private val state: CanvasUiState) {
+    var inProgressStrokeId by state::inProgressStrokeId
+    var inProgressInkId by state::inProgressInkId
+    var activePredictionSession by state::activePredictionSession
+    var activePointerId by state::activePointerId
+    var activeStrokePageIndex by state::activeStrokePageIndex
+    var activeStrokePageBounds by state::activeStrokePageBounds
+    var inProgressStrokeClipBounds by state::inProgressStrokeClipBounds
+    var activeStrokeEventToDocumentMatrix by state::activeStrokeEventToDocumentMatrix
+    var touchNavigationActive by state::touchNavigationActive
+    var touchNavigationCentroid by state::touchNavigationCentroid
+    var touchNavigationSpan by state::touchNavigationSpan
+    var touchNavigationPointerCount by state::touchNavigationPointerCount
+    var inProgressOverlayVisible by state::inProgressOverlayVisible
+}
+
+@Stable
+internal class CanvasTransientState(private val state: CanvasUiState) {
+    var selectionOverlayLongPressDetector by state::selectionOverlayLongPressDetector
+    var savedCanvasPageHeight by state::savedCanvasPageHeight
+    var pendingPdfExportOptions by state::pendingPdfExportOptions
+    var mathMenuVisible by state::mathMenuVisible
+    var cursorPosition by state::cursorPosition
+    var isEraserActive by state::isEraserActive
+}
+
+@Stable
 internal class CanvasUiState(
     initialSavedCanvasPageHeight: Float?,
 ) {
@@ -112,6 +178,12 @@ internal class CanvasUiState(
     var isEraserActive by mutableStateOf(false)
     var initialViewportSet by mutableStateOf(false)
     var lastViewportSize by mutableStateOf<Size?>(null)
+
+    val viewport = CanvasViewportState(this)
+    val tool = CanvasToolState(this)
+    val selection = CanvasSelectionUiState(this)
+    val input = CanvasInputState(this)
+    val transient = CanvasTransientState(this)
 }
 
 @Composable

@@ -56,6 +56,7 @@ internal class CanvasSelectionController(
     private val refreshSelectionOverlay: (Boolean, Boolean) -> Unit,
     private val selectionSessionController: SelectionSessionController,
     private val strokeIntersectsLasso: (Stroke, List<Offset>) -> Boolean,
+    private val selectionBoundsFromStrokeDataProvider: (List<StrokeData>) -> SelectionBounds?,
     private val selectionBoundsFromStrokesProvider: (List<Stroke>) -> SelectionBounds?,
     private val selectedStrokesProvider: () -> List<Stroke>,
     private val imageSelectionController: ImageSelectionController,
@@ -165,6 +166,29 @@ internal class CanvasSelectionController(
         refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
         openSelectionMenu()
         return true
+    }
+
+    fun handleLongPressPaste(
+        anchorDocument: Offset,
+        targetPageIndex: Int,
+        buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
+    ): Boolean {
+        if (selectedToolTypeProvider() != ToolType.LASSO) {
+            return false
+        }
+        if (selectionController.mode == SelectionMode.TRANSFORMING) {
+            return false
+        }
+        if (strokeSelectionState.clipboardStrokeData.isEmpty()) {
+            return false
+        }
+        return pasteSelectionAt(
+            anchorDocument = anchorDocument,
+            targetPageIndex = targetPageIndex,
+            selectionBoundsFromStrokeData = selectionBoundsFromStrokeDataProvider,
+            selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
+            buildStrokeFromData = buildStrokeFromData,
+        )
     }
 
     fun beginNewLasso(pointerCanvas: Offset, pageIndex: Int) {

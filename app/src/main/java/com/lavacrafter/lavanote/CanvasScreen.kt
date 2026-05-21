@@ -57,15 +57,16 @@ import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.input.CanvasInputEnvironment
-import com.lavacrafter.notes.canvas.input.CanvasEraserController
-import com.lavacrafter.notes.canvas.input.CanvasSelectionOverlayInput
-import com.lavacrafter.notes.canvas.input.CanvasStrokeInputController
 import com.lavacrafter.notes.canvas.input.handleViewportGestures
-import com.lavacrafter.notes.canvas.input.LowLatencyTouchDispatcher
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
+import com.lavacrafter.notes.canvas.rememberCanvasController
+import com.lavacrafter.notes.canvas.rememberCanvasToolbarActions
+import com.lavacrafter.notes.canvas.rememberCanvasImportExportActions
+import com.lavacrafter.notes.canvas.rememberCanvasMathActions
+import com.lavacrafter.notes.canvas.rememberCanvasDialogActions
 import com.lavacrafter.notes.canvas.rememberCanvasUiState
 import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
 import com.lavacrafter.notes.canvas.selection.CanvasSelectionController
@@ -80,11 +81,9 @@ import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarUiState
 import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.canvas.page.CanvasPageController
-import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
 import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.rememberCanvasSession
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
-import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.canvas.viewport.toScreenClipBounds
 import com.lavacrafter.notes.data.*
@@ -130,6 +129,7 @@ fun CanvasScreen(
     val lowLatencyHostRef = viewRefs.lowLatencyHostRef
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
+    val strokeSessionRef = remember { AtomicReference<CanvasStrokeSession?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -147,7 +147,6 @@ fun CanvasScreen(
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
     val canvasConfig = defaultCanvasConfig
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
-    val strokeControllerRef = remember(noteId) { AtomicReference<CanvasStrokeController?>(null) }
     val session = rememberCanvasSession(
         noteId = noteId,
         contentRepository = contentRepository,
@@ -161,7 +160,7 @@ fun CanvasScreen(
         canvasPageGapPx = canvasPageGapPx,
         noteContentFileStore = noteContentFileStore,
         historyCanvasViewProvider = { historyCanvasViewRef.value },
-        finishActiveStrokeForCompaction = { strokeControllerRef.get()?.finishActiveStrokeForCompaction() },
+        finishActiveStrokeForCompaction = { strokeSessionRef.get()?.finishActiveStrokeForCompaction() },
         onPreviewPathUpdated = onPreviewPathUpdated,
         scope = scope,
     )
@@ -177,114 +176,88 @@ fun CanvasScreen(
     val selectionSessionController = session.selectionSessionController
     val brushState = session.brushState
     val brushController = session.brushController
+    val viewportState = canvasUiState.viewport
+    val toolState = canvasUiState.tool
+    val selectionState = canvasUiState.selection
+    val inputState = canvasUiState.input
+    val transientState = canvasUiState.transient
 
     // Versioning to trigger redraws when content is loaded from disk.
-    var loadVersion by canvasUiState::loadVersion
-    var appliedLoadVersion by canvasUiState::appliedLoadVersion
+    var loadVersion by viewportState::loadVersion
+    var appliedLoadVersion by viewportState::appliedLoadVersion
 
-    var selectionMenuVisible by canvasUiState::selectionMenuVisible
-    var selectionMenuAnchor by canvasUiState::selectionMenuAnchor
+    var selectionMenuVisible by selectionState::selectionMenuVisible
+    var selectionMenuAnchor by selectionState::selectionMenuAnchor
 
     // Viewport transformation: scale and offset for panning and zooming.
-    var scale by canvasUiState::scale
-    var offsetX by canvasUiState::offsetX
-    var offsetY by canvasUiState::offsetY
-    var isTransforming by canvasUiState::isTransforming
+    var scale by viewportState::scale
+    var offsetX by viewportState::offsetX
+    var offsetY by viewportState::offsetY
+    var isTransforming by viewportState::isTransforming
 
     // Tool state.
-    var activeMenuTool by canvasUiState::activeMenuTool
-    var shapesModeEnabled by canvasUiState::shapesModeEnabled
-    var sidebarVisible by canvasUiState::sidebarVisible
+    var activeMenuTool by toolState::activeMenuTool
+    var shapesModeEnabled by toolState::shapesModeEnabled
+    var sidebarVisible by toolState::sidebarVisible
 
     val useAndroidxInkBackend = true
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
-    var inProgressStrokeId by canvasUiState::inProgressStrokeId
-    var inProgressInkId by canvasUiState::inProgressInkId
-    var activePredictionSession by canvasUiState::activePredictionSession
-    var activePointerId by canvasUiState::activePointerId
-    var activeStrokePageIndex by canvasUiState::activeStrokePageIndex
-    var activeStrokePageBounds by canvasUiState::activeStrokePageBounds
-    var inProgressStrokeClipBounds by canvasUiState::inProgressStrokeClipBounds
-    var activeStrokeEventToDocumentMatrix by canvasUiState::activeStrokeEventToDocumentMatrix
-    var touchNavigationActive by canvasUiState::touchNavigationActive
-    var touchNavigationCentroid by canvasUiState::touchNavigationCentroid
-    var touchNavigationSpan by canvasUiState::touchNavigationSpan
-    var touchNavigationPointerCount by canvasUiState::touchNavigationPointerCount
-    var activeLassoPageIndex by canvasUiState::activeLassoPageIndex
-    var inProgressOverlayVisible by canvasUiState::inProgressOverlayVisible
+    var inProgressStrokeId by inputState::inProgressStrokeId
+    var inProgressInkId by inputState::inProgressInkId
+    var activePredictionSession by inputState::activePredictionSession
+    var activePointerId by inputState::activePointerId
+    var activeStrokePageIndex by inputState::activeStrokePageIndex
+    var activeStrokePageBounds by inputState::activeStrokePageBounds
+    var inProgressStrokeClipBounds by inputState::inProgressStrokeClipBounds
+    var activeStrokeEventToDocumentMatrix by inputState::activeStrokeEventToDocumentMatrix
+    var touchNavigationActive by inputState::touchNavigationActive
+    var touchNavigationCentroid by inputState::touchNavigationCentroid
+    var touchNavigationSpan by inputState::touchNavigationSpan
+    var touchNavigationPointerCount by inputState::touchNavigationPointerCount
+    var activeLassoPageIndex by selectionState::activeLassoPageIndex
+    var inProgressOverlayVisible by inputState::inProgressOverlayVisible
     val strokeInputState = rememberStrokeInputState(noteId, canvasUiState)
-    val strokeSession = remember(noteId, strokeControllerRef, strokeInputState) {
-        CanvasStrokeSession(
-            strokeControllerRef = strokeControllerRef,
-            strokeInputState = strokeInputState,
-            inProgressInkBrushes = mutableStateMapOf(),
-            committedInkIds = mutableStateMapOf(),
-            pendingStrokesByInkId = mutableStateMapOf(),
-            pendingFinishedInkIds = mutableStateMapOf(),
-            pendingShapeStrokes = mutableStateListOf(),
-            shapeRecognitionScope = scope,
-            flushPendingShapeStrokesRef = AtomicReference({}),
-            touchNavigationController = TouchNavigationController(strokeInputState),
-        )
-    }
-    val inProgressInkBrushes = strokeSession.inProgressInkBrushes
-    val committedInkIds = strokeSession.committedInkIds
-    val pendingStrokesByInkId = strokeSession.pendingStrokesByInkId
-    val pendingFinishedInkIds = strokeSession.pendingFinishedInkIds
-    val pendingShapeStrokes = strokeSession.pendingShapeStrokes
-    val shapeRecognitionScope = strokeSession.shapeRecognitionScope
-    val flushPendingShapeStrokesRef = strokeSession.flushPendingShapeStrokesRef
-    val touchNavigationController = strokeSession.touchNavigationController
+    val touchNavigationController = remember(noteId, strokeInputState) { TouchNavigationController(strokeInputState) }
     val mathState = session.mathState
-    var selectedImageObjectId by canvasUiState::selectedImageObjectId
-    var imageTransformStartObject by canvasUiState::imageTransformStartObject
-    var selectionOverlayLongPressDetector by canvasUiState::selectionOverlayLongPressDetector
-    var savedCanvasPageHeight by canvasUiState::savedCanvasPageHeight
-    var viewportFlingJob by canvasUiState::viewportFlingJob
+    var selectedImageObjectId by selectionState::selectedImageObjectId
+    var imageTransformStartObject by selectionState::imageTransformStartObject
+    var selectionOverlayLongPressDetector by transientState::selectionOverlayLongPressDetector
+    var savedCanvasPageHeight by transientState::savedCanvasPageHeight
+    var viewportFlingJob by viewportState::viewportFlingJob
     val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
     val toolbarHeightDp = 45.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
     var mathModeEnabled by mathState::mathModeEnabled
-    var mathMenuVisible by canvasUiState::mathMenuVisible
+    var mathMenuVisible by transientState::mathMenuVisible
     var showMathEditor by mathState::showMathEditor
     var stylusPointPreviewPinned by mathState::stylusPointPreviewPinned
     var mathEditorOperation by mathState::mathEditorOperation
     var mathSelectionPreviewWidgetIndex by mathState::mathSelectionPreviewWidgetIndex
     val dialogState = session.dialogState
-    var showPdfImportDialog by dialogState::showPdfImportDialog
-    var pdfImportInsertionPoint by dialogState::pdfImportInsertionPoint
-    var pdfImportErrorMessage by dialogState::pdfImportErrorMessage
-    var pdfImportInFlight by dialogState::pdfImportInFlight
-    var pdfImportRefreshToken by dialogState::pdfImportRefreshToken
-    var pdfImportAnchorPageIndex by dialogState::pdfImportAnchorPageIndex
-    var pdfImportAnchorPageCount by dialogState::pdfImportAnchorPageCount
-    var imageImportErrorMessage by dialogState::imageImportErrorMessage
-    var imageImportInFlight by dialogState::imageImportInFlight
-    var imageImportAnchorPageIndex by dialogState::imageImportAnchorPageIndex
-    var imageImportAnchorPageWidth by dialogState::imageImportAnchorPageWidth
-    var imageImportAnchorPageHeight by dialogState::imageImportAnchorPageHeight
-    var pdfExportErrorMessage by dialogState::pdfExportErrorMessage
-    var pdfExportInFlight by dialogState::pdfExportInFlight
-    var showPdfExportScreen by dialogState::showPdfExportScreen
-    var pdfExportDefaultFileName by dialogState::pdfExportDefaultFileName
-    var pendingPdfExportOptions by canvasUiState::pendingPdfExportOptions
-    var toolbarBoundsPx by canvasUiState::toolbarBoundsPx
-    var statusBarHeightPx by canvasUiState::statusBarHeightPx
+    val pdfImportDialog = dialogState.pdfImport
+    val imageImportDialog = dialogState.imageImport
+    val pdfExportDialog = dialogState.pdfExport
+    val pdfImport = pdfImportDialog
+    val imageImport = imageImportDialog
+    val pdfExport = pdfExportDialog
+    var pendingPdfExportOptions by transientState::pendingPdfExportOptions
+    var toolbarBoundsPx by viewportState::toolbarBoundsPx
+    var statusBarHeightPx by viewportState::statusBarHeightPx
 
-    var savedCanvasWidth by canvasUiState::savedCanvasWidth
-    var savedCanvasHeight by canvasUiState::savedCanvasHeight
+    var savedCanvasWidth by viewportState::savedCanvasWidth
+    var savedCanvasHeight by viewportState::savedCanvasHeight
 
-    var selectedToolType by canvasUiState::selectedToolType
+    var selectedToolType by toolState::selectedToolType
     var selectedPenPresetId by brushState::selectedPenPresetId
     var selectedHighlighterPresetId by brushState::selectedHighlighterPresetId
-    var selectedShapeMode by canvasUiState::selectedShapeMode
-    var brushSettingsLoaded by canvasUiState::brushSettingsLoaded
+    var selectedShapeMode by toolState::selectedShapeMode
+    var brushSettingsLoaded by toolState::brushSettingsLoaded
 
-    var cursorPosition by canvasUiState::cursorPosition
-    var initialViewportSet by canvasUiState::initialViewportSet
-    var lastViewportSize by canvasUiState::lastViewportSize
+    var cursorPosition by transientState::cursorPosition
+    var initialViewportSet by viewportState::initialViewportSet
+    var lastViewportSize by viewportState::lastViewportSize
 
     val pdfImportController = session.pdfImportController
 
@@ -318,6 +291,7 @@ fun CanvasScreen(
     }
 
     val persistenceController = session.persistenceController
+    val loadController = session.loadController
     val pendingOperationCount = persistenceController.pendingOperationCount
     val exitNavigationInProgress = persistenceController.exitNavigationInProgress
 
@@ -332,6 +306,66 @@ fun CanvasScreen(
     fun compactNow(): Job? {
         return persistenceController.compactNow()
     }
+
+    val strokeSession = remember(
+        noteId,
+        canvasUiState,
+        strokeInputState,
+        historyController,
+        brushController,
+        persistenceController,
+        noteContentFileStore,
+        strokeManager,
+        session.viewportController,
+        inkBackend,
+        selectedShapeMode,
+        touchNavigationController,
+    ) {
+        CanvasStrokeSession(
+            strokeInputState = strokeInputState,
+            inProgressInkBrushes = mutableStateMapOf(),
+            committedInkIds = mutableStateMapOf(),
+            pendingStrokesByInkId = mutableStateMapOf(),
+            pendingFinishedInkIds = mutableStateMapOf(),
+            pendingShapeStrokes = mutableStateListOf(),
+            shapeRecognitionScope = scope,
+            noteId = noteId,
+            state = canvasUiState,
+            drawingData = drawingData,
+            historyController = historyController,
+            historyCanvasViewProvider = { historyCanvasViewRef.value },
+            currentBrushProvider = { brushController.currentBrush(selectedToolType) },
+            currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
+            contentRepository = contentRepository,
+            pendingOperationCount = pendingOperationCount,
+            persistChanges = ::persistChanges,
+            recordPendingOperation = ::recordPendingOperation,
+            compactNow = ::compactNow,
+            strokeManager = strokeManager,
+            noteContentFileStoreProvider = { noteContentFileStore },
+            selectedShapeModeProvider = { selectedShapeMode },
+            onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
+            displayRefreshRateProvider = { resolveDisplayRefreshRate(context) },
+            isSamsungSpenLike = ::isSamsungSpenLike,
+            viewportProvider = {
+                CanvasViewportTransform(
+                    scale = session.viewportController.currentCanvasScale(),
+                    offsetX = offsetX,
+                    offsetY = offsetY,
+                )
+            },
+            onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
+            inkBackend = inkBackend,
+            touchNavigationController = touchNavigationController,
+        )
+    }
+    strokeSessionRef.set(strokeSession)
+    val inProgressInkBrushes = strokeSession.inProgressInkBrushes
+    val committedInkIds = strokeSession.committedInkIds
+    val pendingStrokesByInkId = strokeSession.pendingStrokesByInkId
+    val pendingFinishedInkIds = strokeSession.pendingFinishedInkIds
+    val pendingShapeStrokes = strokeSession.pendingShapeStrokes
+    val shapeRecognitionScope = strokeSession.shapeRecognitionScope
 
     val mathController = session.mathController
     var activeMathPageIndex by mathState::activeMathPageIndex
@@ -384,56 +418,39 @@ fun CanvasScreen(
 
         pdfImportController.importPdf(
             sourceUri = selectedUri,
-            insertionPoint = pdfImportInsertionPoint,
-            currentPageIndex = pdfImportAnchorPageIndex,
-            pageCount = pdfImportAnchorPageCount,
+            insertionPoint = pdfImport.insertionPoint,
+            currentPageIndex = pdfImport.anchorPageIndex,
+            pageCount = pdfImport.anchorPageCount,
             resolveInsertAtPageIndex = ::resolvePdfImportInsertAtPageIndex,
             onStarted = {
-                pdfImportInFlight = true
-                pdfImportErrorMessage = null
+                pdfImport.inFlight = true
+                pdfImport.errorMessage = null
             },
             onImported = { successMessage ->
-                pdfImportRefreshToken += 1
+                pdfImport.refreshToken += 1
                 Toast.makeText(context, successMessage, Toast.LENGTH_SHORT).show()
             },
             onError = { errorMessage ->
-                pdfImportErrorMessage = errorMessage
+                pdfImport.errorMessage = errorMessage
             },
             onFinished = {
-                pdfImportInFlight = false
+                pdfImport.inFlight = false
             },
         )
     }
 
-    LaunchedEffect(noteId, pdfImportRefreshToken) {
-        val noteEntity = noteDao.getNoteById(noteId)
-        savedCanvasWidth = noteEntity?.canvasWidth
-        savedCanvasHeight = noteEntity?.canvasHeight
-        savedCanvasPageHeight = noteEntity?.canvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
-
-        val result = try {
-            contentRepository.loadNote(noteId)
-        } catch (t: Throwable) {
-            if (t is java.util.concurrent.CancellationException) {
-                throw t
-            }
-            android.util.Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
-            NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pageContents = emptyList(), pendingOperationCount = 0)
-        }
-        documentState.applyLoadResult(result)
-        historyController.clearHistory()
-        selectionController.clearSelection()
-        strokeSelectionState.clearSelectedStrokes()
+    LaunchedEffect(noteId, pdfImport.refreshToken) {
+        val loadResult = loadController.loadNote()
+        savedCanvasWidth = loadResult.savedCanvasWidth
+        savedCanvasHeight = loadResult.savedCanvasHeight
+        savedCanvasPageHeight = loadResult.savedCanvasPageHeight ?: defaultCanvasConfig.dimensions?.height?.toFloat()
         selectionMenuVisible = false
         selectionMenuAnchor = null
-        historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
         selectionOverlayViewRef.value?.clearSelection()
         selectionOverlayViewRef.value?.visibility = android.view.View.GONE
         selectedMathWidgetIndex = null
         selectedImageObjectId = null
-        persistenceController.setPendingOperationCount(result.pendingOperationCount)
         loadVersion += 1
-        historyCanvasViewRef.value?.rebuildHistory()
         syncMathOverlay()
     }
     
@@ -516,7 +533,7 @@ fun CanvasScreen(
 
     LaunchedEffect(selectedToolType) {
         if (selectedToolType != ToolType.SHAPES) {
-            flushPendingShapeStrokesRef.get().invoke("tool-changed")
+            strokeSession.flushPendingShapeStrokes("tool-changed")
         }
         shapesModeEnabled = selectedToolType == ToolType.SHAPES
         if (selectedToolType != ToolType.LASSO) {
@@ -612,6 +629,7 @@ fun CanvasScreen(
             refreshSelectionOverlay = ::refreshSelectionOverlay,
             selectionSessionController = selectionSessionController,
             strokeIntersectsLasso = ::strokeIntersectsLasso,
+            selectionBoundsFromStrokeDataProvider = ::selectionBoundsFromStrokeData,
             selectionBoundsFromStrokesProvider = ::selectionBoundsFromStrokes,
             selectedStrokesProvider = {
                 synchronized(drawingData.lock) {
@@ -663,22 +681,22 @@ fun CanvasScreen(
 
         imageImportController.importImage(
             sourceUri = selectedUri,
-            pageIndex = imageImportAnchorPageIndex,
-            pageWidthPx = imageImportAnchorPageWidth,
-            pageHeightPx = imageImportAnchorPageHeight,
+            pageIndex = imageImport.anchorPageIndex,
+            pageWidthPx = imageImport.anchorPageWidth,
+            pageHeightPx = imageImport.anchorPageHeight,
             onStarted = {
-                imageImportInFlight = true
-                imageImportErrorMessage = null
+                imageImport.inFlight = true
+                imageImport.errorMessage = null
             },
             onImported = { imageObject ->
                 selectionUiController.selectImageObject(imageObject, showMenu = true)
                 Toast.makeText(context, "Image imported.", Toast.LENGTH_SHORT).show()
             },
             onError = { errorMessage ->
-                imageImportErrorMessage = errorMessage
+                imageImport.errorMessage = errorMessage
             },
             onFinished = {
-                imageImportInFlight = false
+                imageImport.inFlight = false
             },
         )
     }
@@ -699,7 +717,7 @@ fun CanvasScreen(
         CanvasHistoryActions(
             historyController = historyController,
             historyCanvasViewProvider = { historyCanvasViewRef.value },
-            flushPendingShapeStrokes = { reason -> flushPendingShapeStrokesRef.get().invoke(reason) },
+            flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
             setSelectedImageObjectId = { selectedImageObjectId = it },
             persistSelectionMutation = { removedIds, addedStrokes ->
                 persistenceController.persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
@@ -710,92 +728,10 @@ fun CanvasScreen(
         )
     }
 
-    val strokeController = remember(noteId, drawingData, historyController, noteContentFileStore) {
-        CanvasStrokeController(
-            noteId = noteId,
-            state = canvasUiState,
-            drawingData = drawingData,
-            historyController = historyController,
-            historyCanvasViewProvider = { historyCanvasViewRef.value },
-            currentBrushProvider = { currentBrushState.value },
-            currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
-            contentRepository = contentRepository,
-            pendingOperationCount = pendingOperationCount,
-            persistChanges = ::persistChanges,
-            recordPendingOperation = ::recordPendingOperation,
-            compactNow = ::compactNow,
-            inProgressInkBrushes = inProgressInkBrushes,
-            committedInkIds = committedInkIds,
-            pendingStrokesByInkId = pendingStrokesByInkId,
-            onCommitFinishedStroke = { stroke ->
-                val controller = strokeControllerRef.get()
-                if (controller != null) {
-                    controller.commitFinishedStroke(stroke)
-                } else {
-                    android.util.Log.w("CanvasScreen", "commitFinishedStroke dropped before controller ready")
-                }
-            },
-            onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
-            inkBackend = inkBackend,
-        )
-    }
-
-    DisposableEffect(strokeController) {
-        strokeControllerRef.set(strokeController)
-        onDispose {
-            strokeControllerRef.set(null)
-        }
-    }
-
-    val shapeStrokeController = remember(noteId, drawingData, strokeManager, historyController, noteContentFileStore) {
-        ShapeStrokeController(
-            noteId = noteId,
-            state = canvasUiState,
-            pendingShapeStrokes = pendingShapeStrokes,
-            drawingData = drawingData,
-            strokeManager = strokeManager,
-            historyController = historyController,
-            historyViewProvider = { historyCanvasViewRef.value },
-            shapeRecognitionScope = shapeRecognitionScope,
-            selectedShapeModeProvider = { selectedShapeMode },
-            noteContentFileStoreProvider = { noteContentFileStore },
-            commitFinishedStroke = { stroke ->
-                val controller = strokeControllerRef.get()
-                if (controller != null) {
-                    controller.commitFinishedStroke(stroke)
-                } else {
-                    android.util.Log.w("CanvasScreen", "commitFinishedStroke dropped before controller ready")
-                }
-            },
-        )
-    }
-
-    flushPendingShapeStrokesRef.set(shapeStrokeController::flush)
-
-    fun commitOrQueueFinishedStroke(stroke: Stroke) {
-        if (stroke.brush.type == ToolType.SHAPES) {
-            shapeStrokeController.queueStroke(stroke)
-        } else {
-            val controller = strokeControllerRef.get()
-            if (controller != null) {
-                controller.commitFinishedStroke(stroke)
-            } else {
-                android.util.Log.w("CanvasScreen", "commitFinishedStroke dropped before controller ready")
-            }
-        }
-    }
-
-    fun commitAndDrainFinishedSdkStrokes(
-        inkView: InProgressStrokesView,
-        finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null
-    ): Int {
-        return strokeController.commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
-    }
-
     DisposableEffect(lifecycleOwner, noteId) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                shapeStrokeController.flush("lifecycle-${event.name}")
+                strokeSession.flushPendingShapeStrokes("lifecycle-${event.name}")
                 compactNow()
             }
         }
@@ -803,7 +739,7 @@ fun CanvasScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             if (!exitNavigationInProgress.get()) {
-                shapeStrokeController.flush("dispose")
+                strokeSession.flushPendingShapeStrokes("dispose")
                 compactNow()
             }
         }
@@ -831,18 +767,18 @@ fun CanvasScreen(
             targetUri = targetUri,
             options = pendingPdfExportOptions,
             onStarted = {
-                pdfExportInFlight = true
-                pdfExportErrorMessage = null
+                pdfExport.inFlight = true
+                pdfExport.errorMessage = null
             },
             onSuccess = {
                 Toast.makeText(context, "PDF exported.", Toast.LENGTH_SHORT).show()
-                showPdfExportScreen = false
+                pdfExport.showExportScreen = false
             },
             onError = { errorMessage ->
-                pdfExportErrorMessage = errorMessage
+                pdfExport.errorMessage = errorMessage
             },
             onFinished = {
-                pdfExportInFlight = false
+                pdfExport.inFlight = false
                 pendingPdfExportOptions = null
             },
         )
@@ -957,60 +893,6 @@ fun CanvasScreen(
             mathOverlayViewRef.value?.previewWidgetIndex = previewWidgetIndex
         }
 
-        val strokeInputState = rememberStrokeInputState(noteId, canvasUiState)
-        val touchNavigationController = remember(noteId, strokeInputState) {
-            TouchNavigationController(strokeInputState)
-        }
-        val strokeInputController = remember(
-            noteId,
-            canvasUiState,
-            inkBackend,
-            currentBrushState,
-            displayRefreshRate,
-            inProgressInkBrushes,
-            committedInkIds,
-            pendingStrokesByInkId,
-            pendingFinishedInkIds,
-        ) {
-            CanvasStrokeInputController(
-                state = canvasUiState,
-                isSamsungSpenLike = ::isSamsungSpenLike,
-                displayRefreshRate = { displayRefreshRate },
-                currentBrush = { currentBrushState.value },
-                currentStrokeUnitLengthCm = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
-                commitAndDrainFinishedSdkStrokes = { view, strokes -> commitAndDrainFinishedSdkStrokes(view, strokes) },
-                commitOrQueueFinishedStroke = ::commitOrQueueFinishedStroke,
-                onUpdateTouchNavigationTracking = { touchNavigationController.updateTouchNavigationTracking(it) },
-                onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
-                viewportProvider = { viewportTransformState.value },
-                inkBackend = inkBackend,
-                inProgressInkBrushes = inProgressInkBrushes,
-                committedInkIds = committedInkIds,
-                pendingStrokesByInkId = pendingStrokesByInkId,
-                pendingFinishedInkIds = pendingFinishedInkIds,
-            )
-        }
-        val eraserController = remember(
-            noteId,
-            strokeInputState,
-            drawingData,
-            historyController,
-            contentRepository,
-            pendingOperationCount,
-            persistenceController,
-        ) {
-            CanvasEraserController(
-                state = strokeInputState,
-                eraseStrokesAt = { x, y, radius, pageIndex -> eraseStrokesAt(x, y, radius, pageIndex, drawingData, historyController) },
-                persistChanges = ::persistChanges,
-                recordPendingOperation = ::recordPendingOperation,
-                compactNow = ::compactNow,
-                noteId = noteId,
-                contentRepository = contentRepository,
-                pendingOperationCount = pendingOperationCount,
-            )
-        }
-
         val inputEnvironment = CanvasInputEnvironment(
             viewportTransformProvider = { viewportTransformState.value },
             currentCanvasScale = ::currentCanvasScale,
@@ -1032,12 +914,10 @@ fun CanvasScreen(
             palmRejectionEnabled = { palmRejectionEnabledState.value },
         )
 
-        val lowLatencyTouchDispatcher = LowLatencyTouchDispatcher(
-            state = strokeInputState,
+        val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
+            environment = inputEnvironment,
             isStylusLikeToolType = canvasInputRouter::isStylusLikeToolType,
             isSamsungSpenLike = ::isSamsungSpenLike,
-            environment = inputEnvironment,
-            touchNavigationController = touchNavigationController,
             onApplyTouchNavigationGesture = { event ->
                 canvasInputRouter.applyTouchNavigationGesture(
                     event = event,
@@ -1063,8 +943,6 @@ fun CanvasScreen(
                     }
                 )
             },
-            strokeInputController = strokeInputController,
-            eraserController = eraserController,
         )
 
     CanvasRouteSlots(
@@ -1166,9 +1044,6 @@ fun CanvasScreen(
                                 if (selectionController.mode == SelectionMode.TRANSFORMING) {
                                     return
                                 }
-                                if (strokeSelectionState.clipboardStrokeData.isEmpty()) {
-                                    return
-                                }
                                 val anchorDocument = viewportTransformState.value.screenToDocument(Offset(e.x, e.y))
                                 val targetLayout = viewportController.currentPageLayout()
                                 val targetPageSpec = resolvePageSpecForPoint(
@@ -1178,11 +1053,9 @@ fun CanvasScreen(
                                     fallbackPageHeightPx = viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat(),
                                 )
                                 if (targetPageSpec != null) {
-                                    selectionUiController.pasteSelectionAt(
+                                    selectionUiController.handleLongPressPaste(
                                         anchorDocument = anchorDocument,
                                         targetPageIndex = targetPageSpec.index,
-                                        selectionBoundsFromStrokeData = ::selectionBoundsFromStrokeData,
-                                        selectionBoundsFromStrokes = ::selectionBoundsFromStrokes,
                                         buildStrokeFromData = { strokeData, translationX, translationY ->
                                             inkBackend.buildStrokeFromData(
                                                 strokeData = strokeData,
@@ -1197,8 +1070,7 @@ fun CanvasScreen(
                         })
                     },
                     onSelectionOverlayTouchEvent = { event ->
-                        canvasInputRouter.handleSelectionOverlayInput(
-                            CanvasSelectionOverlayInput(
+                        selectionOverlayController.handleTouchEvent(
                                 event = event,
                                 activePointerId = activePointerId,
                                 selectedToolIsLasso = selectedToolTypeState.value == ToolType.LASSO,
@@ -1260,7 +1132,7 @@ fun CanvasScreen(
                                     }
                                 },
                                 onCommitSelectionTransform = {
-                                    val currentBounds = selectionController.selectionBounds ?: return@CanvasSelectionOverlayInput
+                                    val currentBounds = selectionController.selectionBounds ?: return@handleTouchEvent
                                     selectionUiController.commitSelectionTransform(
                                         selectedImageObjectId = selectedImageObjectId,
                                         currentBounds = currentBounds,
@@ -1289,8 +1161,7 @@ fun CanvasScreen(
                                 onSelectionOverlayRawEvent = { rawEvent ->
                                     selectionOverlayLongPressDetector?.onTouchEvent(rawEvent)
                                 },
-                            ),
-                        )
+                            )
                     },
                     onSelectionOverlayLongPressDetectorCreated = { detector -> selectionOverlayLongPressDetector = detector },
                     onSelectionOverlayViewCreated = { selectionOverlayViewRef.value = it },
@@ -1385,15 +1256,10 @@ fun CanvasScreen(
             )
         },
         chromeLayer = {
-            val canvasController = rememberCanvasController(
+            val toolbarActions = rememberCanvasToolbarActions(
                 toolbarConfig = toolbarConfig,
-                currentPageIndex = currentPageIndex,
-                pageCount = pageCount,
-                pageLayoutProvider = { pageLayout },
                 onToolbarConfigChange = { newConfig ->
-                    scope.launch {
-                        appPreferences.setToolbarConfig(newConfig)
-                    }
+                    scope.launch { appPreferences.setToolbarConfig(newConfig) }
                 },
                 onToolbarBoundsChange = { bounds -> toolbarBoundsPx = bounds },
                 onActiveMenuToolChange = { activeMenuTool = it },
@@ -1402,60 +1268,59 @@ fun CanvasScreen(
                 onSelectedPenPresetIdChange = { selectedPenPresetId = it },
                 onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
                 onEraserSizeChange = { eraserSize = it },
-                onPdfImportInsertionPointChange = { pdfImportInsertionPoint = it },
-                onSetPdfImportAnchorPageIndex = { pdfImportAnchorPageIndex = it },
-                onSetPdfImportAnchorPageCount = { pdfImportAnchorPageCount = it },
-                onSetPdfImportDialogVisible = { showPdfImportDialog = it },
-                onChoosePdfImport = {
-                    showPdfImportDialog = false
-                    pdfImportErrorMessage = null
-                    pdfImportLauncher.launch(arrayOf("application/pdf"))
-                },
-                onNavigateToMathPage = onNavigateToMathPage,
-                onOpenMathEditor = ::openMathEditor,
-                onSelectedShapeModeChange = { selectedShapeMode = it },
-                onFlushPendingShapeStrokesForModeChange = { shapeStrokeController.flush("shape-mode-changed") },
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
                 onAddPage = ::addNextPage,
-                onImportImageError = { imageImportErrorMessage = it },
+            )
+            val importExportActions = rememberCanvasImportExportActions(
+                currentPageIndex = currentPageIndex,
+                pageCount = pageCount,
+                pageLayoutProvider = { pageLayout },
+                onPdfImportInsertionPointChange = { pdfImport.insertionPoint = it },
+                onSetPdfImportAnchorPageIndex = { pdfImport.anchorPageIndex = it },
+                onSetPdfImportAnchorPageCount = { pdfImport.anchorPageCount = it },
+                onSetPdfImportDialogVisible = { pdfImport.showDialog = it },
+                onChoosePdfImport = {
+                    pdfImport.showDialog = false
+                    pdfImport.errorMessage = null
+                    pdfImportLauncher.launch(arrayOf("application/pdf"))
+                },
+                onImportImageError = { imageImport.errorMessage = it },
                 onLaunchImageImport = {
                     val targetPageSpec = pageLayout?.pageSpec(currentPageIndex)
                     if (targetPageSpec == null) {
-                        imageImportErrorMessage = "Unable to resolve current page."
+                        imageImport.errorMessage = "Unable to resolve current page."
                     } else {
-                        imageImportAnchorPageIndex = targetPageSpec.index
-                        imageImportAnchorPageWidth = targetPageSpec.widthPx
-                        imageImportAnchorPageHeight = targetPageSpec.heightPx
+                        imageImport.anchorPageIndex = targetPageSpec.index
+                        imageImport.anchorPageWidth = targetPageSpec.widthPx
+                        imageImport.anchorPageHeight = targetPageSpec.heightPx
                         imageImportLauncher.launch(arrayOf("image/*"))
                     }
                 },
                 onOpenPdfExport = {
                     pdfExportController.openExportScreen(
-                        isExportInFlight = pdfExportInFlight,
+                        isExportInFlight = pdfExport.inFlight,
                         onReady = { fileName ->
-                            pdfExportDefaultFileName = fileName
-                            showPdfExportScreen = true
+                            pdfExport.defaultFileName = fileName
+                            pdfExport.showExportScreen = true
                         },
                     )
                 },
-                onDismissPdfExportScreen = {
-                    if (!pdfExportInFlight) {
-                        showPdfExportScreen = false
-                    }
-                },
                 onConfirmPdfExport = { fileName, options ->
                     pdfExportController.requestExportWithFilePicker(
-                        isExportInFlight = pdfExportInFlight,
+                        isExportInFlight = pdfExport.inFlight,
                         fileName = fileName,
                         options = options,
                         setPendingOptions = { pendingPdfExportOptions = it },
                         launchFilePicker = { exportFileName -> pdfExportLauncher.launch(exportFileName) },
                     )
                 },
-                onDismissPdfImportError = { pdfImportErrorMessage = null },
-                onDismissImageImportError = { imageImportErrorMessage = null },
-                onDismissPdfExportError = { pdfExportErrorMessage = null },
+            )
+            val mathActions = rememberCanvasMathActions(
+                onNavigateToMathPage = onNavigateToMathPage,
+                onOpenMathEditor = ::openMathEditor,
+                onSelectedShapeModeChange = { selectedShapeMode = it },
+                onFlushPendingShapeStrokesForModeChange = { strokeSession.flushPendingShapeStrokes("shape-mode-changed") },
                 onDismissMathEditor = {
                     mathController.onMathEditorDismissed()
                     setMathSelectionPreview(null)
@@ -1478,6 +1343,20 @@ fun CanvasScreen(
                     }
                 },
             )
+            val dialogActions = rememberCanvasDialogActions(
+                onPdfImportInsertionPointChange = { pdfImport.insertionPoint = it },
+                onDismissPdfImportDialog = { pdfImport.showDialog = false },
+                onDismissPdfExportScreen = { if (!pdfExport.inFlight) pdfExport.showExportScreen = false },
+                onDismissPdfImportError = { pdfImport.errorMessage = null },
+                onDismissImageImportError = { imageImport.errorMessage = null },
+                onDismissPdfExportError = { pdfExport.errorMessage = null },
+            )
+            val canvasController = rememberCanvasController(
+                toolbarActions = toolbarActions,
+                importExportActions = importExportActions,
+                mathActions = mathActions,
+                dialogActions = dialogActions,
+            )
 
             CanvasChromeLayer(
                 controller = canvasController,
@@ -1493,10 +1372,10 @@ fun CanvasScreen(
                     highlighterPreset1 = brushState.highlighterPreset1,
                     highlighterPreset2 = brushState.highlighterPreset2,
                     eraserSize = eraserSize,
-                    pdfImportInFlight = pdfImportInFlight,
+                    pdfImportInFlight = pdfImport.inFlight,
                     selectedShapeMode = selectedShapeMode,
-                    imageImportInFlight = imageImportInFlight,
-                    pdfExportInFlight = pdfExportInFlight,
+                    imageImportInFlight = imageImport.inFlight,
+                    pdfExportInFlight = pdfExport.inFlight,
                 ),
                 dialogsUiState = dialogState.toCanvasDialogsUiState(
                     noteId = noteId,

@@ -18,6 +18,7 @@ limitations under the License.
 
 import androidx.compose.runtime.Stable
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
+import com.lavacrafter.notes.canvas.CanvasLoadController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.selection.ImageSelectionController
@@ -49,6 +50,7 @@ internal data class CanvasSession(
     val pdfImportController: CanvasPdfImportController,
     val dialogState: CanvasDialogState,
     val persistenceController: CanvasPersistenceController,
+    val loadController: CanvasLoadController,
     val viewportController: CanvasViewportController,
     val pageController: CanvasPageController,
     val imageImportController: CanvasImageImportController,

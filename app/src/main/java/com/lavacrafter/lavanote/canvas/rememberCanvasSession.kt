@@ -25,6 +25,7 @@ import com.lavacrafter.notes.NotePdfExporter
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.CanvasLoadController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
@@ -118,6 +119,19 @@ internal fun rememberCanvasSession(
             currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
             finishActiveStrokeForCompaction = finishActiveStrokeForCompaction,
             snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
+        )
+    }
+    val loadController = remember(noteId, noteDao, contentRepository, documentState, historyController, selectionController, strokeSelectionState, persistenceController) {
+        CanvasLoadController(
+            noteId = noteId,
+            noteDao = noteDao,
+            contentRepository = contentRepository,
+            documentState = documentState,
+            historyController = historyController,
+            selectionController = selectionController,
+            strokeSelectionState = strokeSelectionState,
+            persistenceController = persistenceController,
+            historyCanvasViewProvider = historyCanvasViewProvider,
         )
     }
     val viewportController = remember(noteId, canvasUiState, scope, viewportScroller, noteDao, canvasConfig, canvasPageGapPx, historyCanvasViewProvider, persistenceController) {
@@ -215,6 +229,7 @@ internal fun rememberCanvasSession(
         pdfImportController = pdfImportController,
         dialogState = dialogState,
         persistenceController = persistenceController,
+        loadController = loadController,
         viewportController = viewportController,
         pageController = pageController,
         imageImportController = imageImportController,
