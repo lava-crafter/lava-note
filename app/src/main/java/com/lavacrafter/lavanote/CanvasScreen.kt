@@ -53,16 +53,14 @@ import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.rememberCanvasController
-import com.lavacrafter.notes.canvas.image.CanvasImageImportController
-import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.input.CanvasInputEnvironment
 import com.lavacrafter.notes.canvas.input.handleViewportGestures
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
+import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
-import com.lavacrafter.notes.canvas.rememberCanvasController
 import com.lavacrafter.notes.canvas.rememberCanvasToolbarActions
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportActions
 import com.lavacrafter.notes.canvas.rememberCanvasMathActions
@@ -236,12 +234,9 @@ fun CanvasScreen(
     var mathEditorOperation by mathState::mathEditorOperation
     var mathSelectionPreviewWidgetIndex by mathState::mathSelectionPreviewWidgetIndex
     val dialogState = session.dialogState
-    val pdfImportDialog = dialogState.pdfImport
-    val imageImportDialog = dialogState.imageImport
-    val pdfExportDialog = dialogState.pdfExport
-    val pdfImport = pdfImportDialog
-    val imageImport = imageImportDialog
-    val pdfExport = pdfExportDialog
+    val pdfImport = dialogState.pdfImport
+    val imageImport = dialogState.imageImport
+    val pdfExport = dialogState.pdfExport
     var pendingPdfExportOptions by transientState::pendingPdfExportOptions
     var toolbarBoundsPx by viewportState::toolbarBoundsPx
     var statusBarHeightPx by viewportState::statusBarHeightPx
@@ -307,58 +302,36 @@ fun CanvasScreen(
         return persistenceController.compactNow()
     }
 
-    val strokeSession = remember(
-        noteId,
-        canvasUiState,
-        strokeInputState,
-        historyController,
-        brushController,
-        persistenceController,
-        noteContentFileStore,
-        strokeManager,
-        session.viewportController,
-        inkBackend,
-        selectedShapeMode,
-        touchNavigationController,
-    ) {
-        CanvasStrokeSession(
-            strokeInputState = strokeInputState,
-            inProgressInkBrushes = mutableStateMapOf(),
-            committedInkIds = mutableStateMapOf(),
-            pendingStrokesByInkId = mutableStateMapOf(),
-            pendingFinishedInkIds = mutableStateMapOf(),
-            pendingShapeStrokes = mutableStateListOf(),
-            shapeRecognitionScope = scope,
-            noteId = noteId,
-            state = canvasUiState,
-            drawingData = drawingData,
-            historyController = historyController,
-            historyCanvasViewProvider = { historyCanvasViewRef.value },
-            currentBrushProvider = { brushController.currentBrush(selectedToolType) },
-            currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
-            contentRepository = contentRepository,
-            pendingOperationCount = pendingOperationCount,
-            persistChanges = ::persistChanges,
-            recordPendingOperation = ::recordPendingOperation,
-            compactNow = ::compactNow,
-            strokeManager = strokeManager,
-            noteContentFileStoreProvider = { noteContentFileStore },
-            selectedShapeModeProvider = { selectedShapeMode },
-            onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
-            displayRefreshRateProvider = { resolveDisplayRefreshRate(context) },
-            isSamsungSpenLike = ::isSamsungSpenLike,
-            viewportProvider = {
-                CanvasViewportTransform(
-                    scale = session.viewportController.currentCanvasScale(),
-                    offsetX = offsetX,
-                    offsetY = offsetY,
-                )
-            },
-            onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
-            inkBackend = inkBackend,
-            touchNavigationController = touchNavigationController,
-        )
-    }
+    val strokeSession = rememberCanvasStrokeSession(
+        noteId = noteId,
+        canvasUiState = canvasUiState,
+        strokeInputState = strokeInputState,
+        historyController = historyController,
+        persistenceController = persistenceController,
+        drawingData = drawingData,
+        historyCanvasViewProvider = { historyCanvasViewRef.value },
+        currentBrushProvider = { brushController.currentBrush(selectedToolType) },
+        currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
+        contentRepository = contentRepository,
+        pendingOperationCount = pendingOperationCount,
+        strokeManager = strokeManager,
+        noteContentFileStore = noteContentFileStore,
+        selectedShapeMode = selectedShapeMode,
+        onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
+        displayRefreshRateProvider = { resolveDisplayRefreshRate(context) },
+        isSamsungSpenLike = ::isSamsungSpenLike,
+        viewportProvider = {
+            CanvasViewportTransform(
+                scale = session.viewportController.currentCanvasScale(),
+                offsetX = offsetX,
+                offsetY = offsetY,
+            )
+        },
+        onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
+        inkBackend = inkBackend,
+        touchNavigationController = touchNavigationController,
+        shapeRecognitionScope = scope,
+    )
     strokeSessionRef.set(strokeSession)
     val inProgressInkBrushes = strokeSession.inProgressInkBrushes
     val committedInkIds = strokeSession.committedInkIds

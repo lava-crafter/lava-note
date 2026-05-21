@@ -1,0 +1,94 @@
+package com.lavacrafter.notes.canvas.input
+
+import android.view.MotionEvent
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import com.lavacrafter.notes.HistoryCanvasView
+import com.lavacrafter.notes.canvas.CanvasPersistenceController
+import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.ink.InkInputBackend
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.shape.ShapeToolMode
+import kotlinx.coroutines.CoroutineScope
+
+@Composable
+internal fun rememberCanvasStrokeSession(
+    noteId: Long,
+    canvasUiState: CanvasUiState,
+    strokeInputState: StrokeInputState,
+    historyController: CanvasHistoryController,
+    persistenceController: CanvasPersistenceController,
+    drawingData: DrawingData,
+    historyCanvasViewProvider: () -> HistoryCanvasView?,
+    currentBrushProvider: () -> Brush,
+    currentStrokeUnitLengthCmProvider: () -> Float,
+    contentRepository: DocumentSource,
+    pendingOperationCount: java.util.concurrent.atomic.AtomicInteger,
+    strokeManager: StrokeManager,
+    noteContentFileStore: NoteContentFileStore?,
+    selectedShapeMode: ShapeToolMode,
+    onRefreshInProgressOverlayVisibility: () -> Unit,
+    displayRefreshRateProvider: () -> Float,
+    isSamsungSpenLike: (MotionEvent) -> Boolean,
+    viewportProvider: () -> CanvasViewportTransform,
+    onLowLatencyHostRender: () -> Unit,
+    inkBackend: InkInputBackend,
+    touchNavigationController: TouchNavigationController,
+    shapeRecognitionScope: CoroutineScope,
+): CanvasStrokeSession {
+    val strokeSession = remember(
+        noteId,
+        canvasUiState,
+        strokeInputState,
+        historyController,
+        persistenceController,
+        strokeManager,
+        noteContentFileStore,
+        selectedShapeMode,
+        inkBackend,
+        touchNavigationController,
+    ) {
+        CanvasStrokeSession(
+            strokeInputState = strokeInputState,
+            inProgressInkBrushes = mutableStateMapOf(),
+            committedInkIds = mutableStateMapOf(),
+            pendingStrokesByInkId = mutableStateMapOf(),
+            pendingFinishedInkIds = mutableStateMapOf(),
+            pendingShapeStrokes = mutableStateListOf(),
+            shapeRecognitionScope = shapeRecognitionScope,
+            touchNavigationController = touchNavigationController,
+            noteId = noteId,
+            state = canvasUiState,
+            drawingData = drawingData,
+            historyController = historyController,
+            historyCanvasViewProvider = historyCanvasViewProvider,
+            currentBrushProvider = currentBrushProvider,
+            currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
+            contentRepository = contentRepository,
+            pendingOperationCount = pendingOperationCount,
+            persistChanges = { label, block -> persistenceController.persistChanges(label, block) },
+            recordPendingOperation = persistenceController::recordPendingOperation,
+            compactNow = persistenceController::compactNow,
+            strokeManager = strokeManager,
+            noteContentFileStoreProvider = { noteContentFileStore },
+            selectedShapeModeProvider = { selectedShapeMode },
+            onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
+            displayRefreshRateProvider = displayRefreshRateProvider,
+            isSamsungSpenLike = isSamsungSpenLike,
+            viewportProvider = viewportProvider,
+            onLowLatencyHostRender = onLowLatencyHostRender,
+            inkBackend = inkBackend,
+        )
+    }
+
+    return strokeSession
+}
