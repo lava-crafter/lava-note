@@ -132,7 +132,12 @@ import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.logCanvasDebug
+import com.lavacrafter.notes.canvas.rememberCanvasController
+import com.lavacrafter.notes.canvas.CanvasController
+import com.lavacrafter.notes.canvas.CanvasToolbarActions
+import com.lavacrafter.notes.canvas.CanvasDialogActions
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.input.handleViewportGestures
@@ -428,7 +433,6 @@ fun CanvasScreen(
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
-    val mathHitRadiusPx = with(density) { 40.dp.toPx() }
     var mathModeEnabled by canvasUiState::mathModeEnabled
     var mathMenuVisible by canvasUiState::mathMenuVisible
     var showMathEditor by canvasUiState::showMathEditor
@@ -946,39 +950,6 @@ fun CanvasScreen(
     val mathEditorRequestState = rememberUpdatedState(mathEditorRequest)
     val currentBrushState = rememberUpdatedState(currentBrush)
 
-    val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
-        MathTouchRouter(
-            widgetsProvider = { currentMathPageWidgets() },
-            updateWidget = { pageLocalIndex, updater ->
-                updateMathWidget(pageLocalIndex, updater)
-            },
-            screenToDocument = { x, y -> Offset(x, y) },
-            hitRadiusPx = mathHitRadiusPx,
-            displayScaleProvider = { if (scale < 0f) 1f else scale },
-            onWidgetsChanged = { changedWidgetIds ->
-                val didRebuild = rebuildDependentMathWidgets(mathWidgets, changedWidgetIds)
-                changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
-                    selectedMathWidgetIndex = currentMathPageWidgets().indexOfFirst { it.id == changedWidgetId }.takeIf { it >= 0 }
-                }
-                syncMathOverlay()
-                if (didRebuild) {
-                    persistChanges("saveMathWidgets noteId=$noteId") {
-                        val previewPath = contentRepository.saveMathWidgets(noteId, mathWidgets.toList())
-                        onPreviewPathUpdated(previewPath)
-                    }
-                }
-            },
-            onDragFinished = {
-                syncMathOverlay()
-                persistMathWidgets()
-            },
-            onFocusedWidgetChanged = { focusedIndex ->
-                selectedMathWidgetIndex = focusedIndex
-                mathOverlayViewRef.value?.selectedWidgetIndex = focusedIndex
-            }
-        )
-    }
-
     fun resetLassoState() {
         activePointerId = -1
         activeLassoPageIndex = null
@@ -1277,38 +1248,27 @@ fun CanvasScreen(
         deleteSelection(keepClipboard = true)
     }
 
+    val historyActions = remember(noteId, historyController, historyCanvasViewRef, persistenceController) {
+        CanvasHistoryActions(
+            historyController = historyController,
+            historyCanvasViewProvider = { historyCanvasViewRef.value },
+            flushPendingShapeStrokes = { reason -> flushPendingShapeStrokesRef.get().invoke(reason) },
+            setSelectedImageObjectId = { selectedImageObjectId = it },
+            persistSelectionMutation = { removedIds, addedStrokes ->
+                persistenceController.persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
+            },
+            persistImageObjects = ::persistImageObjects,
+            setSelectionMenuVisible = { selectionMenuVisible = it },
+            rebuildSelectionFromCurrentStrokes = { rebuildSelectionFromCurrentStrokes(showMenu = false) },
+        )
+    }
+
     fun performUndo() {
-        flushPendingShapeStrokesRef.get().invoke("undo")
-        val result = historyController.performUndo() ?: return
-        historyCanvasViewRef.value?.rebuildHistory()
-        if (result.clearSelectedImage) {
-            selectedImageObjectId = null
-        }
-        if (result.removedStrokeIds.isNotEmpty() || result.addedStrokes.isNotEmpty()) {
-            persistenceController.persistSelectionMutation(removedIds = result.removedStrokeIds, addedStrokes = result.addedStrokes)
-        }
-        if (result.imageObjectsChanged) {
-            persistImageObjects()
-        }
-        selectionMenuVisible = false
-        rebuildSelectionFromCurrentStrokes(showMenu = false)
+        historyActions.performUndo()
     }
 
     fun performRedo() {
-        flushPendingShapeStrokesRef.get().invoke("redo")
-        val result = historyController.performRedo() ?: return
-        historyCanvasViewRef.value?.rebuildHistory()
-        if (result.clearSelectedImage) {
-            selectedImageObjectId = null
-        }
-        if (result.removedStrokeIds.isNotEmpty() || result.addedStrokes.isNotEmpty()) {
-            persistenceController.persistSelectionMutation(removedIds = result.removedStrokeIds, addedStrokes = result.addedStrokes)
-        }
-        if (result.imageObjectsChanged) {
-            persistImageObjects()
-        }
-        selectionMenuVisible = false
-        rebuildSelectionFromCurrentStrokes(showMenu = false)
+        historyActions.performRedo()
     }
 
     val strokeController = remember(noteId, drawingData, historyController, noteContentFileStore) {
@@ -1509,7 +1469,7 @@ fun CanvasScreen(
     val drawingSurfaceModifier = Modifier.fillMaxSize()
     val historySurfaceModifier = drawingSurfaceModifier
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE6E6E6))) {
+    CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE6E6E6))) {
         val maxWidth = constraints.maxWidth.toFloat()
         val maxHeight = constraints.maxHeight.toFloat()
         
@@ -2122,47 +2082,39 @@ fun CanvasScreen(
             },
         )
 
-        CanvasToolbarLayer(
+        val canvasController = rememberCanvasController(
             toolbarConfig = toolbarConfig,
-            onToolbarPositionChanged = { newPos ->
+            currentPageIndex = currentPageIndex,
+            pageCount = pageCount,
+            pageLayoutProvider = { pageLayout },
+            onToolbarConfigChange = { newConfig ->
                 scope.launch {
-                    appPreferences.setToolbarConfig(toolbarConfig.copy(position = newPos))
+                    appPreferences.setToolbarConfig(newConfig)
                 }
             },
-            onToolbarBoundsChanged = { bounds -> toolbarBoundsPx = bounds },
-            selectedToolType = selectedToolType,
-            activeMenuTool = activeMenuTool,
+            onToolbarBoundsChange = { bounds -> toolbarBoundsPx = bounds },
             onActiveMenuToolChange = { activeMenuTool = it },
             onSelectedToolTypeChange = { selectedToolType = it },
             onShapesModeEnabled = { shapesModeEnabled = true },
-            selectedPenPresetId = selectedPenPresetId,
             onSelectedPenPresetIdChange = { selectedPenPresetId = it },
-            selectedHighlighterPresetId = selectedHighlighterPresetId,
             onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
-            penPreset1 = penPreset1,
-            penPreset2 = penPreset2,
-            pencilPreset = pencilPreset,
-            highlighterPreset1 = highlighterPreset1,
-            highlighterPreset2 = highlighterPreset2,
-            eraserSize = eraserSize,
             onEraserSizeChange = { eraserSize = it },
-            pdfImportInFlight = pdfImportInFlight,
-            onOpenPdfImport = {
-                pdfImportAnchorPageIndex = currentPageIndex
-                pdfImportAnchorPageCount = pageCount
-                pdfImportInsertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
-                showPdfImportDialog = true
+            onPdfImportInsertionPointChange = { pdfImportInsertionPoint = it },
+            onSetPdfImportDialogVisible = { showPdfImportDialog = it },
+            onChoosePdfImport = {
+                showPdfImportDialog = false
+                pdfImportErrorMessage = null
+                pdfImportLauncher.launch(arrayOf("application/pdf"))
             },
             onNavigateToMathPage = onNavigateToMathPage,
             onOpenMathEditor = ::openMathEditor,
-            selectedShapeMode = selectedShapeMode,
             onSelectedShapeModeChange = { selectedShapeMode = it },
             onFlushPendingShapeStrokesForModeChange = { flushPendingShapeStrokes("shape-mode-changed") },
             onUndo = ::performUndo,
             onRedo = ::performRedo,
             onAddPage = ::addNextPage,
-            imageImportInFlight = imageImportInFlight,
-            onImportImage = {
+            onImportImageError = { imageImportErrorMessage = it },
+            onLaunchImageImport = {
                 val targetPageSpec = pageLayout?.pageSpec(currentPageIndex)
                 if (targetPageSpec == null) {
                     imageImportErrorMessage = "Unable to resolve current page."
@@ -2173,48 +2125,16 @@ fun CanvasScreen(
                     imageImportLauncher.launch(arrayOf("image/*"))
                 }
             },
-            pdfExportInFlight = pdfExportInFlight,
             onOpenPdfExport = ::openPdfExportScreen,
-        )
-
-        CanvasDialogs(
-            showPdfImportDialog = showPdfImportDialog,
-            pdfImportAnchorPageIndex = pdfImportAnchorPageIndex,
-            pdfImportAnchorPageCount = pdfImportAnchorPageCount,
-            pdfImportInsertionPoint = pdfImportInsertionPoint,
-            onPdfImportInsertionPointChange = { pdfImportInsertionPoint = it },
-            onDismissPdfImportDialog = { showPdfImportDialog = false },
-            onChoosePdfImport = {
-                showPdfImportDialog = false
-                pdfImportErrorMessage = null
-                pdfImportLauncher.launch(arrayOf("application/pdf"))
-            },
-            showPdfExportScreen = showPdfExportScreen,
-            pageLayout = pageLayout,
-            noteId = noteId,
-            pdfExportDefaultFileName = pdfExportDefaultFileName,
-            drawingData = drawingData,
-            canvasConfig = canvasConfig,
-            pageContents = pageContents.toList(),
-            imageObjects = imageObjects.toList(),
-            noteContentFileStore = noteContentFileStore,
-            pdfExportInFlight = pdfExportInFlight,
             onDismissPdfExportScreen = {
                 if (!pdfExportInFlight) {
                     showPdfExportScreen = false
                 }
             },
             onConfirmPdfExport = ::exportPdfWithFilePicker,
-            pdfImportErrorMessage = pdfImportErrorMessage,
             onDismissPdfImportError = { pdfImportErrorMessage = null },
-            imageImportErrorMessage = imageImportErrorMessage,
             onDismissImageImportError = { imageImportErrorMessage = null },
-            pdfExportErrorMessage = pdfExportErrorMessage,
             onDismissPdfExportError = { pdfExportErrorMessage = null },
-            showMathEditor = showMathEditor,
-            mathEditorRequest = mathEditorRequest,
-            currentMathPageWidgets = currentMathPageWidgets(),
-            activeMathPageIndex = activeMathPageIndex,
             onDismissMathEditor = {
                 showMathEditor = false
                 mathModeEnabled = false
@@ -2247,6 +2167,78 @@ fun CanvasScreen(
                     updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
                 }
             },
+        )
+
+        CanvasToolbarLayer(
+            toolbarConfig = toolbarConfig,
+            onToolbarPositionChanged = canvasController.toolbarActions.onToolbarPositionChanged,
+            onToolbarBoundsChanged = canvasController.toolbarActions.onToolbarBoundsChanged,
+            selectedToolType = selectedToolType,
+            activeMenuTool = activeMenuTool,
+            onActiveMenuToolChange = canvasController.toolbarActions.onActiveMenuToolChange,
+            onSelectedToolTypeChange = canvasController.toolbarActions.onSelectedToolTypeChange,
+            onShapesModeEnabled = canvasController.toolbarActions.onShapesModeEnabled,
+            selectedPenPresetId = selectedPenPresetId,
+            onSelectedPenPresetIdChange = canvasController.toolbarActions.onSelectedPenPresetIdChange,
+            selectedHighlighterPresetId = selectedHighlighterPresetId,
+            onSelectedHighlighterPresetIdChange = canvasController.toolbarActions.onSelectedHighlighterPresetIdChange,
+            penPreset1 = penPreset1,
+            penPreset2 = penPreset2,
+            pencilPreset = pencilPreset,
+            highlighterPreset1 = highlighterPreset1,
+            highlighterPreset2 = highlighterPreset2,
+            eraserSize = eraserSize,
+            onEraserSizeChange = canvasController.toolbarActions.onEraserSizeChange,
+            pdfImportInFlight = pdfImportInFlight,
+            onOpenPdfImport = canvasController.toolbarActions.onOpenPdfImport,
+            onNavigateToMathPage = canvasController.toolbarActions.onNavigateToMathPage,
+            onOpenMathEditor = canvasController.toolbarActions.onOpenMathEditor,
+            selectedShapeMode = selectedShapeMode,
+            onSelectedShapeModeChange = canvasController.toolbarActions.onSelectedShapeModeChange,
+            onFlushPendingShapeStrokesForModeChange = canvasController.toolbarActions.onFlushPendingShapeStrokesForModeChange,
+            onUndo = canvasController.toolbarActions.onUndo,
+            onRedo = canvasController.toolbarActions.onRedo,
+            onAddPage = canvasController.toolbarActions.onAddPage,
+            imageImportInFlight = imageImportInFlight,
+            onImportImage = canvasController.toolbarActions.onImportImage,
+            pdfExportInFlight = pdfExportInFlight,
+            onOpenPdfExport = canvasController.toolbarActions.onOpenPdfExport,
+        )
+
+        CanvasDialogs(
+            showPdfImportDialog = showPdfImportDialog,
+            pdfImportAnchorPageIndex = pdfImportAnchorPageIndex,
+            pdfImportAnchorPageCount = pdfImportAnchorPageCount,
+            pdfImportInsertionPoint = pdfImportInsertionPoint,
+            onPdfImportInsertionPointChange = canvasController.dialogActions.onPdfImportInsertionPointChange,
+            onDismissPdfImportDialog = canvasController.dialogActions.onDismissPdfImportDialog,
+            onChoosePdfImport = canvasController.dialogActions.onChoosePdfImport,
+            showPdfExportScreen = showPdfExportScreen,
+            pageLayout = pageLayout,
+            noteId = noteId,
+            pdfExportDefaultFileName = pdfExportDefaultFileName,
+            drawingData = drawingData,
+            canvasConfig = canvasConfig,
+            pageContents = pageContents.toList(),
+            imageObjects = imageObjects.toList(),
+            noteContentFileStore = noteContentFileStore,
+            pdfExportInFlight = pdfExportInFlight,
+            onDismissPdfExportScreen = canvasController.dialogActions.onDismissPdfExportScreen,
+            onConfirmPdfExport = canvasController.dialogActions.onConfirmPdfExport,
+            pdfImportErrorMessage = pdfImportErrorMessage,
+            onDismissPdfImportError = canvasController.dialogActions.onDismissPdfImportError,
+            imageImportErrorMessage = imageImportErrorMessage,
+            onDismissImageImportError = canvasController.dialogActions.onDismissImageImportError,
+            pdfExportErrorMessage = pdfExportErrorMessage,
+            onDismissPdfExportError = canvasController.dialogActions.onDismissPdfExportError,
+            showMathEditor = showMathEditor,
+            mathEditorRequest = mathEditorRequest,
+            currentMathPageWidgets = currentMathPageWidgets(),
+            activeMathPageIndex = activeMathPageIndex,
+            onDismissMathEditor = canvasController.dialogActions.onDismissMathEditor,
+            onMathEditorRequestChange = canvasController.dialogActions.onMathEditorRequestChange,
+            onCreateMathWidgets = canvasController.dialogActions.onCreateMathWidgets,
+            onRenameSelectedWidget = canvasController.dialogActions.onRenameSelectedWidget,
         )
     }
 }

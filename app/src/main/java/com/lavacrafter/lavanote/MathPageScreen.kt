@@ -85,6 +85,7 @@ import com.lavacrafter.notes.math.GraphOrientation
 import com.lavacrafter.notes.math.MathEditorDialog
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathEditorRequest
+import com.lavacrafter.notes.canvas.input.MathInputHandler
 import com.lavacrafter.notes.math.MathOverlayView
 import com.lavacrafter.notes.math.MathTouchRouter
 import com.lavacrafter.notes.math.MathPointDefinitionMode
@@ -352,35 +353,37 @@ fun MathPageScreen(
         showMathEditor = true
     }
 
-    val mathTouchRouter = remember(noteId, mathHitRadiusPx) {
-        MathTouchRouter(
-            widgetsProvider = { mathWidgets.filter { it.pageIndex == mathPageIndex } },
-            updateWidget = { pageLocalIndex, updater ->
-                val pageIndices = mathWidgets.indices.filter { mathWidgets[it].pageIndex == mathPageIndex }
-                val targetIndex = pageIndices.getOrNull(pageLocalIndex)
-                if (targetIndex != null) {
-                    mathWidgets[targetIndex] = updater(mathWidgets[targetIndex]).copy(pageIndex = mathPageIndex)
-                }
-            },
-            screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
-            hitRadiusPx = mathHitRadiusPx,
-            displayScaleProvider = { viewportTransformState.value.safeScale },
-            onWidgetsChanged = { changedWidgetIds ->
-                val didRebuild = rebuildDependentMathWidgets(mathWidgets, changedWidgetIds)
-                changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
-                    selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId && it.pageIndex == mathPageIndex }.takeIf { it >= 0 }
-                }
-                refreshOverlay()
-                if (didRebuild) {
+    val mathInputHandler = remember(noteId, mathHitRadiusPx) {
+        MathInputHandler(
+            MathTouchRouter(
+                widgetsProvider = { mathWidgets.filter { it.pageIndex == mathPageIndex } },
+                updateWidget = { pageLocalIndex, updater ->
+                    val pageIndices = mathWidgets.indices.filter { mathWidgets[it].pageIndex == mathPageIndex }
+                    val targetIndex = pageIndices.getOrNull(pageLocalIndex)
+                    if (targetIndex != null) {
+                        mathWidgets[targetIndex] = updater(mathWidgets[targetIndex]).copy(pageIndex = mathPageIndex)
+                    }
+                },
+                screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
+                hitRadiusPx = mathHitRadiusPx,
+                displayScaleProvider = { viewportTransformState.value.safeScale },
+                onWidgetsChanged = { changedWidgetIds ->
+                    val didRebuild = rebuildDependentMathWidgets(mathWidgets, changedWidgetIds)
+                    changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
+                        selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId && it.pageIndex == mathPageIndex }.takeIf { it >= 0 }
+                    }
+                    refreshOverlay()
+                    if (didRebuild) {
+                        persistMathWidgets()
+                    }
+                },
+                onDragFinished = {
+                    refreshOverlay()
                     persistMathWidgets()
-                }
-            },
-            onDragFinished = {
-                refreshOverlay()
-                persistMathWidgets()
-            },
-            onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex },
-            onWidgetTapped = { widgetIndex -> openMathEditorForWidget(widgetIndex) }
+                },
+                onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex },
+                onWidgetTapped = { widgetIndex -> openMathEditorForWidget(widgetIndex) }
+            )
         ).also {
             it.allowStylusDirectInteraction = true
             it.allowRotationHandleInteraction = false
@@ -388,7 +391,7 @@ fun MathPageScreen(
     }
 
     LaunchedEffect(showMathEditor) {
-        mathTouchRouter.bubblePreviewEnabled = showMathEditor
+        mathInputHandler.bubblePreviewEnabled = showMathEditor
         refreshOverlay()
     }
 
@@ -485,7 +488,7 @@ fun MathPageScreen(
                 } else {
                     documentPoint
                 }
-                val target = mathTouchRouter.pickTargetAt(documentPoint)
+                val target = mathInputHandler.pickTargetAt(documentPoint)
                 val supportsPinnedPointHover =
                     mathEditorRequest.operation == MathEditorOperation.POINT &&
                         mathEditorRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
@@ -569,7 +572,7 @@ fun MathPageScreen(
                 return true
             }
             if (gestureMode == MathGestureMode.ROUTER) {
-                mathTouchRouter.onTouchEvent(event)
+                mathInputHandler.onTouchEvent(event)
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                     gestureMode = MathGestureMode.NONE
                     activePanPointerId = MotionEvent.INVALID_POINTER_ID
@@ -578,7 +581,7 @@ fun MathPageScreen(
             }
 
             if (isDirectMathTool && event.pointerCount == 1 && event.actionMasked == MotionEvent.ACTION_DOWN) {
-                if (mathTouchRouter.onTouchEvent(event)) {
+                if (mathInputHandler.onTouchEvent(event)) {
                     gestureMode = MathGestureMode.ROUTER
                     return true
                 }
