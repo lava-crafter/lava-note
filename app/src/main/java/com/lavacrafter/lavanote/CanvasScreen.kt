@@ -140,6 +140,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
+import com.lavacrafter.notes.canvas.input.CanvasSelectionOverlayInput
 import com.lavacrafter.notes.canvas.input.handleViewportGestures
 import com.lavacrafter.notes.canvas.input.LowLatencyTouchDispatcher
 import com.lavacrafter.notes.canvas.rememberCanvasUiState
@@ -1097,19 +1098,6 @@ fun CanvasScreen(
         )
     }
 
-    fun copySelection() {
-        selectionUiController.copySelection(selectedImageObjectId = selectedImageObjectId, toStrokeData = inkBackend::toStrokeData)
-    }
-
-    fun deleteSelection(keepClipboard: Boolean = false) {
-        selectionUiController.deleteSelection(selectedImageObjectId = selectedImageObjectId, keepClipboard = keepClipboard)
-    }
-
-    fun cutSelection() {
-        copySelection()
-        deleteSelection(keepClipboard = true)
-    }
-
     val historyActions = remember(noteId, historyController, historyCanvasViewRef, persistenceController) {
         CanvasHistoryActions(
             historyController = historyController,
@@ -1285,24 +1273,6 @@ fun CanvasScreen(
                 pendingPdfExportOptions = null
             },
         )
-    }
-
-    fun openPdfExportScreen() {
-        if (pdfExportInFlight) {
-            return
-        }
-        pdfExportController.loadDefaultFileName { fileName ->
-            pdfExportDefaultFileName = fileName
-            showPdfExportScreen = true
-        }
-    }
-
-    fun exportPdfWithFilePicker(fileName: String, options: NotePdfExportOptions) {
-        if (pdfExportInFlight) {
-            return
-        }
-        pendingPdfExportOptions = options
-        pdfExportLauncher.launch(fileName)
     }
 
     LaunchedEffect(pageLayout) {
@@ -1506,7 +1476,7 @@ fun CanvasScreen(
             inkBackend = inkBackend,
         )
 
-    CanvasRouteLayers(
+    CanvasRouteSlots(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars)
@@ -1549,343 +1519,379 @@ fun CanvasScreen(
                     canStartViewportFling = { canvasDimensions != null && pageLayout != null },
                 )
             },
-        contentAlignment = Alignment.TopStart
-    ) {
+        contentAlignment = Alignment.TopStart,
+        surfaceLayer = {
+            CanvasSurfaceLayer(
+                modifier = drawingSurfaceModifier.pointerInteropFilter { false },
+                contentState = CanvasSurfaceContentState(
+                    drawingData = drawingData,
+                    canvasConfig = canvasConfig,
+                    canvasDimensions = canvasDimensions,
+                    pageLayout = pageLayout,
+                    canvasPageGapPx = canvasPageGapPx,
+                    noteId = noteId,
+                    pageContents = pageContents.toList(),
+                    imageObjects = imageObjects.toList(),
+                    noteContentFileStore = noteContentFileStore,
+                ),
+                mathState = CanvasSurfaceMathState(
+                    currentMathPageWidgets = currentMathPageWidgets(),
+                    selectedMathWidgetIndex = selectedMathWidgetIndex,
+                    mathSelectionPreviewWidgetIndex = mathSelectionPreviewWidgetIndex,
+                    mathModeEnabled = mathModeEnabledState.value,
+                    showMathEditor = showMathEditorState.value,
+                ),
+                renderState = CanvasSurfaceRenderState(
+                    viewportTransform = viewportTransform,
+                    viewportRect = viewportRect,
+                    isTransforming = isTransforming,
+                    loadVersion = loadVersion,
+                    appliedLoadVersion = appliedLoadVersion,
+                    useAndroidxInkBackend = useAndroidxInkBackend,
+                    inProgressStrokeClipBounds = inProgressStrokeClipBounds?.toScreenClipBounds(viewportTransform),
+                    inProgressOverlayVisible = inProgressOverlayVisible,
+                    selectedToolType = selectedToolTypeState.value,
+                ),
+                callbacks = CanvasSurfaceCallbacks(
+                    onAppliedLoadVersionChange = { appliedLoadVersion = it },
+                    onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
+                    onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
+                    onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
+                    onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
+                    onInProgressViewCreated = { inProgressViewRef.value = it },
+                    onLowLatencyTouchEvent = { inkView, rawEvent ->
+                        lowLatencyTouchDispatcher.onTouch(inkView, rawEvent, activePointerId)
+                    },
+                    onDrainFinishedInkCleanupQueue = ::drainFinishedInkCleanupQueue,
+                    onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
+                    selectionOverlayLongPressDetectorFactory = { ctx ->
+                        GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
+                            override fun onDown(e: MotionEvent): Boolean = true
 
-        CanvasSurfaceLayer(
-            modifier = drawingSurfaceModifier.pointerInteropFilter { false },
-            contentState = CanvasSurfaceContentState(
+                            override fun onLongPress(e: MotionEvent) {
+                                if (selectedToolTypeState.value != ToolType.LASSO) {
+                                    return
+                                }
+                                if (selectionController.mode == SelectionMode.TRANSFORMING) {
+                                    return
+                                }
+                                if (strokeSelectionState.clipboardStrokeData.isEmpty()) {
+                                    return
+                                }
+                                pasteSelectionAt(viewportTransformState.value.screenToDocument(Offset(e.x, e.y)))
+                            }
+                        })
+                    },
+                    onSelectionOverlayTouchEvent = { event ->
+                        canvasInputRouter.handleSelectionOverlayInput(
+                            CanvasSelectionOverlayInput(
+                                event = event,
+                                activePointerId = activePointerId,
+                                selectedToolIsLasso = selectedToolTypeState.value == ToolType.LASSO,
+                                palmRejectionEnabled = palmRejectionEnabledState.value,
+                                isSamsungSpenLike = ::isSamsungSpenLike,
+                                currentScale = currentCanvasScale(),
+                                screenToDocument = { point -> viewportTransform.screenToDocument(point) },
+                                resolvePageIndexForPoint = { point ->
+                                    resolvePageSpecForPoint(
+                                        pageLayout = viewportController.currentPageLayout(),
+                                        documentPoint = point,
+                                        fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
+                                        fallbackPageHeightPx = viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat(),
+                                    )?.index
+                                },
+                                hitSelectionHandle = ::hitTestSelectionTouchHandle,
+                                hitImageObject = { point -> hitTestImageObject(imageObjects.toList(), viewportController.currentPageLayout(), point) },
+                                onRequestDisallowIntercept = { disallow ->
+                                    selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(disallow)
+                                },
+                                onSetActivePointerId = { activePointerId = it },
+                                onBeginSelectionMoveOrTransform = ::beginSelectionMoveOrTransform,
+                                onSelectImageObject = { image -> selectImageObject(image, showMenu = true) },
+                                onBeginNewLasso = ::beginNewLasso,
+                                onTransformingMove = { movePoint ->
+                                    val gestureStart = selectionController.gestureStart
+                                    if (gestureStart != null) {
+                                        if (selectedImageObjectId != null) {
+                                            val startImage = imageTransformStartObject
+                                            if (startImage != null) {
+                                                val imageTransform = computeSelectionTransform(gestureStart, movePoint)
+                                                val updatedImage = transformImageObject(
+                                                    imageObject = startImage,
+                                                    startBounds = gestureStart.bounds,
+                                                    transform = imageTransform,
+                                                    pageLayout = viewportController.currentPageLayout()
+                                                )
+                                                replaceImageObject(updatedImage)
+                                                selectionController.selectionBounds =
+                                                    imageObjectSelectionBounds(updatedImage, viewportController.currentPageLayout())
+                                                selectionController.transform = SelectionTransform()
+                                                historyCanvasViewRef.value?.rebuildHistory()
+                                            }
+                                        } else {
+                                            selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
+                                        }
+                                        refreshSelectionOverlay(previewVisible = selectedImageObjectId == null, isLassoTool = selectedToolType == ToolType.LASSO)
+                                    }
+                                },
+                                onFinalizeLassoSelection = ::finalizeLassoSelection,
+                                onCommitSelectionTransform = ::commitSelectionTransform,
+                                onClearSelectionUi = ::clearSelectionUi,
+                                onCancelSelectionTransform = ::cancelSelectionTransform,
+                                onClearActiveLassoPageIndex = { activeLassoPageIndex = null },
+                                selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
+                                onSelectionOverlayRawEvent = { rawEvent ->
+                                    selectionOverlayLongPressDetector?.onTouchEvent(rawEvent)
+                                },
+                            ),
+                        )
+                    },
+                    onSelectionOverlayLongPressDetectorCreated = { detector -> selectionOverlayLongPressDetector = detector },
+                    onSelectionOverlayViewCreated = { selectionOverlayViewRef.value = it },
+                ),
+            )
+        },
+        overlayLayer = {
+            CanvasOverlayLayer(
+                pageLayout = pageLayout,
+                pageCount = pageCount,
+                viewportScale = viewportScale,
+                offsetX = offsetX,
+                offsetY = offsetY,
+                isEraserActive = isEraserActive,
+                cursorPosition = cursorPosition,
+                eraserSize = eraserSize,
+                selectionMenuVisible = selectionMenuVisible,
+                selectionMenuAnchor = selectionMenuAnchor,
+                selectedImageObjectId = selectedImageObjectId,
+                onDismissSelectionMenu = { selectionMenuVisible = false },
+                onCutSelection = {
+                    selectionUiController.copySelection(
+                        selectedImageObjectId = selectedImageObjectId,
+                        toStrokeData = inkBackend::toStrokeData,
+                    )
+                    selectionUiController.deleteSelection(
+                        selectedImageObjectId = selectedImageObjectId,
+                        keepClipboard = true,
+                    )
+                },
+                onCopySelection = {
+                    selectionUiController.copySelection(
+                        selectedImageObjectId = selectedImageObjectId,
+                        toStrokeData = inkBackend::toStrokeData,
+                    )
+                },
+                onDeleteSelection = {
+                    selectionUiController.deleteSelection(
+                        selectedImageObjectId = selectedImageObjectId,
+                        keepClipboard = false,
+                    )
+                },
+                fastScrollVisible = fastScrollVisible,
+                scrollProgress = scrollProgress,
+                onFastScrollDragStateChange = { dragging ->
+                    fastScrollDragging = dragging
+                    if (dragging) {
+                        viewportController.cancelFling()
+                    }
+                    historyCanvasViewRef.value?.setInteracting(dragging)
+                },
+                onFastScrollProgressChange = { progress ->
+                    if (scrollRangePx > 0f) {
+                        val targetOffsetY = topAnchorY - (progress.coerceIn(0f, 1f) * scrollRangePx)
+                        val normalizedOffsets = viewportController.normalizedViewportOffsets(
+                            proposedOffsetX = offsetX,
+                            proposedOffsetY = targetOffsetY,
+                            currentScale = currentScale,
+                            viewportWidth = maxWidth,
+                            viewportHeight = maxHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                        )
+                        offsetY = normalizedOffsets.y
+                        fastScrollVisible = true
+                        fastScrollVisibleUntilMs = SystemClock.uptimeMillis() + 900L
+                    }
+                },
+                sidebarVisible = sidebarVisible,
+                onSidebarVisibleChange = { sidebarVisible = it },
                 drawingData = drawingData,
                 canvasConfig = canvasConfig,
-                canvasDimensions = canvasDimensions,
-                pageLayout = pageLayout,
                 canvasPageGapPx = canvasPageGapPx,
                 noteId = noteId,
-                pageContents = pageContents.toList(),
-                imageObjects = imageObjects.toList(),
+                pageContents = pageContents,
+                imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
-            ),
-            mathState = CanvasSurfaceMathState(
-                currentMathPageWidgets = currentMathPageWidgets(),
-                selectedMathWidgetIndex = selectedMathWidgetIndex,
-                mathSelectionPreviewWidgetIndex = mathSelectionPreviewWidgetIndex,
-                mathModeEnabled = mathModeEnabledState.value,
-                showMathEditor = showMathEditorState.value,
-            ),
-            renderState = CanvasSurfaceRenderState(
-                viewportTransform = viewportTransform,
-                viewportRect = viewportRect,
-                isTransforming = isTransforming,
-                loadVersion = loadVersion,
-                appliedLoadVersion = appliedLoadVersion,
-                useAndroidxInkBackend = useAndroidxInkBackend,
-                inProgressStrokeClipBounds = inProgressStrokeClipBounds?.toScreenClipBounds(viewportTransform),
-                inProgressOverlayVisible = inProgressOverlayVisible,
-                selectedToolType = selectedToolTypeState.value,
-            ),
-            callbacks = CanvasSurfaceCallbacks(
-                onAppliedLoadVersionChange = { appliedLoadVersion = it },
-                onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
-                onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
-                onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
-                onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
-                onInProgressViewCreated = { inProgressViewRef.value = it },
-                onLowLatencyTouchEvent = { inkView, rawEvent ->
-                    lowLatencyTouchDispatcher.onTouch(inkView, rawEvent, activePointerId)
-                },
-                onDrainFinishedInkCleanupQueue = ::drainFinishedInkCleanupQueue,
-                onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
-                selectionOverlayLongPressDetectorFactory = { ctx ->
-                    GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
-                        override fun onDown(e: MotionEvent): Boolean = true
-
-                        override fun onLongPress(e: MotionEvent) {
-                            if (selectedToolTypeState.value != ToolType.LASSO) {
-                                return
-                            }
-                            if (selectionController.mode == SelectionMode.TRANSFORMING) {
-                                return
-                            }
-                            if (strokeSelectionState.clipboardStrokeData.isEmpty()) {
-                                return
-                            }
-                            pasteSelectionAt(viewportTransformState.value.screenToDocument(Offset(e.x, e.y)))
-                        }
-                    })
-                },
-                onSelectionOverlayTouchEvent = { event ->
-                    val pointerIndex = when (event.actionMasked) {
-                        MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else event.actionIndex
-                        else -> event.actionIndex
-                    }
-                    if (canvasInputRouter.isAllowedLassoInput(event, pointerIndex, selectedToolTypeState.value == ToolType.LASSO, palmRejectionEnabledState.value, ::isSamsungSpenLike)) {
-                        selectionOverlayLongPressDetector?.onTouchEvent(event)
-                        canvasInputRouter.handleLassoTouchEvent(
-                            event = event,
-                            activePointerId = activePointerId,
-                            selectedToolIsLasso = selectedToolTypeState.value == ToolType.LASSO,
-                            palmRejectionEnabled = palmRejectionEnabledState.value,
-                            isSamsungSpenLike = ::isSamsungSpenLike,
-                            currentScale = currentCanvasScale(),
-                            screenToDocument = { point -> viewportTransform.screenToDocument(point) },
-                            resolvePageIndexForPoint = { point ->
-                                resolvePageSpecForPoint(
-                                    pageLayout = viewportController.currentPageLayout(),
-                                    documentPoint = point,
-                                    fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
-                                    fallbackPageHeightPx = viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat(),
-                                )?.index
-                            },
-                            hitSelectionHandle = ::hitTestSelectionTouchHandle,
-                            hitImageObject = { point -> hitTestImageObject(imageObjects.toList(), viewportController.currentPageLayout(), point) },
-                            onRequestDisallowIntercept = { disallow ->
-                                selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(disallow)
-                            },
-                            onSetActivePointerId = { activePointerId = it },
-                            onBeginSelectionMoveOrTransform = ::beginSelectionMoveOrTransform,
-                            onSelectImageObject = { image -> selectImageObject(image, showMenu = true) },
-                            onBeginNewLasso = ::beginNewLasso,
-                            onTransformingMove = { movePoint ->
-                                val gestureStart = selectionController.gestureStart ?: return@handleLassoTouchEvent
-                                if (selectedImageObjectId != null) {
-                                    val startImage = imageTransformStartObject
-                                    if (startImage != null) {
-                                        val imageTransform = computeSelectionTransform(gestureStart, movePoint)
-                                        val updatedImage = transformImageObject(
-                                            imageObject = startImage,
-                                            startBounds = gestureStart.bounds,
-                                            transform = imageTransform,
-                                            pageLayout = viewportController.currentPageLayout()
-                                        )
-                                        replaceImageObject(updatedImage)
-                                        selectionController.selectionBounds =
-                                            imageObjectSelectionBounds(updatedImage, viewportController.currentPageLayout())
-                                        selectionController.transform = SelectionTransform()
-                                        historyCanvasViewRef.value?.rebuildHistory()
-                                    }
-                                } else {
-                                    selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
-                                }
-                                refreshSelectionOverlay(previewVisible = selectedImageObjectId == null, isLassoTool = selectedToolType == ToolType.LASSO)
-                            },
-                            onFinalizeLassoSelection = ::finalizeLassoSelection,
-                            onCommitSelectionTransform = ::commitSelectionTransform,
-                            onClearSelectionUi = ::clearSelectionUi,
-                            onCancelSelectionTransform = ::cancelSelectionTransform,
-                            onClearActiveLassoPageIndex = { activeLassoPageIndex = null },
-                            selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
+                onPageSelected = { index ->
+                    val layout = pageLayout
+                    if (layout != null) {
+                        val targetOffsetY = topAnchorY - layout.pageTop(index) * currentScale
+                        val normalizedOffsets = viewportController.normalizedViewportOffsets(
+                            proposedOffsetX = offsetX,
+                            proposedOffsetY = targetOffsetY,
+                            currentScale = currentScale,
+                            viewportWidth = maxWidth,
+                            viewportHeight = maxHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
                         )
-                    } else {
-                        false
+                        offsetX = normalizedOffsets.x
+                        offsetY = normalizedOffsets.y
+                        sidebarVisible = false
                     }
                 },
-                onSelectionOverlayLongPressDetectorCreated = { detector -> selectionOverlayLongPressDetector = detector },
-                onSelectionOverlayViewCreated = { selectionOverlayViewRef.value = it },
-            ),
-        )
-
-        CanvasOverlayLayer(
-           pageLayout = pageLayout,
-           pageCount = pageCount,
-           viewportScale = viewportScale,
-           offsetX = offsetX,
-           offsetY = offsetY,
-           isEraserActive = isEraserActive,
-           cursorPosition = cursorPosition,
-           eraserSize = eraserSize,
-           selectionMenuVisible = selectionMenuVisible,
-           selectionMenuAnchor = selectionMenuAnchor,
-           selectedImageObjectId = selectedImageObjectId,
-           onDismissSelectionMenu = { selectionMenuVisible = false },
-           onCutSelection = ::cutSelection,
-           onCopySelection = ::copySelection,
-           onDeleteSelection = { deleteSelection() },
-           fastScrollVisible = fastScrollVisible,
-           scrollProgress = scrollProgress,
-           onFastScrollDragStateChange = { dragging ->
-               fastScrollDragging = dragging
-               if (dragging) {
-                   viewportController.cancelFling()
-               }
-               historyCanvasViewRef.value?.setInteracting(dragging)
-           },
-           onFastScrollProgressChange = { progress ->
-               if (scrollRangePx > 0f) {
-                   val targetOffsetY = topAnchorY - (progress.coerceIn(0f, 1f) * scrollRangePx)
-                   val normalizedOffsets = viewportController.normalizedViewportOffsets(
-                       proposedOffsetX = offsetX,
-                       proposedOffsetY = targetOffsetY,
-                       currentScale = currentScale,
-                       viewportWidth = maxWidth,
-                       viewportHeight = maxHeight,
-                       toolbarHeightPx = toolbarHeightPx,
-                       canvasTopGapPx = canvasTopGapPx,
-                   )
-                   offsetY = normalizedOffsets.y
-                   fastScrollVisible = true
-                   fastScrollVisibleUntilMs = SystemClock.uptimeMillis() + 900L
-               }
-           },
-           sidebarVisible = sidebarVisible,
-           onSidebarVisibleChange = { sidebarVisible = it },
-           drawingData = drawingData,
-           canvasConfig = canvasConfig,
-           canvasPageGapPx = canvasPageGapPx,
-           noteId = noteId,
-           pageContents = pageContents,
-           imageObjects = imageObjects,
-           noteContentFileStore = noteContentFileStore,
-           onPageSelected = { index ->
-               val layout = pageLayout
-               if (layout != null) {
-                   val targetOffsetY = topAnchorY - layout.pageTop(index) * currentScale
-                   val normalizedOffsets = viewportController.normalizedViewportOffsets(
-                       proposedOffsetX = offsetX,
-                       proposedOffsetY = targetOffsetY,
-                       currentScale = currentScale,
-                       viewportWidth = maxWidth,
-                       viewportHeight = maxHeight,
-                       toolbarHeightPx = toolbarHeightPx,
-                       canvasTopGapPx = canvasTopGapPx,
-                   )
-                   offsetX = normalizedOffsets.x
-                   offsetY = normalizedOffsets.y
-                   sidebarVisible = false
-               }
-           },
-        )
-        val canvasController = rememberCanvasController(
-            toolbarConfig = toolbarConfig,
-            currentPageIndex = currentPageIndex,
-            pageCount = pageCount,
-            pageLayoutProvider = { pageLayout },
-            onToolbarConfigChange = { newConfig ->
-                scope.launch {
-                    appPreferences.setToolbarConfig(newConfig)
-                }
-            },
-            onToolbarBoundsChange = { bounds -> toolbarBoundsPx = bounds },
-            onActiveMenuToolChange = { activeMenuTool = it },
-            onSelectedToolTypeChange = { selectedToolType = it },
-            onShapesModeEnabled = { shapesModeEnabled = true },
-            onSelectedPenPresetIdChange = { selectedPenPresetId = it },
-            onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
-            onEraserSizeChange = { eraserSize = it },
-            onPdfImportInsertionPointChange = { pdfImportInsertionPoint = it },
-            onSetPdfImportAnchorPageIndex = { pdfImportAnchorPageIndex = it },
-            onSetPdfImportAnchorPageCount = { pdfImportAnchorPageCount = it },
-            onSetPdfImportDialogVisible = { showPdfImportDialog = it },
-            onChoosePdfImport = {
-                showPdfImportDialog = false
-                pdfImportErrorMessage = null
-                pdfImportLauncher.launch(arrayOf("application/pdf"))
-            },
-            onNavigateToMathPage = onNavigateToMathPage,
-            onOpenMathEditor = ::openMathEditor,
-            onSelectedShapeModeChange = { selectedShapeMode = it },
-            onFlushPendingShapeStrokesForModeChange = { shapeStrokeController.flush("shape-mode-changed") },
-            onUndo = historyActions::performUndo,
-            onRedo = historyActions::performRedo,
-            onAddPage = ::addNextPage,
-            onImportImageError = { imageImportErrorMessage = it },
-            onLaunchImageImport = {
-                val targetPageSpec = pageLayout?.pageSpec(currentPageIndex)
-                if (targetPageSpec == null) {
-                    imageImportErrorMessage = "Unable to resolve current page."
-                } else {
-                    imageImportAnchorPageIndex = targetPageSpec.index
-                    imageImportAnchorPageWidth = targetPageSpec.widthPx
-                    imageImportAnchorPageHeight = targetPageSpec.heightPx
-                    imageImportLauncher.launch(arrayOf("image/*"))
-                }
-            },
-            onOpenPdfExport = ::openPdfExportScreen,
-            onDismissPdfExportScreen = {
-                if (!pdfExportInFlight) {
-                    showPdfExportScreen = false
-                }
-            },
-            onConfirmPdfExport = ::exportPdfWithFilePicker,
-            onDismissPdfImportError = { pdfImportErrorMessage = null },
-            onDismissImageImportError = { imageImportErrorMessage = null },
-            onDismissPdfExportError = { pdfExportErrorMessage = null },
-            onDismissMathEditor = {
-                showMathEditor = false
-                mathModeEnabled = false
-                stylusPointPreviewPinned = false
-                setMathSelectionPreview(null)
-            },
-            onMathEditorRequestChange = { newRequest ->
-                val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
-                val supportsPinnedPointHover =
-                    newRequest.operation == MathEditorOperation.POINT &&
-                        newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
-                if (!supportsPinnedPointHover) {
+            )
+        },
+        chromeLayer = {
+            val canvasController = rememberCanvasController(
+                toolbarConfig = toolbarConfig,
+                currentPageIndex = currentPageIndex,
+                pageCount = pageCount,
+                pageLayoutProvider = { pageLayout },
+                onToolbarConfigChange = { newConfig ->
+                    scope.launch {
+                        appPreferences.setToolbarConfig(newConfig)
+                    }
+                },
+                onToolbarBoundsChange = { bounds -> toolbarBoundsPx = bounds },
+                onActiveMenuToolChange = { activeMenuTool = it },
+                onSelectedToolTypeChange = { selectedToolType = it },
+                onShapesModeEnabled = { shapesModeEnabled = true },
+                onSelectedPenPresetIdChange = { selectedPenPresetId = it },
+                onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
+                onEraserSizeChange = { eraserSize = it },
+                onPdfImportInsertionPointChange = { pdfImportInsertionPoint = it },
+                onSetPdfImportAnchorPageIndex = { pdfImportAnchorPageIndex = it },
+                onSetPdfImportAnchorPageCount = { pdfImportAnchorPageCount = it },
+                onSetPdfImportDialogVisible = { showPdfImportDialog = it },
+                onChoosePdfImport = {
+                    showPdfImportDialog = false
+                    pdfImportErrorMessage = null
+                    pdfImportLauncher.launch(arrayOf("application/pdf"))
+                },
+                onNavigateToMathPage = onNavigateToMathPage,
+                onOpenMathEditor = ::openMathEditor,
+                onSelectedShapeModeChange = { selectedShapeMode = it },
+                onFlushPendingShapeStrokesForModeChange = { shapeStrokeController.flush("shape-mode-changed") },
+                onUndo = historyActions::performUndo,
+                onRedo = historyActions::performRedo,
+                onAddPage = ::addNextPage,
+                onImportImageError = { imageImportErrorMessage = it },
+                onLaunchImageImport = {
+                    val targetPageSpec = pageLayout?.pageSpec(currentPageIndex)
+                    if (targetPageSpec == null) {
+                        imageImportErrorMessage = "Unable to resolve current page."
+                    } else {
+                        imageImportAnchorPageIndex = targetPageSpec.index
+                        imageImportAnchorPageWidth = targetPageSpec.widthPx
+                        imageImportAnchorPageHeight = targetPageSpec.heightPx
+                        imageImportLauncher.launch(arrayOf("image/*"))
+                    }
+                },
+                onOpenPdfExport = {
+                    pdfExportController.openExportScreen(
+                        isExportInFlight = pdfExportInFlight,
+                        onReady = { fileName ->
+                            pdfExportDefaultFileName = fileName
+                            showPdfExportScreen = true
+                        },
+                    )
+                },
+                onDismissPdfExportScreen = {
+                    if (!pdfExportInFlight) {
+                        showPdfExportScreen = false
+                    }
+                },
+                onConfirmPdfExport = { fileName, options ->
+                    pdfExportController.requestExportWithFilePicker(
+                        isExportInFlight = pdfExportInFlight,
+                        fileName = fileName,
+                        options = options,
+                        setPendingOptions = { pendingPdfExportOptions = it },
+                        launchFilePicker = { exportFileName -> pdfExportLauncher.launch(exportFileName) },
+                    )
+                },
+                onDismissPdfImportError = { pdfImportErrorMessage = null },
+                onDismissImageImportError = { imageImportErrorMessage = null },
+                onDismissPdfExportError = { pdfExportErrorMessage = null },
+                onDismissMathEditor = {
+                    showMathEditor = false
+                    mathModeEnabled = false
                     stylusPointPreviewPinned = false
-                }
-                mathEditorRequest = newRequest
-                mathEditorOperation = newRequest.operation
-                selectedMathWidgetIndex = newRequest.selectedWidgetIndex
-                if (selectionChanged) {
+                    setMathSelectionPreview(null)
+                },
+                onMathEditorRequestChange = { newRequest ->
+                    val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
+                    val supportsPinnedPointHover =
+                        newRequest.operation == MathEditorOperation.POINT &&
+                            newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+                    if (!supportsPinnedPointHover) {
+                        stylusPointPreviewPinned = false
+                    }
+                    mathEditorRequest = newRequest
+                    mathEditorOperation = newRequest.operation
+                    selectedMathWidgetIndex = newRequest.selectedWidgetIndex
+                    if (selectionChanged) {
+                        setMathSelectionPreview(null)
+                        syncMathOverlay()
+                    }
+                },
+                onCreateMathWidgets = { newWidgets ->
+                    addMathWidgets(newWidgets)
                     setMathSelectionPreview(null)
                     syncMathOverlay()
-                }
-            },
-            onCreateMathWidgets = { newWidgets ->
-                addMathWidgets(newWidgets)
-                setMathSelectionPreview(null)
-                syncMathOverlay()
-            },
-            onRenameSelectedWidget = { newLabel ->
-                selectedMathWidgetIndex?.let { index ->
-                    updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
-                }
-            },
-        )
+                },
+                onRenameSelectedWidget = { newLabel ->
+                    selectedMathWidgetIndex?.let { index ->
+                        updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
+                    }
+                },
+            )
 
-        CanvasChromeLayer(
-            controller = canvasController,
-            toolbarUiState = CanvasToolbarUiState(
-                toolbarConfig = toolbarConfig,
-                selectedToolType = selectedToolType,
-                activeMenuTool = activeMenuTool,
-                selectedPenPresetId = selectedPenPresetId,
-                selectedHighlighterPresetId = selectedHighlighterPresetId,
-                penPreset1 = penPreset1,
-                penPreset2 = penPreset2,
-                pencilPreset = pencilPreset,
-                highlighterPreset1 = highlighterPreset1,
-                highlighterPreset2 = highlighterPreset2,
-                eraserSize = eraserSize,
-                pdfImportInFlight = pdfImportInFlight,
-                selectedShapeMode = selectedShapeMode,
-                imageImportInFlight = imageImportInFlight,
-                pdfExportInFlight = pdfExportInFlight,
-            ),
-            dialogsUiState = CanvasDialogsUiState(
-                pageLayout = pageLayout,
-                noteId = noteId,
-                pdfExportDefaultFileName = pdfExportDefaultFileName,
-                drawingData = drawingData,
-                canvasConfig = canvasConfig,
-                pageContents = pageContents.toList(),
-                imageObjects = imageObjects.toList(),
-                noteContentFileStore = noteContentFileStore,
-                pdfExportInFlight = pdfExportInFlight,
-                pdfImportAnchorPageIndex = pdfImportAnchorPageIndex,
-                pdfImportAnchorPageCount = pdfImportAnchorPageCount,
-                pdfImportInsertionPoint = pdfImportInsertionPoint,
-                showPdfImportDialog = showPdfImportDialog,
-                showPdfExportScreen = showPdfExportScreen,
-                pdfImportErrorMessage = pdfImportErrorMessage,
-                imageImportErrorMessage = imageImportErrorMessage,
-                pdfExportErrorMessage = pdfExportErrorMessage,
-                showMathEditor = showMathEditor,
-                mathEditorRequest = mathEditorRequest,
-                currentMathPageWidgets = currentMathPageWidgets(),
-                activeMathPageIndex = activeMathPageIndex,
-            ),
-        )
-    }
+            CanvasChromeLayer(
+                controller = canvasController,
+                toolbarUiState = CanvasToolbarUiState(
+                    toolbarConfig = toolbarConfig,
+                    selectedToolType = selectedToolType,
+                    activeMenuTool = activeMenuTool,
+                    selectedPenPresetId = selectedPenPresetId,
+                    selectedHighlighterPresetId = selectedHighlighterPresetId,
+                    penPreset1 = penPreset1,
+                    penPreset2 = penPreset2,
+                    pencilPreset = pencilPreset,
+                    highlighterPreset1 = highlighterPreset1,
+                    highlighterPreset2 = highlighterPreset2,
+                    eraserSize = eraserSize,
+                    pdfImportInFlight = pdfImportInFlight,
+                    selectedShapeMode = selectedShapeMode,
+                    imageImportInFlight = imageImportInFlight,
+                    pdfExportInFlight = pdfExportInFlight,
+                ),
+                dialogsUiState = CanvasDialogsUiState(
+                    pageLayout = pageLayout,
+                    noteId = noteId,
+                    pdfExportDefaultFileName = pdfExportDefaultFileName,
+                    drawingData = drawingData,
+                    canvasConfig = canvasConfig,
+                    pageContents = pageContents.toList(),
+                    imageObjects = imageObjects.toList(),
+                    noteContentFileStore = noteContentFileStore,
+                    pdfExportInFlight = pdfExportInFlight,
+                    pdfImportAnchorPageIndex = pdfImportAnchorPageIndex,
+                    pdfImportAnchorPageCount = pdfImportAnchorPageCount,
+                    pdfImportInsertionPoint = pdfImportInsertionPoint,
+                    showPdfImportDialog = showPdfImportDialog,
+                    showPdfExportScreen = showPdfExportScreen,
+                    pdfImportErrorMessage = pdfImportErrorMessage,
+                    imageImportErrorMessage = imageImportErrorMessage,
+                    pdfExportErrorMessage = pdfExportErrorMessage,
+                    showMathEditor = showMathEditor,
+                    mathEditorRequest = mathEditorRequest,
+                    currentMathPageWidgets = currentMathPageWidgets(),
+                    activeMathPageIndex = activeMathPageIndex,
+                ),
+            )
+        },
+    )
 }
 }

@@ -60,6 +60,30 @@ internal class CanvasPdfExportController(
         }
     }
 
+    fun openExportScreen(
+        isExportInFlight: Boolean,
+        onReady: (String) -> Unit,
+    ): Job? {
+        if (isExportInFlight) {
+            return null
+        }
+        return loadDefaultFileName(onReady)
+    }
+
+    fun requestExportWithFilePicker(
+        isExportInFlight: Boolean,
+        fileName: String,
+        options: NotePdfExportOptions,
+        setPendingOptions: (NotePdfExportOptions) -> Unit,
+        launchFilePicker: (String) -> Unit,
+    ) {
+        if (isExportInFlight) {
+            return
+        }
+        setPendingOptions(options)
+        launchFilePicker(fileName)
+    }
+
     fun exportToUri(
         targetUri: Uri,
         options: NotePdfExportOptions?,
