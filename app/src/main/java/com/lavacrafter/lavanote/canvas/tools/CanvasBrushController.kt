@@ -1,0 +1,59 @@
+package com.lavacrafter.notes.canvas.tools
+
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+import android.graphics.Color as AndroidColor
+import androidx.compose.ui.graphics.toArgb
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.ToolType
+import kotlinx.coroutines.flow.first
+
+internal class CanvasBrushController(
+    private val state: CanvasBrushState,
+    private val appPreferences: AppPreferences,
+) {
+    fun currentBrush(selectedToolType: ToolType): Brush {
+        return when (selectedToolType) {
+            ToolType.PEN -> brushFromPreset(state.presetState(state.selectedPenPresetId))
+            ToolType.HIGHLIGHTER -> brushFromPreset(state.presetState(state.selectedHighlighterPresetId))
+            ToolType.ERASER -> Brush(ToolType.ERASER, AndroidColor.WHITE, state.eraserSize, 1f, PenMode.FIXED, epsilon = 0.1f)
+            ToolType.LASSO -> Brush.createDefault()
+            ToolType.SHAPES -> brushFromPreset(state.presetState(state.selectedPenPresetId), type = ToolType.SHAPES)
+        }
+    }
+
+    suspend fun load() {
+        state.restore(appPreferences.brushSettings.first())
+    }
+
+    suspend fun saveDebounced() {
+        appPreferences.setBrushSettings(state.snapshot())
+    }
+
+    private fun brushFromPreset(preset: BrushPresetState, type: ToolType = preset.id.toolType()): Brush {
+        return Brush(
+            type = type,
+            color = preset.effectiveColor.toArgb(),
+            size = preset.size,
+            alpha = if (preset.id.supportsOpacity()) preset.alpha else 1f,
+            penMode = preset.id.penMode(),
+            epsilon = 0.1f,
+        )
+    }
+}

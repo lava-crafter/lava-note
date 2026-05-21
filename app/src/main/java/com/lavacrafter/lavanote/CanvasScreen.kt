@@ -136,8 +136,10 @@ import com.lavacrafter.notes.canvas.rememberCanvasController
 import com.lavacrafter.notes.canvas.CanvasController
 import com.lavacrafter.notes.canvas.CanvasToolbarActions
 import com.lavacrafter.notes.canvas.CanvasDialogActions
+import com.lavacrafter.notes.canvas.rememberCanvasDocumentState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
+import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.input.CanvasSelectionOverlayInput
@@ -164,10 +166,13 @@ import com.lavacrafter.notes.canvas.ui.CanvasToolbarUiState
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarLayer
 import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.canvas.page.resolveStrokePageIndex
+import com.lavacrafter.notes.canvas.page.CanvasPageController
 import com.lavacrafter.notes.canvas.pdf.defaultPdfExportFileName
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
-import com.lavacrafter.notes.canvas.tools.BrushPresetId
-import com.lavacrafter.notes.canvas.tools.BrushPresetState
+import com.lavacrafter.notes.canvas.tools.CanvasBrushController
+import com.lavacrafter.notes.canvas.tools.rememberCanvasBrushState
+import com.lavacrafter.notes.canvas.math.CanvasMathController
+import com.lavacrafter.notes.canvas.math.rememberCanvasMathState
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
 import com.lavacrafter.notes.canvas.tools.penMode
 import com.lavacrafter.notes.canvas.tools.supportsOpacity
@@ -237,7 +242,6 @@ fun CanvasScreen(
 ) {
     // --- State Management ---
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
-    val drawingData = remember(noteId) { DrawingData() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val activity = context as? ComponentActivity
@@ -247,6 +251,11 @@ fun CanvasScreen(
     // Selection state for lasso and transformation tools.
     val selectionController = remember(noteId) { SelectionController() }
     val strokeSelectionState = remember(noteId) { StrokeSelectionState() }
+    val documentState = rememberCanvasDocumentState(noteId)
+    val drawingData = documentState.drawingData
+    val mathWidgets = documentState.mathWidgets
+    val pageContents = documentState.pageContents
+    val imageObjects = documentState.imageObjects
     val viewRefs = rememberCanvasViewRefs()
     val selectionOverlayViewRef = viewRefs.selectionOverlayViewRef
     val inProgressViewRef = viewRefs.inProgressViewRef
@@ -264,6 +273,13 @@ fun CanvasScreen(
         noteId = noteId,
         initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
     )
+    val brushState = rememberCanvasBrushState(noteId)
+    val brushController = remember(noteId, appPreferences, brushState) {
+        CanvasBrushController(
+            state = brushState,
+            appPreferences = appPreferences,
+        )
+    }
 
     // Versioning to trigger redraws when content is loaded from disk.
     var loadVersion by canvasUiState::loadVersion
@@ -307,9 +323,6 @@ fun CanvasScreen(
     val pendingShapeStrokes = remember(noteId) { mutableStateListOf<Stroke>() }
     val shapeRecognitionScope = rememberCoroutineScope()
     val flushPendingShapeStrokesRef = remember(noteId) { AtomicReference<(String) -> Unit>({}) }
-    val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
-    val pageContents = remember(noteId) { mutableStateListOf<PageContentData>() }
-    val imageObjects = remember(noteId) { mutableStateListOf<ImageObjectData>() }
     val historyController = remember(noteId, drawingData, imageObjects) {
         CanvasHistoryController(
             drawingData = drawingData,
@@ -329,8 +342,7 @@ fun CanvasScreen(
     }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
-    var activeMathPageIndex by canvasUiState::activeMathPageIndex
-    var selectedMathWidgetIndex by canvasUiState::selectedMathWidgetIndex
+    val mathState = rememberCanvasMathState(noteId)
     var selectedImageObjectId by canvasUiState::selectedImageObjectId
     var imageTransformStartObject by canvasUiState::imageTransformStartObject
     var selectionOverlayLongPressDetector by canvasUiState::selectionOverlayLongPressDetector
@@ -345,15 +357,15 @@ fun CanvasScreen(
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
-    var mathModeEnabled by canvasUiState::mathModeEnabled
+    var mathModeEnabled by mathState::mathModeEnabled
     var mathMenuVisible by canvasUiState::mathMenuVisible
-    var showMathEditor by canvasUiState::showMathEditor
-    var stylusPointPreviewPinned by canvasUiState::stylusPointPreviewPinned
-    var mathEditorOperation by canvasUiState::mathEditorOperation
+    var showMathEditor by mathState::showMathEditor
+    var stylusPointPreviewPinned by mathState::stylusPointPreviewPinned
+    var mathEditorOperation by mathState::mathEditorOperation
     var mathEditorRequest by remember(noteId) {
-        mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, selectedMathWidgetIndex, mathWidgets.filter { it.pageIndex == activeMathPageIndex }))
+        mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, mathState.selectedMathWidgetIndex, documentState.currentMathPageWidgets(mathState.activeMathPageIndex)))
     }
-    var mathSelectionPreviewWidgetIndex by canvasUiState::mathSelectionPreviewWidgetIndex
+    var mathSelectionPreviewWidgetIndex by mathState::mathSelectionPreviewWidgetIndex
     var showPdfImportDialog by rememberSaveable { mutableStateOf(false) }
     var pdfImportInsertionPoint by rememberSaveable {
         mutableStateOf(PdfImportInsertionPoint.AFTER_CURRENT_PAGE)
@@ -380,8 +392,8 @@ fun CanvasScreen(
     var savedCanvasHeight by canvasUiState::savedCanvasHeight
 
     var selectedToolType by canvasUiState::selectedToolType
-    var selectedPenPresetId by canvasUiState::selectedPenPresetId
-    var selectedHighlighterPresetId by canvasUiState::selectedHighlighterPresetId
+    var selectedPenPresetId by brushState::selectedPenPresetId
+    var selectedHighlighterPresetId by brushState::selectedHighlighterPresetId
     var selectedShapeMode by canvasUiState::selectedShapeMode
     var brushSettingsLoaded by canvasUiState::brushSettingsLoaded
 
@@ -401,15 +413,9 @@ fun CanvasScreen(
         lowLatencyHostRef.value?.visibility = if (inProgressOverlayVisible && !isTransforming) android.view.View.VISIBLE else android.view.View.INVISIBLE
     }
 
-    fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {
-        drawingData.strokes.toList()
-    }
-
     fun syncMathOverlay() {
         mathOverlayViewRef.value?.invalidate()
     }
-
-    fun currentMathPageWidgets(): List<MathWidget> = mathWidgets.filter { it.pageIndex == activeMathPageIndex }
 
     fun cancelHistoryPrefetch() {
         historyPrefetchJobRef.getAndSet(null)?.cancel()
@@ -417,12 +423,6 @@ fun CanvasScreen(
     
     fun scheduleHistoryPrefetch() {
         // No-op
-    }
-
-    fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
-        if (index in mathWidgets.indices) {
-            mathWidgets[index] = updater(mathWidgets[index])
-        }
     }
 
     fun replaceImageObject(updated: ImageObjectData) {
@@ -436,10 +436,6 @@ fun CanvasScreen(
 
     fun drainFinishedInkCleanupQueue(inkView: InProgressStrokesView) {
         inkBackend.removeFinishedInkStrokes(inkView, emptySet())
-    }
-
-    fun addMathWidgets(newWidgets: List<MathWidget>) {
-        mathWidgets.addAll(newWidgets)
     }
 
     val persistenceController = remember(noteId, persistenceScope, contentRepository, onPreviewPathUpdated) {
@@ -486,11 +482,7 @@ fun CanvasScreen(
                     unfinishedStroke
                 }
             },
-            snapshotCurrentStrokes = {
-                synchronized(drawingData.lock) {
-                    drawingData.strokes.toList()
-                }
-            }
+            snapshotCurrentStrokes = documentState::snapshotCurrentStrokes
         )
     }
     val pendingOperationCount = persistenceController.pendingOperationCount
@@ -508,6 +500,19 @@ fun CanvasScreen(
         return persistenceController.compactNow()
     }
 
+    val mathController = remember(noteId, mathState, documentState, contentRepository, persistenceController) {
+        CanvasMathController(
+            noteId = noteId,
+            state = mathState,
+            documentState = documentState,
+            contentRepository = contentRepository,
+            persistChanges = ::persistChanges,
+            scope = scope,
+        )
+    }
+    var activeMathPageIndex by mathState::activeMathPageIndex
+    var selectedMathWidgetIndex by mathState::selectedMathWidgetIndex
+
     val viewportController = remember(noteId, scope, viewportScroller, noteDao, canvasUiState) {
         CanvasViewportController(
             noteId = noteId,
@@ -518,7 +523,7 @@ fun CanvasScreen(
             canvasPageGapPxProvider = { canvasPageGapPx },
             pageContentsProvider = { pageContents.toList() },
             imageObjectsProvider = { imageObjects.toList() },
-            mathWidgetsProvider = { mathWidgets.toList() },
+            mathWidgetsProvider = { documentState.mathWidgets.toList() },
             strokePageCountProvider = {
                 synchronized(drawingData.lock) {
                     (drawingData.strokes.maxOfOrNull { it.pageIndex } ?: -1) + 1
@@ -534,10 +539,18 @@ fun CanvasScreen(
         )
     }
 
+    val pageController = remember(noteId, documentState, viewportController, contentRepository) {
+        CanvasPageController(
+            noteId = noteId,
+            documentState = documentState,
+            viewportController = viewportController,
+            contentRepository = contentRepository,
+            persistChanges = ::persistChanges,
+        )
+    }
+
     fun persistMathWidgets() {
-        persistChanges("saveMathWidgets noteId=$noteId") {
-            contentRepository.saveMathWidgets(noteId, mathWidgets.toList())
-        }
+        mathController.persistMathWidgets()
     }
 
     fun persistImageObjects() {
@@ -615,16 +628,8 @@ fun CanvasScreen(
             android.util.Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
             NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pageContents = emptyList(), pendingOperationCount = 0)
         }
-        synchronized(drawingData.lock) {
-            drawingData.strokes.replaceAll(result.strokes)
-            historyController.clearHistory()
-        }
-        mathWidgets.clear()
-        mathWidgets.addAll(result.mathWidgets)
-        pageContents.clear()
-        pageContents.addAll(result.pageContents)
-        imageObjects.clear()
-        imageObjects.addAll(result.imageObjects)
+        documentState.applyLoadResult(result)
+        historyController.clearHistory()
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()
         selectionMenuVisible = false
@@ -642,22 +647,6 @@ fun CanvasScreen(
     
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
 
-    val penPreset1 = remember(noteId) {
-        BrushPresetState(BrushPresetId.PEN_1, ComposeColor.Black, 5f, 1f)
-    }
-    val penPreset2 = remember(noteId) {
-        BrushPresetState(BrushPresetId.PEN_2, ComposeColor(0xFF1565C0), 5.5f, 1f)
-    }
-    val pencilPreset = remember(noteId) {
-        BrushPresetState(BrushPresetId.PENCIL, ComposeColor(0xFF616161), 4.5f, 0.72f)
-    }
-    val highlighterPreset1 = remember(noteId) {
-        BrushPresetState(BrushPresetId.HIGHLIGHTER_1, ComposeColor(0xFFF9A825), 30f, 0.4f)
-    }
-    val highlighterPreset2 = remember(noteId) {
-        BrushPresetState(BrushPresetId.HIGHLIGHTER_2, ComposeColor(0xFF80CBC4), 30f, 0.4f)
-    }
-
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
     val displayPredictionProfile = remember(displayRefreshRate) {
         resolveStrokePredictionProfile(
@@ -668,59 +657,44 @@ fun CanvasScreen(
     }
     val canvasInputRouter = remember(noteId, selectionSessionController) { CanvasInputRouter(canvasUiState, selectionSessionController) }
 
-    fun brushSettingsSnapshot(): BrushSettingsSnapshot {
-        return BrushSettingsSnapshot(
-            selectedPenPresetId = selectedPenPresetId.name,
-            selectedHighlighterPresetId = selectedHighlighterPresetId.name,
-            pen1 = penPreset1.snapshot(),
-            pen2 = penPreset2.snapshot(),
-            pencil = pencilPreset.snapshot(),
-            highlighter1 = highlighterPreset1.snapshot(),
-            highlighter2 = highlighterPreset2.snapshot()
-        )
-    }
-
-    fun applyBrushSettingsSnapshot(snapshot: BrushSettingsSnapshot) {
-        penPreset1.restore(snapshot.pen1)
-        penPreset2.restore(snapshot.pen2)
-        pencilPreset.restore(snapshot.pencil)
-        highlighterPreset1.restore(snapshot.highlighter1)
-        highlighterPreset2.restore(snapshot.highlighter2)
-
-        selectedPenPresetId = runCatching { BrushPresetId.valueOf(snapshot.selectedPenPresetId) }
-            .getOrDefault(BrushPresetId.PEN_1)
-            .takeIf { it.toolType() == ToolType.PEN }
-            ?: BrushPresetId.PEN_1
-        selectedHighlighterPresetId = runCatching { BrushPresetId.valueOf(snapshot.selectedHighlighterPresetId) }
-            .getOrDefault(BrushPresetId.HIGHLIGHTER_1)
-            .takeIf { it.toolType() == ToolType.HIGHLIGHTER }
-            ?: BrushPresetId.HIGHLIGHTER_1
-    }
-
     fun openMathEditor(operation: MathEditorOperation) {
-        mathEditorOperation = operation
-        mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedMathWidgetIndex, currentMathPageWidgets())
-        stylusPointPreviewPinned = false
-        mathSelectionPreviewWidgetIndex = null
-        mathOverlayViewRef.value?.previewWidgetIndex = null
-        mathModeEnabled = true
-        showMathEditor = true
+        mathController.openMathEditor(operation)
     }
 
     LaunchedEffect(noteId) {
-        applyBrushSettingsSnapshot(appPreferences.brushSettings.first())
+        brushController.load()
         brushSettingsLoaded = true
     }
 
-    LaunchedEffect(brushSettingsLoaded, selectedPenPresetId, selectedHighlighterPresetId, penPreset1.color, penPreset1.size, penPreset1.alpha, penPreset2.color, penPreset2.size, penPreset2.alpha, pencilPreset.color, pencilPreset.size, pencilPreset.alpha, highlighterPreset1.color, highlighterPreset1.size, highlighterPreset1.alpha, highlighterPreset2.color, highlighterPreset2.size, highlighterPreset2.alpha) {
+    LaunchedEffect(
+        brushSettingsLoaded,
+        brushState.selectedPenPresetId,
+        brushState.selectedHighlighterPresetId,
+        brushState.penPreset1.color,
+        brushState.penPreset1.size,
+        brushState.penPreset1.alpha,
+        brushState.penPreset2.color,
+        brushState.penPreset2.size,
+        brushState.penPreset2.alpha,
+        brushState.pencilPreset.color,
+        brushState.pencilPreset.size,
+        brushState.pencilPreset.alpha,
+        brushState.highlighterPreset1.color,
+        brushState.highlighterPreset1.size,
+        brushState.highlighterPreset1.alpha,
+        brushState.highlighterPreset2.color,
+        brushState.highlighterPreset2.size,
+        brushState.highlighterPreset2.alpha,
+        brushState.eraserSize,
+    ) {
         if (!brushSettingsLoaded) {
             return@LaunchedEffect
         }
         delay(250)
-        appPreferences.setBrushSettings(brushSettingsSnapshot())
+        brushController.saveDebounced()
     }
 
-    var eraserSize by remember { mutableStateOf(40f) }
+    var eraserSize by brushState::eraserSize
     var isEraserActive by remember { mutableStateOf(false) }
 
     BackHandler {
@@ -736,81 +710,10 @@ fun CanvasScreen(
         }
     }
 
-    fun brushPresetState(id: BrushPresetId): BrushPresetState {
-        return when (id) {
-            BrushPresetId.PEN_1 -> penPreset1
-            BrushPresetId.PEN_2 -> penPreset2
-            BrushPresetId.PENCIL -> pencilPreset
-            BrushPresetId.HIGHLIGHTER_1 -> highlighterPreset1
-            BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset2
-        }
-    }
-
-    val currentBrush = remember(
-        selectedToolType,
-        selectedPenPresetId,
-        selectedHighlighterPresetId,
-        penPreset1.color,
-        penPreset1.size,
-        penPreset1.alpha,
-        penPreset2.color,
-        penPreset2.size,
-        penPreset2.alpha,
-        pencilPreset.color,
-        pencilPreset.size,
-        pencilPreset.alpha,
-        highlighterPreset1.color,
-        highlighterPreset1.size,
-        highlighterPreset1.alpha,
-        highlighterPreset2.color,
-        highlighterPreset2.size,
-        highlighterPreset2.alpha,
-        eraserSize
-    ) {
-        when (selectedToolType) {
-            ToolType.PEN -> {
-                val preset = brushPresetState(selectedPenPresetId)
-                Brush(
-                    ToolType.PEN,
-                    preset.effectiveColor.toArgb(),
-                    preset.size,
-                    if (preset.id.supportsOpacity()) preset.alpha else 1f,
-                    preset.id.penMode(),
-                    epsilon = 0.1f
-                )
-            }
-            ToolType.HIGHLIGHTER -> {
-                val preset = brushPresetState(selectedHighlighterPresetId)
-                Brush(
-                    ToolType.HIGHLIGHTER,
-                    preset.effectiveColor.toArgb(),
-                    preset.size,
-                    if (preset.id.supportsOpacity()) preset.alpha else 1f,
-                    preset.id.penMode(),
-                    epsilon = 0.1f
-                )
-            }
-            ToolType.ERASER -> Brush(ToolType.ERASER, Color.WHITE, eraserSize, 1f, PenMode.FIXED, epsilon = 0.1f)
-            ToolType.LASSO -> Brush.createDefault()
-            ToolType.SHAPES -> {
-                val preset = brushPresetState(selectedPenPresetId)
-                Brush(
-                    ToolType.SHAPES,
-                    preset.effectiveColor.toArgb(),
-                    preset.size,
-                    if (preset.id.supportsOpacity()) preset.alpha else 1f,
-                    preset.id.penMode(),
-                    epsilon = 0.1f
-                )
-            }
-        }
-    }
+    val currentBrush = brushController.currentBrush(selectedToolType)
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
     val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
     val touchNavigationActiveState = rememberUpdatedState(touchNavigationActive)
-    val mathModeEnabledState = rememberUpdatedState(mathModeEnabled)
-    val showMathEditorState = rememberUpdatedState(showMathEditor)
-    val mathEditorRequestState = rememberUpdatedState(mathEditorRequest)
     val currentBrushState = rememberUpdatedState(currentBrush)
 
     fun resetLassoState() {
@@ -838,10 +741,10 @@ fun CanvasScreen(
         }
     }
 
-    LaunchedEffect(mathModeEnabled, selectedToolType) {
-        if (!mathModeEnabled) {
+    LaunchedEffect(mathState.mathModeEnabled, selectedToolType) {
+        if (!mathState.mathModeEnabled) {
             mathMenuVisible = false
-            showMathEditor = false
+            mathController.onMathEditorDismissed()
             return@LaunchedEffect
         }
         if (selectedToolType == ToolType.LASSO) {
@@ -953,6 +856,17 @@ fun CanvasScreen(
         selectionUiController.selectImageObject(imageObject, showMenu)
     }
 
+    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewRef, scope) {
+        CanvasImageImportController(
+            noteId = noteId,
+            contentRepository = contentRepository,
+            documentState = documentState,
+            historyController = historyController,
+            historyCanvasViewProvider = { historyCanvasViewRef.value },
+            scope = scope,
+        )
+    }
+
     val imageImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
@@ -960,37 +874,26 @@ fun CanvasScreen(
             return@rememberLauncherForActivityResult
         }
 
-        scope.launch {
-            imageImportInFlight = true
-            imageImportErrorMessage = null
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    contentRepository.importImage(
-                        noteId = noteId,
-                        sourceUri = selectedUri,
-                        pageIndex = imageImportAnchorPageIndex,
-                        pageWidthPx = imageImportAnchorPageWidth,
-                        pageHeightPx = imageImportAnchorPageHeight,
-                    )
-                } ?: throw IllegalStateException("Unable to import image. Supported formats: JPG, PNG, WEBP, BMP.")
-                imageObjects.add(result.imageObject)
-                synchronized(drawingData.lock) {
-                    historyController.addUndoAction(HistoryAction.AddImageObject(result.imageObject))
-                    historyController.clearRedo()
-                }
-                historyCanvasViewRef.value?.rebuildHistory()
-                selectImageObject(result.imageObject, showMenu = true)
+        imageImportController.importImage(
+            sourceUri = selectedUri,
+            pageIndex = imageImportAnchorPageIndex,
+            pageWidthPx = imageImportAnchorPageWidth,
+            pageHeightPx = imageImportAnchorPageHeight,
+            onStarted = {
+                imageImportInFlight = true
+                imageImportErrorMessage = null
+            },
+            onImported = { imageObject ->
+                selectImageObject(imageObject, showMenu = true)
                 Toast.makeText(context, "Image imported.", Toast.LENGTH_SHORT).show()
-            } catch (throwable: Throwable) {
-                if (throwable is java.util.concurrent.CancellationException) {
-                    throw throwable
-                }
-                imageImportErrorMessage = throwable.message?.takeIf { it.isNotBlank() }
-                    ?: "Unable to import image."
-            } finally {
+            },
+            onError = { errorMessage ->
+                imageImportErrorMessage = errorMessage
+            },
+            onFinished = {
                 imageImportInFlight = false
-            }
-        }
+            },
+        )
     }
 
     fun clearSelectionUi() {
@@ -1233,13 +1136,9 @@ fun CanvasScreen(
                 if (exportPageLayout == null) {
                     null
                 } else {
-                    CanvasPdfExportSnapshot(
-                        drawingData = drawingData,
-                        mathWidgets = mathWidgets.toList(),
+                    documentState.snapshotForExport(
                         pageLayout = exportPageLayout,
                         canvasConfig = canvasConfig,
-                        pageContents = pageContents.toList(),
-                        imageObjects = imageObjects.toList(),
                         noteContentFileStore = noteContentFileStore,
                     )
                 }
@@ -1331,44 +1230,31 @@ fun CanvasScreen(
         }
 
         LaunchedEffect(currentPageIndex) {
-            activeMathPageIndex = currentPageIndex
-            selectedMathWidgetIndex = null
-            mathSelectionPreviewWidgetIndex = null
+            mathController.onCurrentPageChanged(currentPageIndex)
             syncMathOverlay()
         }
 
         fun addNextPage() {
-            val layout = pageLayout ?: return
-            val currentScale = currentCanvasScale()
-            val updatedPageContents = PageLayout.canonicalPageContents(
-                pageContents = pageContents.toList(),
-                minimumPageCount = layout.pageCount + 1,
-                legacyDocumentHeightPx = savedCanvasHeight,
-                legacyPageHeightPx = viewportController.currentPageHeightPx()
-            )
-            pageContents.clear()
-            pageContents.addAll(updatedPageContents)
-            val updatedLayout = viewportController.currentPageLayout() ?: return
-            viewportController.persistCanvasMetrics()
-            selectionMenuVisible = false
-            selectionMenuAnchor = null
-            val newPageIndex = updatedLayout.pageCount - 1
-            val targetOffsetY = topAnchorY - updatedLayout.pageTop(newPageIndex) * currentScale
-            val normalizedOffsets = viewportController.normalizedViewportOffsets(
-                proposedOffsetX = offsetX,
-                proposedOffsetY = targetOffsetY,
-                currentScale = currentScale,
+            pageController.addNextPageAndScrollToIt(
+                currentOffsetX = offsetX,
                 viewportWidth = maxWidth,
                 viewportHeight = maxHeight,
+                currentScale = currentCanvasScale(),
+                topAnchorY = topAnchorY,
                 toolbarHeightPx = toolbarHeightPx,
                 canvasTopGapPx = canvasTopGapPx,
+                legacyDocumentHeightPx = savedCanvasHeight,
+                legacyPageHeightPx = viewportController.currentPageHeightPx(),
+                setOffsets = { newOffsetX, newOffsetY ->
+                    offsetX = newOffsetX
+                    offsetY = newOffsetY
+                },
+                clearSelectionUi = {
+                    selectionMenuVisible = false
+                    selectionMenuAnchor = null
+                },
             )
-            offsetX = normalizedOffsets.x
-            offsetY = normalizedOffsets.y
-            persistChanges("savePageContents noteId=$noteId") {
-                contentRepository.savePageContents(noteId, updatedPageContents)
-            }
-    }
+        }
     
     LaunchedEffect(canvasDimensions, maxWidth, maxHeight, toolbarBoundsPx, statusBarHeightPx) {
             viewportController.handleViewportSizeChanged(
@@ -1535,11 +1421,11 @@ fun CanvasScreen(
                     noteContentFileStore = noteContentFileStore,
                 ),
                 mathState = CanvasSurfaceMathState(
-                    currentMathPageWidgets = currentMathPageWidgets(),
+                    currentMathPageWidgets = mathController.currentMathPageWidgets(),
                     selectedMathWidgetIndex = selectedMathWidgetIndex,
                     mathSelectionPreviewWidgetIndex = mathSelectionPreviewWidgetIndex,
-                    mathModeEnabled = mathModeEnabledState.value,
-                    showMathEditor = showMathEditorState.value,
+                    mathModeEnabled = mathState.mathModeEnabled,
+                    showMathEditor = mathState.showMathEditor,
                 ),
                 renderState = CanvasSurfaceRenderState(
                     viewportTransform = viewportTransform,
@@ -1815,35 +1701,24 @@ fun CanvasScreen(
                 onDismissImageImportError = { imageImportErrorMessage = null },
                 onDismissPdfExportError = { pdfExportErrorMessage = null },
                 onDismissMathEditor = {
-                    showMathEditor = false
-                    mathModeEnabled = false
-                    stylusPointPreviewPinned = false
+                    mathController.onMathEditorDismissed()
                     setMathSelectionPreview(null)
                 },
                 onMathEditorRequestChange = { newRequest ->
-                    val selectionChanged = newRequest.selectionChangedComparedTo(mathEditorRequest)
-                    val supportsPinnedPointHover =
-                        newRequest.operation == MathEditorOperation.POINT &&
-                            newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
-                    if (!supportsPinnedPointHover) {
-                        stylusPointPreviewPinned = false
-                    }
-                    mathEditorRequest = newRequest
-                    mathEditorOperation = newRequest.operation
-                    selectedMathWidgetIndex = newRequest.selectedWidgetIndex
+                    val selectionChanged = mathController.onMathEditorRequestChange(newRequest)
                     if (selectionChanged) {
                         setMathSelectionPreview(null)
                         syncMathOverlay()
                     }
                 },
                 onCreateMathWidgets = { newWidgets ->
-                    addMathWidgets(newWidgets)
+                    mathController.addMathWidgets(newWidgets)
                     setMathSelectionPreview(null)
                     syncMathOverlay()
                 },
                 onRenameSelectedWidget = { newLabel ->
                     selectedMathWidgetIndex?.let { index ->
-                        updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
+                        mathController.updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
                     }
                 },
             )
@@ -1856,11 +1731,11 @@ fun CanvasScreen(
                     activeMenuTool = activeMenuTool,
                     selectedPenPresetId = selectedPenPresetId,
                     selectedHighlighterPresetId = selectedHighlighterPresetId,
-                    penPreset1 = penPreset1,
-                    penPreset2 = penPreset2,
-                    pencilPreset = pencilPreset,
-                    highlighterPreset1 = highlighterPreset1,
-                    highlighterPreset2 = highlighterPreset2,
+                    penPreset1 = brushState.penPreset1,
+                    penPreset2 = brushState.penPreset2,
+                    pencilPreset = brushState.pencilPreset,
+                    highlighterPreset1 = brushState.highlighterPreset1,
+                    highlighterPreset2 = brushState.highlighterPreset2,
                     eraserSize = eraserSize,
                     pdfImportInFlight = pdfImportInFlight,
                     selectedShapeMode = selectedShapeMode,
@@ -1887,8 +1762,8 @@ fun CanvasScreen(
                     pdfExportErrorMessage = pdfExportErrorMessage,
                     showMathEditor = showMathEditor,
                     mathEditorRequest = mathEditorRequest,
-                    currentMathPageWidgets = currentMathPageWidgets(),
-                    activeMathPageIndex = activeMathPageIndex,
+                    currentMathPageWidgets = mathController.currentMathPageWidgets(),
+                    activeMathPageIndex = mathState.activeMathPageIndex,
                 ),
             )
         },
