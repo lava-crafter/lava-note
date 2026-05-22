@@ -278,7 +278,7 @@ class StrokeManager {
                 previousState = filterState
             )
             val sample = processedSample.sample
-            if (sample.y < data.pageBounds.top || sample.y >= data.pageBounds.bottom) {
+            if (sample.x < data.pageBounds.left || sample.x > data.pageBounds.right || sample.y < data.pageBounds.top || sample.y >= data.pageBounds.bottom) {
                 continue
             }
             if (lastSample == sample) {
@@ -299,7 +299,7 @@ class StrokeManager {
             previousState = filterState
         )
         val currentSample = processedCurrentSample.sample
-        if (currentSample.y < data.pageBounds.top || currentSample.y >= data.pageBounds.bottom) {
+        if (currentSample.x < data.pageBounds.left || currentSample.x > data.pageBounds.right || currentSample.y < data.pageBounds.top || currentSample.y >= data.pageBounds.bottom) {
             if (addedCount > 0) {
                 inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
                 if (lastSample != null) {

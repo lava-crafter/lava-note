@@ -35,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -844,6 +843,8 @@ fun CanvasScreen(
             currentCanvasScale = ::currentCanvasScale,
             currentPageLayout = { pageLayout },
             currentDocumentHeightPx = { viewportController.currentDocumentHeightPx() },
+            currentViewportWidthPx = { maxWidth },
+            currentViewportHeightPx = { maxHeight },
             canvasConfig = { canvasConfig },
             resolvePageSpecForPoint = { point ->
                 resolvePageSpecForPoint(
@@ -937,7 +938,7 @@ fun CanvasScreen(
         contentAlignment = Alignment.TopStart,
         surfaceLayer = {
             CanvasSurfaceLayer(
-                modifier = drawingSurfaceModifier.pointerInteropFilter { false },
+                modifier = drawingSurfaceModifier,
                 contentState = CanvasSurfaceContentState.from(
                     drawingData = drawingData,
                     canvasConfig = canvasConfig,
@@ -972,7 +973,10 @@ fun CanvasScreen(
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inProgressViewRef.value = it },
                     onLowLatencyTouchEvent = { inkView, rawEvent ->
-                        lowLatencyTouchDispatcher.onTouch(inkView, rawEvent, activePointerId)
+                        lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                    },
+                    onFinishedInkStrokes = { inkView, strokes ->
+                        strokeSession.commitAndDrainFinishedSdkStrokes(inkView, strokes)
                     },
                     onDrainFinishedInkCleanupQueue = ::drainFinishedInkCleanupQueue,
                     onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },

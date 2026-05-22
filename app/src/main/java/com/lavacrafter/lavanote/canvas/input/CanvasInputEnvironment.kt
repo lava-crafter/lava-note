@@ -13,6 +13,8 @@ internal data class CanvasInputEnvironment(
     val currentCanvasScale: () -> Float,
     val currentPageLayout: () -> PageLayout?,
     val currentDocumentHeightPx: () -> Float?,
+    val currentViewportWidthPx: () -> Float,
+    val currentViewportHeightPx: () -> Float,
     val canvasConfig: () -> CanvasConfig,
     val resolvePageSpecForPoint: (Offset) -> PageSpec?,
     val displayRefreshRate: () -> Float,

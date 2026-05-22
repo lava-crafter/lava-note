@@ -151,6 +151,7 @@ internal data class CanvasSurfaceCallbacks(
     val onLowLatencyHostCreated: (LowLatencyInProgressStrokesHost?) -> Unit,
     val onInProgressViewCreated: (InProgressStrokesView?) -> Unit,
     val onLowLatencyTouchEvent: (InProgressStrokesView, MotionEvent) -> Boolean,
+    val onFinishedInkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>) -> Unit,
     val onDrainFinishedInkCleanupQueue: (InProgressStrokesView) -> Unit,
     val onLowLatencyHostRender: () -> Unit,
     val onSelectionOverlayTouchEvent: (MotionEvent) -> Boolean,
@@ -277,7 +278,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                     inkView.addFinishedStrokesListener(object : androidx.ink.authoring.InProgressStrokesFinishedListener {
                         override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
                             if (strokes.isNotEmpty()) {
-                                callbacks.onLowLatencyHostRender()
+                                callbacks.onFinishedInkStrokes(inkView, strokes)
                             }
                         }
                     })

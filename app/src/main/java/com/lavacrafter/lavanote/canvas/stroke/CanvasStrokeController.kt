@@ -134,7 +134,12 @@ internal class CanvasStrokeController(
                     )
                     val pendingBounds = pendingStroke?.bounds
                     val sdkBounds = renderReadyStroke.bounds
-                    val mergedStroke = pendingStroke ?: renderReadyStroke
+                    val resolvedBounds = pendingBounds ?: sdkBounds
+                    val mergedStroke = if (resolvedBounds != renderReadyStroke.bounds) {
+                        renderReadyStroke.copy(bounds = resolvedBounds)
+                    } else {
+                        renderReadyStroke
+                    }
 
                     inProgressInkBrushes.remove(inkId)
 

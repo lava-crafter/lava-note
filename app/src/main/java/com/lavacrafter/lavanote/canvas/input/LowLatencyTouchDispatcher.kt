@@ -22,6 +22,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokesView
+import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.model.ToolType
 
 internal class LowLatencyTouchDispatcher(
@@ -34,8 +35,9 @@ internal class LowLatencyTouchDispatcher(
     private val strokeInputController: CanvasStrokeInputController,
     private val eraserController: CanvasEraserController,
 ) {
-    fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent, activePointerId: Int): Boolean {
+    fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent): Boolean {
         val event = rawEvent
+        val activePointerId = state.activePointerId
         val actionIndex = event.actionIndex
         val pointerId = event.getPointerId(actionIndex)
         val toolCheckIndex = when (event.actionMasked) {
@@ -95,7 +97,18 @@ internal class LowLatencyTouchDispatcher(
         val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
         val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
         val effectivelyEraser = environment.selectedToolType() == ToolType.ERASER || isSideButtonPressed
-        val pageSpec = environment.resolvePageSpecForPoint(documentPoint)
+        val fallbackDocumentBottomRight = viewport.screenToDocument(
+            Offset(environment.currentViewportWidthPx(), environment.currentViewportHeightPx())
+        )
+        val pageSpec = environment.resolvePageSpecForPoint(documentPoint) ?: resolvePageSpecForPoint(
+            pageLayout = environment.currentPageLayout(),
+            documentPoint = documentPoint,
+            fallbackPageWidthPx = environment.canvasConfig().dimensions?.width?.toFloat()
+                ?: fallbackDocumentBottomRight.x.coerceAtLeast(1f),
+            fallbackPageHeightPx = environment.currentDocumentHeightPx()
+                ?: environment.canvasConfig().dimensions?.height?.toFloat()
+                ?: fallbackDocumentBottomRight.y.coerceAtLeast(1f),
+        )
 
         eraserController.updateCursorState(
             event = event,

@@ -96,7 +96,7 @@ internal class InkStrokeInputHandler(
                     val pageBounds = RectF(0f, resolvedPageSpec.topPx, resolvedPageSpec.widthPx, resolvedPageSpec.bottomPx)
                     onActiveStrokePageBoundsChanged(pageBounds)
                     state.inProgressStrokeClipBounds = RectF(pageBounds)
-                    state.inProgressStrokeId = inkBackend.startStroke(event, activeBrush, resolvedPageSpec.index, pageBounds, currentStrokeUnitLengthCm())
+                    state.inProgressStrokeId = inkBackend.startStroke(documentEvent, activeBrush, resolvedPageSpec.index, pageBounds, currentStrokeUnitLengthCm())
                     val inkBrush = inkBackend.createInkBrush(activeBrush)
                     val inkInputTransform = viewport.inkInputTransform()
                     state.inProgressInkId = inkBackend.startInkStroke(inkView, event, pointerId, inkBrush, strokeEventToDocumentMatrix, inkInputTransform.strokeToWorldMatrix)
