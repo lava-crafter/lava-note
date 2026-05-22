@@ -41,20 +41,21 @@ internal class CanvasEraserController(
         documentEvent: MotionEvent,
         isEraserActive: Boolean,
     ) {
+        if (!isEraserActive) {
+            clearCursorState()
+            return
+        }
+
         state.activePredictionSession = null
-        if (isEraserActive) {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                    clearActiveEraserState()
-                }
-                else -> {
-                    val rawIdx = if (activePointerId != -1) rawEvent.findPointerIndex(activePointerId).takeIf { it != -1 } ?: rawEvent.actionIndex else rawEvent.actionIndex
-                    if (rawIdx != -1) state.cursorPosition = Offset(documentEvent.getX(rawIdx), documentEvent.getY(rawIdx))
-                    state.isEraserActive = true
-                }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                clearActiveEraserState()
             }
-        } else {
-            clearActiveEraserState()
+            else -> {
+                val rawIdx = if (activePointerId != -1) rawEvent.findPointerIndex(activePointerId).takeIf { it != -1 } ?: rawEvent.actionIndex else rawEvent.actionIndex
+                if (rawIdx != -1) state.cursorPosition = Offset(documentEvent.getX(rawIdx), documentEvent.getY(rawIdx))
+                state.isEraserActive = true
+            }
         }
     }
 
@@ -91,17 +92,21 @@ internal class CanvasEraserController(
         clearActiveEraserState()
     }
 
+    private fun clearCursorState() {
+        state.cursorPosition = null
+        state.isEraserActive = false
+    }
+
     private fun clearActiveEraserState() {
         state.activePointerId = -1
         state.activeStrokePageIndex = null
         state.activeStrokePageBounds = null
         state.activeStrokeEventToDocumentMatrix = null
-        state.cursorPosition = null
-        state.isEraserActive = false
         state.activePredictionSession = null
         state.inProgressInkId = null
         state.inProgressStrokeId = null
         state.inProgressOverlayVisible = false
+        clearCursorState()
     }
 
     private fun persistRemovedStrokes(removedStrokes: List<Stroke>) {
