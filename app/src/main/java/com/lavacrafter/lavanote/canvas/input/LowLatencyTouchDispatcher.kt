@@ -98,12 +98,6 @@ internal class LowLatencyTouchDispatcher(
         val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
         val effectivelyEraser = environment.selectedToolType() == ToolType.ERASER || isSideButtonPressed
         val pageSpec = environment.resolvePageSpecForPoint(documentPoint)
-        if ((event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) && pageSpec == null) {
-            Log.w(
-                "LowLatencyTouchDispatcher",
-                "pageSpec unresolved at down point=$documentPoint layout=${environment.currentPageLayout()} docHeight=${environment.currentDocumentHeightPx()} canvasDims=${environment.canvasConfig().dimensions} viewport=${environment.currentViewportWidthPx()}x${environment.currentViewportHeightPx()} scale=${viewport.safeScale} offset=(${viewport.offsetX},${viewport.offsetY})"
-            )
-        }
 
         eraserController.updateCursorState(
             event = event,
@@ -115,37 +109,45 @@ internal class LowLatencyTouchDispatcher(
 
         var handled = true
         when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                    if (state.inProgressInkId == null) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (state.inProgressInkId == null) {
+                    if (effectivelyEraser) {
+                        val spec = pageSpec ?: return false
+                        eraserController.handleDown(actionIndex, pointerId, eventToDocumentMatrix, currentScale, spec.index, RectF(0f, spec.topPx, spec.widthPx, spec.bottomPx), documentEvent)
+                    } else {
+                        strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                    }
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (activePointerId != -1) {
+                    val pointerIndex = event.findPointerIndex(activePointerId)
+                    if (pointerIndex != -1) {
                         if (effectivelyEraser) {
-                            val spec = pageSpec ?: return false
-                            eraserController.handleDown(actionIndex, pointerId, eventToDocumentMatrix, currentScale, spec.index, RectF(0f, spec.topPx, spec.widthPx, spec.bottomPx), documentEvent)
+                            val eraserPageIndex = state.activeStrokePageIndex ?: return false
+                            eraserController.handleMove(pointerIndex, eraserPageIndex, currentScale, documentEvent)
                         } else {
                             strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
                         }
                     }
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    if (activePointerId != -1) {
-                        val pointerIndex = event.findPointerIndex(activePointerId)
-                        if (pointerIndex != -1) {
-                            if (effectivelyEraser) {
-                                val eraserPageIndex = state.activeStrokePageIndex ?: return false
-                                eraserController.handleMove(pointerIndex, eraserPageIndex, currentScale, documentEvent)
-                            } else {
-                                strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
-                            }
-                        }
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                    if (pointerId == activePointerId) {
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (pointerId == activePointerId) {
+                    if (effectivelyEraser) {
+                        eraserController.handleUpOrCancel()
+                    } else {
                         strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
                     }
                 }
-                MotionEvent.ACTION_CANCEL -> {
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (effectivelyEraser) {
+                    eraserController.handleUpOrCancel()
+                } else {
                     strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
                 }
+            }
             else -> handled = false
         }
 
