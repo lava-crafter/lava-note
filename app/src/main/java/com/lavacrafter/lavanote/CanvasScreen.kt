@@ -251,7 +251,11 @@ fun CanvasScreen(
     val pdfImportController = session.pdfImportController
 
     fun refreshInProgressOverlayVisibility() {
-        lowLatencyHostRef.value?.visibility = if (inProgressOverlayVisible && !isTransforming) android.view.View.VISIBLE else android.view.View.INVISIBLE
+        lowLatencyHostRef.value?.let { host ->
+            host.visibility = android.view.View.VISIBLE
+            host.alpha = if (inProgressOverlayVisible && !isTransforming) 1f else 0f
+            host.inProgressView.visibility = android.view.View.VISIBLE
+        }
     }
 
     fun syncMathOverlay() {

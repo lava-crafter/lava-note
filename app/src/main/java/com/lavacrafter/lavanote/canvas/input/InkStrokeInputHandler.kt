@@ -144,6 +144,7 @@ internal class InkStrokeInputHandler(
                     onActiveStrokePageBoundsChanged(null)
                     onActivePointerIdChanged(-1)
                     onActiveStrokeEventToDocumentMatrixChanged(null)
+                    onInProgressOverlayVisibleChanged(false)
                     onRefreshInProgressOverlayVisibility()
                 }
             }
@@ -181,6 +182,7 @@ internal class InkStrokeInputHandler(
                 onActiveStrokePageBoundsChanged(null)
                 onActivePointerIdChanged(-1)
                 onActiveStrokeEventToDocumentMatrixChanged(null)
+                onInProgressOverlayVisibleChanged(false)
                 onRefreshInProgressOverlayVisibility()
             }
 
