@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class CanvasEraserController(
     private val state: StrokeInputState,
     private val eraseStrokesAt: (Float, Float, Float, Int) -> List<Stroke>,
+    private val onStrokesErased: () -> Unit,
     private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
     private val recordPendingOperation: () -> Unit,
     private val compactNow: () -> kotlinx.coroutines.Job?,
@@ -73,7 +74,7 @@ internal class CanvasEraserController(
         state.activeStrokePageIndex = pageSpecIndex
         state.activeStrokePageBounds = pageBounds
         val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, pageSpecIndex)
-        persistRemovedStrokes(removedStrokes)
+        handleRemovedStrokes(removedStrokes)
         return true
     }
 
@@ -84,7 +85,7 @@ internal class CanvasEraserController(
         documentEvent: MotionEvent,
     ): Boolean {
         val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), 20f / currentScale, eraserPageIndex)
-        persistRemovedStrokes(removedStrokes)
+        handleRemovedStrokes(removedStrokes)
         return true
     }
 
@@ -107,10 +108,15 @@ internal class CanvasEraserController(
         clearCursorState()
     }
 
-    private fun persistRemovedStrokes(removedStrokes: List<Stroke>) {
+    private fun handleRemovedStrokes(removedStrokes: List<Stroke>) {
         if (removedStrokes.isEmpty()) {
             return
         }
+        onStrokesErased()
+        persistRemovedStrokes(removedStrokes)
+    }
+
+    private fun persistRemovedStrokes(removedStrokes: List<Stroke>) {
         val removedIds = removedStrokes.map { it.id }
         persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
             contentRepository.appendRemoveMany(noteId, removedIds)
