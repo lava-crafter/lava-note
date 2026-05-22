@@ -21,6 +21,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.NotePdfExportOptions
 import com.lavacrafter.notes.PdfImportInsertionPoint
+import com.lavacrafter.notes.canvas.ImageImportDialogState
+import com.lavacrafter.notes.canvas.PdfExportDialogState
+import com.lavacrafter.notes.canvas.PdfImportDialogState
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
 import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathWidget
@@ -52,6 +55,50 @@ internal data class CanvasImportExportActions(
     val onOpenPdfExport: () -> Unit,
     val onConfirmPdfExport: (String, NotePdfExportOptions) -> Unit,
 )
+
+internal data class CanvasImportExportUiState(
+    val currentPageIndex: Int,
+    val pageCount: Int,
+    val pageLayoutProvider: () -> PageLayout?,
+    val pdfImport: PdfImportDialogState,
+    val imageImport: ImageImportDialogState,
+    val pdfExport: PdfExportDialogState,
+    val pdfImportLauncher: (Array<String>) -> Unit,
+    val imageImportLauncher: (Array<String>) -> Unit,
+    val pdfExportController: CanvasPdfExportController,
+    val setPendingPdfExportOptions: (NotePdfExportOptions?) -> Unit,
+    val launchPdfExport: (String) -> Unit,
+) {
+    companion object {
+        fun from(
+            currentPageIndex: Int,
+            pageCount: Int,
+            pageLayoutProvider: () -> PageLayout?,
+            pdfImport: PdfImportDialogState,
+            imageImport: ImageImportDialogState,
+            pdfExport: PdfExportDialogState,
+            pdfImportLauncher: (Array<String>) -> Unit,
+            imageImportLauncher: (Array<String>) -> Unit,
+            pdfExportController: CanvasPdfExportController,
+            setPendingPdfExportOptions: (NotePdfExportOptions?) -> Unit,
+            launchPdfExport: (String) -> Unit,
+        ): CanvasImportExportUiState {
+            return CanvasImportExportUiState(
+                currentPageIndex = currentPageIndex,
+                pageCount = pageCount,
+                pageLayoutProvider = pageLayoutProvider,
+                pdfImport = pdfImport,
+                imageImport = imageImport,
+                pdfExport = pdfExport,
+                pdfImportLauncher = pdfImportLauncher,
+                imageImportLauncher = imageImportLauncher,
+                pdfExportController = pdfExportController,
+                setPendingPdfExportOptions = setPendingPdfExportOptions,
+                launchPdfExport = launchPdfExport,
+            )
+        }
+    }
+}
 
 internal data class CanvasMathActions(
     val onNavigateToMathPage: () -> Unit,
@@ -127,58 +174,48 @@ internal fun rememberCanvasToolbarActions(
 }
 
 internal fun rememberCanvasImportExportActions(
-    currentPageIndex: Int,
-    pageCount: Int,
-    pageLayoutProvider: () -> PageLayout?,
-    pdfImport: PdfImportDialogState,
-    imageImport: ImageImportDialogState,
-    pdfExport: PdfExportDialogState,
-    pdfImportLauncher: (Array<String>) -> Unit,
-    imageImportLauncher: (Array<String>) -> Unit,
-    pdfExportController: CanvasPdfExportController,
-    setPendingPdfExportOptions: (NotePdfExportOptions?) -> Unit,
-    launchPdfExport: (String) -> Unit,
+    uiState: CanvasImportExportUiState,
 ): CanvasImportExportActions {
     return CanvasImportExportActions(
         onOpenPdfImport = {
-            pdfImport.insertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
-            pdfImport.anchorPageIndex = currentPageIndex
-            pdfImport.anchorPageCount = pageCount
-            pdfImport.showDialog = true
+            uiState.pdfImport.insertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
+            uiState.pdfImport.anchorPageIndex = uiState.currentPageIndex
+            uiState.pdfImport.anchorPageCount = uiState.pageCount
+            uiState.pdfImport.showDialog = true
         },
         onChoosePdfImport = {
-            pdfImport.showDialog = false
-            pdfImport.errorMessage = null
-            pdfImportLauncher(arrayOf("application/pdf"))
+            uiState.pdfImport.showDialog = false
+            uiState.pdfImport.errorMessage = null
+            uiState.pdfImportLauncher(arrayOf("application/pdf"))
         },
         onImportImage = {
-            val targetPageSpec = pageLayoutProvider()?.pageSpec(currentPageIndex)
+            val targetPageSpec = uiState.pageLayoutProvider()?.pageSpec(uiState.currentPageIndex)
             if (targetPageSpec == null) {
-                imageImport.errorMessage = "Unable to resolve current page."
+                uiState.imageImport.errorMessage = "Unable to resolve current page."
             } else {
-                imageImport.anchorPageIndex = targetPageSpec.index
-                imageImport.anchorPageWidth = targetPageSpec.widthPx
-                imageImport.anchorPageHeight = targetPageSpec.heightPx
-                imageImportLauncher(arrayOf("image/*"))
+                uiState.imageImport.anchorPageIndex = targetPageSpec.index
+                uiState.imageImport.anchorPageWidth = targetPageSpec.widthPx
+                uiState.imageImport.anchorPageHeight = targetPageSpec.heightPx
+                uiState.imageImportLauncher(arrayOf("image/*"))
             }
         },
-        onImportImageError = { imageImport.errorMessage = it },
+        onImportImageError = { uiState.imageImport.errorMessage = it },
         onOpenPdfExport = {
-            pdfExportController.openExportScreen(
-                isExportInFlight = pdfExport.inFlight,
+            uiState.pdfExportController.openExportScreen(
+                isExportInFlight = uiState.pdfExport.inFlight,
                 onReady = { fileName ->
-                    pdfExport.defaultFileName = fileName
-                    pdfExport.showExportScreen = true
+                    uiState.pdfExport.defaultFileName = fileName
+                    uiState.pdfExport.showExportScreen = true
                 },
             )
         },
         onConfirmPdfExport = { fileName, options ->
-            pdfExportController.requestExportWithFilePicker(
-                isExportInFlight = pdfExport.inFlight,
+            uiState.pdfExportController.requestExportWithFilePicker(
+                isExportInFlight = uiState.pdfExport.inFlight,
                 fileName = fileName,
                 options = options,
-                setPendingOptions = setPendingPdfExportOptions,
-                launchFilePicker = launchPdfExport,
+                setPendingOptions = uiState.setPendingPdfExportOptions,
+                launchFilePicker = uiState.launchPdfExport,
             )
         },
     )

@@ -53,7 +53,6 @@ internal class CanvasSelectionController(
     private val currentPageLayoutProvider: () -> PageLayout?,
     private val viewportTransformProvider: () -> CanvasViewportTransform,
     private val selectedToolTypeProvider: () -> ToolType,
-    private val refreshSelectionOverlay: (Boolean, Boolean) -> Unit,
     private val selectionSessionController: SelectionSessionController,
     private val strokeIntersectsLasso: (Stroke, List<Offset>) -> Boolean,
     private val selectionBoundsFromStrokeDataProvider: (List<StrokeData>) -> SelectionBounds?,
@@ -64,6 +63,12 @@ internal class CanvasSelectionController(
     private val persistImageObjects: () -> Unit,
     private val persistSelectionMutation: (List<Int>, List<Stroke>) -> Unit,
 ) {
+    private var refreshSelectionOverlay: (Boolean, Boolean) -> Unit = { _, _ -> }
+
+    fun setRefreshSelectionOverlay(value: (Boolean, Boolean) -> Unit) {
+        refreshSelectionOverlay = value
+    }
+
     fun selectedStrokesSnapshot(): List<Stroke> {
         return selectedStrokesProvider()
     }
@@ -244,6 +249,7 @@ internal class CanvasSelectionController(
         imageTransformStartObjectSetter(null)
         selectionSessionController.cancelSelectionTransform()
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
+        activeLassoPageIndexSetter(null)
         selectionMenuVisibleSetter(false)
         selectionMenuAnchorSetter(
             selectionMenuAnchorForBounds(
@@ -293,7 +299,6 @@ internal class CanvasSelectionController(
         currentPageLayoutProvider: () -> PageLayout?,
         transformStroke: (Stroke, Matrix) -> Stroke?,
         imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
-        activeLassoPageIndexSetter: (Int?) -> Unit,
     ) {
         if (selectedImageObjectId != null) {
             val before = imageTransformStartObject
@@ -309,6 +314,7 @@ internal class CanvasSelectionController(
             selectionController.finishTransform()
             selectionController.setSelection(after?.let { imageObjectSelectionBounds(it, currentPageLayoutProvider()) } ?: currentBounds)
             historyCanvasViewProvider()?.rebuildHistory()
+            activeLassoPageIndexSetter(null)
             refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
             return
         }
@@ -333,6 +339,7 @@ internal class CanvasSelectionController(
         if (transformResult == null) {
             selectionSessionController.cancelSelectionTransform()
             historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
+            activeLassoPageIndexSetter(null)
             refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
             return
         }

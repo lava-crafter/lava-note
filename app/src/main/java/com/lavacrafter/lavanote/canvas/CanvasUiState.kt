@@ -19,7 +19,6 @@ limitations under the License.
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.util.Size
-import android.view.GestureDetector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -99,7 +98,6 @@ internal class CanvasInputState(private val state: CanvasUiState) {
 
 @Stable
 internal class CanvasTransientState(private val state: CanvasUiState) {
-    var selectionOverlayLongPressDetector by state::selectionOverlayLongPressDetector
     var savedCanvasPageHeight by state::savedCanvasPageHeight
     var pendingPdfExportOptions by state::pendingPdfExportOptions
     var mathMenuVisible by state::mathMenuVisible
@@ -150,7 +148,6 @@ internal class CanvasUiState(
     var selectedMathWidgetIndex by mutableStateOf<Int?>(null)
     var selectedImageObjectId by mutableStateOf<Long?>(null)
     var imageTransformStartObject by mutableStateOf<ImageObjectData?>(null)
-    var selectionOverlayLongPressDetector by mutableStateOf<GestureDetector?>(null)
     var savedCanvasPageHeight by mutableStateOf(initialSavedCanvasPageHeight)
     var viewportFlingJob by mutableStateOf<Job?>(null)
 

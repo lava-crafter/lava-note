@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 
 @Stable
 internal class CanvasFastScrollState(
@@ -39,6 +40,19 @@ internal class CanvasFastScrollState(
     private var lastScrollSampleTimeMs by lastScrollSampleTimeMsState
     private var lastScrollSampleOffsetY by lastScrollSampleOffsetYState
 
+    fun scrollProgress(
+        offsetY: Float,
+        documentHeightPx: Float?,
+        currentScale: Float,
+        viewportHeight: Float,
+        topAnchorY: Float,
+    ): Float {
+        val documentHeight = documentHeightPx?.coerceAtLeast(0f) ?: return 0f
+        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
+        val scrollRangePx = (documentHeight * currentScale - visibleHeightPx).coerceAtLeast(0f)
+        return if (scrollRangePx <= 0f) 0f else ((topAnchorY - offsetY) / scrollRangePx).coerceIn(0f, 1f)
+    }
+
     fun updateVisibility(offsetY: Float, isTransforming: Boolean, flingActive: Boolean, nowMs: Long = SystemClock.uptimeMillis()) {
         val dt = (nowMs - lastScrollSampleTimeMs).coerceAtLeast(1L)
         val dy = kotlin.math.abs(offsetY - lastScrollSampleOffsetY)
@@ -51,6 +65,72 @@ internal class CanvasFastScrollState(
         }
         lastScrollSampleTimeMs = nowMs
         lastScrollSampleOffsetY = offsetY
+    }
+
+    fun onDragStateChange(
+        dragging: Boolean,
+        cancelViewportFling: () -> Unit,
+        setHistoryCanvasInteracting: (Boolean) -> Unit,
+    ) {
+        this.dragging = dragging
+        if (dragging) {
+            cancelViewportFling()
+        }
+        setHistoryCanvasInteracting(dragging)
+    }
+
+    fun onProgressChange(
+        progress: Float,
+        currentOffsetX: Float,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+        resolveOffset: (Float, Float, Float, Float, Float, Float, Float) -> Offset?,
+        setOffsets: (Offset) -> Unit,
+        nowMs: Long = SystemClock.uptimeMillis(),
+    ) {
+        resolveOffset(
+            progress,
+            currentOffsetX,
+            currentScale,
+            viewportWidth,
+            viewportHeight,
+            toolbarHeightPx,
+            canvasTopGapPx,
+        )?.let { nextOffset ->
+            visible = true
+            setOffsets(nextOffset)
+            updateVisibility(
+                offsetY = nextOffset.y,
+                isTransforming = false,
+                flingActive = true,
+                nowMs = nowMs,
+            )
+        }
+    }
+
+    fun onPageSelected(
+        pageIndex: Int,
+        currentOffsetX: Float,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+        resolveOffset: (Int, Float, Float, Float, Float, Float, Float) -> Offset?,
+        setOffsets: (Offset) -> Unit,
+    ) {
+        resolveOffset(
+            pageIndex,
+            currentOffsetX,
+            currentScale,
+            viewportWidth,
+            viewportHeight,
+            toolbarHeightPx,
+            canvasTopGapPx,
+        )?.let(setOffsets)
     }
 }
 
