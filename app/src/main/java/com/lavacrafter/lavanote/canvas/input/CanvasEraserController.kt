@@ -22,7 +22,6 @@ import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.manager.Stroke
-import com.lavacrafter.notes.manager.StrokePredictionSession
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class CanvasEraserController(
@@ -46,8 +45,7 @@ internal class CanvasEraserController(
         if (isEraserActive) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                    state.cursorPosition = null
-                    state.isEraserActive = false
+                    clearActiveEraserState()
                 }
                 else -> {
                     val rawIdx = if (activePointerId != -1) rawEvent.findPointerIndex(activePointerId).takeIf { it != -1 } ?: rawEvent.actionIndex else rawEvent.actionIndex
@@ -56,8 +54,7 @@ internal class CanvasEraserController(
                 }
             }
         } else {
-            state.cursorPosition = null
-            state.isEraserActive = false
+            clearActiveEraserState()
         }
     }
 
@@ -75,14 +72,7 @@ internal class CanvasEraserController(
         state.activeStrokePageIndex = pageSpecIndex
         state.activeStrokePageBounds = pageBounds
         val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, pageSpecIndex)
-        if (removedStrokes.isNotEmpty()) {
-            val removedIds = removedStrokes.map { it.id }
-            persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
-                contentRepository.appendRemoveMany(noteId, removedIds)
-                recordPendingOperation()
-                if (pendingOperationCount.get() >= 50) compactNow()
-            }
-        }
+        persistRemovedStrokes(removedStrokes)
         return true
     }
 
@@ -93,14 +83,36 @@ internal class CanvasEraserController(
         documentEvent: MotionEvent,
     ): Boolean {
         val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), 20f / currentScale, eraserPageIndex)
-        if (removedStrokes.isNotEmpty()) {
-            val removedIds = removedStrokes.map { it.id }
-            persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
-                contentRepository.appendRemoveMany(noteId, removedIds)
-                recordPendingOperation()
-                if (pendingOperationCount.get() >= 50) compactNow()
-            }
-        }
+        persistRemovedStrokes(removedStrokes)
         return true
+    }
+
+    fun handleUpOrCancel() {
+        clearActiveEraserState()
+    }
+
+    private fun clearActiveEraserState() {
+        state.activePointerId = -1
+        state.activeStrokePageIndex = null
+        state.activeStrokePageBounds = null
+        state.activeStrokeEventToDocumentMatrix = null
+        state.cursorPosition = null
+        state.isEraserActive = false
+        state.activePredictionSession = null
+        state.inProgressInkId = null
+        state.inProgressStrokeId = null
+        state.inProgressOverlayVisible = false
+    }
+
+    private fun persistRemovedStrokes(removedStrokes: List<Stroke>) {
+        if (removedStrokes.isEmpty()) {
+            return
+        }
+        val removedIds = removedStrokes.map { it.id }
+        persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
+            contentRepository.appendRemoveMany(noteId, removedIds)
+            recordPendingOperation()
+            if (pendingOperationCount.get() >= 50) compactNow()
+        }
     }
 }
