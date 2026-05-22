@@ -54,7 +54,33 @@ internal data class CanvasSurfaceContentState(
     val pageContents: List<PageContentData>,
     val imageObjects: List<ImageObjectData>,
     val noteContentFileStore: NoteContentFileStore?,
-)
+){
+    companion object {
+        fun from(
+            drawingData: DrawingData,
+            canvasConfig: CanvasConfig,
+            canvasDimensions: android.util.Size?,
+            pageLayout: PageLayout?,
+            canvasPageGapPx: Float,
+            noteId: Long,
+            pageContents: List<PageContentData>,
+            imageObjects: List<ImageObjectData>,
+            noteContentFileStore: NoteContentFileStore?,
+        ): CanvasSurfaceContentState {
+            return CanvasSurfaceContentState(
+                drawingData = drawingData,
+                canvasConfig = canvasConfig,
+                canvasDimensions = canvasDimensions,
+                pageLayout = pageLayout,
+                canvasPageGapPx = canvasPageGapPx,
+                noteId = noteId,
+                pageContents = pageContents,
+                imageObjects = imageObjects,
+                noteContentFileStore = noteContentFileStore,
+            )
+        }
+    }
+}
 
 internal data class CanvasSurfaceMathState(
     val currentMathPageWidgets: List<MathWidget>,

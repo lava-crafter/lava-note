@@ -35,6 +35,32 @@ import com.lavacrafter.notes.imageObjectSelectionBounds
 import com.lavacrafter.notes.selectionMenuAnchorForBounds
 import com.lavacrafter.notes.transformImageObject
 
+internal data class CanvasSelectionOverlayTouchInput(
+    val event: android.view.MotionEvent,
+    val activePointerId: Int,
+    val selectedToolIsLasso: Boolean,
+    val palmRejectionEnabled: Boolean,
+    val isSamsungSpenLike: (android.view.MotionEvent) -> Boolean,
+    val currentScale: Float,
+    val screenToDocument: (Offset) -> Offset,
+    val resolvePageIndexForPoint: (Offset) -> Int?,
+    val hitSelectionHandle: (Offset, com.lavacrafter.notes.SelectionBounds, SelectionTransform, Float, Float, Float, Float) -> com.lavacrafter.notes.SelectionHandle,
+    val hitImageObject: (Offset) -> ImageObjectData?,
+    val onRequestDisallowIntercept: (Boolean) -> Unit,
+    val onSetActivePointerId: (Int) -> Unit,
+    val onBeginSelectionMoveOrTransform: (com.lavacrafter.notes.SelectionHandle, Offset) -> Unit,
+    val onSelectImageObject: (ImageObjectData) -> Unit,
+    val onBeginNewLasso: (Offset, Int) -> Unit,
+    val onTransformingMove: (Offset) -> Unit,
+    val onFinalizeLassoSelection: () -> Boolean,
+    val onCommitSelectionTransform: () -> Unit,
+    val onClearSelectionUi: () -> Unit,
+    val onCancelSelectionTransform: () -> Unit,
+    val onClearActiveLassoPageIndex: () -> Unit,
+    val selectionHandleTouchRadiusPx: Float,
+    val onSelectionOverlayRawEvent: (android.view.MotionEvent) -> Unit = {},
+)
+
 internal class CanvasSelectionOverlayController(
     private val selectionController: SelectionController,
     private val selectionUiController: CanvasSelectionController,
@@ -204,169 +230,102 @@ internal class CanvasSelectionOverlayController(
     }
 
     fun handleTouchEvent(
-        event: android.view.MotionEvent,
-        activePointerId: Int,
-        selectedToolIsLasso: Boolean,
-        palmRejectionEnabled: Boolean,
-        isSamsungSpenLike: (android.view.MotionEvent) -> Boolean,
-        currentScale: Float,
-        screenToDocument: (Offset) -> Offset,
-        resolvePageIndexForPoint: (Offset) -> Int?,
-        hitSelectionHandle: (Offset, com.lavacrafter.notes.SelectionBounds, SelectionTransform, Float, Float, Float, Float) -> com.lavacrafter.notes.SelectionHandle,
-        hitImageObject: (Offset) -> ImageObjectData?,
-        onRequestDisallowIntercept: (Boolean) -> Unit,
-        onSetActivePointerId: (Int) -> Unit,
-        onClearActiveLassoPageIndex: () -> Unit,
-        selectedImageObjectId: Long?,
-        selectedImageObjectProvider: () -> ImageObjectData?,
-        isImageTransformHandle: (com.lavacrafter.notes.SelectionHandle) -> Boolean,
-        imageTransformStartObject: ImageObjectData?,
-        imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
-        replaceImageObject: (ImageObjectData) -> Unit,
-        rebuildHistory: () -> Unit,
-        currentPageLayoutProvider: () -> PageLayout?,
-        transformStroke: (Stroke, android.graphics.Matrix) -> Stroke?,
-        activeLassoPageIndexSetter: (Int?) -> Unit,
-        selectionHandleTouchRadiusPx: Float,
-        onSelectionOverlayRawEvent: (android.view.MotionEvent) -> Unit = {},
+        input: CanvasSelectionOverlayTouchInput,
     ): Boolean {
-        val actionIndex = event.actionIndex
-        val pointerId = event.getPointerId(actionIndex)
-        val pointerIndex = when (event.actionMasked) {
-            android.view.MotionEvent.ACTION_MOVE -> if (activePointerId != -1) event.findPointerIndex(activePointerId) else actionIndex
+        val actionIndex = input.event.actionIndex
+        val pointerId = input.event.getPointerId(actionIndex)
+        val pointerIndex = when (input.event.actionMasked) {
+            android.view.MotionEvent.ACTION_MOVE -> if (input.activePointerId != -1) input.event.findPointerIndex(input.activePointerId) else actionIndex
             else -> actionIndex
         }
-        if (!selectedToolIsLasso || pointerIndex == -1) {
+        if (!input.selectedToolIsLasso || pointerIndex == -1) {
             return false
         }
-        if (palmRejectionEnabled) {
-            val toolType = event.getToolType(pointerIndex)
+        if (input.palmRejectionEnabled) {
+            val toolType = input.event.getToolType(pointerIndex)
             val allowed = toolType == android.view.MotionEvent.TOOL_TYPE_STYLUS ||
                 toolType == android.view.MotionEvent.TOOL_TYPE_ERASER ||
-                event.isFromSource(android.view.InputDevice.SOURCE_STYLUS) ||
-                isSamsungSpenLike(event)
+                input.event.isFromSource(android.view.InputDevice.SOURCE_STYLUS) ||
+                input.isSamsungSpenLike(input.event)
             if (!allowed) {
                 return false
             }
         }
-        if (!selectedToolIsLasso || pointerIndex == -1) {
-            return false
-        }
-        onSelectionOverlayRawEvent(event)
+        input.onSelectionOverlayRawEvent(input.event)
 
-        val currentPoint = screenToDocument(Offset(event.getX(actionIndex), event.getY(actionIndex)))
-        val pageIndex = resolvePageIndexForPoint(currentPoint)
+        val currentPoint = input.screenToDocument(Offset(input.event.getX(actionIndex), input.event.getY(actionIndex)))
+        val pageIndex = input.resolvePageIndexForPoint(currentPoint)
 
-        when (event.actionMasked) {
+        when (input.event.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_POINTER_DOWN -> {
-                onRequestDisallowIntercept(true)
-                onSetActivePointerId(pointerId)
+                input.onRequestDisallowIntercept(true)
+                input.onSetActivePointerId(pointerId)
                 val bounds = selectionController.selectionBounds
                 if (bounds != null && selectionController.hasSelection()) {
-                    val handle = hitSelectionHandle(
+                    val handle = input.hitSelectionHandle(
                         currentPoint,
                         bounds,
                         selectionController.transform,
-                        selectionHandleTouchRadiusPx / currentScale,
-                        (selectionHandleTouchRadiusPx * 0.58f) / currentScale,
-                        (selectionHandleTouchRadiusPx * 0.48f) / currentScale,
-                        34f / currentScale,
+                        input.selectionHandleTouchRadiusPx / input.currentScale,
+                        (input.selectionHandleTouchRadiusPx * 0.58f) / input.currentScale,
+                        (input.selectionHandleTouchRadiusPx * 0.48f) / input.currentScale,
+                        34f / input.currentScale,
                     )
                     if (handle != com.lavacrafter.notes.SelectionHandle.NONE) {
-                        beginSelectionMoveOrTransform(
-                            handle = handle,
-                            pointerCanvas = currentPoint,
-                            selectedImageObjectId = selectedImageObjectId,
-                            selectedImageObjectProvider = selectedImageObjectProvider,
-                            isImageTransformHandle = isImageTransformHandle,
-                            imageTransformStartObjectSetter = imageTransformStartObjectSetter,
-                        )
+                        input.onBeginSelectionMoveOrTransform(handle, currentPoint)
                         return true
                     }
                 }
 
-                val imageObject = hitImageObject(currentPoint)
+                val imageObject = input.hitImageObject(currentPoint)
                 if (imageObject != null) {
-                    selectImageObject(imageObject, showMenu = true)
+                    input.onSelectImageObject(imageObject)
                     return true
                 }
 
                 if (pageIndex == null) {
-                    onSetActivePointerId(-1)
-                    onRequestDisallowIntercept(false)
+                    input.onSetActivePointerId(-1)
+                    input.onRequestDisallowIntercept(false)
                     return false
                 }
 
-                beginNewLasso(currentPoint, pageIndex)
+                input.onBeginNewLasso(currentPoint, pageIndex)
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                if (activePointerId != -1) {
-                    val pointerPosition = event.findPointerIndex(activePointerId)
+                if (input.activePointerId != -1) {
+                    val pointerPosition = input.event.findPointerIndex(input.activePointerId)
                     if (pointerPosition != -1) {
-                        val movePoint = screenToDocument(Offset(event.getX(pointerPosition), event.getY(pointerPosition)))
-                        when (selectionController.mode) {
-                            SelectionMode.LASSOING -> {
-                                appendLassoPoint(movePoint)
-                            }
-                            SelectionMode.TRANSFORMING -> updateTransformingMove(
-                                movePoint = movePoint,
-                                selectedImageObjectId = selectedImageObjectId,
-                                imageTransformStartObject = imageTransformStartObject,
-                                replaceImageObject = replaceImageObject,
-                                rebuildHistory = rebuildHistory,
-                                currentPageLayoutProvider = currentPageLayoutProvider,
-                            )
-                            else -> Unit
-                        }
+                        val movePoint = input.screenToDocument(Offset(input.event.getX(pointerPosition), input.event.getY(pointerPosition)))
+                        input.onTransformingMove(movePoint)
                     }
                 }
             }
             android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_POINTER_UP -> {
-                if (pointerId == activePointerId) {
+                if (pointerId == input.activePointerId) {
                     when (selectionController.mode) {
                         SelectionMode.LASSOING -> {
-                            if (!finalizeLassoSelection()) {
-                                clearSelectionUi()
+                            if (!input.onFinalizeLassoSelection()) {
+                                input.onClearSelectionUi()
                             }
                         }
                         SelectionMode.TRANSFORMING -> {
-                            val currentBounds = selectionController.selectionBounds
-                            if (currentBounds != null) {
-                                commitSelectionTransform(
-                                    selectedImageObjectId = selectedImageObjectId,
-                                    currentBounds = currentBounds,
-                                    imageTransformStartObject = imageTransformStartObject,
-                                    selectedImageObjectProvider = selectedImageObjectProvider,
-                                    replaceImageObject = replaceImageObject,
-                                    rebuildHistory = rebuildHistory,
-                                    currentPageLayoutProvider = currentPageLayoutProvider,
-                                    transformStroke = transformStroke,
-                                    imageTransformStartObjectSetter = imageTransformStartObjectSetter,
-                                    activeLassoPageIndexSetter = activeLassoPageIndexSetter,
-                                )
-                            }
+                            input.onCommitSelectionTransform()
                         }
                         else -> Unit
                     }
-                    onSetActivePointerId(-1)
+                    input.onSetActivePointerId(-1)
                 }
-                onRequestDisallowIntercept(false)
+                input.onRequestDisallowIntercept(false)
             }
             android.view.MotionEvent.ACTION_CANCEL -> {
                 when (selectionController.mode) {
-                    SelectionMode.LASSOING -> clearSelectionUi()
-                    SelectionMode.TRANSFORMING -> cancelSelectionTransform(
-                        selectedImageObjectId = selectedImageObjectId,
-                        startImage = imageTransformStartObject,
-                        replaceImageObject = replaceImageObject,
-                        rebuildHistory = rebuildHistory,
-                        imageTransformStartObjectSetter = imageTransformStartObjectSetter,
-                    )
+                    SelectionMode.LASSOING -> input.onClearSelectionUi()
+                    SelectionMode.TRANSFORMING -> input.onCancelSelectionTransform()
                     else -> Unit
                 }
-                onSetActivePointerId(-1)
-                onClearActiveLassoPageIndex()
-                onRequestDisallowIntercept(false)
+                input.onSetActivePointerId(-1)
+                input.onClearActiveLassoPageIndex()
+                input.onRequestDisallowIntercept(false)
             }
         }
 

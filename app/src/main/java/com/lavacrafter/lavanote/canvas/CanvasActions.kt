@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.NotePdfExportOptions
 import com.lavacrafter.notes.PdfImportInsertionPoint
+import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
 import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.PageLayout
@@ -129,35 +130,57 @@ internal fun rememberCanvasImportExportActions(
     currentPageIndex: Int,
     pageCount: Int,
     pageLayoutProvider: () -> PageLayout?,
-    onPdfImportInsertionPointChange: (PdfImportInsertionPoint) -> Unit,
-    onSetPdfImportAnchorPageIndex: (Int) -> Unit,
-    onSetPdfImportAnchorPageCount: (Int) -> Unit,
-    onSetPdfImportDialogVisible: (Boolean) -> Unit,
-    onChoosePdfImport: () -> Unit,
-    onImportImageError: (String) -> Unit,
-    onLaunchImageImport: () -> Unit,
-    onOpenPdfExport: () -> Unit,
-    onConfirmPdfExport: (String, NotePdfExportOptions) -> Unit,
+    pdfImport: PdfImportDialogState,
+    imageImport: ImageImportDialogState,
+    pdfExport: PdfExportDialogState,
+    pdfImportLauncher: (Array<String>) -> Unit,
+    imageImportLauncher: (Array<String>) -> Unit,
+    pdfExportController: CanvasPdfExportController,
+    setPendingPdfExportOptions: (NotePdfExportOptions?) -> Unit,
+    launchPdfExport: (String) -> Unit,
 ): CanvasImportExportActions {
     return CanvasImportExportActions(
         onOpenPdfImport = {
-            onPdfImportInsertionPointChange(PdfImportInsertionPoint.AFTER_CURRENT_PAGE)
-            onSetPdfImportAnchorPageIndex(currentPageIndex)
-            onSetPdfImportAnchorPageCount(pageCount)
-            onSetPdfImportDialogVisible(true)
+            pdfImport.insertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
+            pdfImport.anchorPageIndex = currentPageIndex
+            pdfImport.anchorPageCount = pageCount
+            pdfImport.showDialog = true
         },
-        onChoosePdfImport = onChoosePdfImport,
+        onChoosePdfImport = {
+            pdfImport.showDialog = false
+            pdfImport.errorMessage = null
+            pdfImportLauncher(arrayOf("application/pdf"))
+        },
         onImportImage = {
             val targetPageSpec = pageLayoutProvider()?.pageSpec(currentPageIndex)
             if (targetPageSpec == null) {
-                onImportImageError("Unable to resolve current page.")
+                imageImport.errorMessage = "Unable to resolve current page."
             } else {
-                onLaunchImageImport()
+                imageImport.anchorPageIndex = targetPageSpec.index
+                imageImport.anchorPageWidth = targetPageSpec.widthPx
+                imageImport.anchorPageHeight = targetPageSpec.heightPx
+                imageImportLauncher(arrayOf("image/*"))
             }
         },
-        onImportImageError = onImportImageError,
-        onOpenPdfExport = onOpenPdfExport,
-        onConfirmPdfExport = onConfirmPdfExport,
+        onImportImageError = { imageImport.errorMessage = it },
+        onOpenPdfExport = {
+            pdfExportController.openExportScreen(
+                isExportInFlight = pdfExport.inFlight,
+                onReady = { fileName ->
+                    pdfExport.defaultFileName = fileName
+                    pdfExport.showExportScreen = true
+                },
+            )
+        },
+        onConfirmPdfExport = { fileName, options ->
+            pdfExportController.requestExportWithFilePicker(
+                isExportInFlight = pdfExport.inFlight,
+                fileName = fileName,
+                options = options,
+                setPendingOptions = setPendingPdfExportOptions,
+                launchFilePicker = launchPdfExport,
+            )
+        },
     )
 }
 

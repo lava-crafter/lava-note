@@ -87,38 +87,114 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+internal data class CanvasOverlayUiState(
+    val pageLayout: PageLayout?,
+    val pageCount: Int,
+    val viewportScale: Float,
+    val offsetX: Float,
+    val offsetY: Float,
+    val isEraserActive: Boolean,
+    val cursorPosition: Offset?,
+    val eraserSize: Float,
+    val selectionMenuVisible: Boolean,
+    val selectionMenuAnchor: Offset?,
+    val selectedImageObjectId: Long?,
+    val fastScrollVisible: Boolean,
+    val scrollProgress: Float,
+    val sidebarVisible: Boolean,
+    val drawingData: DrawingData,
+    val canvasConfig: CanvasConfig,
+    val canvasPageGapPx: Float,
+    val noteId: Long,
+    val pageContents: List<PageContentData>,
+    val imageObjects: List<ImageObjectData>,
+    val noteContentFileStore: NoteContentFileStore?,
+) {
+    companion object {
+        fun from(
+            pageLayout: PageLayout?,
+            pageCount: Int,
+            viewportScale: Float,
+            offsetX: Float,
+            offsetY: Float,
+            isEraserActive: Boolean,
+            cursorPosition: Offset?,
+            eraserSize: Float,
+            selectionMenuVisible: Boolean,
+            selectionMenuAnchor: Offset?,
+            selectedImageObjectId: Long?,
+            fastScrollVisible: Boolean,
+            scrollProgress: Float,
+            sidebarVisible: Boolean,
+            drawingData: DrawingData,
+            canvasConfig: CanvasConfig,
+            canvasPageGapPx: Float,
+            noteId: Long,
+            pageContents: List<PageContentData>,
+            imageObjects: List<ImageObjectData>,
+            noteContentFileStore: NoteContentFileStore?,
+        ): CanvasOverlayUiState {
+            return CanvasOverlayUiState(
+                pageLayout = pageLayout,
+                pageCount = pageCount,
+                viewportScale = viewportScale,
+                offsetX = offsetX,
+                offsetY = offsetY,
+                isEraserActive = isEraserActive,
+                cursorPosition = cursorPosition,
+                eraserSize = eraserSize,
+                selectionMenuVisible = selectionMenuVisible,
+                selectionMenuAnchor = selectionMenuAnchor,
+                selectedImageObjectId = selectedImageObjectId,
+                fastScrollVisible = fastScrollVisible,
+                scrollProgress = scrollProgress,
+                sidebarVisible = sidebarVisible,
+                drawingData = drawingData,
+                canvasConfig = canvasConfig,
+                canvasPageGapPx = canvasPageGapPx,
+                noteId = noteId,
+                pageContents = pageContents,
+                imageObjects = imageObjects,
+                noteContentFileStore = noteContentFileStore,
+            )
+        }
+    }
+}
+
 @Composable
 internal fun BoxScope.CanvasOverlayLayer(
-    pageLayout: PageLayout?,
-    pageCount: Int,
-    viewportScale: Float,
-    offsetX: Float,
-    offsetY: Float,
-    isEraserActive: Boolean,
-    cursorPosition: Offset?,
-    eraserSize: Float,
-    selectionMenuVisible: Boolean,
-    selectionMenuAnchor: Offset?,
-    selectedImageObjectId: Long?,
+    state: CanvasOverlayUiState,
     onDismissSelectionMenu: () -> Unit,
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
     onDeleteSelection: () -> Unit,
-    fastScrollVisible: Boolean,
-    scrollProgress: Float,
     onFastScrollDragStateChange: (Boolean) -> Unit,
     onFastScrollProgressChange: (Float) -> Unit,
-    sidebarVisible: Boolean,
     onSidebarVisibleChange: (Boolean) -> Unit,
-    drawingData: DrawingData,
-    canvasConfig: CanvasConfig,
-    canvasPageGapPx: Float,
-    noteId: Long,
-    pageContents: List<PageContentData>,
-    imageObjects: List<ImageObjectData>,
-    noteContentFileStore: NoteContentFileStore?,
     onPageSelected: (Int) -> Unit,
 ) {
+    val pageLayout = state.pageLayout
+    val pageCount = state.pageCount
+    val viewportScale = state.viewportScale
+    val offsetX = state.offsetX
+    val offsetY = state.offsetY
+    val isEraserActive = state.isEraserActive
+    val cursorPosition = state.cursorPosition
+    val eraserSize = state.eraserSize
+    val selectionMenuVisible = state.selectionMenuVisible
+    val selectionMenuAnchor = state.selectionMenuAnchor
+    val selectedImageObjectId = state.selectedImageObjectId
+    val fastScrollVisible = state.fastScrollVisible
+    val scrollProgress = state.scrollProgress
+    val sidebarVisible = state.sidebarVisible
+    val drawingData = state.drawingData
+    val canvasConfig = state.canvasConfig
+    val canvasPageGapPx = state.canvasPageGapPx
+    val noteId = state.noteId
+    val pageContents = state.pageContents
+    val imageObjects = state.imageObjects
+    val noteContentFileStore = state.noteContentFileStore
+
     if (pageLayout != null && pageCount > 0) {
         ComposeCanvas(
             modifier = Modifier
