@@ -105,7 +105,7 @@ internal class CanvasViewportController(
                     )
                 )
             }
-            historyRedrawBridge.requestRedraw()
+            historyRedrawBridge.requestRedraw(reason = "viewport-fling-finished")
         }
     }
 

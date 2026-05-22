@@ -49,7 +49,7 @@ internal class CanvasLoadController(
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyRedrawBridge.requestRedraw()
+        historyRedrawBridge.requestRedraw(reason = "load-note", immediate = true)
         persistenceController.setPendingOperationCount(loadResult.pendingOperationCount)
 
         return CanvasLoadResult(

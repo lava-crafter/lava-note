@@ -104,7 +104,7 @@ internal class ShapeStrokeController(
         if (recognizedStroke != null) {
             commitFinishedStroke(recognizedStroke)
         } else {
-            historyRedrawBridge.requestRedraw()
+            historyRedrawBridge.requestRedraw(reason = "shape-recognition-failed")
         }
     }
 

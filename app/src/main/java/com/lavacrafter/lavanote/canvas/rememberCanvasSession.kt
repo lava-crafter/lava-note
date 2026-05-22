@@ -160,7 +160,7 @@ internal fun rememberCanvasSession(
             historyCanvasViewProvider = historyCanvasViewProvider,
             historyRedrawBridge = historyRedrawBridge,
             onViewportFlingFinished = {
-                historyRedrawBridge.requestRedraw()
+                historyRedrawBridge.requestRedraw(reason = "viewport-fling-finished")
             },
         )
     }

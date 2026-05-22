@@ -49,6 +49,8 @@ import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
 import com.lavacrafter.notes.canvas.rememberCanvasController
 import com.lavacrafter.notes.canvas.CanvasImportExportUiState
+import com.lavacrafter.notes.canvas.rememberCanvasImportExportLaunchActions
+import com.lavacrafter.notes.canvas.rememberCanvasToolChangeActions
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.input.CanvasInputEnvironment
 import com.lavacrafter.notes.canvas.input.handleViewportGestures
@@ -59,6 +61,7 @@ import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
 import com.lavacrafter.notes.canvas.rememberCanvasToolbarActions
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportActions
+import com.lavacrafter.notes.canvas.math.CanvasMathOverlayBridge
 import com.lavacrafter.notes.canvas.rememberCanvasMathActions
 import com.lavacrafter.notes.canvas.rememberCanvasDialogActions
 import com.lavacrafter.notes.canvas.rememberCanvasUiState
@@ -249,7 +252,7 @@ fun CanvasScreen(
     var selectedShapeMode by toolState::selectedShapeMode
     var brushSettingsLoaded by toolState::brushSettingsLoaded
 
-    var cursorPosition by routeViewportState::cursorPosition
+    var cursorPosition by transientState::cursorPosition
     var initialViewportSet by routeViewportState::initialViewportSet
     var lastViewportSize by routeViewportState::lastViewportSize
 
@@ -263,8 +266,8 @@ fun CanvasScreen(
         }
     }
 
-    fun syncMathOverlay() {
-        mathOverlayViewRef.value?.invalidate()
+    val mathOverlayBridge = remember(mathOverlayViewRef) {
+        CanvasMathOverlayBridge { mathOverlayViewRef.value }
     }
 
     val loadUiResetController = remember(canvasUiState, selectionOverlayViewRef, mathOverlayViewRef) {
@@ -274,7 +277,7 @@ fun CanvasScreen(
             mathState = mathState,
             transientState = transientState,
             selectionOverlayViewProvider = { selectionOverlayViewRef.value },
-            onMathOverlayInvalidated = ::syncMathOverlay,
+            onMathOverlayInvalidated = mathOverlayBridge::syncMathOverlay,
         )
     }
 
@@ -397,36 +400,6 @@ fun CanvasScreen(
             }
         }
     }
-    val pdfImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        val selectedUri = uri ?: run {
-            return@rememberLauncherForActivityResult
-        }
-
-        pdfImportController.importPdf(
-            sourceUri = selectedUri,
-            insertionPoint = pdfImport.insertionPoint,
-            currentPageIndex = pdfImport.anchorPageIndex,
-            pageCount = pdfImport.anchorPageCount,
-            resolveInsertAtPageIndex = ::resolvePdfImportInsertAtPageIndex,
-            onStarted = {
-                pdfImport.inFlight = true
-                pdfImport.errorMessage = null
-            },
-            onImported = { successMessage ->
-                pdfImport.refreshToken += 1
-                Toast.makeText(context, successMessage, Toast.LENGTH_SHORT).show()
-            },
-            onError = { errorMessage ->
-                pdfImport.errorMessage = errorMessage
-            },
-            onFinished = {
-                pdfImport.inFlight = false
-            },
-        )
-    }
-
     LaunchedEffect(noteId, pdfImport.refreshToken) {
         val loadResult = loadController.loadNote()
         loadUiResetController.resetAfterLoad(
@@ -478,7 +451,7 @@ fun CanvasScreen(
     }
 
     var eraserSize by brushState::eraserSize
-    var isEraserActive by routeViewportState::isEraserActive
+    var isEraserActive by transientState::isEraserActive
 
     BackHandler {
         if (!exitNavigationInProgress.compareAndSet(false, true)) {
@@ -503,25 +476,6 @@ fun CanvasScreen(
         activePointerId = -1
         activeLassoPageIndex = null
         selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
-    }
-
-    LaunchedEffect(selectedToolType) {
-        if (selectedToolType != ToolType.SHAPES) {
-            strokeSession.flushPendingShapeStrokes("tool-changed")
-        }
-        shapesModeEnabled = selectedToolType == ToolType.SHAPES
-        if (selectedToolType != ToolType.LASSO) {
-            selectionController.clearSelection()
-            strokeSelectionState.clearSelectedStrokes()
-            selectedImageObjectId = null
-            imageTransformStartObject = null
-            selectionMenuVisible = false
-            selectionMenuAnchor = null
-            historyCanvasViewRef.value?.hiddenStrokeIds = emptySet()
-            selectionOverlayViewRef.value?.clearSelection()
-            selectionOverlayViewRef.value?.visibility = android.view.View.GONE
-            resetLassoState()
-        }
     }
 
     LaunchedEffect(mathState.mathModeEnabled, selectedToolType) {
@@ -601,36 +555,45 @@ fun CanvasScreen(
     )
     val selectionUiController = selectionSession.uiController
     val selectionOverlayController = selectionSession.overlayController
+    val toolChangeActions = rememberCanvasToolChangeActions(
+        strokeSession = strokeSession,
+        selectionUiController = selectionUiController,
+        setShapesModeEnabled = { shapesModeEnabled = it },
+        resetLassoState = ::resetLassoState,
+    )
+
+    LaunchedEffect(selectedToolType) {
+        toolChangeActions.onToolChanged(selectedToolType)
+    }
 
     val imageImportController = session.imageImportController
+    val pdfExportController = session.pdfExportController
+    val importExportLaunchActions = rememberCanvasImportExportLaunchActions(
+        pdfImport = pdfImport,
+        imageImport = imageImport,
+        pdfExport = pdfExport,
+        pdfImportController = pdfImportController,
+        imageImportController = imageImportController,
+        pdfExportController = pdfExportController,
+        resolvePdfImportInsertAtPageIndex = ::resolvePdfImportInsertAtPageIndex,
+        onImageImported = { imageObject ->
+            selectionUiController.selectImageObject(imageObject, showMenu = true)
+        },
+        showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
+        pendingPdfExportOptionsProvider = { pendingPdfExportOptions },
+        setPendingPdfExportOptions = { pendingPdfExportOptions = it },
+    )
+
+    val pdfImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        importExportLaunchActions.onPdfImportResult(uri)
+    }
 
     val imageImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        val selectedUri = uri ?: run {
-            return@rememberLauncherForActivityResult
-        }
-
-        imageImportController.importImage(
-            sourceUri = selectedUri,
-            pageIndex = imageImport.anchorPageIndex,
-            pageWidthPx = imageImport.anchorPageWidth,
-            pageHeightPx = imageImport.anchorPageHeight,
-            onStarted = {
-                imageImport.inFlight = true
-                imageImport.errorMessage = null
-            },
-            onImported = { imageObject ->
-                selectionUiController.selectImageObject(imageObject, showMenu = true)
-                Toast.makeText(context, "Image imported.", Toast.LENGTH_SHORT).show()
-            },
-            onError = { errorMessage ->
-                imageImport.errorMessage = errorMessage
-            },
-            onFinished = {
-                imageImport.inFlight = false
-            },
-        )
+        importExportLaunchActions.onImageImportResult(uri)
     }
 
     fun rebuildSelectionFromCurrentStrokes(showMenu: Boolean = false) {
@@ -686,34 +649,10 @@ fun CanvasScreen(
         canvasConfig.dimensions
     }
 
-    val pdfExportController = session.pdfExportController
-
     val pdfExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf"),
     ) { uri: Uri? ->
-        val targetUri = uri ?: run {
-            return@rememberLauncherForActivityResult
-        }
-
-        pdfExportController.exportToUri(
-            targetUri = targetUri,
-            options = pendingPdfExportOptions,
-            onStarted = {
-                pdfExport.inFlight = true
-                pdfExport.errorMessage = null
-            },
-            onSuccess = {
-                Toast.makeText(context, "PDF exported.", Toast.LENGTH_SHORT).show()
-                pdfExport.showExportScreen = false
-            },
-            onError = { errorMessage ->
-                pdfExport.errorMessage = errorMessage
-            },
-            onFinished = {
-                pdfExport.inFlight = false
-                pendingPdfExportOptions = null
-            },
-        )
+        importExportLaunchActions.onPdfExportResult(uri)
     }
 
     LaunchedEffect(pageLayout) {
@@ -762,7 +701,7 @@ fun CanvasScreen(
 
         LaunchedEffect(currentPageIndex) {
             mathController.onCurrentPageChanged(currentPageIndex)
-            syncMathOverlay()
+            mathOverlayBridge.onCurrentPageChanged()
         }
 
         fun addNextPage() {
@@ -1118,22 +1057,24 @@ fun CanvasScreen(
                 onDismissMathEditor = {
                     mathController.onMathEditorDismissed()
                     setMathSelectionPreview(null)
+                    mathOverlayBridge.onMathEditorDismissed()
                 },
                 onMathEditorRequestChange = { newRequest ->
                     val selectionChanged = mathController.onMathEditorRequestChange(newRequest)
                     if (selectionChanged) {
                         setMathSelectionPreview(null)
-                        syncMathOverlay()
+                        mathOverlayBridge.syncMathOverlay()
                     }
                 },
                 onCreateMathWidgets = { newWidgets ->
                     mathController.addMathWidgets(newWidgets)
                     setMathSelectionPreview(null)
-                    syncMathOverlay()
+                    mathOverlayBridge.onWidgetsChanged()
                 },
                 onRenameSelectedWidget = { newLabel ->
                     selectedMathWidgetIndex?.let { index ->
                         mathController.updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
+                        mathOverlayBridge.onWidgetsChanged()
                     }
                 },
             )

@@ -39,8 +39,6 @@ internal class CanvasRouteViewportState(
     var lastViewportSize by viewportState::lastViewportSize
     var pendingPdfExportOptions by transientState::pendingPdfExportOptions
     var mathMenuVisible by transientState::mathMenuVisible
-    var cursorPosition by transientState::cursorPosition
-    var isEraserActive by transientState::isEraserActive
 
     companion object {
         fun from(

@@ -16,15 +16,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.NotePdfExportOptions
 import com.lavacrafter.notes.PdfImportInsertionPoint
+import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
 import com.lavacrafter.notes.canvas.ImageImportDialogState
 import com.lavacrafter.notes.canvas.PdfExportDialogState
 import com.lavacrafter.notes.canvas.PdfImportDialogState
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
+import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
+import com.lavacrafter.notes.canvas.image.CanvasImageImportController
+import com.lavacrafter.notes.canvas.selection.CanvasSelectionController
 import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.PageLayout
@@ -47,6 +52,10 @@ internal data class CanvasToolbarActions(
     val onAddPage: () -> Unit,
 )
 
+internal data class CanvasToolChangeActions(
+    val onToolChanged: (ToolType) -> Unit,
+)
+
 internal data class CanvasImportExportActions(
     val onOpenPdfImport: () -> Unit,
     val onChoosePdfImport: () -> Unit,
@@ -55,6 +64,136 @@ internal data class CanvasImportExportActions(
     val onOpenPdfExport: () -> Unit,
     val onConfirmPdfExport: (String, NotePdfExportOptions) -> Unit,
 )
+
+internal data class CanvasImportExportLaunchActions(
+    val onPdfImportResult: (Uri?) -> Unit,
+    val onImageImportResult: (Uri?) -> Unit,
+    val onPdfExportResult: (Uri?) -> Unit,
+)
+
+@Composable
+internal fun rememberCanvasToolChangeActions(
+    strokeSession: CanvasStrokeSession,
+    selectionUiController: CanvasSelectionController,
+    setShapesModeEnabled: (Boolean) -> Unit,
+    resetLassoState: () -> Unit,
+): CanvasToolChangeActions {
+    return remember(strokeSession, selectionUiController, setShapesModeEnabled, resetLassoState) {
+        CanvasToolChangeActions(
+            onToolChanged = { selectedToolType ->
+                if (selectedToolType != ToolType.SHAPES) {
+                    strokeSession.flushPendingShapeStrokes("tool-changed")
+                }
+                setShapesModeEnabled(selectedToolType == ToolType.SHAPES)
+                if (selectedToolType != ToolType.LASSO) {
+                    selectionUiController.clearSelectionUi()
+                    resetLassoState()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun rememberCanvasImportExportLaunchActions(
+    pdfImport: PdfImportDialogState,
+    imageImport: ImageImportDialogState,
+    pdfExport: PdfExportDialogState,
+    pdfImportController: CanvasPdfImportController,
+    imageImportController: CanvasImageImportController,
+    pdfExportController: CanvasPdfExportController,
+    resolvePdfImportInsertAtPageIndex: (PdfImportInsertionPoint, Int, Int) -> Int,
+    onImageImported: (com.lavacrafter.notes.data.ImageObjectData) -> Unit,
+    showToast: (String) -> Unit,
+    pendingPdfExportOptionsProvider: () -> NotePdfExportOptions?,
+    setPendingPdfExportOptions: (NotePdfExportOptions?) -> Unit,
+): CanvasImportExportLaunchActions {
+    return remember(
+        pdfImport,
+        imageImport,
+        pdfExport,
+        pdfImportController,
+        imageImportController,
+        pdfExportController,
+        resolvePdfImportInsertAtPageIndex,
+        onImageImported,
+        showToast,
+        pendingPdfExportOptionsProvider,
+        setPendingPdfExportOptions,
+    ) {
+        CanvasImportExportLaunchActions(
+            onPdfImportResult = { uri ->
+                val selectedUri = uri ?: return@CanvasImportExportLaunchActions
+                pdfImportController.importPdf(
+                    sourceUri = selectedUri,
+                    insertionPoint = pdfImport.insertionPoint,
+                    currentPageIndex = pdfImport.anchorPageIndex,
+                    pageCount = pdfImport.anchorPageCount,
+                    resolveInsertAtPageIndex = resolvePdfImportInsertAtPageIndex,
+                    onStarted = {
+                        pdfImport.inFlight = true
+                        pdfImport.errorMessage = null
+                    },
+                    onImported = { successMessage ->
+                        pdfImport.refreshToken += 1
+                        showToast(successMessage)
+                    },
+                    onError = { errorMessage ->
+                        pdfImport.errorMessage = errorMessage
+                    },
+                    onFinished = {
+                        pdfImport.inFlight = false
+                    },
+                )
+            },
+            onImageImportResult = { uri ->
+                val selectedUri = uri ?: return@CanvasImportExportLaunchActions
+                imageImportController.importImage(
+                    sourceUri = selectedUri,
+                    pageIndex = imageImport.anchorPageIndex,
+                    pageWidthPx = imageImport.anchorPageWidth,
+                    pageHeightPx = imageImport.anchorPageHeight,
+                    onStarted = {
+                        imageImport.inFlight = true
+                        imageImport.errorMessage = null
+                    },
+                    onImported = { imageObject ->
+                        onImageImported(imageObject)
+                        showToast("Image imported.")
+                    },
+                    onError = { errorMessage ->
+                        imageImport.errorMessage = errorMessage
+                    },
+                    onFinished = {
+                        imageImport.inFlight = false
+                    },
+                )
+            },
+            onPdfExportResult = { uri ->
+                val targetUri = uri ?: return@CanvasImportExportLaunchActions
+                pdfExportController.exportToUri(
+                    targetUri = targetUri,
+                    options = pendingPdfExportOptionsProvider(),
+                    onStarted = {
+                        pdfExport.inFlight = true
+                        pdfExport.errorMessage = null
+                    },
+                    onSuccess = {
+                        showToast("PDF exported.")
+                        pdfExport.showExportScreen = false
+                    },
+                    onError = { errorMessage ->
+                        pdfExport.errorMessage = errorMessage
+                    },
+                    onFinished = {
+                        pdfExport.inFlight = false
+                        setPendingPdfExportOptions(null)
+                    },
+                )
+            },
+        )
+    }
+}
 
 internal data class CanvasImportExportUiState(
     val currentPageIndex: Int,
