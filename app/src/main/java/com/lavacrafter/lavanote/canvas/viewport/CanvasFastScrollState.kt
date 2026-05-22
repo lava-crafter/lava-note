@@ -111,6 +111,32 @@ internal class CanvasFastScrollState(
         }
     }
 
+    fun applyProgress(
+        progress: Float,
+        currentOffsetX: Float,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+        viewportController: CanvasViewportController,
+        setOffsets: (Offset) -> Unit,
+        nowMs: Long = SystemClock.uptimeMillis(),
+    ) {
+        onProgressChange(
+            progress = progress,
+            currentOffsetX = currentOffsetX,
+            currentScale = currentScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+            resolveOffset = viewportController::offsetForFastScrollProgress,
+            setOffsets = setOffsets,
+            nowMs = nowMs,
+        )
+    }
+
     fun onPageSelected(
         pageIndex: Int,
         currentOffsetX: Float,
@@ -131,6 +157,34 @@ internal class CanvasFastScrollState(
             toolbarHeightPx,
             canvasTopGapPx,
         )?.let(setOffsets)
+    }
+
+    fun applyPageSelection(
+        pageIndex: Int,
+        currentOffsetX: Float,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+        viewportController: CanvasViewportController,
+        setOffsets: (Offset) -> Unit,
+        onPageSelectedCallback: () -> Unit = {},
+    ) {
+        this.onPageSelected(
+            pageIndex = pageIndex,
+            currentOffsetX = currentOffsetX,
+            currentScale = currentScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+            resolveOffset = viewportController::offsetForPageIndex,
+            setOffsets = {
+                setOffsets(it)
+                onPageSelectedCallback()
+            },
+        )
     }
 }
 

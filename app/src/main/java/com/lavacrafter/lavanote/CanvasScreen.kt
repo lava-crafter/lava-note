@@ -63,9 +63,8 @@ import com.lavacrafter.notes.canvas.rememberCanvasMathActions
 import com.lavacrafter.notes.canvas.rememberCanvasDialogActions
 import com.lavacrafter.notes.canvas.rememberCanvasUiState
 import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
-import com.lavacrafter.notes.canvas.selection.CanvasSelectionController
-import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayController
 import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayTouchInput
+import com.lavacrafter.notes.canvas.selection.rememberCanvasSelectionSession
 import com.lavacrafter.notes.canvas.ui.CanvasChromeLayer
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
@@ -74,6 +73,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasOverlayUiState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceMathState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceRenderState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
+import com.lavacrafter.notes.canvas.ui.CanvasRouteViewportState
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarUiState
 import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.canvas.rememberCanvasSession
@@ -174,19 +174,20 @@ fun CanvasScreen(
     val selectionState = canvasUiState.selection
     val inputState = canvasUiState.input
     val transientState = canvasUiState.transient
+    val routeViewportState = CanvasRouteViewportState.from(viewportState, transientState)
 
     // Versioning to trigger redraws when content is loaded from disk.
-    var loadVersion by viewportState::loadVersion
-    var appliedLoadVersion by viewportState::appliedLoadVersion
+    var loadVersion by routeViewportState::loadVersion
+    var appliedLoadVersion by routeViewportState::appliedLoadVersion
 
     var selectionMenuVisible by selectionState::selectionMenuVisible
     var selectionMenuAnchor by selectionState::selectionMenuAnchor
 
     // Viewport transformation: scale and offset for panning and zooming.
-    var scale by viewportState::scale
-    var offsetX by viewportState::offsetX
-    var offsetY by viewportState::offsetY
-    var isTransforming by viewportState::isTransforming
+    var scale by routeViewportState::scale
+    var offsetX by routeViewportState::offsetX
+    var offsetY by routeViewportState::offsetY
+    var isTransforming by routeViewportState::isTransforming
 
     // Tool state.
     var activeMenuTool by toolState::activeMenuTool
@@ -214,15 +215,15 @@ fun CanvasScreen(
     val mathState = session.mathState
     var selectedImageObjectId by selectionState::selectedImageObjectId
     var imageTransformStartObject by selectionState::imageTransformStartObject
-    var savedCanvasPageHeight by transientState::savedCanvasPageHeight
-    var viewportFlingJob by viewportState::viewportFlingJob
+    var savedCanvasPageHeight by routeViewportState::savedCanvasPageHeight
+    var viewportFlingJob by routeViewportState::viewportFlingJob
     val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
     val toolbarHeightDp = 45.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
     var mathModeEnabled by mathState::mathModeEnabled
-    var mathMenuVisible by transientState::mathMenuVisible
+    var mathMenuVisible by routeViewportState::mathMenuVisible
     var showMathEditor by mathState::showMathEditor
     var stylusPointPreviewPinned by mathState::stylusPointPreviewPinned
     var mathEditorOperation by mathState::mathEditorOperation
@@ -231,12 +232,12 @@ fun CanvasScreen(
     val pdfImport = dialogState.pdfImport
     val imageImport = dialogState.imageImport
     val pdfExport = dialogState.pdfExport
-    var pendingPdfExportOptions by transientState::pendingPdfExportOptions
-    var toolbarBoundsPx by viewportState::toolbarBoundsPx
-    var statusBarHeightPx by viewportState::statusBarHeightPx
+    var pendingPdfExportOptions by routeViewportState::pendingPdfExportOptions
+    var toolbarBoundsPx by routeViewportState::toolbarBoundsPx
+    var statusBarHeightPx by routeViewportState::statusBarHeightPx
 
-    var savedCanvasWidth by viewportState::savedCanvasWidth
-    var savedCanvasHeight by viewportState::savedCanvasHeight
+    var savedCanvasWidth by routeViewportState::savedCanvasWidth
+    var savedCanvasHeight by routeViewportState::savedCanvasHeight
 
     var selectedToolType by toolState::selectedToolType
     var selectedPenPresetId by brushState::selectedPenPresetId
@@ -244,9 +245,9 @@ fun CanvasScreen(
     var selectedShapeMode by toolState::selectedShapeMode
     var brushSettingsLoaded by toolState::brushSettingsLoaded
 
-    var cursorPosition by transientState::cursorPosition
-    var initialViewportSet by viewportState::initialViewportSet
-    var lastViewportSize by viewportState::lastViewportSize
+    var cursorPosition by routeViewportState::cursorPosition
+    var initialViewportSet by routeViewportState::initialViewportSet
+    var lastViewportSize by routeViewportState::lastViewportSize
 
     val pdfImportController = session.pdfImportController
 
@@ -544,89 +545,58 @@ fun CanvasScreen(
     }
     val viewportTransformState = rememberUpdatedState(viewportTransform)
 
-    val selectionUiController = remember(noteId, selectionController, strokeSelectionState, historyCanvasViewRef, selectionOverlayViewRef, viewportTransform) {
-        CanvasSelectionController(
-            selectionController = selectionController,
-            strokeSelectionState = strokeSelectionState,
-            historyCanvasViewProvider = { historyCanvasViewRef.value },
-            selectionOverlayViewProvider = { selectionOverlayViewRef.value },
-            selectedImageObjectIdSetter = { selectedImageObjectId = it },
-            imageTransformStartObjectSetter = { imageTransformStartObject = it },
-            selectionMenuVisibleSetter = { selectionMenuVisible = it },
-            selectionMenuAnchorSetter = { selectionMenuAnchor = it },
-            activeLassoPageIndexSetter = { activeLassoPageIndex = it },
-            activeLassoPageIndexProvider = { activeLassoPageIndex },
-            currentPageLayoutProvider = { viewportController.currentPageLayout() },
-            viewportTransformProvider = { viewportTransform },
-            selectedToolTypeProvider = { selectedToolType },
-            selectionSessionController = selectionSessionController,
-            strokeIntersectsLasso = ::strokeIntersectsLasso,
-            selectionBoundsFromStrokeDataProvider = ::selectionBoundsFromStrokeData,
-            selectionBoundsFromStrokesProvider = ::selectionBoundsFromStrokes,
-            selectedStrokesProvider = {
-                synchronized(drawingData.lock) {
-                    drawingData.strokes.filter { it.id in strokeSelectionState.selectedStrokeIds.toSet() }
-                }
-            },
-            imageSelectionController = imageSelectionController,
-            historyController = historyController,
-            persistImageObjects = ::persistImageObjects,
-            persistSelectionMutation = { removedIds, addedStrokes ->
-                persistenceController.persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
-            },
-        )
-    }
-    val selectionOverlayController = remember(
-        noteId,
-        selectionController,
-        selectionUiController,
-        historyCanvasViewRef,
-        selectionOverlayViewRef,
-        viewportTransform,
-    ) {
-        CanvasSelectionOverlayController(
-            selectionController = selectionController,
-            selectionUiController = selectionUiController,
-            historyCanvasViewProvider = { historyCanvasViewRef.value },
-            selectionOverlayViewProvider = { selectionOverlayViewRef.value },
-            selectedStrokesProvider = {
-                synchronized(drawingData.lock) {
-                    drawingData.strokes.filter { it.id in strokeSelectionState.selectedStrokeIds.toSet() }
-                }
-            },
-            selectionMenuVisibleProvider = { selectionMenuVisible },
-            selectionMenuAnchorSetter = { selectionMenuAnchor = it },
-            selectedToolTypeProvider = { selectedToolType },
-            currentCanvasScaleProvider = ::currentCanvasScale,
-            viewportTransformProvider = { viewportTransform },
-            currentPageLayoutProvider = { viewportController.currentPageLayout() },
-            currentDocumentHeightProvider = { viewportController.currentDocumentHeightPx() },
-            canvasConfigProvider = { canvasConfig },
-            selectedImageObjectIdProvider = { selectedImageObjectId },
-            selectedImageObjectProvider = { imageSelectionController.selectedImageObject(selectedImageObjectId) },
-            imageTransformStartObjectProvider = { imageTransformStartObject },
-            imageTransformStartObjectSetter = { imageTransformStartObject = it },
-            replaceImageObject = ::replaceImageObject,
-            rebuildHistory = { historyCanvasViewRef.value?.rebuildHistory() },
-            transformStroke = { stroke, matrix -> transformStroke(stroke, matrix, strokeManager) },
-            buildStrokeFromData = { strokeData, translationX, translationY ->
-                inkBackend.buildStrokeFromData(
-                    strokeData = strokeData,
-                    strokeId = inkBackend.allocateStrokeId(),
-                    translationX = translationX,
-                    translationY = translationY,
-                )
-            },
-            selectionBoundsFromStrokeDataProvider = ::selectionBoundsFromStrokeData,
-            selectionBoundsFromStrokesProvider = ::selectionBoundsFromStrokes,
-        )
-    }
-    DisposableEffect(selectionOverlayController, selectionUiController) {
-        selectionUiController.setRefreshSelectionOverlay(selectionOverlayController::refreshSelectionOverlay)
-        onDispose {
-            selectionUiController.setRefreshSelectionOverlay { _, _ -> }
-        }
-    }
+    val selectionSession = rememberCanvasSelectionSession(
+        noteId = noteId,
+        selectionController = selectionController,
+        strokeSelectionState = strokeSelectionState,
+        historyCanvasViewProvider = { historyCanvasViewRef.value },
+        selectionOverlayViewProvider = { selectionOverlayViewRef.value },
+        selectedImageObjectIdSetter = { selectedImageObjectId = it },
+        imageTransformStartObjectSetter = { imageTransformStartObject = it },
+        selectionMenuVisibleSetter = { selectionMenuVisible = it },
+        selectionMenuVisibleProvider = { selectionMenuVisible },
+        selectionMenuAnchorSetter = { selectionMenuAnchor = it },
+        activeLassoPageIndexSetter = { activeLassoPageIndex = it },
+        activeLassoPageIndexProvider = { activeLassoPageIndex },
+        currentPageLayoutProvider = { viewportController.currentPageLayout() },
+        viewportTransformProvider = { viewportTransform },
+        selectedToolTypeProvider = { selectedToolType },
+        selectionSessionController = selectionSessionController,
+        strokeIntersectsLasso = ::strokeIntersectsLasso,
+        selectionBoundsFromStrokeDataProvider = ::selectionBoundsFromStrokeData,
+        selectionBoundsFromStrokesProvider = ::selectionBoundsFromStrokes,
+        selectedStrokesProvider = {
+            synchronized(drawingData.lock) {
+                drawingData.strokes.filter { it.id in strokeSelectionState.selectedStrokeIds.toSet() }
+            }
+        },
+        imageSelectionController = imageSelectionController,
+        historyController = historyController,
+        persistImageObjects = ::persistImageObjects,
+        persistSelectionMutation = { removedIds, addedStrokes ->
+            persistenceController.persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
+        },
+        currentCanvasScaleProvider = ::currentCanvasScale,
+        currentDocumentHeightProvider = { viewportController.currentDocumentHeightPx() },
+        canvasConfigProvider = { canvasConfig },
+        imageObjectsProvider = { imageObjects.toList() },
+        selectedImageObjectIdProvider = { selectedImageObjectId },
+        selectedImageObjectProvider = { imageSelectionController.selectedImageObject(selectedImageObjectId) },
+        imageTransformStartObjectProvider = { imageTransformStartObject },
+        replaceImageObject = ::replaceImageObject,
+        rebuildHistory = { historyCanvasViewRef.value?.rebuildHistory() },
+        transformStroke = { stroke, matrix -> transformStroke(stroke, matrix, strokeManager) },
+        buildStrokeFromData = { strokeData, translationX, translationY ->
+            inkBackend.buildStrokeFromData(
+                strokeData = strokeData,
+                strokeId = inkBackend.allocateStrokeId(),
+                translationX = translationX,
+                translationY = translationY,
+            )
+        },
+    )
+    val selectionUiController = selectionSession.uiController
+    val selectionOverlayController = selectionSession.overlayController
 
     val imageImportController = session.imageImportController
 
@@ -1002,16 +972,6 @@ fun CanvasScreen(
                                 isSamsungSpenLike = ::isSamsungSpenLike,
                                 currentScale = currentCanvasScale(),
                                 screenToDocument = { point -> viewportTransform.screenToDocument(point) },
-                                resolvePageIndexForPoint = { point ->
-                                    resolvePageSpecForPoint(
-                                        pageLayout = viewportController.currentPageLayout(),
-                                        documentPoint = point,
-                                        fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
-                                        fallbackPageHeightPx = viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat(),
-                                    )?.index
-                                },
-                                hitSelectionHandle = ::hitTestSelectionTouchHandle,
-                                hitImageObject = { point -> hitTestImageObject(imageObjects.toList(), viewportController.currentPageLayout(), point) },
                                 selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
                             ),
                         )
@@ -1079,7 +1039,7 @@ fun CanvasScreen(
                     )
                 },
                 onFastScrollProgressChange = { progress ->
-                    fastScrollState.onProgressChange(
+                    fastScrollState.applyProgress(
                         progress = progress,
                         currentOffsetX = offsetX,
                         currentScale = currentScale,
@@ -1087,7 +1047,7 @@ fun CanvasScreen(
                         viewportHeight = maxHeight,
                         toolbarHeightPx = toolbarHeightPx,
                         canvasTopGapPx = canvasTopGapPx,
-                        resolveOffset = viewportController::offsetForFastScrollProgress,
+                        viewportController = viewportController,
                         setOffsets = { normalizedOffsets ->
                             offsetX = normalizedOffsets.x
                             offsetY = normalizedOffsets.y
@@ -1096,7 +1056,7 @@ fun CanvasScreen(
                 },
                 onSidebarVisibleChange = { sidebarVisible = it },
                 onPageSelected = { index ->
-                    fastScrollState.onPageSelected(
+                    fastScrollState.applyPageSelection(
                         pageIndex = index,
                         currentOffsetX = offsetX,
                         currentScale = currentScale,
@@ -1104,12 +1064,12 @@ fun CanvasScreen(
                         viewportHeight = maxHeight,
                         toolbarHeightPx = toolbarHeightPx,
                         canvasTopGapPx = canvasTopGapPx,
-                        resolveOffset = viewportController::offsetForPageIndex,
+                        viewportController = viewportController,
                         setOffsets = { normalizedOffsets ->
                             offsetX = normalizedOffsets.x
                             offsetY = normalizedOffsets.y
-                            sidebarVisible = false
                         },
+                        onPageSelectedCallback = { sidebarVisible = false },
                     )
                 },
             )

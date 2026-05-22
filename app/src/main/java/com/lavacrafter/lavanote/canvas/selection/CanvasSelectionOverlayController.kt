@@ -28,6 +28,8 @@ import com.lavacrafter.notes.SelectionMode
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.SelectionTransform
 import com.lavacrafter.notes.StrokePreviewRenderer
+import com.lavacrafter.notes.hitTestImageObject
+import com.lavacrafter.notes.hitTestSelectionTouchHandle
 import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.computeSelectionTransform
 import com.lavacrafter.notes.data.ImageObjectData
@@ -49,9 +51,6 @@ internal data class CanvasSelectionOverlayTouchInput(
     val isSamsungSpenLike: (MotionEvent) -> Boolean,
     val currentScale: Float,
     val screenToDocument: (Offset) -> Offset,
-    val resolvePageIndexForPoint: (Offset) -> Int?,
-    val hitSelectionHandle: (Offset, SelectionBounds, SelectionTransform, Float, Float, Float, Float) -> SelectionHandle,
-    val hitImageObject: (Offset) -> ImageObjectData?,
     val selectionHandleTouchRadiusPx: Float,
 )
 
@@ -69,6 +68,7 @@ internal class CanvasSelectionOverlayController(
     private val currentPageLayoutProvider: () -> PageLayout?,
     private val currentDocumentHeightProvider: () -> Float?,
     private val canvasConfigProvider: () -> CanvasConfig,
+    private val imageObjectsProvider: () -> List<ImageObjectData>,
     private val selectedImageObjectIdProvider: () -> Long?,
     private val selectedImageObjectProvider: () -> ImageObjectData?,
     private val imageTransformStartObjectProvider: () -> ImageObjectData?,
@@ -89,6 +89,27 @@ internal class CanvasSelectionOverlayController(
 
     private fun requestDisallowIntercept(disallow: Boolean) {
         selectionOverlayViewProvider()?.parent?.requestDisallowInterceptTouchEvent(disallow)
+    }
+
+    private fun hitSelectionHandle(
+        point: Offset,
+        bounds: SelectionBounds,
+        transform: SelectionTransform,
+        touchRadiusPx: Float,
+    ): SelectionHandle {
+        return hitTestSelectionTouchHandle(
+            point = point,
+            bounds = bounds,
+            transform = transform,
+            cornerRadius = touchRadiusPx * 0.58f,
+            edgeRadius = touchRadiusPx * 0.48f,
+            rotationRadius = 34f / currentCanvasScaleProvider().coerceAtLeast(0.001f),
+            rotationHandleOffset = 34f / currentCanvasScaleProvider().coerceAtLeast(0.001f),
+        )
+    }
+
+    private fun hitImageObject(point: Offset): ImageObjectData? {
+        return hitTestImageObject(imageObjectsProvider(), currentPageLayoutProvider(), point)
     }
 
     fun refreshSelectionOverlay(
@@ -247,7 +268,12 @@ internal class CanvasSelectionOverlayController(
         }
 
         val currentPoint = input.screenToDocument(Offset(input.event.getX(actionIndex), input.event.getY(actionIndex)))
-        val pageIndex = input.resolvePageIndexForPoint(currentPoint)
+        val pageIndex = resolvePageSpecForPoint(
+            pageLayout = currentPageLayoutProvider(),
+            documentPoint = currentPoint,
+            fallbackPageWidthPx = canvasConfigProvider().dimensions?.width?.toFloat(),
+            fallbackPageHeightPx = currentDocumentHeightProvider() ?: canvasConfigProvider().dimensions?.height?.toFloat(),
+        )?.index
 
         when (input.event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -255,14 +281,11 @@ internal class CanvasSelectionOverlayController(
                 activePointerId = pointerId
                 val bounds = selectionController.selectionBounds
                 if (bounds != null && selectionController.hasSelection()) {
-                    val handle = input.hitSelectionHandle(
+                    val handle = hitSelectionHandle(
                         currentPoint,
                         bounds,
                         selectionController.transform,
                         input.selectionHandleTouchRadiusPx / input.currentScale,
-                        (input.selectionHandleTouchRadiusPx * 0.58f) / input.currentScale,
-                        (input.selectionHandleTouchRadiusPx * 0.48f) / input.currentScale,
-                        34f / input.currentScale,
                     )
                     if (handle != SelectionHandle.NONE) {
                         beginSelectionMoveOrTransform(handle, currentPoint)
@@ -270,7 +293,7 @@ internal class CanvasSelectionOverlayController(
                     }
                 }
 
-                val imageObject = input.hitImageObject(currentPoint)
+                val imageObject = hitImageObject(currentPoint)
                 if (imageObject != null) {
                     selectImageObject(imageObject, showMenu = true)
                     return true
