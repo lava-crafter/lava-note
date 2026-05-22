@@ -114,12 +114,13 @@ internal class CanvasStrokeController(
         var committedCount = 0
         try {
             val finished = finishedStrokes ?: inkBackend.getFinishedInkStrokes(inkView)
+            val finishedEntries = finished.entries.toList()
             Log.d(
                 "CanvasScreen",
-                "commitAndDrainFinishedSdkStrokes: enter finishedCount=${finished.size} activePointerId=${state.activePointerId} inProgressInkId=${state.inProgressInkId} inProgressStrokeId=${state.inProgressStrokeId} overlayVisible=${state.inProgressOverlayVisible}"
+                "commitAndDrainFinishedSdkStrokes: enter finishedCount=${finishedEntries.size} activePointerId=${state.activePointerId} inProgressInkId=${state.inProgressInkId} inProgressStrokeId=${state.inProgressStrokeId} overlayVisible=${state.inProgressOverlayVisible}"
             )
-            if (finished.isNotEmpty()) {
-                for ((inkId, inkStroke) in finished) {
+            if (finishedEntries.isNotEmpty()) {
+                for ((inkId, inkStroke) in finishedEntries) {
                     val pendingStroke = pendingStrokesByInkId[inkId]
                     val fallbackBrush = pendingStroke?.brush ?: inProgressInkBrushes[inkId] ?: currentBrushProvider()
                     val fallbackPageIndex = pendingStroke?.pageIndex ?: state.activeStrokePageIndex ?: 0
@@ -177,14 +178,12 @@ internal class CanvasStrokeController(
                     }
 
                     inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
-                    if (pendingStroke != null) {
-                        pendingStrokesByInkId.putIfAbsent(inkId, mergedStroke)
-                    }
+                    pendingStrokesByInkId.remove(inkId)
                 }
                 onRefreshInProgressOverlayVisibility()
                 Log.d(
                     "CanvasScreen",
-                    "commitAndDrainFinishedSdkStrokes: handled=${finished.size} pending=${pendingStrokesByInkId.size} committed=${committedInkIds.size} overlayVisible=${state.inProgressOverlayVisible}"
+                    "commitAndDrainFinishedSdkStrokes: handled=${finishedEntries.size} pending=${pendingStrokesByInkId.size} committed=${committedInkIds.size} overlayVisible=${state.inProgressOverlayVisible}"
                 )
             }
         } catch (t: Throwable) {

@@ -22,6 +22,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInteropFilter
@@ -168,6 +169,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
     renderState: CanvasSurfaceRenderState,
     callbacks: CanvasSurfaceCallbacks,
 ) {
+    val callbacksState = rememberUpdatedState(callbacks)
+
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -273,17 +276,17 @@ internal fun BoxScope.CanvasSurfaceLayer(
             factory = { ctx ->
                 LowLatencyInProgressStrokesHost(ctx).apply {
                     val inkView = inProgressView
-                    callbacks.onLowLatencyHostCreated(this)
-                    callbacks.onInProgressViewCreated(inkView)
+                    callbacksState.value.onLowLatencyHostCreated(this)
+                    callbacksState.value.onInProgressViewCreated(inkView)
                     inkView.addFinishedStrokesListener(object : androidx.ink.authoring.InProgressStrokesFinishedListener {
                         override fun onStrokesFinished(strokes: Map<InProgressStrokeId, InkStroke>) {
                             if (strokes.isNotEmpty()) {
-                                callbacks.onFinishedInkStrokes(inkView, strokes)
+                                callbacksState.value.onFinishedInkStrokes(inkView, strokes)
                             }
                         }
                     })
                     inkView.setOnTouchListener { _, rawEvent ->
-                        callbacks.onLowLatencyTouchEvent(inkView, rawEvent)
+                        callbacksState.value.onLowLatencyTouchEvent(inkView, rawEvent)
                     }
                 }
             },
@@ -299,7 +302,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                         addRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat(), android.graphics.Path.Direction.CW)
                     }
                 }
-                callbacks.onDrainFinishedInkCleanupQueue(inkView)
+                callbacksState.value.onDrainFinishedInkCleanupQueue(inkView)
                 val shouldBeVisible = renderState.inProgressOverlayVisible
                 host.visibility = android.view.View.VISIBLE
                 host.alpha = if (shouldBeVisible) 1f else 0f

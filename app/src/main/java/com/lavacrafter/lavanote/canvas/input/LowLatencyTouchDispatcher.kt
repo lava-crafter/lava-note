@@ -18,11 +18,11 @@ limitations under the License.
 
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokesView
-import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.model.ToolType
 
 internal class LowLatencyTouchDispatcher(
@@ -97,18 +97,13 @@ internal class LowLatencyTouchDispatcher(
         val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
         val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
         val effectivelyEraser = environment.selectedToolType() == ToolType.ERASER || isSideButtonPressed
-        val fallbackDocumentBottomRight = viewport.screenToDocument(
-            Offset(environment.currentViewportWidthPx(), environment.currentViewportHeightPx())
-        )
-        val pageSpec = environment.resolvePageSpecForPoint(documentPoint) ?: resolvePageSpecForPoint(
-            pageLayout = environment.currentPageLayout(),
-            documentPoint = documentPoint,
-            fallbackPageWidthPx = environment.canvasConfig().dimensions?.width?.toFloat()
-                ?: fallbackDocumentBottomRight.x.coerceAtLeast(1f),
-            fallbackPageHeightPx = environment.currentDocumentHeightPx()
-                ?: environment.canvasConfig().dimensions?.height?.toFloat()
-                ?: fallbackDocumentBottomRight.y.coerceAtLeast(1f),
-        )
+        val pageSpec = environment.resolvePageSpecForPoint(documentPoint)
+        if ((event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) && pageSpec == null) {
+            Log.w(
+                "LowLatencyTouchDispatcher",
+                "pageSpec unresolved at down point=$documentPoint layout=${environment.currentPageLayout()} docHeight=${environment.currentDocumentHeightPx()} canvasDims=${environment.canvasConfig().dimensions} viewport=${environment.currentViewportWidthPx()}x${environment.currentViewportHeightPx()} scale=${viewport.safeScale} offset=(${viewport.offsetX},${viewport.offsetY})"
+            )
+        }
 
         eraserController.updateCursorState(
             event = event,

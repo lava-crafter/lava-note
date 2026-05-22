@@ -809,7 +809,7 @@ fun CanvasScreen(
             )
         }
     
-    LaunchedEffect(canvasDimensions, maxWidth, maxHeight, toolbarBoundsPx, statusBarHeightPx) {
+    LaunchedEffect(canvasDimensions, maxWidth, maxHeight, toolbarBoundsPx, statusBarHeightPx, savedCanvasWidth, savedCanvasHeight, savedCanvasPageHeight) {
             viewportController.handleViewportSizeChanged(
                 canvasDimensions = canvasDimensions,
                 viewportWidth = maxWidth,

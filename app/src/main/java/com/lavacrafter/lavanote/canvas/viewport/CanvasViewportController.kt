@@ -17,6 +17,7 @@ limitations under the License.
 */
 
 import android.util.Size
+import android.util.Log
 import android.widget.OverScroller
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
@@ -313,6 +314,26 @@ internal class CanvasViewportController(
 
         val currentViewportSize = Size(currentViewportWidth, currentViewportHeight)
         val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
+
+        if (canvasDimensions == null) {
+            val bootstrapWidth = state.savedCanvasWidth ?: viewportWidth.coerceAtLeast(1f)
+            val bootstrapPageHeight = state.savedCanvasPageHeight
+                ?: (viewportHeight - topAnchorY).coerceAtLeast(1f)
+            val bootstrapHeight = state.savedCanvasHeight ?: bootstrapPageHeight
+            val shouldBootstrap =
+                state.savedCanvasWidth == null ||
+                    state.savedCanvasPageHeight == null ||
+                    state.savedCanvasHeight == null
+            if (shouldBootstrap) {
+                state.savedCanvasWidth = bootstrapWidth
+                state.savedCanvasPageHeight = bootstrapPageHeight
+                state.savedCanvasHeight = bootstrapHeight
+                Log.d(
+                    "CanvasViewportController",
+                    "bootstrapped canvas metrics width=$bootstrapWidth pageHeight=$bootstrapPageHeight height=$bootstrapHeight viewport=${viewportWidth}x$viewportHeight topAnchorY=$topAnchorY"
+                )
+            }
+        }
 
         if (state.toolbarBoundsPx == null) {
             state.lastViewportSize = currentViewportSize
