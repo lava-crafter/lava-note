@@ -103,9 +103,7 @@ internal class CanvasEraserController(
         state.activeStrokePageBounds = null
         state.activeStrokeEventToDocumentMatrix = null
         state.activePredictionSession = null
-        state.inProgressInkId = null
-        state.inProgressStrokeId = null
-        state.inProgressOverlayVisible = false
+
         clearCursorState()
     }
 
