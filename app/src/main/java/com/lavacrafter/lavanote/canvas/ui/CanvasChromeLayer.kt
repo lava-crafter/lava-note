@@ -22,6 +22,7 @@ import com.lavacrafter.notes.canvas.CanvasController
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
+import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -50,7 +51,41 @@ internal data class CanvasToolbarUiState(
     val selectedShapeMode: ShapeToolMode,
     val imageImportInFlight: Boolean,
     val pdfExportInFlight: Boolean,
-)
+) {
+    companion object {
+        fun from(
+            toolbarConfig: ToolbarLayoutConfig,
+            selectedToolType: ToolType,
+            activeMenuTool: ToolType?,
+            brushState: CanvasBrushState,
+            selectedPenPresetId: BrushPresetId,
+            selectedHighlighterPresetId: BrushPresetId,
+            eraserSize: Float,
+            pdfImportInFlight: Boolean,
+            selectedShapeMode: ShapeToolMode,
+            imageImportInFlight: Boolean,
+            pdfExportInFlight: Boolean,
+        ): CanvasToolbarUiState {
+            return CanvasToolbarUiState(
+                toolbarConfig = toolbarConfig,
+                selectedToolType = selectedToolType,
+                activeMenuTool = activeMenuTool,
+                selectedPenPresetId = selectedPenPresetId,
+                selectedHighlighterPresetId = selectedHighlighterPresetId,
+                penPreset1 = brushState.penPreset1,
+                penPreset2 = brushState.penPreset2,
+                pencilPreset = brushState.pencilPreset,
+                highlighterPreset1 = brushState.highlighterPreset1,
+                highlighterPreset2 = brushState.highlighterPreset2,
+                eraserSize = eraserSize,
+                pdfImportInFlight = pdfImportInFlight,
+                selectedShapeMode = selectedShapeMode,
+                imageImportInFlight = imageImportInFlight,
+                pdfExportInFlight = pdfExportInFlight,
+            )
+        }
+    }
+}
 
 internal data class CanvasDialogsUiState(
     val pageLayout: PageLayout?,

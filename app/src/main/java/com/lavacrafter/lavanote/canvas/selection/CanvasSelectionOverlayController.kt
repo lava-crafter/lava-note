@@ -18,6 +18,7 @@ limitations under the License.
 
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.HistoryCanvasView
+import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.SelectionMode
 import com.lavacrafter.notes.SelectionOverlayView
@@ -25,6 +26,7 @@ import com.lavacrafter.notes.SelectionTransform
 import com.lavacrafter.notes.StrokePreviewRenderer
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
@@ -44,6 +46,12 @@ internal class CanvasSelectionOverlayController(
     private val selectedToolTypeProvider: () -> ToolType,
     private val currentCanvasScaleProvider: () -> Float,
     private val viewportTransformProvider: () -> CanvasViewportTransform,
+    private val currentPageLayoutProvider: () -> PageLayout?,
+    private val currentDocumentHeightProvider: () -> Float?,
+    private val canvasConfigProvider: () -> CanvasConfig,
+    private val buildStrokeFromData: (com.lavacrafter.notes.data.StrokeData, Float, Float) -> Stroke?,
+    private val selectionBoundsFromStrokeDataProvider: (List<com.lavacrafter.notes.data.StrokeData>) -> com.lavacrafter.notes.SelectionBounds?,
+    private val selectionBoundsFromStrokesProvider: (List<Stroke>) -> com.lavacrafter.notes.SelectionBounds?,
 ) {
     fun refreshSelectionOverlay(
         previewVisible: Boolean = selectionController.mode == SelectionMode.TRANSFORMING,
@@ -128,6 +136,73 @@ internal class CanvasSelectionOverlayController(
         )
     }
 
+    fun beginNewLasso(pointerCanvas: Offset, pageIndex: Int) {
+        selectionUiController.beginNewLasso(pointerCanvas, pageIndex)
+        refreshSelectionOverlay(false, true)
+    }
+
+    fun appendLassoPoint(pointerCanvas: Offset): Boolean {
+        return selectionUiController.appendLassoPoint(pointerCanvas)
+    }
+
+    fun selectImageObject(imageObject: ImageObjectData, showMenu: Boolean = false) {
+        selectionUiController.selectImageObject(imageObject, showMenu = showMenu)
+    }
+
+    fun finalizeLassoSelection(): Boolean {
+        if (selectionUiController.finalizeLassoSelection() == null) {
+            selectionUiController.clearSelectionUi()
+            return false
+        }
+        return true
+    }
+
+    fun commitSelectionTransform(
+        selectedImageObjectId: Long?,
+        currentBounds: com.lavacrafter.notes.SelectionBounds,
+        imageTransformStartObject: ImageObjectData?,
+        selectedImageObjectProvider: () -> ImageObjectData?,
+        replaceImageObject: (ImageObjectData) -> Unit,
+        rebuildHistory: () -> Unit,
+        currentPageLayoutProvider: () -> PageLayout?,
+        transformStroke: (Stroke, android.graphics.Matrix) -> Stroke?,
+        imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
+        activeLassoPageIndexSetter: (Int?) -> Unit,
+    ) {
+        selectionUiController.commitSelectionTransform(
+            selectedImageObjectId = selectedImageObjectId,
+            currentBounds = currentBounds,
+            imageTransformStartObject = imageTransformStartObject,
+            selectedImageObjectProvider = selectedImageObjectProvider,
+            replaceImageObject = replaceImageObject,
+            rebuildHistory = rebuildHistory,
+            currentPageLayoutProvider = currentPageLayoutProvider,
+            transformStroke = transformStroke,
+            imageTransformStartObjectSetter = imageTransformStartObjectSetter,
+            activeLassoPageIndexSetter = activeLassoPageIndexSetter,
+        )
+    }
+
+    fun cancelSelectionTransform(
+        selectedImageObjectId: Long?,
+        startImage: ImageObjectData?,
+        replaceImageObject: (ImageObjectData) -> Unit,
+        rebuildHistory: () -> Unit,
+        imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
+    ) {
+        selectionUiController.cancelSelectionTransform(
+            selectedImageObjectId = selectedImageObjectId,
+            startImage = startImage,
+            replaceImageObject = replaceImageObject,
+            rebuildHistory = rebuildHistory,
+            imageTransformStartObjectSetter = imageTransformStartObjectSetter,
+        )
+    }
+
+    fun clearSelectionUi() {
+        selectionUiController.clearSelectionUi()
+    }
+
     fun handleTouchEvent(
         event: android.view.MotionEvent,
         activePointerId: Int,
@@ -141,15 +216,17 @@ internal class CanvasSelectionOverlayController(
         hitImageObject: (Offset) -> ImageObjectData?,
         onRequestDisallowIntercept: (Boolean) -> Unit,
         onSetActivePointerId: (Int) -> Unit,
-        onBeginSelectionMoveOrTransform: (com.lavacrafter.notes.SelectionHandle, Offset) -> Unit,
-        onSelectImageObject: (ImageObjectData) -> Unit,
-        onBeginNewLasso: (Offset, Int) -> Unit,
-        onTransformingMove: (Offset) -> Unit,
-        onFinalizeLassoSelection: () -> Unit,
-        onCommitSelectionTransform: () -> Unit,
-        onClearSelectionUi: () -> Unit,
-        onCancelSelectionTransform: () -> Unit,
         onClearActiveLassoPageIndex: () -> Unit,
+        selectedImageObjectId: Long?,
+        selectedImageObjectProvider: () -> ImageObjectData?,
+        isImageTransformHandle: (com.lavacrafter.notes.SelectionHandle) -> Boolean,
+        imageTransformStartObject: ImageObjectData?,
+        imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
+        replaceImageObject: (ImageObjectData) -> Unit,
+        rebuildHistory: () -> Unit,
+        currentPageLayoutProvider: () -> PageLayout?,
+        transformStroke: (Stroke, android.graphics.Matrix) -> Stroke?,
+        activeLassoPageIndexSetter: (Int?) -> Unit,
         selectionHandleTouchRadiusPx: Float,
         onSelectionOverlayRawEvent: (android.view.MotionEvent) -> Unit = {},
     ): Boolean {
@@ -196,14 +273,21 @@ internal class CanvasSelectionOverlayController(
                         34f / currentScale,
                     )
                     if (handle != com.lavacrafter.notes.SelectionHandle.NONE) {
-                        onBeginSelectionMoveOrTransform(handle, currentPoint)
+                        beginSelectionMoveOrTransform(
+                            handle = handle,
+                            pointerCanvas = currentPoint,
+                            selectedImageObjectId = selectedImageObjectId,
+                            selectedImageObjectProvider = selectedImageObjectProvider,
+                            isImageTransformHandle = isImageTransformHandle,
+                            imageTransformStartObjectSetter = imageTransformStartObjectSetter,
+                        )
                         return true
                     }
                 }
 
                 val imageObject = hitImageObject(currentPoint)
                 if (imageObject != null) {
-                    onSelectImageObject(imageObject)
+                    selectImageObject(imageObject, showMenu = true)
                     return true
                 }
 
@@ -213,7 +297,7 @@ internal class CanvasSelectionOverlayController(
                     return false
                 }
 
-                onBeginNewLasso(currentPoint, pageIndex)
+                beginNewLasso(currentPoint, pageIndex)
             }
             android.view.MotionEvent.ACTION_MOVE -> {
                 if (activePointerId != -1) {
@@ -222,11 +306,16 @@ internal class CanvasSelectionOverlayController(
                         val movePoint = screenToDocument(Offset(event.getX(pointerPosition), event.getY(pointerPosition)))
                         when (selectionController.mode) {
                             SelectionMode.LASSOING -> {
-                                if (selectionUiController.appendLassoPoint(movePoint)) {
-                                    refreshSelectionOverlay(false, true)
-                                }
+                                appendLassoPoint(movePoint)
                             }
-                            SelectionMode.TRANSFORMING -> onTransformingMove(movePoint)
+                            SelectionMode.TRANSFORMING -> updateTransformingMove(
+                                movePoint = movePoint,
+                                selectedImageObjectId = selectedImageObjectId,
+                                imageTransformStartObject = imageTransformStartObject,
+                                replaceImageObject = replaceImageObject,
+                                rebuildHistory = rebuildHistory,
+                                currentPageLayoutProvider = currentPageLayoutProvider,
+                            )
                             else -> Unit
                         }
                     }
@@ -235,8 +324,28 @@ internal class CanvasSelectionOverlayController(
             android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_POINTER_UP -> {
                 if (pointerId == activePointerId) {
                     when (selectionController.mode) {
-                        SelectionMode.LASSOING -> onFinalizeLassoSelection()
-                        SelectionMode.TRANSFORMING -> onCommitSelectionTransform()
+                        SelectionMode.LASSOING -> {
+                            if (!finalizeLassoSelection()) {
+                                clearSelectionUi()
+                            }
+                        }
+                        SelectionMode.TRANSFORMING -> {
+                            val currentBounds = selectionController.selectionBounds
+                            if (currentBounds != null) {
+                                commitSelectionTransform(
+                                    selectedImageObjectId = selectedImageObjectId,
+                                    currentBounds = currentBounds,
+                                    imageTransformStartObject = imageTransformStartObject,
+                                    selectedImageObjectProvider = selectedImageObjectProvider,
+                                    replaceImageObject = replaceImageObject,
+                                    rebuildHistory = rebuildHistory,
+                                    currentPageLayoutProvider = currentPageLayoutProvider,
+                                    transformStroke = transformStroke,
+                                    imageTransformStartObjectSetter = imageTransformStartObjectSetter,
+                                    activeLassoPageIndexSetter = activeLassoPageIndexSetter,
+                                )
+                            }
+                        }
                         else -> Unit
                     }
                     onSetActivePointerId(-1)
@@ -245,8 +354,14 @@ internal class CanvasSelectionOverlayController(
             }
             android.view.MotionEvent.ACTION_CANCEL -> {
                 when (selectionController.mode) {
-                    SelectionMode.LASSOING -> onClearSelectionUi()
-                    SelectionMode.TRANSFORMING -> onCancelSelectionTransform()
+                    SelectionMode.LASSOING -> clearSelectionUi()
+                    SelectionMode.TRANSFORMING -> cancelSelectionTransform(
+                        selectedImageObjectId = selectedImageObjectId,
+                        startImage = imageTransformStartObject,
+                        replaceImageObject = replaceImageObject,
+                        rebuildHistory = rebuildHistory,
+                        imageTransformStartObjectSetter = imageTransformStartObjectSetter,
+                    )
                     else -> Unit
                 }
                 onSetActivePointerId(-1)
@@ -256,5 +371,33 @@ internal class CanvasSelectionOverlayController(
         }
 
         return true
+    }
+
+    fun handleLongPressPaste(x: Float, y: Float): Boolean {
+        if (selectedToolTypeProvider() != ToolType.LASSO) {
+            return false
+        }
+        if (selectionController.mode == SelectionMode.TRANSFORMING) {
+            return false
+        }
+
+        val viewportTransform = viewportTransformProvider()
+        val anchorDocument = viewportTransform.screenToDocument(Offset(x, y))
+        val pageLayout = currentPageLayoutProvider()
+        val canvasConfig = canvasConfigProvider()
+        val targetPageSpec = resolvePageSpecForPoint(
+            pageLayout = pageLayout,
+            documentPoint = anchorDocument,
+            fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
+            fallbackPageHeightPx = currentDocumentHeightProvider() ?: canvasConfig.dimensions?.height?.toFloat(),
+        ) ?: return false
+
+        return selectionUiController.pasteSelectionAt(
+            anchorDocument = anchorDocument,
+            targetPageIndex = targetPageSpec.index,
+            selectionBoundsFromStrokeData = selectionBoundsFromStrokeDataProvider,
+            selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
+            buildStrokeFromData = buildStrokeFromData,
+        )
     }
 }

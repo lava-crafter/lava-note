@@ -42,6 +42,7 @@ import com.lavacrafter.notes.model.ToolType
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.canvas.math.CanvasMathState
 
 internal data class CanvasSurfaceContentState(
     val drawingData: DrawingData,
@@ -61,7 +62,22 @@ internal data class CanvasSurfaceMathState(
     val mathSelectionPreviewWidgetIndex: Int?,
     val mathModeEnabled: Boolean,
     val showMathEditor: Boolean,
-)
+) {
+    companion object {
+        fun from(
+            mathState: CanvasMathState,
+            currentMathPageWidgets: List<MathWidget>,
+        ): CanvasSurfaceMathState {
+            return CanvasSurfaceMathState(
+                currentMathPageWidgets = currentMathPageWidgets,
+                selectedMathWidgetIndex = mathState.selectedMathWidgetIndex,
+                mathSelectionPreviewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex,
+                mathModeEnabled = mathState.mathModeEnabled,
+                showMathEditor = mathState.showMathEditor,
+            )
+        }
+    }
+}
 
 internal data class CanvasSurfaceRenderState(
     val viewportTransform: CanvasViewportTransform,
@@ -73,7 +89,33 @@ internal data class CanvasSurfaceRenderState(
     val inProgressStrokeClipBounds: android.graphics.Rect?,
     val inProgressOverlayVisible: Boolean,
     val selectedToolType: ToolType,
-)
+) {
+    companion object {
+        fun from(
+            viewportTransform: CanvasViewportTransform,
+            viewportRect: android.graphics.RectF,
+            isTransforming: Boolean,
+            loadVersion: Int,
+            appliedLoadVersion: Int,
+            useAndroidxInkBackend: Boolean,
+            inProgressStrokeClipBounds: android.graphics.Rect?,
+            inProgressOverlayVisible: Boolean,
+            selectedToolType: ToolType,
+        ): CanvasSurfaceRenderState {
+            return CanvasSurfaceRenderState(
+                viewportTransform = viewportTransform,
+                viewportRect = viewportRect,
+                isTransforming = isTransforming,
+                loadVersion = loadVersion,
+                appliedLoadVersion = appliedLoadVersion,
+                useAndroidxInkBackend = useAndroidxInkBackend,
+                inProgressStrokeClipBounds = inProgressStrokeClipBounds,
+                inProgressOverlayVisible = inProgressOverlayVisible,
+                selectedToolType = selectedToolType,
+            )
+        }
+    }
+}
 
 internal data class CanvasSurfaceCallbacks(
     val onAppliedLoadVersionChange: (Int) -> Unit,

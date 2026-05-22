@@ -168,29 +168,6 @@ internal class CanvasSelectionController(
         return true
     }
 
-    fun handleLongPressPaste(
-        anchorDocument: Offset,
-        targetPageIndex: Int,
-        buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
-    ): Boolean {
-        if (selectedToolTypeProvider() != ToolType.LASSO) {
-            return false
-        }
-        if (selectionController.mode == SelectionMode.TRANSFORMING) {
-            return false
-        }
-        if (strokeSelectionState.clipboardStrokeData.isEmpty()) {
-            return false
-        }
-        return pasteSelectionAt(
-            anchorDocument = anchorDocument,
-            targetPageIndex = targetPageIndex,
-            selectionBoundsFromStrokeData = selectionBoundsFromStrokeDataProvider,
-            selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
-            buildStrokeFromData = buildStrokeFromData,
-        )
-    }
-
     fun beginNewLasso(pointerCanvas: Offset, pageIndex: Int) {
         clearSelectionUi()
         activeLassoPageIndexSetter(pageIndex)

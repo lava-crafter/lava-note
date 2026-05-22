@@ -7,11 +7,6 @@ import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.canvas.CanvasUiState
-import com.lavacrafter.notes.canvas.input.CanvasEraserController
-import com.lavacrafter.notes.canvas.input.CanvasInputEnvironment
-import com.lavacrafter.notes.canvas.input.CanvasStrokeInputController
-import com.lavacrafter.notes.canvas.input.LowLatencyTouchDispatcher
-import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
@@ -115,9 +110,6 @@ internal class CanvasStrokeSession(
     val eraserController: CanvasEraserController = CanvasEraserController(
         state = strokeInputState,
         eraseStrokesAt = { x, y, radius, pageIndex ->
-            val drawingData = drawingData
-            val historyController = historyController
-            val historyCanvasViewProvider = historyCanvasViewProvider
             com.lavacrafter.notes.canvas.eraseStrokesAt(x, y, radius, pageIndex, drawingData, historyController)
         },
         persistChanges = persistChanges,
