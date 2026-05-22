@@ -20,8 +20,8 @@ import android.util.Log
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.HistoryAction
@@ -35,7 +35,7 @@ internal class CanvasStrokeController(
     private val state: CanvasUiState,
     private val drawingData: com.lavacrafter.notes.data.DrawingData,
     private val historyController: CanvasHistoryController,
-    private val historyCanvasViewProvider: () -> HistoryCanvasView?,
+    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val currentBrushProvider: () -> Brush,
     private val currentStrokeUnitLengthCmProvider: () -> Float,
     private val contentRepository: DocumentSource,
@@ -64,10 +64,7 @@ internal class CanvasStrokeController(
                 "commitFinishedStroke: stored strokeId=${stroke.id} totalStrokes=${drawingData.strokes.size} contentRevision=${drawingData.contentRevision} undo=${drawingData.undoStack.size} redo=${drawingData.redoStack.size}"
             )
         }
-        if (historyCanvasViewProvider() == null) {
-            Log.e("CanvasScreen", "commitFinishedStroke: historyCanvasViewRef is NULL!")
-        }
-        historyCanvasViewProvider()?.addStroke(stroke)
+        historyRedrawBridge.onStrokesCommitted()
         persistChanges("appendAdd noteId=$noteId strokeId=${stroke.id}") {
             contentRepository.appendAdd(noteId, stroke)
             recordPendingOperation()
@@ -102,7 +99,7 @@ internal class CanvasStrokeController(
                     historyController.clearRedo()
                 }
             }
-            historyCanvasViewProvider()?.addStroke(stroke)
+            historyRedrawBridge.onStrokesCommitted()
         }
         return unfinishedStroke
     }

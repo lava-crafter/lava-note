@@ -25,6 +25,7 @@ import com.lavacrafter.notes.SelectionBounds
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -72,7 +73,7 @@ internal fun rememberCanvasSelectionSession(
     selectedImageObjectProvider: () -> ImageObjectData?,
     imageTransformStartObjectProvider: () -> ImageObjectData?,
     replaceImageObject: (ImageObjectData) -> Unit,
-    rebuildHistory: () -> Unit,
+    historyRedrawBridge: CanvasHistoryRedrawBridge,
     transformStroke: (Stroke, android.graphics.Matrix) -> Stroke?,
     buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
 ): CanvasSelectionSession {
@@ -101,11 +102,13 @@ internal fun rememberCanvasSelectionSession(
         historyController,
         persistImageObjects,
         persistSelectionMutation,
+        historyRedrawBridge,
     ) {
         CanvasSelectionController(
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             historyCanvasViewProvider = historyCanvasViewProvider,
+            historyRedrawBridge = historyRedrawBridge,
             selectionOverlayViewProvider = selectionOverlayViewProvider,
             selectedImageObjectIdSetter = selectedImageObjectIdSetter,
             imageTransformStartObjectSetter = imageTransformStartObjectSetter,
@@ -150,7 +153,7 @@ internal fun rememberCanvasSelectionSession(
         imageTransformStartObjectProvider,
         imageTransformStartObjectSetter,
         replaceImageObject,
-        rebuildHistory,
+        historyRedrawBridge,
         transformStroke,
         buildStrokeFromData,
         selectionBoundsFromStrokeDataProvider,
@@ -160,6 +163,7 @@ internal fun rememberCanvasSelectionSession(
             selectionController = selectionController,
             selectionUiController = uiController,
             historyCanvasViewProvider = historyCanvasViewProvider,
+            historyRedrawBridge = historyRedrawBridge,
             selectionOverlayViewProvider = selectionOverlayViewProvider,
             selectedStrokesProvider = selectedStrokesProvider,
             selectionMenuVisibleProvider = selectionMenuVisibleProvider,
@@ -176,7 +180,6 @@ internal fun rememberCanvasSelectionSession(
             imageTransformStartObjectProvider = imageTransformStartObjectProvider,
             imageTransformStartObjectSetter = imageTransformStartObjectSetter,
             replaceImageObject = replaceImageObject,
-            rebuildHistory = rebuildHistory,
             transformStroke = transformStroke,
             buildStrokeFromData = buildStrokeFromData,
             selectionBoundsFromStrokeDataProvider = selectionBoundsFromStrokeDataProvider,

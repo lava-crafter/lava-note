@@ -16,8 +16,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -48,7 +48,7 @@ internal class ShapeStrokeController(
     private val drawingData: DrawingData,
     private val strokeManager: StrokeManager,
     private val historyController: CanvasHistoryController,
-    private val historyViewProvider: () -> HistoryCanvasView?,
+    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val shapeRecognitionScope: CoroutineScope,
     private val selectedShapeModeProvider: () -> ShapeToolMode,
     private val noteContentFileStoreProvider: () -> NoteContentFileStore?,
@@ -103,9 +103,8 @@ internal class ShapeStrokeController(
         )
         if (recognizedStroke != null) {
             commitFinishedStroke(recognizedStroke)
-            historyViewProvider()?.rebuildHistory()
         } else {
-            historyViewProvider()?.rebuildHistory()
+            historyRedrawBridge.requestRedraw()
         }
     }
 
@@ -136,7 +135,7 @@ internal class ShapeStrokeController(
         synchronized(drawingData.lock) {
             drawingData.strokes.add(stroke)
         }
-        historyViewProvider()?.addStroke(stroke)
+        historyRedrawBridge.onStrokesCommitted()
         scheduleRecognition()
     }
 

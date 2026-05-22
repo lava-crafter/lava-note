@@ -27,6 +27,7 @@ import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.CanvasLoadController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.math.CanvasMathController
@@ -79,6 +80,9 @@ internal fun rememberCanvasSession(
             imageObjects = documentState.imageObjects,
         )
     }
+    val historyRedrawBridge = remember(noteId, historyCanvasViewProvider) {
+        CanvasHistoryRedrawBridge(historyCanvasViewProvider)
+    }
     val brushController = remember(noteId, appPreferences, brushState) {
         CanvasBrushController(state = brushState, appPreferences = appPreferences)
     }
@@ -128,6 +132,7 @@ internal fun rememberCanvasSession(
             contentRepository = contentRepository,
             documentState = documentState,
             historyController = historyController,
+            historyRedrawBridge = historyRedrawBridge,
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             persistenceController = persistenceController,
@@ -153,8 +158,9 @@ internal fun rememberCanvasSession(
             noteDao = noteDao,
             persistChanges = persistenceController::persistChanges,
             historyCanvasViewProvider = historyCanvasViewProvider,
+            historyRedrawBridge = historyRedrawBridge,
             onViewportFlingFinished = {
-                historyCanvasViewProvider()?.rebuildHistory()
+                historyRedrawBridge.requestRedraw()
             },
         )
     }
@@ -174,6 +180,7 @@ internal fun rememberCanvasSession(
             documentState = documentState,
             historyController = historyController,
             historyCanvasViewProvider = historyCanvasViewProvider,
+            historyRedrawBridge = historyRedrawBridge,
             scope = scope,
         )
     }

@@ -16,12 +16,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.manager.Stroke
 
 internal class CanvasHistoryActions(
     private val historyController: CanvasHistoryController,
-    private val historyCanvasViewProvider: () -> HistoryCanvasView?,
+    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val flushPendingShapeStrokes: (String) -> Unit,
     private val setSelectedImageObjectId: (Long?) -> Unit,
     private val persistSelectionMutation: (List<Int>, List<Stroke>) -> Unit,
@@ -32,7 +31,7 @@ internal class CanvasHistoryActions(
     fun performUndo() {
         flushPendingShapeStrokes("undo")
         val result = historyController.performUndo() ?: return
-        historyCanvasViewProvider()?.rebuildHistory()
+        historyRedrawBridge.onSelectionMutated()
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)
         }
@@ -49,7 +48,7 @@ internal class CanvasHistoryActions(
     fun performRedo() {
         flushPendingShapeStrokes("redo")
         val result = historyController.performRedo() ?: return
-        historyCanvasViewProvider()?.rebuildHistory()
+        historyRedrawBridge.onSelectionMutated()
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)
         }

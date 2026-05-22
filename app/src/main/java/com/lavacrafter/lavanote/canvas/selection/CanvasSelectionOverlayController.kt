@@ -41,6 +41,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.selectionMenuAnchorForBounds
 import com.lavacrafter.notes.transformImageObject
 
@@ -58,6 +59,7 @@ internal class CanvasSelectionOverlayController(
     private val selectionController: SelectionController,
     private val selectionUiController: CanvasSelectionController,
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
+    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val selectionOverlayViewProvider: () -> SelectionOverlayView?,
     private val selectedStrokesProvider: () -> List<Stroke>,
     private val selectionMenuVisibleProvider: () -> Boolean,
@@ -74,7 +76,6 @@ internal class CanvasSelectionOverlayController(
     private val imageTransformStartObjectProvider: () -> ImageObjectData?,
     private val imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
     private val replaceImageObject: (ImageObjectData) -> Unit,
-    private val rebuildHistory: () -> Unit,
     private val transformStroke: (Stroke, Matrix) -> Stroke?,
     private val buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
     private val selectionBoundsFromStrokeDataProvider: (List<StrokeData>) -> SelectionBounds?,
@@ -179,7 +180,7 @@ internal class CanvasSelectionOverlayController(
             replaceImageObject(updatedImage)
             selectionController.selectionBounds = imageObjectSelectionBounds(updatedImage, currentPageLayoutProvider())
             selectionController.transform = SelectionTransform()
-            rebuildHistory()
+            historyRedrawBridge.onSelectionMutated()
         } else {
             selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
         }
@@ -220,7 +221,6 @@ internal class CanvasSelectionOverlayController(
             imageTransformStartObject = imageTransformStartObjectProvider(),
             selectedImageObjectProvider = selectedImageObjectProvider,
             replaceImageObject = replaceImageObject,
-            rebuildHistory = rebuildHistory,
             currentPageLayoutProvider = currentPageLayoutProvider,
             transformStroke = transformStroke,
             imageTransformStartObjectSetter = imageTransformStartObjectSetter,
@@ -232,7 +232,6 @@ internal class CanvasSelectionOverlayController(
             selectedImageObjectId = selectedImageObjectIdProvider(),
             startImage = imageTransformStartObjectProvider(),
             replaceImageObject = replaceImageObject,
-            rebuildHistory = rebuildHistory,
             imageTransformStartObjectSetter = imageTransformStartObjectSetter,
         )
     }

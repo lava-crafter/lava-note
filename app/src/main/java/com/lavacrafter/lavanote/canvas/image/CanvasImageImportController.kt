@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.net.Uri
 import com.lavacrafter.notes.canvas.CanvasDocumentState
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.ImageObjectData
@@ -33,6 +34,7 @@ internal class CanvasImageImportController(
     private val documentState: CanvasDocumentState,
     private val historyController: CanvasHistoryController,
     private val historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
+    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val scope: CoroutineScope,
 ) {
     fun importImage(
@@ -63,7 +65,7 @@ internal class CanvasImageImportController(
                     historyController.addUndoAction(com.lavacrafter.notes.data.HistoryAction.AddImageObject(result.imageObject))
                     historyController.clearRedo()
                 }
-                historyCanvasViewProvider()?.rebuildHistory()
+                historyRedrawBridge.onSelectionMutated()
                 onImported(result.imageObject)
             } catch (throwable: Throwable) {
                 if (throwable is java.util.concurrent.CancellationException) {

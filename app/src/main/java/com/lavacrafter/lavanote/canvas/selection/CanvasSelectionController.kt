@@ -32,6 +32,7 @@ import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.page.resolveStrokePageIndex
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -43,6 +44,7 @@ internal class CanvasSelectionController(
     private val selectionController: SelectionController,
     private val strokeSelectionState: StrokeSelectionState,
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
+    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val selectionOverlayViewProvider: () -> SelectionOverlayView?,
     private val selectedImageObjectIdSetter: (Long?) -> Unit,
     private val imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
@@ -167,7 +169,7 @@ internal class CanvasSelectionController(
         ) ?: return false
         persistSelectionMutation(emptyList(), pastedSelection.pastedStrokes)
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyCanvasViewProvider()?.rebuildHistory()
+        historyRedrawBridge.onSelectionMutated()
         refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
         openSelectionMenu()
         return true
@@ -239,12 +241,11 @@ internal class CanvasSelectionController(
         selectedImageObjectId: Long?,
         startImage: ImageObjectData?,
         replaceImageObject: (ImageObjectData) -> Unit,
-        rebuildHistory: () -> Unit,
         imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
     ) {
         if (startImage != null && selectedImageObjectId != null) {
             replaceImageObject(startImage)
-            rebuildHistory()
+            historyRedrawBridge.onSelectionMutated()
         }
         imageTransformStartObjectSetter(null)
         selectionSessionController.cancelSelectionTransform()
@@ -272,7 +273,7 @@ internal class CanvasSelectionController(
             selectedImageObjectIdSetter(null)
             imageTransformStartObjectSetter(null)
             selectionController.clearSelection()
-            historyCanvasViewProvider()?.rebuildHistory()
+            historyRedrawBridge.onSelectionMutated()
             selectionMenuVisibleSetter(false)
             selectionMenuAnchorSetter(null)
             selectionOverlayViewProvider()?.clearSelection()
@@ -282,7 +283,7 @@ internal class CanvasSelectionController(
         persistSelectionMutation(deletedSelection.removedStrokes.map { it.id }, emptyList())
         selectionController.clearSelection()
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyCanvasViewProvider()?.rebuildHistory()
+        historyRedrawBridge.onSelectionMutated()
         selectionMenuVisibleSetter(false)
         selectionMenuAnchorSetter(null)
         selectionOverlayViewProvider()?.clearSelection()
@@ -295,7 +296,6 @@ internal class CanvasSelectionController(
         imageTransformStartObject: ImageObjectData?,
         selectedImageObjectProvider: () -> ImageObjectData?,
         replaceImageObject: (ImageObjectData) -> Unit,
-        rebuildHistory: () -> Unit,
         currentPageLayoutProvider: () -> PageLayout?,
         transformStroke: (Stroke, Matrix) -> Stroke?,
         imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
@@ -313,7 +313,7 @@ internal class CanvasSelectionController(
             imageTransformStartObjectSetter(null)
             selectionController.finishTransform()
             selectionController.setSelection(after?.let { imageObjectSelectionBounds(it, currentPageLayoutProvider()) } ?: currentBounds)
-            historyCanvasViewProvider()?.rebuildHistory()
+            historyRedrawBridge.onSelectionMutated()
             activeLassoPageIndexSetter(null)
             refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
             return
@@ -346,7 +346,7 @@ internal class CanvasSelectionController(
 
         persistSelectionMutation(transformResult.removedIds, transformResult.transformedStrokes)
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyCanvasViewProvider()?.rebuildHistory()
+        historyRedrawBridge.onSelectionMutated()
         selectionMenuVisibleSetter(false)
         selectionMenuAnchorSetter(null)
         activeLassoPageIndexSetter(null)

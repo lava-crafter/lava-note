@@ -21,13 +21,14 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.manager.Stroke
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class CanvasEraserController(
     private val state: StrokeInputState,
     private val eraseStrokesAt: (Float, Float, Float, Int) -> List<Stroke>,
-    private val onStrokesErased: () -> Unit,
+    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
     private val recordPendingOperation: () -> Unit,
     private val compactNow: () -> kotlinx.coroutines.Job?,
@@ -112,7 +113,7 @@ internal class CanvasEraserController(
         if (removedStrokes.isEmpty()) {
             return
         }
-        onStrokesErased()
+        historyRedrawBridge.onStrokesErased()
         persistRemovedStrokes(removedStrokes)
     }
 

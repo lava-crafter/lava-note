@@ -5,8 +5,8 @@ import androidx.compose.runtime.Stable
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
@@ -34,7 +34,7 @@ internal class CanvasStrokeSession(
     state: CanvasUiState,
     drawingData: DrawingData,
     historyController: CanvasHistoryController,
-    historyCanvasViewProvider: () -> HistoryCanvasView?,
+    historyRedrawBridge: CanvasHistoryRedrawBridge,
     currentBrushProvider: () -> Brush,
     currentStrokeUnitLengthCmProvider: () -> Float,
     contentRepository: DocumentSource,
@@ -57,7 +57,7 @@ internal class CanvasStrokeSession(
         state = state,
         drawingData = drawingData,
         historyController = historyController,
-        historyCanvasViewProvider = historyCanvasViewProvider,
+        historyRedrawBridge = historyRedrawBridge,
         currentBrushProvider = currentBrushProvider,
         currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
         contentRepository = contentRepository,
@@ -80,7 +80,7 @@ internal class CanvasStrokeSession(
         drawingData = drawingData,
         strokeManager = strokeManager,
         historyController = historyController,
-        historyViewProvider = historyCanvasViewProvider,
+        historyRedrawBridge = historyRedrawBridge,
         shapeRecognitionScope = shapeRecognitionScope,
         selectedShapeModeProvider = selectedShapeModeProvider,
         noteContentFileStoreProvider = noteContentFileStoreProvider,
@@ -112,9 +112,7 @@ internal class CanvasStrokeSession(
         eraseStrokesAt = { x, y, radius, pageIndex ->
             com.lavacrafter.notes.canvas.eraseStrokesAt(x, y, radius, pageIndex, drawingData, historyController)
         },
-        onStrokesErased = {
-            historyCanvasViewProvider()?.rebuildHistory()
-        },
+        historyRedrawBridge = historyRedrawBridge,
         persistChanges = persistChanges,
         recordPendingOperation = recordPendingOperation,
         compactNow = compactNow,

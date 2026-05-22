@@ -78,6 +78,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasToolbarUiState
 import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.canvas.rememberCanvasSession
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
+import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
 import com.lavacrafter.notes.canvas.viewport.toScreenClipBounds
 import com.lavacrafter.notes.data.*
@@ -122,6 +123,9 @@ fun CanvasScreen(
     val lowLatencyHostRef = viewRefs.lowLatencyHostRef
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
+    val historyRedrawBridge = remember(historyCanvasViewRef) {
+        CanvasHistoryRedrawBridge { historyCanvasViewRef.value }
+    }
     val strokeSessionRef = remember { AtomicReference<CanvasStrokeSession?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -319,7 +323,7 @@ fun CanvasScreen(
         historyController = historyController,
         persistenceController = persistenceController,
         drawingData = drawingData,
-        historyCanvasViewProvider = { historyCanvasViewRef.value },
+        historyRedrawBridge = historyRedrawBridge,
         currentBrushProvider = { brushController.currentBrush(selectedToolType) },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
         contentRepository = contentRepository,
@@ -474,7 +478,7 @@ fun CanvasScreen(
     }
 
     var eraserSize by brushState::eraserSize
-    var isEraserActive by remember { mutableStateOf(false) }
+    var isEraserActive by routeViewportState::isEraserActive
 
     BackHandler {
         if (!exitNavigationInProgress.compareAndSet(false, true)) {
@@ -584,7 +588,7 @@ fun CanvasScreen(
         selectedImageObjectProvider = { imageSelectionController.selectedImageObject(selectedImageObjectId) },
         imageTransformStartObjectProvider = { imageTransformStartObject },
         replaceImageObject = ::replaceImageObject,
-        rebuildHistory = { historyCanvasViewRef.value?.rebuildHistory() },
+        historyRedrawBridge = historyRedrawBridge,
         transformStroke = { stroke, matrix -> transformStroke(stroke, matrix, strokeManager) },
         buildStrokeFromData = { strokeData, translationX, translationY ->
             inkBackend.buildStrokeFromData(
@@ -644,7 +648,7 @@ fun CanvasScreen(
     val historyActions = remember(noteId, historyController, historyCanvasViewRef, persistenceController) {
         CanvasHistoryActions(
             historyController = historyController,
-            historyCanvasViewProvider = { historyCanvasViewRef.value },
+            historyRedrawBridge = historyRedrawBridge,
             flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
             setSelectedImageObjectId = { selectedImageObjectId = it },
             persistSelectionMutation = { removedIds, addedStrokes ->
