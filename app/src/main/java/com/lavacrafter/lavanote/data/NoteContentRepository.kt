@@ -18,44 +18,28 @@ limitations under the License.
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
-import android.webkit.MimeTypeMap
 import com.lavacrafter.notes.StrokePreviewRenderer
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.math.drawMathWidget
-import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
-import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
-import com.lavacrafter.notes.math.nextMathWidgetId
 import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.data.MathSnapshot
-import com.lavacrafter.notes.data.toMathWidget
-import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.PageLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
-import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import java.io.File
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.IOException
-import java.util.LinkedHashMap
 import java.util.UUID
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 
 @OptIn(ExperimentalSerializationApi::class)
 class NoteContentRepository(
@@ -78,6 +62,7 @@ class NoteContentRepository(
     private val fileStore = NoteContentFileStore(context)
     private val branchStore = InkBranchStore(fileStore, proto)
     private val strokeBranchStore = StrokeBranchStore(fileStore, strokeManager, proto)
+    private val sharedContentStore = SharedNoteContentStore(context, fileStore, proto)
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
     private val mathWidgetRenderer = MathWidgetRenderer()
 
@@ -117,14 +102,14 @@ class NoteContentRepository(
 
     override suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val pageContents = refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
+            val pageContents = sharedContentStore.loadPageContents(noteId)
             val inkBranches = branchStore.ensureBranches(noteId)
             val resolvedActiveBranchId = inkBranches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
             android.util.Log.d(TAG, "loadNote start noteId=$noteId branchId=$resolvedActiveBranchId")
             val rebuilt = strokeBranchStore.readMergedStrokes(noteId, resolvedActiveBranchId)
             val operations = strokeBranchStore.readOperations(noteId, resolvedActiveBranchId)
-            val mathWidgets = readMathWidgets(noteId)
-            val imageObjects = readImageObjects(noteId)
+            val mathWidgets = sharedContentStore.readMathWidgets(noteId)
+            val imageObjects = sharedContentStore.readImageObjects(noteId)
             android.util.Log.d(
                 TAG,
                 "loadNote done noteId=$noteId branchId=$resolvedActiveBranchId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})"
@@ -171,95 +156,14 @@ class NoteContentRepository(
 
     override suspend fun loadPageContents(noteId: Long): List<PageContentData> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
-        }
-    }
-
-    private fun refreshPdfPageDimensionsIfNeeded(
-        noteId: Long,
-        pageContents: List<PageContentData>,
-    ): List<PageContentData> {
-        if (pageContents.none { it.type == PageContentType.PDF && !it.sourcePath.isNullOrBlank() }) {
-            return pageContents
-        }
-
-        val backend = PdfiumBackend(context)
-        val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
-        var changed = false
-        val refreshed = pageContents.map { entry ->
-            if (entry.type != PageContentType.PDF || entry.sourcePath.isNullOrBlank()) {
-                return@map entry
-            }
-
-            val sourceFile = resolvePdfSourceFile(noteId, entry.sourcePath) ?: return@map entry
-            val handle = handlesByPath.getOrPut(sourceFile.absolutePath) {
-                backend.openDocument(sourceFile) ?: return@map entry
-            }
-            val dimensions = backend.getPageDimensions(handle, entry.sourcePageIndex) ?: return@map entry
-            val width = dimensions.width.toFloat()
-            val height = dimensions.height.toFloat()
-            if (width <= 0f || height <= 0f) {
-                return@map entry
-            }
-            if (kotlin.math.abs(entry.sourcePageWidth - width) < 0.5f && kotlin.math.abs(entry.sourcePageHeight - height) < 0.5f) {
-                entry
-            } else {
-                changed = true
-                entry.copy(sourcePageWidth = width, sourcePageHeight = height)
-            }
-        }
-
-        handlesByPath.values.forEach { handle ->
-            try {
-                handle.close()
-            } catch (_: Throwable) {
-                // Ignore close failures.
-            }
-        }
-
-        if (changed) {
-            writePageContentSnapshotAtomically(
-                pageContentFile = fileStore.pageContentFile(noteId),
-                snapshot = PageContentSnapshot(entries = refreshed),
-            )
-            android.util.Log.d(TAG, "refreshPdfPageDimensions noteId=$noteId updated=${refreshed.size}")
-        }
-        return refreshed
-    }
-
-    private fun resolvePdfSourceFile(noteId: Long, sourcePath: String): File? {
-        val normalizedPath = sourcePath.removePrefix("./")
-        val noteRelative = File(fileStore.noteDir(noteId), normalizedPath)
-        if (noteRelative.exists()) {
-            return noteRelative
-        }
-
-        val pdfRelativePath = normalizedPath.removePrefix("pdf/")
-        val pdfAsset = File(fileStore.pdfAssetsDir(noteId), pdfRelativePath)
-        if (pdfAsset.exists()) {
-            return pdfAsset
-        }
-
-        return if (normalizedPath.startsWith("/")) {
-            File(normalizedPath).takeIf { it.exists() }
-        } else {
-            null
+            sharedContentStore.loadPageContents(noteId)
         }
     }
 
     override suspend fun savePageContents(noteId: Long, pageContents: List<PageContentData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                fileStore.ensureNoteDir(noteId)
-                val normalized = PageLayout.canonicalPageContents(
-                    pageContents = pageContents,
-                    minimumPageCount = pageContents.maxOfOrNull { it.pageIndex + 1 } ?: 0
-                )
-                writePageContentSnapshotAtomically(
-                    pageContentFile = fileStore.pageContentFile(noteId),
-                    snapshot = PageContentSnapshot(entries = normalized)
-                )
-                android.util.Log.d(TAG, "savePageContents noteId=$noteId entries=${normalized.size}")
+                sharedContentStore.savePageContents(noteId, pageContents)
             }
         }
     }
@@ -267,12 +171,7 @@ class NoteContentRepository(
     override suspend fun saveImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                fileStore.ensureNoteDir(noteId)
-                writeImageObjectSnapshotAtomically(
-                    imageObjectFile = fileStore.imageObjectFile(noteId),
-                    snapshot = ImageObjectSnapshot(objects = imageObjects.normalizedImageObjects())
-                )
-                android.util.Log.d(TAG, "saveImageObjects noteId=$noteId images=${imageObjects.size}")
+                sharedContentStore.writeImageObjects(noteId, imageObjects)
             }
         }
     }
@@ -339,7 +238,7 @@ class NoteContentRepository(
             if (pageWidthPx <= 0f || pageHeightPx <= 0f) {
                 return@withLock null
             }
-            val imageExtension = resolveSupportedImageExtension(sourceUri) ?: run {
+            val imageExtension = sharedContentStore.resolveSupportedImageExtension(sourceUri) ?: run {
                 android.util.Log.w(TAG, "importImage unsupported source uri=$sourceUri type=${context.contentResolver.getType(sourceUri)}")
                 return@withLock null
             }
@@ -362,15 +261,15 @@ class NoteContentRepository(
                 return@withLock null
             }
 
-            val dimensions = readBitmapDimensions(targetFile) ?: run {
+            val dimensions = sharedContentStore.readBitmapDimensions(targetFile) ?: run {
                 android.util.Log.w(TAG, "importImage failed: unable to decode bounds file=${targetFile.absolutePath}")
                 targetFile.delete()
                 return@withLock null
             }
 
-            val existingObjects = readImageObjects(noteId)
+            val existingObjects = sharedContentStore.readImageObjects(noteId)
             val nextId = (existingObjects.maxOfOrNull { it.id } ?: 0L) + 1L
-            val targetSize = fitImageSize(
+            val targetSize = sharedContentStore.fitImageSize(
                 intrinsicWidth = dimensions.first,
                 intrinsicHeight = dimensions.second,
                 pageWidthPx = pageWidthPx,
@@ -388,10 +287,7 @@ class NoteContentRepository(
                 intrinsicHeight = dimensions.second,
             )
             val updatedObjects = (existingObjects + imageObject).normalizedImageObjects()
-            writeImageObjectSnapshotAtomically(
-                imageObjectFile = fileStore.imageObjectFile(noteId),
-                snapshot = ImageObjectSnapshot(objects = updatedObjects)
-            )
+            sharedContentStore.writeImageObjects(noteId, updatedObjects)
 
             android.util.Log.d(TAG, "importImage success noteId=$noteId path=${imageObject.sourcePath} page=${imageObject.pageIndex} size=${imageObject.width}x${imageObject.height}")
             ImageImportResult(imageObject = imageObject, sourcePath = imageObject.sourcePath)
@@ -447,12 +343,12 @@ class NoteContentRepository(
                 return@withLock null
             }
 
-            val existingContents = readPageContents(noteId)
+            val existingContents = sharedContentStore.readPageContents(noteId)
             val branches = branchStore.ensureBranches(noteId)
             val branchIds = branches.map { it.branchId }.ifEmpty { listOf(DEFAULT_INK_BRANCH_ID) }
             val allBranchStrokes = branchIds.flatMap { branchId -> strokeBranchStore.readMergedStrokeData(noteId, branchId).values }
-            val allMathWidgets = readMathWidgets(noteId)
-            val allImageObjects = readImageObjects(noteId)
+            val allMathWidgets = sharedContentStore.readMathWidgets(noteId)
+            val allImageObjects = sharedContentStore.readImageObjects(noteId)
             val highestKnownPageIndex = maxOf(
                 existingContents.maxOfOrNull { it.pageIndex } ?: -1,
                 allBranchStrokes.maxOfOrNull { it.pageIndex } ?: -1,
@@ -514,18 +410,14 @@ class NoteContentRepository(
             }
             val updatedPageContents = (shiftedPageContents + importedEntries).sortedBy { it.pageIndex }
 
-            fileStore.ensureNoteDir(noteId)
-            writePageContentSnapshotAtomically(
-                pageContentFile = fileStore.pageContentFile(noteId),
-                snapshot = PageContentSnapshot(entries = updatedPageContents)
-            )
+            sharedContentStore.savePageContents(noteId, updatedPageContents)
             strokeBranchStore.shiftPagesForPdfInsert(
                 noteId = noteId,
                 branchIds = branchIds,
                 insertedPageStart = insertedPageStart,
                 insertedPageCount = pageCount,
             )
-            shiftSharedPagesForPdfInsert(
+            sharedContentStore.shiftSharedPagesForPdfInsert(
                 noteId = noteId,
                 insertedPageStart = insertedPageStart,
                 insertedPageCount = pageCount,
@@ -550,12 +442,7 @@ class NoteContentRepository(
     }
 
     private fun saveMathWidgetsLocked(noteId: Long, previewBranchId: String, pageIndex: Int, widgets: List<MathWidget>): String? {
-        fileStore.ensureNoteDir(noteId)
-        val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
-        val existingWidgets = readMathWidgets(noteId)
-        val mergedWidgets = existingWidgets.filterNot { it.pageIndex == pageIndex } + widgets.map { it.copy(pageIndex = pageIndex) }
-        val snapshot = MathSnapshot(widgets = mergedWidgets.map { it.toSnapshot() })
-        writeMathSnapshotAtomically(mathSnapshotFile, snapshot)
+        val mergedWidgets = sharedContentStore.replaceMathWidgetsOnPage(noteId, pageIndex, widgets)
         val strokes = strokeBranchStore.readMergedStrokes(noteId, previewBranchId)
         android.util.Log.d(
             TAG,
@@ -573,8 +460,12 @@ class NoteContentRepository(
     }
 
     override suspend fun appendAdd(noteId: Long, stroke: Stroke) {
-        val branchId = branchStore.activeBranchId(noteId)
-        appendAdd(noteId, branchId, stroke)
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                val branchId = branchStore.activeBranchId(noteId)
+                strokeBranchStore.appendAdd(noteId, branchId, stroke)
+            }
+        }
     }
 
     override suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
@@ -586,8 +477,12 @@ class NoteContentRepository(
     }
 
     override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
-        val branchId = branchStore.activeBranchId(noteId)
-        appendRemoveMany(noteId, branchId, targetIds)
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                val branchId = branchStore.activeBranchId(noteId)
+                strokeBranchStore.appendRemoveMany(noteId, branchId, targetIds)
+            }
+        }
     }
 
     override suspend fun appendRemoveMany(noteId: Long, branchId: String, targetIds: List<Int>) {
@@ -599,8 +494,12 @@ class NoteContentRepository(
     }
 
     override suspend fun appendClear(noteId: Long) {
-        val branchId = branchStore.activeBranchId(noteId)
-        appendClear(noteId, branchId)
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                val branchId = branchStore.activeBranchId(noteId)
+                strokeBranchStore.appendClear(noteId, branchId)
+            }
+        }
     }
 
     override suspend fun appendClear(noteId: Long, branchId: String) {
@@ -627,7 +526,7 @@ class NoteContentRepository(
     private fun compactLocked(noteId: Long, branchId: String, strokes: List<Stroke>): String? {
         val previewStrokes = strokeBranchStore.compact(noteId, branchId, strokes)
         return try {
-            generatePreview(noteId, previewStrokes, readMathWidgets(noteId))
+            generatePreview(noteId, previewStrokes, sharedContentStore.readMathWidgets(noteId))
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
@@ -643,326 +542,6 @@ class NoteContentRepository(
 
     override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
         fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
-    }
-
-    private fun readPageContents(noteId: Long): List<PageContentData> {
-        val pageContentFile = fileStore.pageContentFile(noteId)
-        if (!pageContentFile.exists()) {
-            return emptyList()
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(pageContentFile))).use { input ->
-                val bytes = input.readBytes()
-                val snapshot = proto.decodeFromByteArray(PageContentSnapshot.serializer(), bytes)
-                snapshot.entries.sortedBy { it.pageIndex }
-            }
-        } catch (t: Throwable) {
-            android.util.Log.w(TAG, "readPageContents failed noteId=$noteId", t)
-            emptyList()
-        }
-    }
-
-    private fun readImageObjects(noteId: Long): List<ImageObjectData> {
-        val imageObjectFile = fileStore.imageObjectFile(noteId)
-        if (!imageObjectFile.exists()) {
-            return emptyList()
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(imageObjectFile))).use { input ->
-                val bytes = input.readBytes()
-                val snapshot = proto.decodeFromByteArray(ImageObjectSnapshot.serializer(), bytes)
-                snapshot.objects.normalizedImageObjects()
-            }
-        } catch (t: Throwable) {
-            android.util.Log.w(TAG, "readImageObjects failed noteId=$noteId", t)
-            emptyList()
-        }
-    }
-
-    private fun shiftSharedPagesForPdfInsert(
-        noteId: Long,
-        insertedPageStart: Int,
-        insertedPageCount: Int,
-    ) {
-        val mathWidgets = readMathWidgets(noteId)
-        val imageObjects = readImageObjects(noteId)
-
-        val shiftedMathSnapshot = MathSnapshot(
-            widgets = mathWidgets.map { widget ->
-                if (widget.pageIndex >= insertedPageStart) {
-                    widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
-                } else {
-                    widget
-                }.toSnapshot()
-            }
-        )
-        val shiftedImageSnapshot = ImageObjectSnapshot(
-            objects = imageObjects.map { imageObject ->
-                if (imageObject.pageIndex >= insertedPageStart) {
-                    imageObject.copy(pageIndex = imageObject.pageIndex + insertedPageCount)
-                } else {
-                    imageObject
-                }
-            }.normalizedImageObjects()
-        )
-
-        fileStore.ensureNoteDir(noteId)
-        writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), shiftedMathSnapshot)
-        writeImageObjectSnapshotAtomically(fileStore.imageObjectFile(noteId), shiftedImageSnapshot)
-    }
-
-    private fun readMathSnapshot(noteId: Long): MathSnapshot? {
-        val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
-        if (!mathSnapshotFile.exists()) {
-            android.util.Log.d(TAG, "readMathSnapshot missing noteId=$noteId path=${mathSnapshotFile.absolutePath}")
-            return null
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(mathSnapshotFile))).use { inputStream ->
-                val bytes = inputStream.readBytes()
-                val snapshot = proto.decodeFromByteArray(MathSnapshot.serializer(), bytes)
-                android.util.Log.d(
-                    TAG,
-                    "readMathSnapshot ok noteId=$noteId fileBytes=${mathSnapshotFile.length()} decodedBytes=${bytes.size} widgets=${snapshot.widgets.size}"
-                )
-                snapshot
-            }
-        } catch (exception: Exception) {
-            android.util.Log.w(
-                TAG,
-                "readMathSnapshot failed noteId=$noteId fileBytes=${mathSnapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
-                exception
-            )
-            null
-        }
-    }
-
-    private fun readMathWidgets(noteId: Long): List<MathWidget> {
-        val loadedWidgets = readMathSnapshot(noteId)?.widgets?.map { it.toMathWidget() } ?: emptyList()
-        if (loadedWidgets.isEmpty()) {
-            android.util.Log.d(TAG, "readMathWidgets noteId=$noteId empty")
-            return emptyList()
-        }
-
-        val maxPersistedId = loadedWidgets.maxOfOrNull { widget -> widget.id.coerceAtLeast(0L) } ?: 0L
-        ensureNextMathWidgetIdAtLeast(maxPersistedId + 1L)
-
-        // Repair legacy/corrupted snapshots where widget ids are duplicated or non-positive.
-        val seenIds = mutableSetOf<Long>()
-        val normalizedWidgets = loadedWidgets.map { widget ->
-            val persistedId = widget.id
-            if (persistedId > 0L && seenIds.add(persistedId)) {
-                widget
-            } else {
-                widget.copy(id = nextMathWidgetId())
-            }
-        }
-
-        val maxNormalizedId = normalizedWidgets.maxOfOrNull { widget -> widget.id.coerceAtLeast(0L) } ?: 0L
-        ensureNextMathWidgetIdAtLeast(maxNormalizedId + 1L)
-
-        val maxDependencyGroupId = normalizedWidgets.mapNotNull { widget -> widget.dependency?.groupId }.maxOrNull() ?: 0L
-        ensureNextMathDependencyGroupIdAtLeast(maxDependencyGroupId + 1L)
-
-        android.util.Log.d(
-            TAG,
-            "readMathWidgets noteId=$noteId loaded=${loadedWidgets.size} normalized=${normalizedWidgets.size} maxId=$maxNormalizedId maxDependencyGroupId=$maxDependencyGroupId"
-        )
-
-        return normalizedWidgets
-    }
-
-
-    private fun writeMathSnapshotAtomically(mathSnapshotFile: File, snapshot: MathSnapshot) {
-        val parentFile = mathSnapshotFile.parentFile ?: throw IOException("math snapshot file missing parent directory")
-        val tempFile = File(parentFile, "math_snapshot.bin.tmp")
-        val backupFile = File(parentFile, "math_snapshot.bin.bak")
-
-        if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale math snapshot backup")
-        }
-
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(MathSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
-        android.util.Log.d(
-            TAG,
-            "writeMathSnapshotAtomically prepared path=${mathSnapshotFile.absolutePath} tempBytes=${tempFile.length()} widgets=${snapshot.widgets.size}"
-        )
-
-        var replacedSnapshot = false
-        try {
-            if (mathSnapshotFile.exists() && !mathSnapshotFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing math snapshot")
-            }
-            if (!tempFile.renameTo(mathSnapshotFile)) {
-                throw IOException("Unable to replace math snapshot")
-            }
-            replacedSnapshot = true
-            android.util.Log.d(
-                TAG,
-                "writeMathSnapshotAtomically success path=${mathSnapshotFile.absolutePath} bytes=${mathSnapshotFile.length()} widgets=${snapshot.widgets.size}"
-            )
-        } catch (exception: Exception) {
-            if (exception is java.util.concurrent.CancellationException) {
-                throw exception
-            }
-            android.util.Log.e(
-                TAG,
-                "writeMathSnapshotAtomically failed path=${mathSnapshotFile.absolutePath} widgets=${snapshot.widgets.size}",
-                exception
-            )
-            if (replacedSnapshot) {
-                mathSnapshotFile.delete()
-                if (backupFile.exists()) {
-                    backupFile.renameTo(mathSnapshotFile)
-                }
-            }
-            throw exception
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
-            if (backupFile.exists() && replacedSnapshot) {
-                backupFile.delete()
-            }
-        }
-    }
-
-    private fun writePageContentSnapshotAtomically(pageContentFile: File, snapshot: PageContentSnapshot) {
-        val parentFile = pageContentFile.parentFile ?: throw IOException("page content file missing parent directory")
-        val tempFile = File(parentFile, "page_content.bin.tmp")
-        val backupFile = File(parentFile, "page_content.bin.bak")
-
-        if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale page content backup")
-        }
-
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(PageContentSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
-
-        var replacedSnapshot = false
-        try {
-            if (pageContentFile.exists() && !pageContentFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing page content snapshot")
-            }
-            if (!tempFile.renameTo(pageContentFile)) {
-                throw IOException("Unable to replace page content snapshot")
-            }
-            replacedSnapshot = true
-        } catch (exception: Exception) {
-            if (exception is java.util.concurrent.CancellationException) {
-                throw exception
-            }
-            if (replacedSnapshot) {
-                pageContentFile.delete()
-                if (backupFile.exists()) {
-                    backupFile.renameTo(pageContentFile)
-                }
-            }
-            throw exception
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
-            if (backupFile.exists() && replacedSnapshot) {
-                backupFile.delete()
-            }
-        }
-    }
-
-    private fun writeImageObjectSnapshotAtomically(imageObjectFile: File, snapshot: ImageObjectSnapshot) {
-        val parentFile = imageObjectFile.parentFile ?: throw IOException("image object file missing parent directory")
-        val tempFile = File(parentFile, "image_objects.bin.tmp")
-        val backupFile = File(parentFile, "image_objects.bin.bak")
-
-        if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale image object backup")
-        }
-
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(ImageObjectSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
-
-        var replacedSnapshot = false
-        try {
-            if (imageObjectFile.exists() && !imageObjectFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing image object snapshot")
-            }
-            if (!tempFile.renameTo(imageObjectFile)) {
-                throw IOException("Unable to replace image object snapshot")
-            }
-            replacedSnapshot = true
-        } catch (exception: Exception) {
-            if (exception is java.util.concurrent.CancellationException) {
-                throw exception
-            }
-            if (replacedSnapshot) {
-                imageObjectFile.delete()
-                if (backupFile.exists()) {
-                    backupFile.renameTo(imageObjectFile)
-                }
-            }
-            throw exception
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
-            if (backupFile.exists() && replacedSnapshot) {
-                backupFile.delete()
-            }
-        }
-    }
-
-    private fun resolveSupportedImageExtension(uri: Uri): String? {
-        val sourceName = runCatching { resolveSourceFileName(uri) }.getOrNull().orEmpty()
-        val nameExtension = sourceName.substringAfterLast('.', missingDelimiterValue = "")
-            .lowercase()
-            .takeIf { it.isNotBlank() }
-        normalizedSupportedImageExtension(nameExtension)?.let { return it }
-
-        val mimeType = context.contentResolver.getType(uri)?.lowercase().orEmpty()
-        val mimeExtension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)?.lowercase()
-        normalizedSupportedImageExtension(mimeExtension)?.let { return it }
-
-        return when (mimeType) {
-            "image/jpeg", "image/jpg" -> "jpg"
-            "image/png" -> "png"
-            "image/webp" -> "webp"
-            "image/bmp", "image/x-ms-bmp" -> "bmp"
-            else -> null
-        }
-    }
-
-    private fun readBitmapDimensions(file: File): Pair<Int, Int>? {
-        val options = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
-        }
-        BitmapFactory.decodeFile(file.absolutePath, options)
-        val width = options.outWidth
-        val height = options.outHeight
-        if (width <= 0 || height <= 0) {
-            return null
-        }
-        return width to height
-    }
-
-    private fun fitImageSize(
-        intrinsicWidth: Int,
-        intrinsicHeight: Int,
-        pageWidthPx: Float,
-        pageHeightPx: Float,
-    ): Pair<Float, Float> {
-        val safeWidth = intrinsicWidth.coerceAtLeast(1).toFloat()
-        val safeHeight = intrinsicHeight.coerceAtLeast(1).toFloat()
-        val maxWidth = pageWidthPx * 0.7f
-        val maxHeight = pageHeightPx * 0.7f
-        val scale = minOf(1f, maxWidth / safeWidth, maxHeight / safeHeight).coerceAtLeast(0.001f)
-        return (safeWidth * scale).coerceAtLeast(1f) to (safeHeight * scale).coerceAtLeast(1f)
     }
 
     private fun generatePreview(noteId: Long, strokes: List<Stroke>, mathWidgets: List<MathWidget> = emptyList()): String? {
@@ -1064,7 +643,7 @@ private fun String.sanitizeFileName(): String {
     return replace(Regex("[^A-Za-z0-9._-]"), "_")
 }
 
-private fun normalizedSupportedImageExtension(extension: String?): String? {
+internal fun normalizedSupportedImageExtension(extension: String?): String? {
     return when (extension?.lowercase()) {
         "jpg", "jpeg" -> "jpg"
         "png" -> "png"
@@ -1074,7 +653,7 @@ private fun normalizedSupportedImageExtension(extension: String?): String? {
     }
 }
 
-private fun List<ImageObjectData>.normalizedImageObjects(): List<ImageObjectData> {
+internal fun List<ImageObjectData>.normalizedImageObjects(): List<ImageObjectData> {
     return asSequence()
         .filter { imageObject ->
             imageObject.id > 0L &&
@@ -1091,7 +670,7 @@ private fun List<ImageObjectData>.normalizedImageObjects(): List<ImageObjectData
         .toList()
 }
 
-private fun NoteContentRepository.resolveSourceFileName(uri: Uri): String {
+internal fun resolveSourceFileName(uri: Uri): String {
     val candidate = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
     return candidate ?: "imported"
 }

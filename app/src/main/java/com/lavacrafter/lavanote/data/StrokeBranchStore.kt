@@ -31,7 +31,7 @@ class StrokeBranchStore(
         const val MAX_OPERATION_PAYLOAD_SIZE = 2 * 1024 * 1024
     }
 
-    private data class InkBranchFiles(
+    private data class StrokeBranchFiles(
         val snapshotFile: File,
         val operationFile: File,
     )
@@ -279,8 +279,8 @@ class StrokeBranchStore(
         }
     }
 
-    private fun branchFiles(noteId: Long, branchId: String): InkBranchFiles {
-        return InkBranchFiles(
+    private fun branchFiles(noteId: Long, branchId: String): StrokeBranchFiles {
+        return StrokeBranchFiles(
             snapshotFile = fileStore.branchSnapshotFile(noteId, branchId),
             operationFile = fileStore.branchOperationFile(noteId, branchId),
         )
