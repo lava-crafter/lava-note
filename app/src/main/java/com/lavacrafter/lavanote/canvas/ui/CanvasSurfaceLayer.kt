@@ -320,6 +320,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
         factory = { ctx ->
             SelectionOverlayView(ctx).apply {
                 setBackgroundColor(Color.TRANSPARENT)
+                setViewportTransform(renderState.viewportTransform)
                 visibility = android.view.View.GONE
                 isClickable = true
                 isFocusable = false
@@ -336,8 +337,10 @@ internal fun BoxScope.CanvasSurfaceLayer(
             overlayView.translationY = 0f
             overlayView.pivotX = 0f
             overlayView.pivotY = 0f
+            overlayView.setViewportTransform(renderState.viewportTransform)
             overlayView.isClickable = renderState.selectedToolType == ToolType.LASSO
             overlayView.bringToFront()
+            callbacks.onSelectionOverlayViewCreated(overlayView)
         }
     )
 }
