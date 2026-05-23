@@ -228,6 +228,37 @@ class NoteContentRepository(
         }
     }
 
+    override suspend fun renameInkBranch(noteId: Long, branchId: String, name: String): List<InkBranchMeta> = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            branchStore.renameBranch(noteId, branchId, name)
+        }
+    }
+
+    override suspend fun duplicateInkBranch(noteId: Long, sourceBranchId: String, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val branches = branchStore.ensureBranches(noteId)
+            val resolvedSourceBranchId = branches.firstOrNull { it.branchId == sourceBranchId }?.branchId
+                ?: branchStore.activeBranchId(noteId)
+            val created = branchStore.createBranchDraft(noteId, name)
+            val sourceStrokes = strokeBranchStore.readMergedStrokeData(noteId, resolvedSourceBranchId).values.toList()
+            strokeBranchStore.writeSnapshot(noteId, created.branchId, sourceStrokes)
+            imageBranchStore.copyImageObjects(noteId, resolvedSourceBranchId, created.branchId)
+            val committed = branchStore.commitCreatedBranch(noteId, created)
+            android.util.Log.d(TAG, "duplicateInkBranch noteId=$noteId id=${committed.branchId} name=${committed.name} sourceBranchId=$resolvedSourceBranchId")
+            committed
+        }
+    }
+
+    override suspend fun deleteInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val result = branchStore.deleteBranch(noteId, branchId)
+            if (result.deletedBranchId != null) {
+                fileStore.deleteBranchDir(noteId, result.deletedBranchId)
+            }
+            result.branches
+        }
+    }
+
     override suspend fun setActiveInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             branchStore.setActiveBranch(noteId, branchId)

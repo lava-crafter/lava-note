@@ -2,16 +2,16 @@ package com.lavacrafter.notes.canvas.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -34,51 +34,107 @@ internal fun InkBranchSidebar(
     activeBranchId: String,
     branchActionInFlight: Boolean,
     onSwitchBranch: (String) -> Unit,
+    onRenameBranch: (String, String) -> Unit,
+    onDuplicateBranch: (String, String) -> Unit,
+    onDeleteBranch: (String) -> Unit,
     onCreateFromCurrent: (String) -> Unit,
     onCreateEmpty: (String) -> Unit,
 ) {
     var createMode by remember { mutableStateOf<InkBranchCreateMode?>(null) }
     var branchName by remember { mutableStateOf("") }
+    var renameTargetId by remember { mutableStateOf<String?>(null) }
+    var duplicateTargetId by remember { mutableStateOf<String?>(null) }
+    var deleteTargetId by remember { mutableStateOf<String?>(null) }
 
-    if (createMode != null) {
+    val renameTarget = branches.firstOrNull { it.branchId == renameTargetId }
+    val duplicateTarget = branches.firstOrNull { it.branchId == duplicateTargetId }
+    val deleteTarget = branches.firstOrNull { it.branchId == deleteTargetId }
+
+    BranchNameDialog(
+        visible = createMode != null,
+        title = "Create branch",
+        confirmText = "Create",
+        branchName = branchName,
+        onBranchNameChange = { branchName = it },
+        enabled = branchName.trim().isNotEmpty() && !branchActionInFlight,
+        onConfirm = {
+            val trimmedName = branchName.trim()
+            when (createMode) {
+                InkBranchCreateMode.DuplicateCurrent -> onCreateFromCurrent(trimmedName)
+                InkBranchCreateMode.NewEmpty -> onCreateEmpty(trimmedName)
+                null -> Unit
+            }
+            createMode = null
+            branchName = ""
+        },
+        onDismiss = {
+            createMode = null
+            branchName = ""
+        },
+    )
+
+    BranchNameDialog(
+        visible = renameTarget != null,
+        title = "Rename branch",
+        confirmText = "Rename",
+        branchName = branchName,
+        onBranchNameChange = { branchName = it },
+        enabled = renameTarget != null && branchName.trim().isNotEmpty() && branchName.trim() != renameTarget.name && !branchActionInFlight,
+        onConfirm = {
+            renameTarget?.let { onRenameBranch(it.branchId, branchName.trim()) }
+            renameTargetId = null
+            branchName = ""
+        },
+        onDismiss = {
+            renameTargetId = null
+            branchName = ""
+        },
+    )
+
+    BranchNameDialog(
+        visible = duplicateTarget != null,
+        title = "Duplicate branch",
+        confirmText = "Duplicate",
+        branchName = branchName,
+        onBranchNameChange = { branchName = it },
+        enabled = duplicateTarget != null && branchName.trim().isNotEmpty() && !branchActionInFlight,
+        onConfirm = {
+            duplicateTarget?.let { onDuplicateBranch(it.branchId, branchName.trim()) }
+            duplicateTargetId = null
+            branchName = ""
+        },
+        onDismiss = {
+            duplicateTargetId = null
+            branchName = ""
+        },
+    )
+
+    if (deleteTarget != null) {
         AlertDialog(
             onDismissRequest = {
-                createMode = null
-                branchName = ""
+                if (!branchActionInFlight) {
+                    deleteTargetId = null
+                }
             },
-            title = { Text("Create branch") },
+            title = { Text("Delete branch?") },
             text = {
-                OutlinedTextField(
-                    value = branchName,
-                    onValueChange = { branchName = it },
-                    singleLine = true,
-                    label = { Text("Branch name") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Text("Delete \"${deleteTarget.name}\"? This removes strokes and images stored only in this branch. Shared pages/PDF content will remain.")
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val trimmedName = branchName.trim()
-                        when (createMode) {
-                            InkBranchCreateMode.DuplicateCurrent -> onCreateFromCurrent(trimmedName)
-                            InkBranchCreateMode.NewEmpty -> onCreateEmpty(trimmedName)
-                            null -> Unit
-                        }
-                        createMode = null
-                        branchName = ""
+                        onDeleteBranch(deleteTarget.branchId)
+                        deleteTargetId = null
                     },
-                    enabled = branchName.trim().isNotEmpty() && !branchActionInFlight,
+                    enabled = branches.size > 1 && !branchActionInFlight,
                 ) {
-                    Text("Create")
+                    Text("Delete")
                 }
             },
             dismissButton = {
                 TextButton(
-                    onClick = {
-                        createMode = null
-                        branchName = ""
-                    }
+                    onClick = { deleteTargetId = null },
+                    enabled = !branchActionInFlight,
                 ) {
                     Text("Cancel")
                 }
@@ -105,7 +161,17 @@ internal fun InkBranchSidebar(
                 branch = branch,
                 active = branch.branchId == activeBranchId,
                 enabled = !branchActionInFlight,
+                canDelete = branches.size > 1,
                 onClick = { onSwitchBranch(branch.branchId) },
+                onRename = {
+                    branchName = branch.name
+                    renameTargetId = branch.branchId
+                },
+                onDuplicate = {
+                    branchName = nextDuplicateBranchName(branch.name, branches)
+                    duplicateTargetId = branch.branchId
+                },
+                onDelete = { deleteTargetId = branch.branchId },
             )
         }
 
@@ -139,12 +205,57 @@ private enum class InkBranchCreateMode {
 }
 
 @Composable
+private fun BranchNameDialog(
+    visible: Boolean,
+    title: String,
+    confirmText: String,
+    branchName: String,
+    onBranchNameChange: (String) -> Unit,
+    enabled: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!visible) {
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = branchName,
+                onValueChange = onBranchNameChange,
+                singleLine = true,
+                label = { Text("Branch name") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = enabled) {
+                Text(confirmText)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
 private fun BranchRow(
     branch: InkBranchMeta,
     active: Boolean,
     enabled: Boolean,
+    canDelete: Boolean,
     onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
 ) {
+    var menuExpanded by remember(branch.branchId) { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -152,22 +263,63 @@ private fun BranchRow(
                 color = if (active) Color(0xFF3D4C7A) else Color(0xFF383838),
                 shape = MaterialTheme.shapes.medium,
             )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(start = 12.dp, top = 8.dp, end = 6.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = if (active) "\u2713" else "",
-            color = Color.White,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(end = 10.dp),
-        )
-        Text(
-            text = branch.name,
-            color = Color.White,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(enabled = enabled, onClick = onClick)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (active) "\u2713" else "",
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(end = 10.dp),
+            )
+            Text(
+                text = branch.name,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
+        Box {
+            IconButton(onClick = { menuExpanded = true }, enabled = enabled) {
+                Icon(Icons.Default.MoreVert, contentDescription = "Branch actions", tint = Color.White)
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    onClick = {
+                        menuExpanded = false
+                        onRename()
+                    },
+                    enabled = enabled,
+                )
+                DropdownMenuItem(
+                    text = { Text("Duplicate") },
+                    onClick = {
+                        menuExpanded = false
+                        onDuplicate()
+                    },
+                    enabled = enabled,
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete") },
+                    onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    },
+                    enabled = enabled && canDelete,
+                )
+            }
+        }
     }
 }
 
@@ -194,6 +346,23 @@ private fun nextDefaultBranchName(branches: List<InkBranchMeta>): String {
     var index = branches.size + 1
     while (true) {
         val candidate = "Branch $index"
+        if (candidate !in existingNames) {
+            return candidate
+        }
+        index += 1
+    }
+}
+
+private fun nextDuplicateBranchName(sourceName: String, branches: List<InkBranchMeta>): String {
+    val existingNames = branches.map { it.name }.toSet()
+    val trimmedSourceName = sourceName.trim().ifBlank { "Branch" }
+    val baseCandidate = "$trimmedSourceName Copy"
+    if (baseCandidate !in existingNames) {
+        return baseCandidate
+    }
+    var index = 2
+    while (true) {
+        val candidate = "$trimmedSourceName Copy $index"
         if (candidate !in existingNames) {
             return candidate
         }

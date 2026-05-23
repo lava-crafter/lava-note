@@ -72,6 +72,64 @@ internal class InkBranchController(
         }
     }
 
+    suspend fun rename(branchId: String, name: String): InkBranchSwitchResult? {
+        return switchMutex.withLock {
+            persistenceController.flushForBranchMutation()
+            val currentBranches = documentState.inkBranches.toList()
+            val updatedBranches = contentRepository.renameInkBranch(noteId, branchId, name)
+            if (updatedBranches == currentBranches) {
+                return@withLock null
+            }
+            documentState.applyInkBranches(updatedBranches)
+            InkBranchSwitchResult(
+                branches = updatedBranches,
+                activeBranchId = documentState.activeInkBranchId,
+                pendingOperationCount = persistenceController.pendingOperationCount.get(),
+            )
+        }
+    }
+
+    suspend fun duplicate(branchId: String, name: String): InkBranchSwitchResult {
+        return switchMutex.withLock {
+            persistenceController.flushForBranchMutation()
+            val created = contentRepository.duplicateInkBranch(noteId, branchId, name)
+            loadAndApply(created.branchId)
+        }
+    }
+
+    suspend fun delete(branchId: String): InkBranchSwitchResult? {
+        return switchMutex.withLock {
+            val currentBranches = documentState.inkBranches.toList()
+            if (currentBranches.size <= 1) {
+                return@withLock null
+            }
+            val deletingActive = branchId == documentState.activeInkBranchId
+            persistenceController.flushForBranchMutation()
+            val updatedBranches = contentRepository.deleteInkBranch(noteId, branchId)
+            if (updatedBranches.size == currentBranches.size) {
+                return@withLock null
+            }
+            if (!deletingActive) {
+                documentState.applyInkBranches(updatedBranches)
+                return@withLock InkBranchSwitchResult(
+                    branches = updatedBranches,
+                    activeBranchId = documentState.activeInkBranchId,
+                    pendingOperationCount = persistenceController.pendingOperationCount.get(),
+                )
+            }
+            val fallbackActiveBranchId = updatedBranches.firstOrNull { it.active }?.branchId ?: return@withLock null
+            val content = contentRepository.loadInkBranchContent(noteId, fallbackActiveBranchId)
+            documentState.applyInkBranchContent(content, updatedBranches)
+            persistenceController.setPendingOperationCount(content.pendingOperationCount)
+            clearTransientEditState()
+            InkBranchSwitchResult(
+                branches = updatedBranches,
+                activeBranchId = content.branchId,
+                pendingOperationCount = content.pendingOperationCount,
+            )
+        }
+    }
+
     private suspend fun loadAndApply(branchId: String): InkBranchSwitchResult {
         val updatedBranches = contentRepository.setActiveInkBranch(noteId, branchId)
         val activeBranchId = updatedBranches.firstOrNull { it.active }?.branchId ?: branchId

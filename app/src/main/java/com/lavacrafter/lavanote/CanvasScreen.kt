@@ -995,6 +995,52 @@ fun CanvasScreen(
                         }
                     }
                 },
+                onRenameInkBranch = { branchId, name ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            session.inkBranchController.rename(branchId, name)
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onDuplicateInkBranch = { branchId, name ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            session.inkBranchController.duplicate(branchId, name)
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onDeleteInkBranch = { branchId ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            val result = session.inkBranchController.delete(branchId)
+                            if (result != null) {
+                                selectionMenuVisible = false
+                                selectedImageObjectId = null
+                                loadVersion += 1
+                            }
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
                 onCreateInkBranchFromCurrent = { name ->
                     if (branchActionInFlight) return@CanvasOverlayLayer
                     scope.launch {

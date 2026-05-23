@@ -79,6 +79,10 @@ class NoteContentFileStore(private val context: Context) {
         return directory
     }
 
+    fun deleteBranchDir(noteId: Long, branchId: String) {
+        branchDir(noteId, branchId).deleteRecursively()
+    }
+
     fun deleteNoteFiles(noteId: Long) {
         noteDir(noteId).deleteRecursively()
     }

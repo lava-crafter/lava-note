@@ -69,6 +69,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
@@ -185,6 +187,9 @@ internal fun BoxScope.CanvasOverlayLayer(
     onSidebarVisibleChange: (Boolean) -> Unit,
     onPageSelected: (Int) -> Unit,
     onSwitchInkBranch: (String) -> Unit,
+    onRenameInkBranch: (branchId: String, name: String) -> Unit,
+    onDuplicateInkBranch: (branchId: String, name: String) -> Unit,
+    onDeleteInkBranch: (branchId: String) -> Unit,
     onCreateInkBranchFromCurrent: (String) -> Unit,
     onCreateEmptyInkBranch: (String) -> Unit,
 ) {
@@ -301,7 +306,19 @@ internal fun BoxScope.CanvasOverlayLayer(
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(280.dp),
+                .width(280.dp)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            event.changes.forEach { change ->
+                                if (change.pressed) {
+                                    change.consume()
+                                }
+                            }
+                        }
+                    }
+                },
             color = ComposeColor(0xFF303030)
         ) {
             CanvasSidebar(
@@ -327,6 +344,9 @@ internal fun BoxScope.CanvasOverlayLayer(
                         activeBranchId = activeInkBranchId,
                         branchActionInFlight = branchActionInFlight,
                         onSwitchBranch = onSwitchInkBranch,
+                        onRenameBranch = onRenameInkBranch,
+                        onDuplicateBranch = onDuplicateInkBranch,
+                        onDeleteBranch = onDeleteInkBranch,
                         onCreateFromCurrent = onCreateInkBranchFromCurrent,
                         onCreateEmpty = onCreateEmptyInkBranch,
                     )

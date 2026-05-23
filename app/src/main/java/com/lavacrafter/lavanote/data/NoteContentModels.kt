@@ -84,6 +84,12 @@ data class InkBranchContent(
     val pendingOperationCount: Int = 0,
 )
 
+data class InkBranchDeleteResult(
+    val branches: List<InkBranchMeta>,
+    val deletedBranchId: String?,
+    val activeBranchId: String,
+)
+
 const val DEFAULT_INK_BRANCH_ID = "main"
 
 @Serializable

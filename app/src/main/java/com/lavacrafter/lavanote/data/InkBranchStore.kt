@@ -81,6 +81,36 @@ class InkBranchStore(
         }
     }
 
+    suspend fun renameBranch(noteId: Long, branchId: String, name: String): List<InkBranchMeta> = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val existingBranches = ensureBranchesLocked(noteId)
+            val updatedBranches = renameInkBranches(existingBranches, branchId, name, System.currentTimeMillis())
+            if (updatedBranches == existingBranches) {
+                return@withLock existingBranches
+            }
+            writeInkBranchSnapshotAtomically(
+                branchesFile = fileStore.branchesFile(noteId),
+                snapshot = InkBranchSnapshot(branches = updatedBranches),
+            )
+            updatedBranches
+        }
+    }
+
+    suspend fun deleteBranch(noteId: Long, branchId: String): InkBranchDeleteResult = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val existingBranches = ensureBranchesLocked(noteId)
+            val deleteResult = deleteInkBranches(existingBranches, branchId, System.currentTimeMillis())
+            if (deleteResult.deletedBranchId == null) {
+                return@withLock deleteResult
+            }
+            writeInkBranchSnapshotAtomically(
+                branchesFile = fileStore.branchesFile(noteId),
+                snapshot = InkBranchSnapshot(branches = deleteResult.branches),
+            )
+            deleteResult
+        }
+    }
+
     private fun createBranchDraftLocked(noteId: Long, name: String): InkBranchMeta {
         val existingBranches = ensureBranchesLocked(noteId)
         val now = System.currentTimeMillis()
@@ -222,4 +252,68 @@ class InkBranchStore(
             }
         }
     }
+}
+
+internal fun renameInkBranches(
+    branches: List<InkBranchMeta>,
+    branchId: String,
+    name: String,
+    now: Long,
+): List<InkBranchMeta> {
+    val trimmedName = name.trim()
+    if (trimmedName.isBlank()) {
+        return branches
+    }
+    var changed = false
+    val updatedBranches = branches.map { branch ->
+        if (branch.branchId != branchId) {
+            branch
+        } else if (branch.name == trimmedName) {
+            branch
+        } else {
+            changed = true
+            branch.copy(name = trimmedName, updatedAt = now)
+        }
+    }
+    return if (changed) updatedBranches else branches
+}
+
+internal fun deleteInkBranches(
+    branches: List<InkBranchMeta>,
+    branchId: String,
+    now: Long,
+): InkBranchDeleteResult {
+    val existingIndex = branches.indexOfFirst { it.branchId == branchId }
+    val currentActiveBranchId = branches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
+    if (existingIndex < 0 || branches.size <= 1) {
+        return InkBranchDeleteResult(
+            branches = branches,
+            deletedBranchId = null,
+            activeBranchId = currentActiveBranchId,
+        )
+    }
+
+    val deletingActive = branches[existingIndex].active
+    val remainingBranches = branches.filterIndexed { index, _ -> index != existingIndex }
+    val fallbackActiveBranchId = if (!deletingActive) {
+        currentActiveBranchId
+    } else {
+        remainingBranches.getOrNull(existingIndex - 1)?.branchId
+            ?: remainingBranches.getOrNull(existingIndex)?.branchId
+            ?: DEFAULT_INK_BRANCH_ID
+    }
+
+    val updatedBranches = remainingBranches.map { branch ->
+        when {
+            branch.branchId == fallbackActiveBranchId && deletingActive -> branch.copy(active = true, updatedAt = now)
+            branch.branchId == fallbackActiveBranchId -> branch.copy(active = true)
+            else -> branch.copy(active = false)
+        }
+    }
+
+    return InkBranchDeleteResult(
+        branches = updatedBranches,
+        deletedBranchId = branchId,
+        activeBranchId = fallbackActiveBranchId,
+    )
 }

@@ -91,6 +91,12 @@ internal class CanvasDocumentState {
         activeInkBranchId = content.branchId
     }
 
+    fun applyInkBranches(branches: List<InkBranchMeta>) {
+        inkBranches.clear()
+        inkBranches.addAll(branches)
+        activeInkBranchId = branches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
+    }
+
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {
         drawingData.strokes.toList()
     }

@@ -94,6 +94,18 @@ interface DocumentSource {
         return created
     }
 
+    suspend fun renameInkBranch(noteId: Long, branchId: String, name: String): List<InkBranchMeta> {
+        return loadInkBranches(noteId)
+    }
+
+    suspend fun duplicateInkBranch(noteId: Long, sourceBranchId: String, name: String): InkBranchMeta {
+        return createInkBranch(noteId, name)
+    }
+
+    suspend fun deleteInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
+        return loadInkBranches(noteId)
+    }
+
     suspend fun setActiveInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
         return loadInkBranches(noteId)
     }
