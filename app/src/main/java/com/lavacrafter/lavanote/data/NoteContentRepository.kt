@@ -50,7 +50,6 @@ import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
 import io.legere.pdfiumandroid.PdfiumCore
 import java.io.File
@@ -90,28 +89,11 @@ class NoteContentRepository(
         val operationFile: File,
     )
 
-    @Serializable
-    private data class LegacyPdfAnnotationSetData(
-        val annotationSetId: String,
-        val name: String,
-        val createdAt: Long,
-        val updatedAt: Long,
-        val visible: Boolean = true,
-        val active: Boolean = false,
-        val colorTag: Int? = null,
-        val locked: Boolean = false,
-    )
-
-    @Serializable
-    private data class LegacyPdfAnnotationSetSnapshot(
-        val version: Int = 1,
-        val sets: List<LegacyPdfAnnotationSetData> = emptyList(),
-    )
-
     // 2 MB upper bound to avoid OOM/crash when operation log is partially written after process kill.
     private val maxOperationPayloadSize = 2 * 1024 * 1024
     private val proto = ProtoBuf
     private val fileStore = NoteContentFileStore(context)
+    private val branchStore = InkBranchStore(fileStore, proto)
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
     private val mathWidgetRenderer = MathWidgetRenderer()
 
@@ -163,8 +145,7 @@ class NoteContentRepository(
 
     override suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
-            val activeBranchId = activeInkBranchIdLocked(noteId)
+            val activeBranchId = branchStore.activeBranchId(noteId)
             val activeBranchFiles = branchFiles(noteId, activeBranchId)
             val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
             android.util.Log.d(
@@ -172,7 +153,7 @@ class NoteContentRepository(
                 "loadNote start noteId=$noteId branchId=$activeBranchId snapshotExists=${activeBranchFiles.snapshotFile.exists()} snapshotBytes=${activeBranchFiles.snapshotFile.length()} opsExists=${activeBranchFiles.operationFile.exists()} opsBytes=${activeBranchFiles.operationFile.length()} mathExists=${mathSnapshotFile.exists()} mathBytes=${mathSnapshotFile.length()}"
             )
             val pageContents = refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
-            val inkBranches = ensureInkBranches(noteId, persistIfMissing = fileStore.noteDir(noteId).exists())
+            val inkBranches = branchStore.ensureBranches(noteId)
             val resolvedActiveBranchId = inkBranches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
             val rebuilt = readMergedStrokes(noteId, resolvedActiveBranchId)
             val operations = readOperations(noteId, resolvedActiveBranchId)
@@ -324,7 +305,6 @@ class NoteContentRepository(
     override suspend fun saveImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                migrateLegacyStorageIfNeeded(noteId)
                 fileStore.ensureNoteDir(noteId)
                 writeImageObjectSnapshotAtomically(
                     imageObjectFile = fileStore.imageObjectFile(noteId),
@@ -337,15 +317,13 @@ class NoteContentRepository(
 
     override suspend fun loadInkBranches(noteId: Long): List<InkBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
-            ensureInkBranches(noteId)
+            branchStore.ensureBranches(noteId)
         }
     }
 
     override suspend fun loadInkBranchContent(noteId: Long, branchId: String): InkBranchContent = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
-            val normalizedBranches = ensureInkBranches(noteId)
+            val normalizedBranches = branchStore.ensureBranches(noteId)
             val resolvedBranchId = normalizedBranches.firstOrNull { it.branchId == branchId }?.branchId
                 ?: DEFAULT_INK_BRANCH_ID
             val strokes = readMergedStrokes(noteId, resolvedBranchId)
@@ -362,62 +340,32 @@ class NoteContentRepository(
 
     override suspend fun createInkBranch(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
-            val existingBranches = ensureInkBranches(noteId)
-            val sourceBranchId = existingBranches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
-            val now = System.currentTimeMillis()
-            val resolvedName = name.trim().ifBlank { "Branch ${existingBranches.size + 1}" }
-            val created = InkBranchMeta(
-                branchId = "branch_${UUID.randomUUID()}",
-                name = resolvedName,
-                createdAt = now,
-                updatedAt = now,
-                active = true,
-            )
-            val updatedBranches = normalizeInkBranches(
-                existingBranches.map { it.copy(active = false) } + created,
-                now = now,
-            )
+            val sourceBranchId = branchStore.activeBranchId(noteId)
+            val created = branchStore.createBranchFromCurrentMetadata(noteId, name)
             val sourceStrokes = readMergedStrokeData(noteId, sourceBranchId).values.toList()
             val targetFiles = branchFiles(noteId, created.branchId)
-            fileStore.ensureBranchDir(noteId, created.branchId)
             writeSnapshotAtomically(
                 targetFiles.snapshotFile,
                 targetFiles.operationFile,
                 NoteSnapshot(version = 4, strokes = sourceStrokes),
-            )
-            writeInkBranchSnapshotAtomically(
-                branchesFile = fileStore.branchesFile(noteId),
-                snapshot = InkBranchSnapshot(branches = updatedBranches),
             )
             android.util.Log.d(TAG, "createInkBranch noteId=$noteId id=${created.branchId} name=${created.name} sourceBranchId=$sourceBranchId")
             created
         }
     }
 
+    override suspend fun createEmptyInkBranch(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val created = branchStore.createEmptyBranchMetadata(noteId, name)
+            appendOperationLocked(noteId, created.branchId, NoteOperation(type = OpType.CLEAR))
+            android.util.Log.d(TAG, "createEmptyInkBranch noteId=$noteId id=${created.branchId} name=${created.name}")
+            created
+        }
+    }
+
     override suspend fun setActiveInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
-            val existingBranches = ensureInkBranches(noteId)
-            if (existingBranches.none { it.branchId == branchId }) {
-                return@withLock existingBranches
-            }
-            val now = System.currentTimeMillis()
-            val updatedBranches = normalizeInkBranches(
-                existingBranches.map { branch ->
-                    if (branch.branchId == branchId) {
-                        branch.copy(active = true, updatedAt = now)
-                    } else {
-                        branch.copy(active = false)
-                    }
-                },
-                now = now,
-            )
-            writeInkBranchSnapshotAtomically(
-                branchesFile = fileStore.branchesFile(noteId),
-                snapshot = InkBranchSnapshot(branches = updatedBranches),
-            )
-            updatedBranches
+            branchStore.setActiveBranch(noteId, branchId)
         }
     }
 
@@ -429,7 +377,6 @@ class NoteContentRepository(
         pageHeightPx: Float
     ): ImageImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
             if (pageWidthPx <= 0f || pageHeightPx <= 0f) {
                 return@withLock null
             }
@@ -494,7 +441,6 @@ class NoteContentRepository(
 
     override suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
             val pdfAssetsDir = fileStore.ensurePdfAssetsDir(noteId)
             val sourceFileName = try {
                 resolveSourceFileName(sourceUri)
@@ -543,7 +489,7 @@ class NoteContentRepository(
             }
 
             val existingContents = readPageContents(noteId)
-            val branches = ensureInkBranches(noteId, persistIfMissing = fileStore.noteDir(noteId).exists())
+            val branches = branchStore.ensureBranches(noteId)
             val branchIds = branches.map { it.branchId }.ifEmpty { listOf(DEFAULT_INK_BRANCH_ID) }
             val allBranchStrokes = branchIds.flatMap { branchId -> readMergedStrokeData(noteId, branchId).values }
             val allMathWidgets = readMathWidgets(noteId)
@@ -639,8 +585,7 @@ class NoteContentRepository(
 
     override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
-            val branchId = activeInkBranchIdLocked(noteId)
+            val branchId = branchStore.activeBranchId(noteId)
             saveMathWidgetsLocked(noteId, branchId, pageIndex, widgets)
         }
     }
@@ -669,7 +614,7 @@ class NoteContentRepository(
     }
 
     override suspend fun appendAdd(noteId: Long, stroke: Stroke) {
-        val branchId = activeInkBranchId(noteId)
+        val branchId = branchStore.activeBranchId(noteId)
         appendAdd(noteId, branchId, stroke)
     }
 
@@ -684,7 +629,7 @@ class NoteContentRepository(
     }
 
     override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
-        val branchId = activeInkBranchId(noteId)
+        val branchId = branchStore.activeBranchId(noteId)
         appendRemoveMany(noteId, branchId, targetIds)
     }
 
@@ -697,7 +642,7 @@ class NoteContentRepository(
     }
 
     override suspend fun appendClear(noteId: Long) {
-        val branchId = activeInkBranchId(noteId)
+        val branchId = branchStore.activeBranchId(noteId)
         appendClear(noteId, branchId)
     }
 
@@ -708,15 +653,13 @@ class NoteContentRepository(
 
     override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
-            val branchId = activeInkBranchIdLocked(noteId)
+            val branchId = branchStore.activeBranchId(noteId)
             compactLocked(noteId, branchId, strokes)
         }
     }
 
     override suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
             compactLocked(noteId, branchId, strokes)
         }
     }
@@ -765,22 +708,25 @@ class NoteContentRepository(
     private suspend fun appendOperation(noteId: Long, branchId: String, operation: NoteOperation) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                migrateLegacyStorageIfNeeded(noteId)
-                ensureBranchParent(noteId, branchId)
-                val operationFile = branchFiles(noteId, branchId).operationFile
-                var payloadSize = 0
-                DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
-                    val payload = proto.encodeToByteArray(NoteOperation.serializer(), operation)
-                    payloadSize = payload.size
-                    output.writeInt(payload.size)
-                    output.write(payload)
-                }
-                android.util.Log.d(
-                    TAG,
-                    "appendOperation noteId=$noteId branchId=$branchId type=${operation.type} payloadBytes=$payloadSize opsBytesAfter=${operationFile.length()}"
-                )
+                appendOperationLocked(noteId, branchId, operation)
             }
         }
+    }
+
+    private fun appendOperationLocked(noteId: Long, branchId: String, operation: NoteOperation) {
+        ensureBranchParent(noteId, branchId)
+        val operationFile = branchFiles(noteId, branchId).operationFile
+        var payloadSize = 0
+        DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
+            val payload = proto.encodeToByteArray(NoteOperation.serializer(), operation)
+            payloadSize = payload.size
+            output.writeInt(payload.size)
+            output.write(payload)
+        }
+        android.util.Log.d(
+            TAG,
+            "appendOperation noteId=$noteId branchId=$branchId type=${operation.type} payloadBytes=$payloadSize opsBytesAfter=${operationFile.length()}"
+        )
     }
 
     private fun readSnapshot(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): NoteSnapshot? {
@@ -843,90 +789,7 @@ class NoteContentRepository(
         }
     }
 
-    private fun ensureInkBranches(
-        noteId: Long,
-        persistIfMissing: Boolean = true,
-    ): List<InkBranchMeta> {
-        val branchesFile = fileStore.branchesFile(noteId)
-        val loadedBranches = readInkBranchSnapshot(noteId)?.branches.orEmpty()
-        val now = System.currentTimeMillis()
-        val normalizedBranches = normalizeInkBranches(loadedBranches, now)
-
-        if (!branchesFile.exists() || loadedBranches != normalizedBranches) {
-            if (!persistIfMissing && !branchesFile.exists()) {
-                return normalizedBranches
-            }
-            fileStore.ensureNoteDir(noteId)
-            writeInkBranchSnapshotAtomically(
-                branchesFile = branchesFile,
-                snapshot = InkBranchSnapshot(branches = normalizedBranches),
-            )
-        }
-
-        normalizedBranches.forEach { branch ->
-            fileStore.ensureBranchDir(noteId, branch.branchId)
-        }
-        return normalizedBranches
-    }
-
-    private fun readInkBranchSnapshot(noteId: Long): InkBranchSnapshot? {
-        val branchesFile = fileStore.branchesFile(noteId)
-        if (!branchesFile.exists()) {
-            return null
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(branchesFile))).use { input ->
-                val bytes = input.readBytes()
-                proto.decodeFromByteArray(InkBranchSnapshot.serializer(), bytes)
-            }
-        } catch (t: Throwable) {
-            android.util.Log.w(TAG, "readInkBranchSnapshot failed noteId=$noteId", t)
-            null
-        }
-    }
-
-    private fun normalizeInkBranches(
-        branches: List<InkBranchMeta>,
-        now: Long,
-    ): List<InkBranchMeta> {
-        val deduped = LinkedHashMap<String, InkBranchMeta>()
-        branches.forEach { branch ->
-            val id = branch.branchId.trim()
-            if (id.isBlank()) {
-                return@forEach
-            }
-            if (!deduped.containsKey(id)) {
-                val defaultName = if (id == DEFAULT_INK_BRANCH_ID) "Main" else "Branch ${deduped.size + 1}"
-                deduped[id] = branch.copy(
-                    branchId = id,
-                    name = branch.name.trim().ifBlank { defaultName },
-                    createdAt = branch.createdAt.takeIf { it > 0L } ?: now,
-                    updatedAt = branch.updatedAt.takeIf { it > 0L } ?: now,
-                )
-            }
-        }
-
-        if (deduped.isEmpty()) {
-            return listOf(defaultInkBranch(now))
-        }
-
-        val orderedBranches = deduped.values.toList()
-        val activeId = orderedBranches.firstOrNull { it.active }?.branchId ?: orderedBranches.first().branchId
-        return orderedBranches.map { branch ->
-            branch.copy(active = branch.branchId == activeId)
-        }
-    }
-
-    private suspend fun activeInkBranchId(noteId: Long): String = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            migrateLegacyStorageIfNeeded(noteId)
-            activeInkBranchIdLocked(noteId)
-        }
-    }
-
-    private fun activeInkBranchIdLocked(noteId: Long): String {
-        return ensureInkBranches(noteId).firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
-    }
+    private suspend fun activeInkBranchId(noteId: Long): String = branchStore.activeBranchId(noteId)
 
     private fun branchFiles(noteId: Long, branchId: String): InkBranchFiles {
         return InkBranchFiles(
@@ -940,8 +803,8 @@ class NoteContentRepository(
         fileStore.ensureBranchDir(noteId, branchId)
     }
 
-    private fun maxPersistedStrokeId(noteId: Long): Int {
-        val branchIds = ensureInkBranches(noteId, persistIfMissing = false).map { it.branchId }
+    private suspend fun maxPersistedStrokeId(noteId: Long): Int {
+        val branchIds = branchStore.ensureBranches(noteId).map { it.branchId }
         return branchIds
             .asSequence()
             .mapNotNull { branchId -> readMergedStrokeData(noteId, branchId).keys.maxOrNull() }
@@ -1384,214 +1247,6 @@ class NoteContentRepository(
             if (backupFile.exists() && replacedSnapshot) {
                 backupFile.delete()
             }
-        }
-    }
-
-    private fun writeInkBranchSnapshotAtomically(branchesFile: File, snapshot: InkBranchSnapshot) {
-        val parentFile = branchesFile.parentFile ?: throw IOException("ink branch file missing parent directory")
-        parentFile.mkdirs()
-        val tempFile = File(parentFile, "branches.bin.tmp")
-        val backupFile = File(parentFile, "branches.bin.bak")
-
-        if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale ink branch backup")
-        }
-
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(InkBranchSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
-
-        var replacedSnapshot = false
-        try {
-            if (branchesFile.exists() && !branchesFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing ink branch snapshot")
-            }
-            if (!tempFile.renameTo(branchesFile)) {
-                throw IOException("Unable to replace ink branch snapshot")
-            }
-            replacedSnapshot = true
-        } catch (exception: Exception) {
-            if (exception is java.util.concurrent.CancellationException) {
-                throw exception
-            }
-            if (replacedSnapshot) {
-                branchesFile.delete()
-                if (backupFile.exists()) {
-                    backupFile.renameTo(branchesFile)
-                }
-            }
-            throw exception
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
-            if (backupFile.exists() && replacedSnapshot) {
-                backupFile.delete()
-            }
-        }
-    }
-
-    private fun migrateLegacyStorageIfNeeded(noteId: Long) {
-        val noteDir = fileStore.noteDir(noteId)
-        if (!noteDir.exists()) {
-            return
-        }
-
-        val now = System.currentTimeMillis()
-        val branchesFileExisted = fileStore.branchesFile(noteId).exists()
-        val legacyBranchSnapshot = readLegacyPdfAnnotationSetSnapshot(noteId)
-        val migratedBranches = normalizeLegacyInkBranches(legacyBranchSnapshot?.sets.orEmpty(), now)
-        if (!branchesFileExisted && migratedBranches.isNotEmpty()) {
-            writeInkBranchSnapshotAtomically(
-                branchesFile = fileStore.branchesFile(noteId),
-                snapshot = InkBranchSnapshot(branches = migratedBranches),
-            )
-        }
-
-        val branchIds = (readInkBranchSnapshot(noteId)?.branches ?: migratedBranches)
-            .map { it.branchId }
-            .ifEmpty { listOf(DEFAULT_INK_BRANCH_ID) }
-        branchIds.forEach { branchId ->
-            migrateLegacyBranchStrokeFilesIfNeeded(noteId, branchId)
-        }
-
-        val activeLegacyBranchId = migratedBranches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
-        migrateLegacySharedMathIfNeeded(noteId, activeLegacyBranchId)
-        migrateLegacySharedImagesIfNeeded(noteId, activeLegacyBranchId, branchesFileExisted)
-    }
-
-    private fun migrateLegacyBranchStrokeFilesIfNeeded(noteId: Long, branchId: String) {
-        val targetFiles = branchFiles(noteId, branchId)
-        val legacySnapshotFile = legacySnapshotFile(noteId, branchId)
-        val legacyOperationFile = legacyOperationFile(noteId, branchId)
-
-        if (!targetFiles.snapshotFile.exists() && legacySnapshotFile.exists()) {
-            ensureBranchParent(noteId, branchId)
-            legacySnapshotFile.copyTo(targetFiles.snapshotFile, overwrite = true)
-        }
-        if (!targetFiles.operationFile.exists() && legacyOperationFile.exists()) {
-            ensureBranchParent(noteId, branchId)
-            legacyOperationFile.copyTo(targetFiles.operationFile, overwrite = true)
-        }
-    }
-
-    private fun migrateLegacySharedMathIfNeeded(noteId: Long, activeLegacyBranchId: String) {
-        val targetFile = fileStore.mathSnapshotFile(noteId)
-        if (targetFile.exists()) {
-            return
-        }
-        val legacyFiles = listOf(
-            legacyMathSnapshotFile(noteId, activeLegacyBranchId),
-            fileStore.legacyMathSnapshotFile(noteId),
-        ).distinctBy { it.absolutePath }
-        val sourceFile = legacyFiles.firstOrNull { it.exists() } ?: return
-        fileStore.ensureNoteDir(noteId)
-        sourceFile.copyTo(targetFile, overwrite = true)
-    }
-
-    private fun migrateLegacySharedImagesIfNeeded(noteId: Long, activeLegacyBranchId: String, branchesFileExisted: Boolean) {
-        val targetFile = fileStore.imageObjectFile(noteId)
-        val activeLegacyFile = legacyImageObjectFile(noteId, activeLegacyBranchId)
-        if (!branchesFileExisted && activeLegacyBranchId != DEFAULT_INK_BRANCH_ID && activeLegacyFile.exists()) {
-            fileStore.ensureNoteDir(noteId)
-            activeLegacyFile.copyTo(targetFile, overwrite = true)
-            return
-        }
-        if (targetFile.exists()) {
-            return
-        }
-        val legacyFiles = listOf(
-            activeLegacyFile,
-            fileStore.imageObjectFile(noteId),
-        ).distinctBy { it.absolutePath }
-        val sourceFile = legacyFiles.firstOrNull { it.exists() } ?: return
-        fileStore.ensureNoteDir(noteId)
-        sourceFile.copyTo(targetFile, overwrite = true)
-    }
-
-    private fun readLegacyPdfAnnotationSetSnapshot(noteId: Long): LegacyPdfAnnotationSetSnapshot? {
-        val legacyFile = fileStore.legacyPdfAnnotationSetFile(noteId)
-        if (!legacyFile.exists()) {
-            return null
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(legacyFile))).use { input ->
-                val bytes = input.readBytes()
-                proto.decodeFromByteArray(LegacyPdfAnnotationSetSnapshot.serializer(), bytes)
-            }
-        } catch (t: Throwable) {
-            android.util.Log.w(TAG, "readLegacyPdfAnnotationSetSnapshot failed noteId=$noteId", t)
-            null
-        }
-    }
-
-    private fun normalizeLegacyInkBranches(
-        legacySets: List<LegacyPdfAnnotationSetData>,
-        now: Long,
-    ): List<InkBranchMeta> {
-        if (legacySets.isEmpty()) {
-            return emptyList()
-        }
-        val deduped = LinkedHashMap<String, InkBranchMeta>()
-        legacySets.forEach { legacySet ->
-            val legacyId = legacySet.annotationSetId.trim()
-            if (legacyId.isBlank()) {
-                return@forEach
-            }
-            val branchId = legacyBranchId(legacyId)
-            if (!deduped.containsKey(branchId)) {
-                val defaultName = if (branchId == DEFAULT_INK_BRANCH_ID) "Main" else "Branch ${deduped.size + 1}"
-                deduped[branchId] = InkBranchMeta(
-                    branchId = branchId,
-                    name = legacySet.name.trim().ifBlank { defaultName },
-                    createdAt = legacySet.createdAt.takeIf { it > 0L } ?: now,
-                    updatedAt = legacySet.updatedAt.takeIf { it > 0L } ?: now,
-                    active = legacySet.active,
-                )
-            }
-        }
-        if (deduped.isEmpty()) {
-            return emptyList()
-        }
-        val orderedBranches = deduped.values.toList()
-        val activeId = orderedBranches.firstOrNull { it.active }?.branchId ?: orderedBranches.first().branchId
-        return orderedBranches.map { branch -> branch.copy(active = branch.branchId == activeId) }
-    }
-
-    private fun legacyBranchId(legacyAnnotationSetId: String): String {
-        return if (legacyAnnotationSetId == "default") DEFAULT_INK_BRANCH_ID else legacyAnnotationSetId
-    }
-
-    private fun legacySnapshotFile(noteId: Long, branchId: String): File {
-        return if (branchId == DEFAULT_INK_BRANCH_ID) {
-            fileStore.legacySnapshotFile(noteId)
-        } else {
-            fileStore.legacyPdfAnnotationSetSnapshotFile(noteId, branchId)
-        }
-    }
-
-    private fun legacyOperationFile(noteId: Long, branchId: String): File {
-        return if (branchId == DEFAULT_INK_BRANCH_ID) {
-            fileStore.legacyOperationFile(noteId)
-        } else {
-            fileStore.legacyPdfAnnotationSetOperationFile(noteId, branchId)
-        }
-    }
-
-    private fun legacyMathSnapshotFile(noteId: Long, branchId: String): File {
-        return if (branchId == DEFAULT_INK_BRANCH_ID) {
-            fileStore.legacyMathSnapshotFile(noteId)
-        } else {
-            fileStore.legacyPdfAnnotationSetMathSnapshotFile(noteId, branchId)
-        }
-    }
-
-    private fun legacyImageObjectFile(noteId: Long, branchId: String): File {
-        return if (branchId == DEFAULT_INK_BRANCH_ID) {
-            fileStore.imageObjectFile(noteId)
-        } else {
-            fileStore.legacyPdfAnnotationSetImageObjectFile(noteId, branchId)
         }
     }
 
