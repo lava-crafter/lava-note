@@ -18,12 +18,19 @@ limitations under the License.
 
 This app keeps note data in a private note directory owned by `NoteContentFileStore` (`noteDir(noteId)` and `pdfAssetsDir(noteId)`). The key rule is that `page_content.bin` is the source of truth for per-page document metadata; renderers and import code should not infer page ownership from preview files or PDF cache state.
 
+Ink branch storage is a breaking on-disk change. Before testing the current branch implementation, clear app data instead of expecting legacy note data to migrate.
+
 ## File layout
 
 | Path | Role |
 | --- | --- |
 | `page_content.bin` | Canonical per-page metadata for the note. Stores `PageContentData` / `PageContentSnapshot` entries, including document type (`PDF` or `STANDARD`) and the reference needed to resolve each page's content. |
+| `branches.bin` | Branch metadata, including the current active branch. |
+| `branches/<branchId>/snapshot.bin` | Branch-local stroke snapshot. |
+| `branches/<branchId>/operation.bin` | Branch-local stroke operation log. |
+| `branches/<branchId>/image_objects.bin` | Branch-local image placements for the active annotation layer. |
 | `noteDir/pdf/` | Default home for imported PDF assets. Files here are sandbox-local copies owned by the note. |
+| `noteDir/images/` | Shared binary asset pool for imported images. Placement remains branch-local. |
 | Snapshot / operation / math / preview files | Derived note sidecars managed by `NoteContentFileStore`. They are not the source of truth for document binding. |
 
 ## PDF import flow
