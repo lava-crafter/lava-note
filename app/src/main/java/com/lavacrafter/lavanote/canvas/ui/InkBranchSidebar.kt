@@ -32,6 +32,7 @@ import com.lavacrafter.notes.data.InkBranchMeta
 internal fun InkBranchSidebar(
     branches: List<InkBranchMeta>,
     activeBranchId: String,
+    branchActionInFlight: Boolean,
     onSwitchBranch: (String) -> Unit,
     onCreateFromCurrent: (String) -> Unit,
     onCreateEmpty: (String) -> Unit,
@@ -67,7 +68,7 @@ internal fun InkBranchSidebar(
                         createMode = null
                         branchName = ""
                     },
-                    enabled = branchName.trim().isNotEmpty(),
+                    enabled = branchName.trim().isNotEmpty() && !branchActionInFlight,
                 ) {
                     Text("Create")
                 }
@@ -103,6 +104,7 @@ internal fun InkBranchSidebar(
             BranchRow(
                 branch = branch,
                 active = branch.branchId == activeBranchId,
+                enabled = !branchActionInFlight,
                 onClick = { onSwitchBranch(branch.branchId) },
             )
         }
@@ -110,6 +112,7 @@ internal fun InkBranchSidebar(
         item {
             BranchActionRow(
                 label = "Duplicate current",
+                enabled = !branchActionInFlight,
                 onClick = {
                     branchName = nextDefaultBranchName(branches)
                     createMode = InkBranchCreateMode.DuplicateCurrent
@@ -120,6 +123,7 @@ internal fun InkBranchSidebar(
         item {
             BranchActionRow(
                 label = "New empty branch",
+                enabled = !branchActionInFlight,
                 onClick = {
                     branchName = nextDefaultBranchName(branches)
                     createMode = InkBranchCreateMode.NewEmpty
@@ -138,6 +142,7 @@ private enum class InkBranchCreateMode {
 private fun BranchRow(
     branch: InkBranchMeta,
     active: Boolean,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
@@ -147,7 +152,7 @@ private fun BranchRow(
                 color = if (active) Color(0xFF3D4C7A) else Color(0xFF383838),
                 shape = MaterialTheme.shapes.medium,
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -169,16 +174,17 @@ private fun BranchRow(
 @Composable
 private fun BranchActionRow(
     label: String,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Text(
         text = "+ $label",
-        color = Color(0xFFD8E2FF),
+        color = if (enabled) Color(0xFFD8E2FF) else Color(0xFF8E96A8),
         style = MaterialTheme.typography.bodyLarge,
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xFF2F2F2F), shape = MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
     )
 }

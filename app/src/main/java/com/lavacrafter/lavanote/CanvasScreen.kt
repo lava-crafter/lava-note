@@ -394,6 +394,7 @@ fun CanvasScreen(
     }
     
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
+    var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
 
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
     val canvasInputRouter = remember(noteId, selectionSessionController) { CanvasInputRouter(canvasUiState, selectionSessionController) }
@@ -909,6 +910,7 @@ fun CanvasScreen(
                     imageObjects = imageObjects,
                     inkBranches = documentState.inkBranches.toList(),
                     activeInkBranchId = documentState.activeInkBranchId,
+                    branchActionInFlight = branchActionInFlight,
                     noteContentFileStore = noteContentFileStore,
                 ),
                 onDismissSelectionMenu = { selectionMenuVisible = false },
@@ -976,35 +978,53 @@ fun CanvasScreen(
                     )
                 },
                 onSwitchInkBranch = { branchId ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
                     scope.launch {
-                        selectionUiController.clearSelectionUi()
-                        resetLassoState()
-                        val result = session.inkBranchController.switchTo(branchId)
-                        if (result != null) {
-                            selectionMenuVisible = false
-                            selectedImageObjectId = null
-                            loadVersion += 1
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            val result = session.inkBranchController.switchTo(branchId)
+                            if (result != null) {
+                                selectionMenuVisible = false
+                                selectedImageObjectId = null
+                                loadVersion += 1
+                            }
+                        } finally {
+                            branchActionInFlight = false
                         }
                     }
                 },
                 onCreateInkBranchFromCurrent = { name ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
                     scope.launch {
-                        selectionUiController.clearSelectionUi()
-                        resetLassoState()
-                        session.inkBranchController.createAndSwitchTo(name)
-                        selectionMenuVisible = false
-                        selectedImageObjectId = null
-                        loadVersion += 1
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            session.inkBranchController.createAndSwitchTo(name)
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
                     }
                 },
                 onCreateEmptyInkBranch = { name ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
                     scope.launch {
-                        selectionUiController.clearSelectionUi()
-                        resetLassoState()
-                        session.inkBranchController.createEmptyAndSwitchTo(name)
-                        selectionMenuVisible = false
-                        selectedImageObjectId = null
-                        loadVersion += 1
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            session.inkBranchController.createEmptyAndSwitchTo(name)
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
                     }
                 },
             )

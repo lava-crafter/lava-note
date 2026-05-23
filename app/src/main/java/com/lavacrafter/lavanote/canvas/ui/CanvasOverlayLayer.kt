@@ -114,6 +114,7 @@ internal data class CanvasOverlayUiState(
     val imageObjects: List<ImageObjectData>,
     val inkBranches: List<InkBranchMeta>,
     val activeInkBranchId: String,
+    val branchActionInFlight: Boolean,
     val noteContentFileStore: NoteContentFileStore?,
 ) {
     companion object {
@@ -139,6 +140,7 @@ internal data class CanvasOverlayUiState(
             imageObjects: List<ImageObjectData>,
             inkBranches: List<InkBranchMeta>,
             activeInkBranchId: String,
+            branchActionInFlight: Boolean,
             noteContentFileStore: NoteContentFileStore?,
         ): CanvasOverlayUiState {
             return CanvasOverlayUiState(
@@ -164,6 +166,7 @@ internal data class CanvasOverlayUiState(
                 imageObjects = imageObjects,
                 inkBranches = inkBranches,
                 activeInkBranchId = activeInkBranchId,
+                branchActionInFlight = branchActionInFlight,
                 noteContentFileStore = noteContentFileStore,
             )
         }
@@ -207,6 +210,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     val imageObjects = state.imageObjects
     val inkBranches = state.inkBranches
     val activeInkBranchId = state.activeInkBranchId
+    val branchActionInFlight = state.branchActionInFlight
     val noteContentFileStore = state.noteContentFileStore
     var sidebarMode by remember { mutableStateOf(CanvasSidebarMode.Pages) }
 
@@ -321,6 +325,7 @@ internal fun BoxScope.CanvasOverlayLayer(
                     InkBranchSidebar(
                         branches = inkBranches,
                         activeBranchId = activeInkBranchId,
+                        branchActionInFlight = branchActionInFlight,
                         onSwitchBranch = onSwitchInkBranch,
                         onCreateFromCurrent = onCreateInkBranchFromCurrent,
                         onCreateEmpty = onCreateEmptyInkBranch,
