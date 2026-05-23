@@ -54,8 +54,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -71,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.InkBranchMeta
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.ink.ImageObjectRenderer
@@ -108,6 +112,8 @@ internal data class CanvasOverlayUiState(
     val noteId: Long,
     val pageContents: List<PageContentData>,
     val imageObjects: List<ImageObjectData>,
+    val inkBranches: List<InkBranchMeta>,
+    val activeInkBranchId: String,
     val noteContentFileStore: NoteContentFileStore?,
 ) {
     companion object {
@@ -131,6 +137,8 @@ internal data class CanvasOverlayUiState(
             noteId: Long,
             pageContents: List<PageContentData>,
             imageObjects: List<ImageObjectData>,
+            inkBranches: List<InkBranchMeta>,
+            activeInkBranchId: String,
             noteContentFileStore: NoteContentFileStore?,
         ): CanvasOverlayUiState {
             return CanvasOverlayUiState(
@@ -154,6 +162,8 @@ internal data class CanvasOverlayUiState(
                 noteId = noteId,
                 pageContents = pageContents,
                 imageObjects = imageObjects,
+                inkBranches = inkBranches,
+                activeInkBranchId = activeInkBranchId,
                 noteContentFileStore = noteContentFileStore,
             )
         }
@@ -171,6 +181,9 @@ internal fun BoxScope.CanvasOverlayLayer(
     onFastScrollProgressChange: (Float) -> Unit,
     onSidebarVisibleChange: (Boolean) -> Unit,
     onPageSelected: (Int) -> Unit,
+    onSwitchInkBranch: (String) -> Unit,
+    onCreateInkBranchFromCurrent: (String) -> Unit,
+    onCreateEmptyInkBranch: (String) -> Unit,
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
@@ -192,7 +205,10 @@ internal fun BoxScope.CanvasOverlayLayer(
     val noteId = state.noteId
     val pageContents = state.pageContents
     val imageObjects = state.imageObjects
+    val inkBranches = state.inkBranches
+    val activeInkBranchId = state.activeInkBranchId
     val noteContentFileStore = state.noteContentFileStore
+    var sidebarMode by remember { mutableStateOf(CanvasSidebarMode.Pages) }
 
     if (pageLayout != null && pageCount > 0) {
         ComposeCanvas(
@@ -284,16 +300,32 @@ internal fun BoxScope.CanvasOverlayLayer(
                 .width(280.dp),
             color = ComposeColor(0xFF303030)
         ) {
-            PageThumbnailList(
-                pageLayout = pageLayout,
-                drawingData = drawingData,
-                canvasConfig = canvasConfig,
-                canvasPageGapPx = canvasPageGapPx,
-                noteId = noteId,
-                pageContents = pageContents,
-                imageObjects = imageObjects,
-                noteContentFileStore = noteContentFileStore,
-                onPageSelected = onPageSelected,
+            CanvasSidebar(
+                mode = sidebarMode,
+                onModeChange = { sidebarMode = it },
+                pagesContent = {
+                    PageThumbnailList(
+                        pageLayout = pageLayout,
+                        drawingData = drawingData,
+                        canvasConfig = canvasConfig,
+                        canvasPageGapPx = canvasPageGapPx,
+                        noteId = noteId,
+                        pageContents = pageContents,
+                        imageObjects = imageObjects,
+                        activeInkBranchId = activeInkBranchId,
+                        noteContentFileStore = noteContentFileStore,
+                        onPageSelected = onPageSelected,
+                    )
+                },
+                branchesContent = {
+                    InkBranchSidebar(
+                        branches = inkBranches,
+                        activeBranchId = activeInkBranchId,
+                        onSwitchBranch = onSwitchInkBranch,
+                        onCreateFromCurrent = onCreateInkBranchFromCurrent,
+                        onCreateEmpty = onCreateEmptyInkBranch,
+                    )
+                },
             )
         }
     }
@@ -318,6 +350,7 @@ private fun PageThumbnailList(
     noteId: Long,
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
+    activeInkBranchId: String,
     noteContentFileStore: NoteContentFileStore?,
     onPageSelected: (Int) -> Unit,
 ) {
@@ -341,6 +374,7 @@ private fun PageThumbnailList(
                 noteId = noteId,
                 pageContents = pageContents,
                 imageObjects = imageObjects,
+                activeInkBranchId = activeInkBranchId,
                 noteContentFileStore = noteContentFileStore,
                 renderer = sharedRenderer,
                 onPageSelected = onPageSelected,
@@ -359,13 +393,20 @@ private fun PageThumbnailItem(
     noteId: Long,
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
+    activeInkBranchId: String,
     noteContentFileStore: NoteContentFileStore?,
     renderer: InkHistoryRenderer,
     onPageSelected: (Int) -> Unit,
 ) {
     val context = LocalContext.current
     val thumbnailImageRenderer = remember { ImageObjectRenderer() }
-    val bitmapState = produceState<Bitmap?>(initialValue = null, spec, drawingData.contentRevision, imageObjects.hashCode()) {
+    val bitmapState = produceState<Bitmap?>(
+        initialValue = null,
+        spec,
+        activeInkBranchId,
+        drawingData.contentRevision,
+        imageObjects.hashCode(),
+    ) {
         delay(300)
         withContext(Dispatchers.Default) {
             val layout = pageLayout

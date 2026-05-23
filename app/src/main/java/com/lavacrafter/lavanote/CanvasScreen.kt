@@ -905,6 +905,8 @@ fun CanvasScreen(
                     noteId = noteId,
                     pageContents = pageContents,
                     imageObjects = imageObjects,
+                    inkBranches = documentState.inkBranches.toList(),
+                    activeInkBranchId = documentState.activeInkBranchId,
                     noteContentFileStore = noteContentFileStore,
                 ),
                 onDismissSelectionMenu = { selectionMenuVisible = false },
@@ -970,6 +972,38 @@ fun CanvasScreen(
                         },
                         onPageSelectedCallback = { toolbarRouteBindings.sidebarVisible = false },
                     )
+                },
+                onSwitchInkBranch = { branchId ->
+                    scope.launch {
+                        selectionUiController.clearSelectionUi()
+                        resetLassoState()
+                        val result = session.inkBranchController.switchTo(branchId)
+                        if (result != null) {
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            loadVersion += 1
+                        }
+                    }
+                },
+                onCreateInkBranchFromCurrent = { name ->
+                    scope.launch {
+                        selectionUiController.clearSelectionUi()
+                        resetLassoState()
+                        session.inkBranchController.createAndSwitchTo(name)
+                        selectionMenuVisible = false
+                        selectedImageObjectId = null
+                        loadVersion += 1
+                    }
+                },
+                onCreateEmptyInkBranch = { name ->
+                    scope.launch {
+                        selectionUiController.clearSelectionUi()
+                        resetLassoState()
+                        session.inkBranchController.createEmptyAndSwitchTo(name)
+                        selectionMenuVisible = false
+                        selectedImageObjectId = null
+                        loadVersion += 1
+                    }
                 },
             )
         },
