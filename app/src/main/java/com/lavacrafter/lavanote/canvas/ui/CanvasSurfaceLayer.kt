@@ -339,6 +339,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
             overlayView.pivotY = 0f
             overlayView.setViewportTransform(renderState.viewportTransform)
             overlayView.isClickable = renderState.selectedToolType == ToolType.LASSO
+            if (renderState.selectedToolType == ToolType.LASSO) {
+                overlayView.visibility = android.view.View.VISIBLE
+            }
             overlayView.bringToFront()
             callbacks.onSelectionOverlayViewCreated(overlayView)
         }
