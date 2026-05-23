@@ -86,6 +86,12 @@ interface DocumentSource {
         return defaultInkBranch().copy(name = name)
     }
 
+    suspend fun createEmptyInkBranch(noteId: Long, name: String): InkBranchMeta {
+        val created = createInkBranch(noteId, name)
+        appendClear(noteId, created.branchId)
+        return created
+    }
+
     suspend fun setActiveInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
         return loadInkBranches(noteId)
     }
