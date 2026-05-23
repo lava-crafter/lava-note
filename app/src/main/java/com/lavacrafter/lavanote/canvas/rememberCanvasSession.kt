@@ -33,7 +33,7 @@ import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.math.rememberCanvasMathState
 import com.lavacrafter.notes.canvas.page.CanvasPageController
-import com.lavacrafter.notes.canvas.pdf.CanvasPdfAnnotationSetController
+import com.lavacrafter.notes.canvas.branch.InkBranchController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
@@ -121,7 +121,7 @@ internal fun rememberCanvasSession(
             persistenceScope = scope,
             contentRepository = contentRepository,
             onPreviewPathUpdated = onPreviewPathUpdated,
-            currentAnnotationSetId = { documentState.activePdfAnnotationSetId },
+            currentBranchId = { documentState.activeInkBranchId },
             currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
             finishActiveStrokeForCompaction = finishActiveStrokeForCompaction,
             snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
@@ -175,8 +175,8 @@ internal fun rememberCanvasSession(
             persistChanges = persistenceController::persistChanges,
         )
     }
-    val pdfAnnotationSetController = remember(noteId, contentRepository, documentState, historyController, historyRedrawBridge, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
-        CanvasPdfAnnotationSetController(
+    val inkBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawBridge, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
+        InkBranchController(
             noteId = noteId,
             contentRepository = contentRepository,
             documentState = documentState,
@@ -254,7 +254,7 @@ internal fun rememberCanvasSession(
         loadController = loadController,
         viewportController = viewportController,
         pageController = pageController,
-        pdfAnnotationSetController = pdfAnnotationSetController,
+        inkBranchController = inkBranchController,
         imageImportController = imageImportController,
         mathController = mathController,
         pdfExportController = pdfExportController,

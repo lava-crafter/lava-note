@@ -90,9 +90,8 @@ internal class CanvasMathController(
     }
 
     fun persistMathWidgets() {
-        val annotationSetId = documentState.activePdfAnnotationSetId
         persistChanges("saveMathWidgets noteId=$noteId") {
-            contentRepository.saveMathWidgets(noteId, annotationSetId, documentState.mathWidgets.toList())
+            contentRepository.saveMathWidgets(noteId, documentState.mathWidgets.toList())
         }
     }
 }

@@ -53,7 +53,6 @@ internal class CanvasImageImportController(
                 val result = withContext(Dispatchers.IO) {
                     contentRepository.importImage(
                         noteId = noteId,
-                        annotationSetId = documentState.activePdfAnnotationSetId,
                         sourceUri = sourceUri,
                         pageIndex = pageIndex,
                         pageWidthPx = pageWidthPx,

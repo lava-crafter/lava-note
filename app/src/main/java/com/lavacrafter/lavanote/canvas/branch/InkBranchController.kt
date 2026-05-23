@@ -1,4 +1,4 @@
-package com.lavacrafter.notes.canvas.pdf
+package com.lavacrafter.notes.canvas.branch
 
 /*
 Copyright 2026 The Lava Note Authors
@@ -23,17 +23,17 @@ import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.data.PdfAnnotationSetData
+import com.lavacrafter.notes.data.InkBranchMeta
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal data class PdfAnnotationSetSwitchResult(
-    val annotationSets: List<PdfAnnotationSetData>,
-    val activeAnnotationSetId: String,
+internal data class InkBranchSwitchResult(
+    val branches: List<InkBranchMeta>,
+    val activeBranchId: String,
     val pendingOperationCount: Int,
 )
 
-internal class CanvasPdfAnnotationSetController(
+internal class InkBranchController(
     private val noteId: Long,
     private val contentRepository: DocumentSource,
     private val documentState: CanvasDocumentState,
@@ -46,50 +46,34 @@ internal class CanvasPdfAnnotationSetController(
 ) {
     private val switchMutex = Mutex()
 
-    suspend fun createAndSwitchTo(name: String): PdfAnnotationSetSwitchResult {
+    suspend fun createAndSwitchTo(name: String): InkBranchSwitchResult {
         return switchMutex.withLock {
             persistenceController.compactNow()?.join()
-            val created = contentRepository.createPdfAnnotationSet(noteId, name)
-            loadAndApply(created.annotationSetId)
+            val created = contentRepository.createInkBranch(noteId, name)
+            loadAndApply(created.branchId)
         }
     }
 
-    suspend fun switchTo(annotationSetId: String): PdfAnnotationSetSwitchResult? {
+    suspend fun switchTo(branchId: String): InkBranchSwitchResult? {
         return switchMutex.withLock {
-            if (annotationSetId == documentState.activePdfAnnotationSetId) {
+            if (branchId == documentState.activeInkBranchId) {
                 return@withLock null
             }
             persistenceController.compactNow()?.join()
-            loadAndApply(annotationSetId)
+            loadAndApply(branchId)
         }
     }
 
-    suspend fun setVisible(annotationSetId: String, visible: Boolean): List<PdfAnnotationSetData> {
-        return switchMutex.withLock {
-            val updatedSets = contentRepository.setPdfAnnotationSetVisible(noteId, annotationSetId, visible)
-            documentState.pdfAnnotationSets.clear()
-            documentState.pdfAnnotationSets.addAll(updatedSets)
-            val activeSet = updatedSets.firstOrNull { it.active }
-            if (activeSet != null && activeSet.annotationSetId != documentState.activePdfAnnotationSetId) {
-                val content = contentRepository.loadPdfAnnotationSetContent(noteId, activeSet.annotationSetId)
-                documentState.applyAnnotationSetContent(content, updatedSets)
-                persistenceController.setPendingOperationCount(content.pendingOperationCount)
-                clearTransientEditState()
-            }
-            updatedSets
-        }
-    }
-
-    private suspend fun loadAndApply(annotationSetId: String): PdfAnnotationSetSwitchResult {
-        val updatedSets = contentRepository.setActivePdfAnnotationSet(noteId, annotationSetId)
-        val activeSetId = updatedSets.firstOrNull { it.active }?.annotationSetId ?: annotationSetId
-        val content = contentRepository.loadPdfAnnotationSetContent(noteId, activeSetId)
-        documentState.applyAnnotationSetContent(content, updatedSets)
+    private suspend fun loadAndApply(branchId: String): InkBranchSwitchResult {
+        val updatedBranches = contentRepository.setActiveInkBranch(noteId, branchId)
+        val activeBranchId = updatedBranches.firstOrNull { it.active }?.branchId ?: branchId
+        val content = contentRepository.loadInkBranchContent(noteId, activeBranchId)
+        documentState.applyInkBranchContent(content, updatedBranches)
         persistenceController.setPendingOperationCount(content.pendingOperationCount)
         clearTransientEditState()
-        return PdfAnnotationSetSwitchResult(
-            annotationSets = updatedSets,
-            activeAnnotationSetId = content.annotationSetId,
+        return InkBranchSwitchResult(
+            branches = updatedBranches,
+            activeBranchId = content.branchId,
             pendingOperationCount = content.pendingOperationCount,
         )
     }
@@ -99,6 +83,6 @@ internal class CanvasPdfAnnotationSetController(
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyRedrawBridge.requestRedraw(reason = "pdf-annotation-set-switch", immediate = true)
+        historyRedrawBridge.requestRedraw(reason = "ink-branch-switch", immediate = true)
     }
 }

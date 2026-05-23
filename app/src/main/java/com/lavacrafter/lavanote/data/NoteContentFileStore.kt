@@ -25,36 +25,54 @@ class NoteContentFileStore(private val context: Context) {
 
     fun noteDir(noteId: Long): File = File(notesRoot, noteId.toString())
 
-    fun snapshotFile(noteId: Long): File = File(noteDir(noteId), "snapshot.bin")
+    fun branchesFile(noteId: Long): File = File(noteDir(noteId), "branches.bin")
 
-    fun operationFile(noteId: Long): File = File(noteDir(noteId), "ops.bin")
+    fun branchesDir(noteId: Long): File = File(noteDir(noteId), "branches")
 
-    fun mathSnapshotFile(noteId: Long): File = File(noteDir(noteId), "math.bin")
+    fun branchDir(noteId: Long, branchId: String): File {
+        return File(branchesDir(noteId), branchId.sanitizePathSegment())
+    }
+
+    fun branchSnapshotFile(noteId: Long, branchId: String): File {
+        return File(branchDir(noteId, branchId), "snapshot.bin")
+    }
+
+    fun branchOperationFile(noteId: Long, branchId: String): File {
+        return File(branchDir(noteId, branchId), "operation.bin")
+    }
+
+    fun mathSnapshotFile(noteId: Long): File = File(noteDir(noteId), "math_snapshot.bin")
 
     fun pageContentFile(noteId: Long): File = File(noteDir(noteId), "page_content.bin")
 
     fun imageObjectFile(noteId: Long): File = File(noteDir(noteId), "image_objects.bin")
 
-    fun pdfAnnotationSetFile(noteId: Long): File = File(noteDir(noteId), "pdf_annotation_sets.bin")
+    fun legacySnapshotFile(noteId: Long): File = File(noteDir(noteId), "snapshot.bin")
 
-    fun pdfAnnotationSetDir(noteId: Long, annotationSetId: String): File {
+    fun legacyOperationFile(noteId: Long): File = File(noteDir(noteId), "ops.bin")
+
+    fun legacyMathSnapshotFile(noteId: Long): File = File(noteDir(noteId), "math.bin")
+
+    fun legacyPdfAnnotationSetFile(noteId: Long): File = File(noteDir(noteId), "pdf_annotation_sets.bin")
+
+    fun legacyPdfAnnotationSetDir(noteId: Long, annotationSetId: String): File {
         return File(File(noteDir(noteId), "annotation_sets"), annotationSetId.sanitizePathSegment())
     }
 
-    fun pdfAnnotationSetSnapshotFile(noteId: Long, annotationSetId: String): File {
-        return File(pdfAnnotationSetDir(noteId, annotationSetId), "snapshot.bin")
+    fun legacyPdfAnnotationSetSnapshotFile(noteId: Long, annotationSetId: String): File {
+        return File(legacyPdfAnnotationSetDir(noteId, annotationSetId), "snapshot.bin")
     }
 
-    fun pdfAnnotationSetOperationFile(noteId: Long, annotationSetId: String): File {
-        return File(pdfAnnotationSetDir(noteId, annotationSetId), "ops.bin")
+    fun legacyPdfAnnotationSetOperationFile(noteId: Long, annotationSetId: String): File {
+        return File(legacyPdfAnnotationSetDir(noteId, annotationSetId), "ops.bin")
     }
 
-    fun pdfAnnotationSetMathSnapshotFile(noteId: Long, annotationSetId: String): File {
-        return File(pdfAnnotationSetDir(noteId, annotationSetId), "math.bin")
+    fun legacyPdfAnnotationSetMathSnapshotFile(noteId: Long, annotationSetId: String): File {
+        return File(legacyPdfAnnotationSetDir(noteId, annotationSetId), "math.bin")
     }
 
-    fun pdfAnnotationSetImageObjectFile(noteId: Long, annotationSetId: String): File {
-        return File(pdfAnnotationSetDir(noteId, annotationSetId), "image_objects.bin")
+    fun legacyPdfAnnotationSetImageObjectFile(noteId: Long, annotationSetId: String): File {
+        return File(legacyPdfAnnotationSetDir(noteId, annotationSetId), "image_objects.bin")
     }
 
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
@@ -75,8 +93,8 @@ class NoteContentFileStore(private val context: Context) {
         return directory
     }
 
-    fun ensurePdfAnnotationSetDir(noteId: Long, annotationSetId: String): File {
-        val directory = pdfAnnotationSetDir(noteId, annotationSetId)
+    fun ensureBranchDir(noteId: Long, branchId: String): File {
+        val directory = branchDir(noteId, branchId)
         directory.mkdirs()
         return directory
     }

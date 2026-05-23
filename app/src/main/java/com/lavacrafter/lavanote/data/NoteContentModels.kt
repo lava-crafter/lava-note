@@ -72,46 +72,40 @@ data class NoteLoadResult(
     val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val pageContents: List<PageContentData> = emptyList(),
     val imageObjects: List<ImageObjectData> = emptyList(),
-    val pdfAnnotationSets: List<PdfAnnotationSetData> = listOf(defaultPdfAnnotationSet()),
-    val activePdfAnnotationSetId: String = DEFAULT_PDF_ANNOTATION_SET_ID,
+    val inkBranches: List<InkBranchMeta> = listOf(defaultInkBranch()),
+    val activeInkBranchId: String = DEFAULT_INK_BRANCH_ID,
     val pendingOperationCount: Int
 )
 
-data class PdfAnnotationSetContent(
-    val annotationSetId: String,
+data class InkBranchContent(
+    val branchId: String,
     val strokes: List<com.lavacrafter.notes.manager.Stroke> = emptyList(),
-    val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
-    val imageObjects: List<ImageObjectData> = emptyList(),
     val pendingOperationCount: Int = 0,
 )
 
-const val DEFAULT_PDF_ANNOTATION_SET_ID = "default"
+const val DEFAULT_INK_BRANCH_ID = "main"
 
 @Serializable
-data class PdfAnnotationSetData(
-    val annotationSetId: String,
+data class InkBranchMeta(
+    val branchId: String,
     val name: String,
     val createdAt: Long,
     val updatedAt: Long,
-    val visible: Boolean = true,
     val active: Boolean = false,
-    val colorTag: Int? = null,
-    val locked: Boolean = false,
 )
 
 @Serializable
-data class PdfAnnotationSetSnapshot(
+data class InkBranchSnapshot(
     val version: Int = 1,
-    val sets: List<PdfAnnotationSetData> = emptyList(),
+    val branches: List<InkBranchMeta> = emptyList(),
 )
 
-fun defaultPdfAnnotationSet(now: Long = System.currentTimeMillis()): PdfAnnotationSetData {
-    return PdfAnnotationSetData(
-        annotationSetId = DEFAULT_PDF_ANNOTATION_SET_ID,
-        name = "Default",
+fun defaultInkBranch(now: Long = System.currentTimeMillis()): InkBranchMeta {
+    return InkBranchMeta(
+        branchId = DEFAULT_INK_BRANCH_ID,
+        name = "Main",
         createdAt = now,
         updatedAt = now,
-        visible = true,
         active = true,
     )
 }

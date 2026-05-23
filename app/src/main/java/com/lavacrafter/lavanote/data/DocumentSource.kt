@@ -45,18 +45,6 @@ interface DocumentSource {
 
     suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String?
 
-    suspend fun saveMathWidgets(noteId: Long, annotationSetId: String, widgets: List<MathWidget>): String? {
-        var previewPath: String? = null
-        widgets.groupBy { it.pageIndex }.forEach { (pageIndex, pageWidgets) ->
-            previewPath = saveMathWidgets(noteId, annotationSetId, pageIndex, pageWidgets)
-        }
-        return previewPath
-    }
-
-    suspend fun saveMathWidgets(noteId: Long, annotationSetId: String, pageIndex: Int, widgets: List<MathWidget>): String? {
-        return saveMathWidgets(noteId, pageIndex, widgets)
-    }
-
     suspend fun loadPageContents(noteId: Long): List<PageContentData> {
         return emptyList()
     }
@@ -78,76 +66,51 @@ interface DocumentSource {
         return null
     }
 
-    suspend fun importImage(
-        noteId: Long,
-        annotationSetId: String,
-        sourceUri: Uri,
-        pageIndex: Int,
-        pageWidthPx: Float,
-        pageHeightPx: Float
-    ): ImageImportResult? {
-        return importImage(noteId, sourceUri, pageIndex, pageWidthPx, pageHeightPx)
-    }
-
     suspend fun saveImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
     }
 
-    suspend fun saveImageObjects(noteId: Long, annotationSetId: String, imageObjects: List<ImageObjectData>) {
-        saveImageObjects(noteId, imageObjects)
+    suspend fun loadInkBranches(noteId: Long): List<InkBranchMeta> {
+        return listOf(defaultInkBranch())
     }
 
-    suspend fun loadPdfAnnotationSets(noteId: Long): List<PdfAnnotationSetData> {
-        return listOf(defaultPdfAnnotationSet())
-    }
-
-    suspend fun loadPdfAnnotationSetContent(noteId: Long, annotationSetId: String): PdfAnnotationSetContent {
+    suspend fun loadInkBranchContent(noteId: Long, branchId: String): InkBranchContent {
         val result = loadNote(noteId)
-        return PdfAnnotationSetContent(
-            annotationSetId = result.activePdfAnnotationSetId,
+        return InkBranchContent(
+            branchId = result.activeInkBranchId,
             strokes = result.strokes,
-            mathWidgets = result.mathWidgets,
-            imageObjects = result.imageObjects,
             pendingOperationCount = result.pendingOperationCount,
         )
     }
 
-    suspend fun createPdfAnnotationSet(noteId: Long, name: String): PdfAnnotationSetData {
-        return defaultPdfAnnotationSet().copy(name = name)
+    suspend fun createInkBranch(noteId: Long, name: String): InkBranchMeta {
+        return defaultInkBranch().copy(name = name)
     }
 
-    suspend fun setActivePdfAnnotationSet(noteId: Long, annotationSetId: String): List<PdfAnnotationSetData> {
-        return loadPdfAnnotationSets(noteId)
-    }
-
-    suspend fun setPdfAnnotationSetVisible(
-        noteId: Long,
-        annotationSetId: String,
-        visible: Boolean,
-    ): List<PdfAnnotationSetData> {
-        return loadPdfAnnotationSets(noteId)
+    suspend fun setActiveInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
+        return loadInkBranches(noteId)
     }
 
     suspend fun appendAdd(noteId: Long, stroke: Stroke)
 
-    suspend fun appendAdd(noteId: Long, annotationSetId: String, stroke: Stroke) {
+    suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
         appendAdd(noteId, stroke)
     }
 
     suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>)
 
-    suspend fun appendRemoveMany(noteId: Long, annotationSetId: String, targetIds: List<Int>) {
+    suspend fun appendRemoveMany(noteId: Long, branchId: String, targetIds: List<Int>) {
         appendRemoveMany(noteId, targetIds)
     }
 
     suspend fun appendClear(noteId: Long)
 
-    suspend fun appendClear(noteId: Long, annotationSetId: String) {
+    suspend fun appendClear(noteId: Long, branchId: String) {
         appendClear(noteId)
     }
 
     suspend fun compact(noteId: Long, strokes: List<Stroke>): String?
 
-    suspend fun compact(noteId: Long, annotationSetId: String, strokes: List<Stroke>): String? {
+    suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): String? {
         return compact(noteId, strokes)
     }
 

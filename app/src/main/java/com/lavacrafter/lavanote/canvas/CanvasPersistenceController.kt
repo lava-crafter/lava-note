@@ -30,7 +30,7 @@ internal class CanvasPersistenceController(
     private val persistenceScope: CoroutineScope,
     private val contentRepository: DocumentSource,
     private val onPreviewPathUpdated: (String?) -> Unit,
-    private val currentAnnotationSetId: () -> String,
+    private val currentBranchId: () -> String,
     private val currentActiveStrokeId: () -> Int?,
     private val finishActiveStrokeForCompaction: () -> Stroke?,
     private val snapshotCurrentStrokes: () -> List<Stroke>,
@@ -60,14 +60,14 @@ internal class CanvasPersistenceController(
         if (removedIds.isEmpty() && addedStrokes.isEmpty()) {
             return
         }
-        val annotationSetId = currentAnnotationSetId()
+        val branchId = currentBranchId()
         persistChanges("selection mutation noteId=$noteId") {
             if (removedIds.isNotEmpty()) {
-                contentRepository.appendRemoveMany(noteId, annotationSetId, removedIds)
+                contentRepository.appendRemoveMany(noteId, branchId, removedIds)
                 recordPendingOperation()
             }
             for (stroke in addedStrokes) {
-                contentRepository.appendAdd(noteId, annotationSetId, stroke)
+                contentRepository.appendAdd(noteId, branchId, stroke)
                 recordPendingOperation()
             }
             if (pendingOperationCount.get() >= 50) {
@@ -90,17 +90,17 @@ internal class CanvasPersistenceController(
             return compactJobRef.get()?.takeIf { it.isActive }
         }
 
-        val annotationSetId = currentAnnotationSetId()
+        val branchId = currentBranchId()
         val unfinishedStroke = finishActiveStrokeForCompaction()
         val currentStrokes = snapshotCurrentStrokes()
         val job = persistChanges("compact noteId=$noteId") {
             var compactSucceeded = false
             try {
                 unfinishedStroke?.let { stroke ->
-                    contentRepository.appendAdd(noteId, annotationSetId, stroke)
+                    contentRepository.appendAdd(noteId, branchId, stroke)
                     recordPendingOperation()
                 }
-                val previewPath = contentRepository.compact(noteId, annotationSetId, currentStrokes)
+                val previewPath = contentRepository.compact(noteId, branchId, currentStrokes)
                 compactSucceeded = true
                 onPreviewPathUpdated(previewPath)
             } finally {

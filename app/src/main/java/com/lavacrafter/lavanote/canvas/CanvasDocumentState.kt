@@ -23,13 +23,13 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.lavacrafter.notes.data.DEFAULT_PDF_ANNOTATION_SET_ID
+import com.lavacrafter.notes.data.DEFAULT_INK_BRANCH_ID
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.InkBranchContent
+import com.lavacrafter.notes.data.InkBranchMeta
 import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.data.PageContentData
-import com.lavacrafter.notes.data.PdfAnnotationSetContent
-import com.lavacrafter.notes.data.PdfAnnotationSetData
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
@@ -42,8 +42,8 @@ internal class CanvasDocumentState {
     val mathWidgets = mutableStateListOf<MathWidget>()
     val pageContents = mutableStateListOf<PageContentData>()
     val imageObjects = mutableStateListOf<ImageObjectData>()
-    val pdfAnnotationSets = mutableStateListOf<PdfAnnotationSetData>()
-    var activePdfAnnotationSetId by mutableStateOf(DEFAULT_PDF_ANNOTATION_SET_ID)
+    val inkBranches = mutableStateListOf<InkBranchMeta>()
+    var activeInkBranchId by mutableStateOf(DEFAULT_INK_BRANCH_ID)
 
     fun clearForReload() {
         synchronized(drawingData.lock) {
@@ -54,8 +54,8 @@ internal class CanvasDocumentState {
         mathWidgets.clear()
         pageContents.clear()
         imageObjects.clear()
-        pdfAnnotationSets.clear()
-        activePdfAnnotationSetId = DEFAULT_PDF_ANNOTATION_SET_ID
+        inkBranches.clear()
+        activeInkBranchId = DEFAULT_INK_BRANCH_ID
     }
 
     fun applyLoadResult(result: NoteLoadResult) {
@@ -70,27 +70,23 @@ internal class CanvasDocumentState {
         pageContents.addAll(result.pageContents)
         imageObjects.clear()
         imageObjects.addAll(result.imageObjects)
-        pdfAnnotationSets.clear()
-        pdfAnnotationSets.addAll(result.pdfAnnotationSets)
-        activePdfAnnotationSetId = result.activePdfAnnotationSetId
+        inkBranches.clear()
+        inkBranches.addAll(result.inkBranches)
+        activeInkBranchId = result.activeInkBranchId
     }
 
-    fun applyAnnotationSetContent(
-        content: PdfAnnotationSetContent,
-        annotationSets: List<PdfAnnotationSetData>,
+    fun applyInkBranchContent(
+        content: InkBranchContent,
+        branches: List<InkBranchMeta>,
     ) {
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(content.strokes)
             drawingData.undoStack.clear()
             drawingData.redoStack.clear()
         }
-        mathWidgets.clear()
-        mathWidgets.addAll(content.mathWidgets)
-        imageObjects.clear()
-        imageObjects.addAll(content.imageObjects)
-        pdfAnnotationSets.clear()
-        pdfAnnotationSets.addAll(annotationSets)
-        activePdfAnnotationSetId = content.annotationSetId
+        inkBranches.clear()
+        inkBranches.addAll(branches)
+        activeInkBranchId = content.branchId
     }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {

@@ -50,6 +50,7 @@ import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
 import io.legere.pdfiumandroid.PdfiumCore
 import java.io.File
@@ -84,11 +85,27 @@ class NoteContentRepository(
         const val TAG = "NoteContentRepository"
     }
 
-    private data class AnnotationSetContentFiles(
+    private data class InkBranchFiles(
         val snapshotFile: File,
         val operationFile: File,
-        val mathSnapshotFile: File,
-        val imageObjectFile: File,
+    )
+
+    @Serializable
+    private data class LegacyPdfAnnotationSetData(
+        val annotationSetId: String,
+        val name: String,
+        val createdAt: Long,
+        val updatedAt: Long,
+        val visible: Boolean = true,
+        val active: Boolean = false,
+        val colorTag: Int? = null,
+        val locked: Boolean = false,
+    )
+
+    @Serializable
+    private data class LegacyPdfAnnotationSetSnapshot(
+        val version: Int = 1,
+        val sets: List<LegacyPdfAnnotationSetData> = emptyList(),
     )
 
     // 2 MB upper bound to avoid OOM/crash when operation log is partially written after process kill.
@@ -146,30 +163,29 @@ class NoteContentRepository(
 
     override suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val snapshotFile = fileStore.snapshotFile(noteId)
-            val operationFile = fileStore.operationFile(noteId)
+            migrateLegacyStorageIfNeeded(noteId)
+            val activeBranchId = activeInkBranchIdLocked(noteId)
+            val activeBranchFiles = branchFiles(noteId, activeBranchId)
             val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
             android.util.Log.d(
                 TAG,
-                "loadNote start noteId=$noteId snapshotExists=${snapshotFile.exists()} snapshotBytes=${snapshotFile.length()} opsExists=${operationFile.exists()} opsBytes=${operationFile.length()} mathExists=${mathSnapshotFile.exists()} mathBytes=${mathSnapshotFile.length()}"
+                "loadNote start noteId=$noteId branchId=$activeBranchId snapshotExists=${activeBranchFiles.snapshotFile.exists()} snapshotBytes=${activeBranchFiles.snapshotFile.length()} opsExists=${activeBranchFiles.operationFile.exists()} opsBytes=${activeBranchFiles.operationFile.length()} mathExists=${mathSnapshotFile.exists()} mathBytes=${mathSnapshotFile.length()}"
             )
             val pageContents = refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
-            val shouldPersistPdfAnnotationSets = pageContents.any { it.type == PageContentType.PDF } || fileStore.pdfAnnotationSetFile(noteId).exists()
-            val pdfAnnotationSets = ensurePdfAnnotationSets(noteId, persistIfMissing = shouldPersistPdfAnnotationSets)
-            val activeAnnotationSetId = pdfAnnotationSets.firstOrNull { it.active }?.annotationSetId ?: DEFAULT_PDF_ANNOTATION_SET_ID
-            val rebuilt = readMergedStrokes(noteId, activeAnnotationSetId)
-            val operations = readOperations(noteId, activeAnnotationSetId)
-            val mathWidgets = readMathWidgets(noteId, activeAnnotationSetId)
-            val imageObjects = readImageObjects(noteId, activeAnnotationSetId)
+            val inkBranches = ensureInkBranches(noteId, persistIfMissing = fileStore.noteDir(noteId).exists())
+            val resolvedActiveBranchId = inkBranches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
+            val rebuilt = readMergedStrokes(noteId, resolvedActiveBranchId)
+            val operations = readOperations(noteId, resolvedActiveBranchId)
+            val mathWidgets = readMathWidgets(noteId)
+            val imageObjects = readImageObjects(noteId)
             android.util.Log.d(
                 TAG,
-                "loadNote done noteId=$noteId annotationSetId=$activeAnnotationSetId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})"
+                "loadNote done noteId=$noteId branchId=$resolvedActiveBranchId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})"
             )
-            val contentFiles = annotationSetContentFiles(noteId, activeAnnotationSetId)
-            if (rebuilt.isEmpty() && (contentFiles.snapshotFile.exists() || contentFiles.operationFile.exists())) {
+            if (rebuilt.isEmpty() && (activeBranchFiles.snapshotFile.exists() || activeBranchFiles.operationFile.exists())) {
                 android.util.Log.w(
                     TAG,
-                    "loadNote empty result noteId=$noteId annotationSetId=$activeAnnotationSetId despite persisted files snapshotBytes=${contentFiles.snapshotFile.length()} opsBytes=${contentFiles.operationFile.length()}"
+                    "loadNote empty result noteId=$noteId branchId=$resolvedActiveBranchId despite persisted files snapshotBytes=${activeBranchFiles.snapshotFile.length()} opsBytes=${activeBranchFiles.operationFile.length()}"
                 )
             }
             val maxStrokeId = maxPersistedStrokeId(noteId).coerceAtLeast(rebuilt.maxOfOrNull { it.id } ?: 0)
@@ -179,8 +195,8 @@ class NoteContentRepository(
                 mathWidgets = mathWidgets,
                 pageContents = pageContents,
                 imageObjects = imageObjects,
-                pdfAnnotationSets = pdfAnnotationSets,
-                activePdfAnnotationSetId = activeAnnotationSetId,
+                inkBranches = inkBranches,
+                activeInkBranchId = resolvedActiveBranchId,
                 pendingOperationCount = operations.size
             )
         }
@@ -201,14 +217,9 @@ class NoteContentRepository(
     }
 
     override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? {
-        val annotationSetId = activePdfAnnotationSetId(noteId)
-        return saveMathWidgets(noteId, annotationSetId, widgets)
-    }
-
-    override suspend fun saveMathWidgets(noteId: Long, annotationSetId: String, widgets: List<MathWidget>): String? {
         var previewPath: String? = null
         widgets.groupBy { it.pageIndex }.forEach { (pageIndex, pageWidgets) ->
-            previewPath = saveMathWidgets(noteId, annotationSetId, pageIndex, pageWidgets)
+            previewPath = saveMathWidgets(noteId, pageIndex, pageWidgets)
         }
         return previewPath
     }
@@ -311,155 +322,114 @@ class NoteContentRepository(
     }
 
     override suspend fun saveImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
-        val annotationSetId = activePdfAnnotationSetId(noteId)
-        saveImageObjects(noteId, annotationSetId, imageObjects)
-    }
-
-    override suspend fun saveImageObjects(noteId: Long, annotationSetId: String, imageObjects: List<ImageObjectData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                ensureAnnotationSetContentParent(noteId, annotationSetId)
+                migrateLegacyStorageIfNeeded(noteId)
+                fileStore.ensureNoteDir(noteId)
                 writeImageObjectSnapshotAtomically(
-                    imageObjectFile = annotationSetContentFiles(noteId, annotationSetId).imageObjectFile,
+                    imageObjectFile = fileStore.imageObjectFile(noteId),
                     snapshot = ImageObjectSnapshot(objects = imageObjects.normalizedImageObjects())
                 )
-                android.util.Log.d(TAG, "saveImageObjects noteId=$noteId annotationSetId=$annotationSetId images=${imageObjects.size}")
+                android.util.Log.d(TAG, "saveImageObjects noteId=$noteId images=${imageObjects.size}")
             }
         }
     }
 
-    override suspend fun loadPdfAnnotationSets(noteId: Long): List<PdfAnnotationSetData> = withContext(Dispatchers.IO) {
+    override suspend fun loadInkBranches(noteId: Long): List<InkBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            ensurePdfAnnotationSets(noteId)
+            migrateLegacyStorageIfNeeded(noteId)
+            ensureInkBranches(noteId)
         }
     }
 
-    override suspend fun loadPdfAnnotationSetContent(noteId: Long, annotationSetId: String): PdfAnnotationSetContent = withContext(Dispatchers.IO) {
+    override suspend fun loadInkBranchContent(noteId: Long, branchId: String): InkBranchContent = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val normalizedSets = ensurePdfAnnotationSets(noteId)
-            val resolvedSetId = normalizedSets.firstOrNull { it.annotationSetId == annotationSetId }?.annotationSetId
-                ?: DEFAULT_PDF_ANNOTATION_SET_ID
-            val strokes = readMergedStrokes(noteId, resolvedSetId)
-            val operations = readOperations(noteId, resolvedSetId)
-            val mathWidgets = readMathWidgets(noteId, resolvedSetId)
-            val imageObjects = readImageObjects(noteId, resolvedSetId)
+            migrateLegacyStorageIfNeeded(noteId)
+            val normalizedBranches = ensureInkBranches(noteId)
+            val resolvedBranchId = normalizedBranches.firstOrNull { it.branchId == branchId }?.branchId
+                ?: DEFAULT_INK_BRANCH_ID
+            val strokes = readMergedStrokes(noteId, resolvedBranchId)
+            val operations = readOperations(noteId, resolvedBranchId)
             val maxStrokeId = maxPersistedStrokeId(noteId).coerceAtLeast(strokes.maxOfOrNull { it.id } ?: 0)
             strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
-            PdfAnnotationSetContent(
-                annotationSetId = resolvedSetId,
+            InkBranchContent(
+                branchId = resolvedBranchId,
                 strokes = strokes,
-                mathWidgets = mathWidgets,
-                imageObjects = imageObjects,
                 pendingOperationCount = operations.size,
             )
         }
     }
 
-    override suspend fun createPdfAnnotationSet(noteId: Long, name: String): PdfAnnotationSetData = withContext(Dispatchers.IO) {
+    override suspend fun createInkBranch(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val existingSets = ensurePdfAnnotationSets(noteId)
+            migrateLegacyStorageIfNeeded(noteId)
+            val existingBranches = ensureInkBranches(noteId)
+            val sourceBranchId = existingBranches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
             val now = System.currentTimeMillis()
-            val resolvedName = name.trim().ifBlank { "Annotation Set ${existingSets.size + 1}" }
-            val created = PdfAnnotationSetData(
-                annotationSetId = UUID.randomUUID().toString(),
+            val resolvedName = name.trim().ifBlank { "Branch ${existingBranches.size + 1}" }
+            val created = InkBranchMeta(
+                branchId = "branch_${UUID.randomUUID()}",
                 name = resolvedName,
                 createdAt = now,
                 updatedAt = now,
-                visible = true,
                 active = true,
             )
-            val updatedSets = normalizePdfAnnotationSets(
-                existingSets.map { it.copy(active = false) } + created,
+            val updatedBranches = normalizeInkBranches(
+                existingBranches.map { it.copy(active = false) } + created,
                 now = now,
             )
-            fileStore.ensurePdfAnnotationSetDir(noteId, created.annotationSetId)
-            writePdfAnnotationSetSnapshotAtomically(
-                annotationSetFile = fileStore.pdfAnnotationSetFile(noteId),
-                snapshot = PdfAnnotationSetSnapshot(sets = updatedSets),
+            val sourceStrokes = readMergedStrokeData(noteId, sourceBranchId).values.toList()
+            val targetFiles = branchFiles(noteId, created.branchId)
+            fileStore.ensureBranchDir(noteId, created.branchId)
+            writeSnapshotAtomically(
+                targetFiles.snapshotFile,
+                targetFiles.operationFile,
+                NoteSnapshot(version = 4, strokes = sourceStrokes),
             )
-            android.util.Log.d(TAG, "createPdfAnnotationSet noteId=$noteId id=${created.annotationSetId} name=${created.name}")
+            writeInkBranchSnapshotAtomically(
+                branchesFile = fileStore.branchesFile(noteId),
+                snapshot = InkBranchSnapshot(branches = updatedBranches),
+            )
+            android.util.Log.d(TAG, "createInkBranch noteId=$noteId id=${created.branchId} name=${created.name} sourceBranchId=$sourceBranchId")
             created
         }
     }
 
-    override suspend fun setActivePdfAnnotationSet(noteId: Long, annotationSetId: String): List<PdfAnnotationSetData> = withContext(Dispatchers.IO) {
+    override suspend fun setActiveInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val existingSets = ensurePdfAnnotationSets(noteId)
-            if (existingSets.none { it.annotationSetId == annotationSetId }) {
-                return@withLock existingSets
+            migrateLegacyStorageIfNeeded(noteId)
+            val existingBranches = ensureInkBranches(noteId)
+            if (existingBranches.none { it.branchId == branchId }) {
+                return@withLock existingBranches
             }
             val now = System.currentTimeMillis()
-            val updatedSets = normalizePdfAnnotationSets(
-                existingSets.map { set ->
-                    if (set.annotationSetId == annotationSetId) {
-                        set.copy(active = true, visible = true, updatedAt = now)
+            val updatedBranches = normalizeInkBranches(
+                existingBranches.map { branch ->
+                    if (branch.branchId == branchId) {
+                        branch.copy(active = true, updatedAt = now)
                     } else {
-                        set.copy(active = false)
+                        branch.copy(active = false)
                     }
                 },
                 now = now,
             )
-            writePdfAnnotationSetSnapshotAtomically(
-                annotationSetFile = fileStore.pdfAnnotationSetFile(noteId),
-                snapshot = PdfAnnotationSetSnapshot(sets = updatedSets),
+            writeInkBranchSnapshotAtomically(
+                branchesFile = fileStore.branchesFile(noteId),
+                snapshot = InkBranchSnapshot(branches = updatedBranches),
             )
-            updatedSets
-        }
-    }
-
-    override suspend fun setPdfAnnotationSetVisible(
-        noteId: Long,
-        annotationSetId: String,
-        visible: Boolean,
-    ): List<PdfAnnotationSetData> = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            val existingSets = ensurePdfAnnotationSets(noteId)
-            if (existingSets.none { it.annotationSetId == annotationSetId }) {
-                return@withLock existingSets
-            }
-            val now = System.currentTimeMillis()
-            val updatedSets = normalizePdfAnnotationSets(
-                existingSets.map { set ->
-                    if (set.annotationSetId == annotationSetId) {
-                        set.copy(
-                            visible = visible,
-                            active = if (visible) set.active else false,
-                            updatedAt = now,
-                        )
-                    } else {
-                        set
-                    }
-                },
-                now = now,
-            )
-            writePdfAnnotationSetSnapshotAtomically(
-                annotationSetFile = fileStore.pdfAnnotationSetFile(noteId),
-                snapshot = PdfAnnotationSetSnapshot(sets = updatedSets),
-            )
-            updatedSets
+            updatedBranches
         }
     }
 
     override suspend fun importImage(
         noteId: Long,
-        sourceUri: Uri,
-        pageIndex: Int,
-        pageWidthPx: Float,
-        pageHeightPx: Float
-    ): ImageImportResult? {
-        val annotationSetId = activePdfAnnotationSetId(noteId)
-        return importImage(noteId, annotationSetId, sourceUri, pageIndex, pageWidthPx, pageHeightPx)
-    }
-
-    override suspend fun importImage(
-        noteId: Long,
-        annotationSetId: String,
         sourceUri: Uri,
         pageIndex: Int,
         pageWidthPx: Float,
         pageHeightPx: Float
     ): ImageImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
+            migrateLegacyStorageIfNeeded(noteId)
             if (pageWidthPx <= 0f || pageHeightPx <= 0f) {
                 return@withLock null
             }
@@ -492,7 +462,7 @@ class NoteContentRepository(
                 return@withLock null
             }
 
-            val existingObjects = readImageObjects(noteId, annotationSetId)
+            val existingObjects = readImageObjects(noteId)
             val nextId = (existingObjects.maxOfOrNull { it.id } ?: 0L) + 1L
             val targetSize = fitImageSize(
                 intrinsicWidth = dimensions.first,
@@ -512,19 +482,19 @@ class NoteContentRepository(
                 intrinsicHeight = dimensions.second,
             )
             val updatedObjects = (existingObjects + imageObject).normalizedImageObjects()
-            ensureAnnotationSetContentParent(noteId, annotationSetId)
             writeImageObjectSnapshotAtomically(
-                imageObjectFile = annotationSetContentFiles(noteId, annotationSetId).imageObjectFile,
+                imageObjectFile = fileStore.imageObjectFile(noteId),
                 snapshot = ImageObjectSnapshot(objects = updatedObjects)
             )
 
-            android.util.Log.d(TAG, "importImage success noteId=$noteId annotationSetId=$annotationSetId path=${imageObject.sourcePath} page=${imageObject.pageIndex} size=${imageObject.width}x${imageObject.height}")
+            android.util.Log.d(TAG, "importImage success noteId=$noteId path=${imageObject.sourcePath} page=${imageObject.pageIndex} size=${imageObject.width}x${imageObject.height}")
             ImageImportResult(imageObject = imageObject, sourcePath = imageObject.sourcePath)
         }
     }
 
     override suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
+            migrateLegacyStorageIfNeeded(noteId)
             val pdfAssetsDir = fileStore.ensurePdfAssetsDir(noteId)
             val sourceFileName = try {
                 resolveSourceFileName(sourceUri)
@@ -573,17 +543,14 @@ class NoteContentRepository(
             }
 
             val existingContents = readPageContents(noteId)
-            val existingAnnotationSets = ensurePdfAnnotationSets(
-                noteId = noteId,
-                persistIfMissing = existingContents.any { it.type == PageContentType.PDF } || fileStore.pdfAnnotationSetFile(noteId).exists(),
-            )
-            val annotationSetIds = existingAnnotationSets.map { it.annotationSetId }.ifEmpty { listOf(DEFAULT_PDF_ANNOTATION_SET_ID) }
-            val allAnnotationStrokes = annotationSetIds.flatMap { setId -> readMergedStrokeData(noteId, setId).values }
-            val allMathWidgets = annotationSetIds.flatMap { setId -> readMathWidgets(noteId, setId) }
-            val allImageObjects = annotationSetIds.flatMap { setId -> readImageObjects(noteId, setId) }
+            val branches = ensureInkBranches(noteId, persistIfMissing = fileStore.noteDir(noteId).exists())
+            val branchIds = branches.map { it.branchId }.ifEmpty { listOf(DEFAULT_INK_BRANCH_ID) }
+            val allBranchStrokes = branchIds.flatMap { branchId -> readMergedStrokeData(noteId, branchId).values }
+            val allMathWidgets = readMathWidgets(noteId)
+            val allImageObjects = readImageObjects(noteId)
             val highestKnownPageIndex = maxOf(
                 existingContents.maxOfOrNull { it.pageIndex } ?: -1,
-                allAnnotationStrokes.maxOfOrNull { it.pageIndex } ?: -1,
+                allBranchStrokes.maxOfOrNull { it.pageIndex } ?: -1,
                 allMathWidgets.maxOfOrNull { it.pageIndex } ?: -1,
                 allImageObjects.maxOfOrNull { it.pageIndex } ?: -1
             )
@@ -647,9 +614,14 @@ class NoteContentRepository(
                 pageContentFile = fileStore.pageContentFile(noteId),
                 snapshot = PageContentSnapshot(entries = updatedPageContents)
             )
-            shiftAnnotationSetPagesForPdfInsert(
+            shiftBranchPagesForPdfInsert(
                 noteId = noteId,
-                annotationSetIds = annotationSetIds,
+                branchIds = branchIds,
+                insertedPageStart = insertedPageStart,
+                insertedPageCount = pageCount,
+            )
+            shiftSharedPagesForPdfInsert(
+                noteId = noteId,
                 insertedPageStart = insertedPageStart,
                 insertedPageCount = pageCount,
             )
@@ -667,28 +639,23 @@ class NoteContentRepository(
 
     override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val annotationSetId = activePdfAnnotationSetIdLocked(noteId)
-            saveMathWidgetsLocked(noteId, annotationSetId, pageIndex, widgets)
+            migrateLegacyStorageIfNeeded(noteId)
+            val branchId = activeInkBranchIdLocked(noteId)
+            saveMathWidgetsLocked(noteId, branchId, pageIndex, widgets)
         }
     }
 
-    override suspend fun saveMathWidgets(noteId: Long, annotationSetId: String, pageIndex: Int, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            saveMathWidgetsLocked(noteId, annotationSetId, pageIndex, widgets)
-        }
-    }
-
-    private fun saveMathWidgetsLocked(noteId: Long, annotationSetId: String, pageIndex: Int, widgets: List<MathWidget>): String? {
-        ensureAnnotationSetContentParent(noteId, annotationSetId)
-        val mathSnapshotFile = annotationSetContentFiles(noteId, annotationSetId).mathSnapshotFile
-        val existingWidgets = readMathWidgets(noteId, annotationSetId)
+    private fun saveMathWidgetsLocked(noteId: Long, previewBranchId: String, pageIndex: Int, widgets: List<MathWidget>): String? {
+        fileStore.ensureNoteDir(noteId)
+        val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
+        val existingWidgets = readMathWidgets(noteId)
         val mergedWidgets = existingWidgets.filterNot { it.pageIndex == pageIndex } + widgets.map { it.copy(pageIndex = pageIndex) }
         val snapshot = MathSnapshot(widgets = mergedWidgets.map { it.toSnapshot() })
         writeMathSnapshotAtomically(mathSnapshotFile, snapshot)
-        val strokes = readMergedStrokes(noteId, annotationSetId)
+        val strokes = readMergedStrokes(noteId, previewBranchId)
         android.util.Log.d(
             TAG,
-            "saveMathWidgets noteId=$noteId annotationSetId=$annotationSetId pageIndex=$pageIndex incoming=${widgets.size} merged=${mergedWidgets.size} strokesForPreview=${strokes.size}"
+            "saveMathWidgets noteId=$noteId branchId=$previewBranchId pageIndex=$pageIndex incoming=${widgets.size} merged=${mergedWidgets.size} strokesForPreview=${strokes.size}"
         )
         return try {
             generatePreview(noteId, strokes, mergedWidgets)
@@ -696,66 +663,68 @@ class NoteContentRepository(
             if (t is java.util.concurrent.CancellationException) {
                 throw t
             }
-            android.util.Log.w(TAG, "generatePreview for math failed noteId=$noteId annotationSetId=$annotationSetId", t)
+            android.util.Log.w(TAG, "generatePreview for math failed noteId=$noteId branchId=$previewBranchId", t)
             null
         }
     }
 
     override suspend fun appendAdd(noteId: Long, stroke: Stroke) {
-        val annotationSetId = activePdfAnnotationSetId(noteId)
-        appendAdd(noteId, annotationSetId, stroke)
+        val branchId = activeInkBranchId(noteId)
+        appendAdd(noteId, branchId, stroke)
     }
 
-    override suspend fun appendAdd(noteId: Long, annotationSetId: String, stroke: Stroke) {
+    override suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
         val strokeData = strokeManager.toStrokeData(stroke)
         if (strokeData.points.isEmpty()) {
-            android.util.Log.w(TAG, "appendAdd skipped empty points noteId=$noteId annotationSetId=$annotationSetId strokeId=${stroke.id}")
+            android.util.Log.w(TAG, "appendAdd skipped empty points noteId=$noteId branchId=$branchId strokeId=${stroke.id}")
             return
         }
-        appendOperation(noteId, annotationSetId, NoteOperation(type = OpType.ADD, stroke = strokeData))
-        android.util.Log.d(TAG, "appendAdd noteId=$noteId annotationSetId=$annotationSetId strokeId=${stroke.id} points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
+        appendOperation(noteId, branchId, NoteOperation(type = OpType.ADD, stroke = strokeData))
+        android.util.Log.d(TAG, "appendAdd noteId=$noteId branchId=$branchId strokeId=${stroke.id} points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
     }
 
     override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
-        val annotationSetId = activePdfAnnotationSetId(noteId)
-        appendRemoveMany(noteId, annotationSetId, targetIds)
+        val branchId = activeInkBranchId(noteId)
+        appendRemoveMany(noteId, branchId, targetIds)
     }
 
-    override suspend fun appendRemoveMany(noteId: Long, annotationSetId: String, targetIds: List<Int>) {
+    override suspend fun appendRemoveMany(noteId: Long, branchId: String, targetIds: List<Int>) {
         if (targetIds.isEmpty()) {
             return
         }
-        appendOperation(noteId, annotationSetId, NoteOperation(type = OpType.REMOVE_MANY, targetIds = targetIds))
-        android.util.Log.d(TAG, "appendRemoveMany noteId=$noteId annotationSetId=$annotationSetId ids=${targetIds.size}")
+        appendOperation(noteId, branchId, NoteOperation(type = OpType.REMOVE_MANY, targetIds = targetIds))
+        android.util.Log.d(TAG, "appendRemoveMany noteId=$noteId branchId=$branchId ids=${targetIds.size}")
     }
 
     override suspend fun appendClear(noteId: Long) {
-        val annotationSetId = activePdfAnnotationSetId(noteId)
-        appendClear(noteId, annotationSetId)
+        val branchId = activeInkBranchId(noteId)
+        appendClear(noteId, branchId)
     }
 
-    override suspend fun appendClear(noteId: Long, annotationSetId: String) {
-        appendOperation(noteId, annotationSetId, NoteOperation(type = OpType.CLEAR))
-        android.util.Log.d(TAG, "appendClear noteId=$noteId annotationSetId=$annotationSetId")
+    override suspend fun appendClear(noteId: Long, branchId: String) {
+        appendOperation(noteId, branchId, NoteOperation(type = OpType.CLEAR))
+        android.util.Log.d(TAG, "appendClear noteId=$noteId branchId=$branchId")
     }
 
     override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val annotationSetId = activePdfAnnotationSetIdLocked(noteId)
-            compactLocked(noteId, annotationSetId, strokes)
+            migrateLegacyStorageIfNeeded(noteId)
+            val branchId = activeInkBranchIdLocked(noteId)
+            compactLocked(noteId, branchId, strokes)
         }
     }
 
-    override suspend fun compact(noteId: Long, annotationSetId: String, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
+    override suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            compactLocked(noteId, annotationSetId, strokes)
+            migrateLegacyStorageIfNeeded(noteId)
+            compactLocked(noteId, branchId, strokes)
         }
     }
 
-    private fun compactLocked(noteId: Long, annotationSetId: String, strokes: List<Stroke>): String? {
-        ensureAnnotationSetContentParent(noteId, annotationSetId)
-        val files = annotationSetContentFiles(noteId, annotationSetId)
-        val mergedStrokeMap = readMergedStrokeData(noteId, annotationSetId)
+    private fun compactLocked(noteId: Long, branchId: String, strokes: List<Stroke>): String? {
+        ensureBranchParent(noteId, branchId)
+        val files = branchFiles(noteId, branchId)
+        val mergedStrokeMap = readMergedStrokeData(noteId, branchId)
         strokes
             .map { strokeManager.toStrokeData(it) }
             .filter { it.points.isNotEmpty() }
@@ -769,18 +738,18 @@ class NoteContentRepository(
         writeSnapshotAtomically(files.snapshotFile, files.operationFile, snapshot)
         android.util.Log.d(
             TAG,
-            "compact noteId=$noteId annotationSetId=$annotationSetId snapshotStrokes=${mergedStrokes.size} pages=${strokeDataPageSummary(mergedStrokes)}"
+            "compact noteId=$noteId branchId=$branchId snapshotStrokes=${mergedStrokes.size} pages=${strokeDataPageSummary(mergedStrokes)}"
         )
         return try {
             val previewStrokes = mergedStrokes.mapNotNull { strokeData ->
                 strokeManager.buildStrokeFromData(strokeData)
             }
-            generatePreview(noteId, previewStrokes, readMathWidgets(noteId, annotationSetId))
+            generatePreview(noteId, previewStrokes, readMathWidgets(noteId))
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
             }
-            android.util.Log.w(TAG, "generatePreview failed noteId=$noteId annotationSetId=$annotationSetId", t)
+            android.util.Log.w(TAG, "generatePreview failed noteId=$noteId branchId=$branchId", t)
             null
         }
     }
@@ -793,11 +762,12 @@ class NoteContentRepository(
         fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
     }
 
-    private suspend fun appendOperation(noteId: Long, annotationSetId: String, operation: NoteOperation) {
+    private suspend fun appendOperation(noteId: Long, branchId: String, operation: NoteOperation) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                ensureAnnotationSetContentParent(noteId, annotationSetId)
-                val operationFile = annotationSetContentFiles(noteId, annotationSetId).operationFile
+                migrateLegacyStorageIfNeeded(noteId)
+                ensureBranchParent(noteId, branchId)
+                val operationFile = branchFiles(noteId, branchId).operationFile
                 var payloadSize = 0
                 DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
                     val payload = proto.encodeToByteArray(NoteOperation.serializer(), operation)
@@ -807,16 +777,16 @@ class NoteContentRepository(
                 }
                 android.util.Log.d(
                     TAG,
-                    "appendOperation noteId=$noteId annotationSetId=$annotationSetId type=${operation.type} payloadBytes=$payloadSize opsBytesAfter=${operationFile.length()}"
+                    "appendOperation noteId=$noteId branchId=$branchId type=${operation.type} payloadBytes=$payloadSize opsBytesAfter=${operationFile.length()}"
                 )
             }
         }
     }
 
-    private fun readSnapshot(noteId: Long, annotationSetId: String = DEFAULT_PDF_ANNOTATION_SET_ID): NoteSnapshot? {
-        val snapshotFile = annotationSetContentFiles(noteId, annotationSetId).snapshotFile
+    private fun readSnapshot(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): NoteSnapshot? {
+        val snapshotFile = branchFiles(noteId, branchId).snapshotFile
         if (!snapshotFile.exists()) {
-            android.util.Log.d(TAG, "readSnapshot missing noteId=$noteId annotationSetId=$annotationSetId path=${snapshotFile.absolutePath}")
+            android.util.Log.d(TAG, "readSnapshot missing noteId=$noteId branchId=$branchId path=${snapshotFile.absolutePath}")
             return null
         }
         return try {
@@ -825,14 +795,14 @@ class NoteContentRepository(
                 val snapshot = proto.decodeFromByteArray(NoteSnapshot.serializer(), bytes)
                 android.util.Log.d(
                     TAG,
-                    "readSnapshot ok noteId=$noteId annotationSetId=$annotationSetId fileBytes=${snapshotFile.length()} decodedBytes=${bytes.size} version=${snapshot.version} strokes=${snapshot.strokes.size} pages=${strokeDataPageSummary(snapshot.strokes)}"
+                    "readSnapshot ok noteId=$noteId branchId=$branchId fileBytes=${snapshotFile.length()} decodedBytes=${bytes.size} version=${snapshot.version} strokes=${snapshot.strokes.size} pages=${strokeDataPageSummary(snapshot.strokes)}"
                 )
                 snapshot
             }
         } catch (exception: Exception) {
             android.util.Log.w(
                 TAG,
-                "readSnapshot failed noteId=$noteId annotationSetId=$annotationSetId fileBytes=${snapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
+                "readSnapshot failed noteId=$noteId branchId=$branchId fileBytes=${snapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
                 exception
             )
             null
@@ -856,8 +826,8 @@ class NoteContentRepository(
         }
     }
 
-    private fun readImageObjects(noteId: Long, annotationSetId: String = DEFAULT_PDF_ANNOTATION_SET_ID): List<ImageObjectData> {
-        val imageObjectFile = annotationSetContentFiles(noteId, annotationSetId).imageObjectFile
+    private fun readImageObjects(noteId: Long): List<ImageObjectData> {
+        val imageObjectFile = fileStore.imageObjectFile(noteId)
         if (!imageObjectFile.exists()) {
             return emptyList()
         }
@@ -868,147 +838,125 @@ class NoteContentRepository(
                 snapshot.objects.normalizedImageObjects()
             }
         } catch (t: Throwable) {
-            android.util.Log.w(TAG, "readImageObjects failed noteId=$noteId annotationSetId=$annotationSetId", t)
+            android.util.Log.w(TAG, "readImageObjects failed noteId=$noteId", t)
             emptyList()
         }
     }
 
-    private fun ensurePdfAnnotationSets(
+    private fun ensureInkBranches(
         noteId: Long,
         persistIfMissing: Boolean = true,
-    ): List<PdfAnnotationSetData> {
-        val annotationSetFile = fileStore.pdfAnnotationSetFile(noteId)
-        val loadedSets = readPdfAnnotationSetSnapshot(noteId)?.sets.orEmpty()
+    ): List<InkBranchMeta> {
+        val branchesFile = fileStore.branchesFile(noteId)
+        val loadedBranches = readInkBranchSnapshot(noteId)?.branches.orEmpty()
         val now = System.currentTimeMillis()
-        val normalizedSets = normalizePdfAnnotationSets(loadedSets, now)
+        val normalizedBranches = normalizeInkBranches(loadedBranches, now)
 
-        if (!annotationSetFile.exists() || loadedSets != normalizedSets) {
-            if (!persistIfMissing && !annotationSetFile.exists()) {
-                return normalizedSets
+        if (!branchesFile.exists() || loadedBranches != normalizedBranches) {
+            if (!persistIfMissing && !branchesFile.exists()) {
+                return normalizedBranches
             }
             fileStore.ensureNoteDir(noteId)
-            writePdfAnnotationSetSnapshotAtomically(
-                annotationSetFile = annotationSetFile,
-                snapshot = PdfAnnotationSetSnapshot(sets = normalizedSets),
+            writeInkBranchSnapshotAtomically(
+                branchesFile = branchesFile,
+                snapshot = InkBranchSnapshot(branches = normalizedBranches),
             )
         }
 
-        normalizedSets.forEach { set ->
-            if (set.annotationSetId != DEFAULT_PDF_ANNOTATION_SET_ID) {
-                fileStore.ensurePdfAnnotationSetDir(noteId, set.annotationSetId)
-            }
+        normalizedBranches.forEach { branch ->
+            fileStore.ensureBranchDir(noteId, branch.branchId)
         }
-        return normalizedSets
+        return normalizedBranches
     }
 
-    private fun readPdfAnnotationSetSnapshot(noteId: Long): PdfAnnotationSetSnapshot? {
-        val annotationSetFile = fileStore.pdfAnnotationSetFile(noteId)
-        if (!annotationSetFile.exists()) {
+    private fun readInkBranchSnapshot(noteId: Long): InkBranchSnapshot? {
+        val branchesFile = fileStore.branchesFile(noteId)
+        if (!branchesFile.exists()) {
             return null
         }
         return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(annotationSetFile))).use { input ->
+            GZIPInputStream(BufferedInputStream(FileInputStream(branchesFile))).use { input ->
                 val bytes = input.readBytes()
-                proto.decodeFromByteArray(PdfAnnotationSetSnapshot.serializer(), bytes)
+                proto.decodeFromByteArray(InkBranchSnapshot.serializer(), bytes)
             }
         } catch (t: Throwable) {
-            android.util.Log.w(TAG, "readPdfAnnotationSetSnapshot failed noteId=$noteId", t)
+            android.util.Log.w(TAG, "readInkBranchSnapshot failed noteId=$noteId", t)
             null
         }
     }
 
-    private fun normalizePdfAnnotationSets(
-        sets: List<PdfAnnotationSetData>,
+    private fun normalizeInkBranches(
+        branches: List<InkBranchMeta>,
         now: Long,
-    ): List<PdfAnnotationSetData> {
-        val deduped = LinkedHashMap<String, PdfAnnotationSetData>()
-        sets.forEach { set ->
-            val id = set.annotationSetId.trim()
+    ): List<InkBranchMeta> {
+        val deduped = LinkedHashMap<String, InkBranchMeta>()
+        branches.forEach { branch ->
+            val id = branch.branchId.trim()
             if (id.isBlank()) {
                 return@forEach
             }
             if (!deduped.containsKey(id)) {
-                deduped[id] = set.copy(
-                    annotationSetId = id,
-                    name = set.name.trim().ifBlank { "Annotation Set ${deduped.size + 1}" },
-                    createdAt = set.createdAt.takeIf { it > 0L } ?: now,
-                    updatedAt = set.updatedAt.takeIf { it > 0L } ?: now,
+                val defaultName = if (id == DEFAULT_INK_BRANCH_ID) "Main" else "Branch ${deduped.size + 1}"
+                deduped[id] = branch.copy(
+                    branchId = id,
+                    name = branch.name.trim().ifBlank { defaultName },
+                    createdAt = branch.createdAt.takeIf { it > 0L } ?: now,
+                    updatedAt = branch.updatedAt.takeIf { it > 0L } ?: now,
                 )
             }
         }
 
         if (deduped.isEmpty()) {
-            return listOf(defaultPdfAnnotationSet(now))
+            return listOf(defaultInkBranch(now))
         }
 
-        val orderedSets = deduped.values.toList()
-        val activeId = orderedSets.firstOrNull { it.active && it.visible }?.annotationSetId
-            ?: orderedSets.firstOrNull { it.visible }?.annotationSetId
-            ?: orderedSets.first().annotationSetId
-        return orderedSets.map { set ->
-            val isActive = set.annotationSetId == activeId
-            set.copy(
-                active = isActive,
-                visible = if (isActive) true else set.visible,
-            )
+        val orderedBranches = deduped.values.toList()
+        val activeId = orderedBranches.firstOrNull { it.active }?.branchId ?: orderedBranches.first().branchId
+        return orderedBranches.map { branch ->
+            branch.copy(active = branch.branchId == activeId)
         }
     }
 
-    private suspend fun activePdfAnnotationSetId(noteId: Long): String = withContext(Dispatchers.IO) {
+    private suspend fun activeInkBranchId(noteId: Long): String = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            activePdfAnnotationSetIdLocked(noteId)
+            migrateLegacyStorageIfNeeded(noteId)
+            activeInkBranchIdLocked(noteId)
         }
     }
 
-    private fun activePdfAnnotationSetIdLocked(noteId: Long): String {
-        return ensurePdfAnnotationSets(noteId).firstOrNull { it.active }?.annotationSetId ?: DEFAULT_PDF_ANNOTATION_SET_ID
+    private fun activeInkBranchIdLocked(noteId: Long): String {
+        return ensureInkBranches(noteId).firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
     }
 
-    private fun annotationSetContentFiles(noteId: Long, annotationSetId: String): AnnotationSetContentFiles {
-        return if (annotationSetId == DEFAULT_PDF_ANNOTATION_SET_ID) {
-            AnnotationSetContentFiles(
-                snapshotFile = fileStore.snapshotFile(noteId),
-                operationFile = fileStore.operationFile(noteId),
-                mathSnapshotFile = fileStore.mathSnapshotFile(noteId),
-                imageObjectFile = fileStore.imageObjectFile(noteId),
-            )
-        } else {
-            AnnotationSetContentFiles(
-                snapshotFile = fileStore.pdfAnnotationSetSnapshotFile(noteId, annotationSetId),
-                operationFile = fileStore.pdfAnnotationSetOperationFile(noteId, annotationSetId),
-                mathSnapshotFile = fileStore.pdfAnnotationSetMathSnapshotFile(noteId, annotationSetId),
-                imageObjectFile = fileStore.pdfAnnotationSetImageObjectFile(noteId, annotationSetId),
-            )
-        }
+    private fun branchFiles(noteId: Long, branchId: String): InkBranchFiles {
+        return InkBranchFiles(
+            snapshotFile = fileStore.branchSnapshotFile(noteId, branchId),
+            operationFile = fileStore.branchOperationFile(noteId, branchId),
+        )
     }
 
-    private fun ensureAnnotationSetContentParent(noteId: Long, annotationSetId: String) {
-        if (annotationSetId == DEFAULT_PDF_ANNOTATION_SET_ID) {
-            fileStore.ensureNoteDir(noteId)
-        } else {
-            fileStore.ensurePdfAnnotationSetDir(noteId, annotationSetId)
-        }
+    private fun ensureBranchParent(noteId: Long, branchId: String) {
+        fileStore.ensureNoteDir(noteId)
+        fileStore.ensureBranchDir(noteId, branchId)
     }
 
     private fun maxPersistedStrokeId(noteId: Long): Int {
-        val setIds = ensurePdfAnnotationSets(noteId, persistIfMissing = false).map { it.annotationSetId }
-        return setIds
+        val branchIds = ensureInkBranches(noteId, persistIfMissing = false).map { it.branchId }
+        return branchIds
             .asSequence()
-            .mapNotNull { setId -> readMergedStrokeData(noteId, setId).keys.maxOrNull() }
+            .mapNotNull { branchId -> readMergedStrokeData(noteId, branchId).keys.maxOrNull() }
             .maxOrNull() ?: 0
     }
 
-    private fun shiftAnnotationSetPagesForPdfInsert(
+    private fun shiftBranchPagesForPdfInsert(
         noteId: Long,
-        annotationSetIds: List<String>,
+        branchIds: List<String>,
         insertedPageStart: Int,
         insertedPageCount: Int,
     ) {
-        annotationSetIds.forEach { annotationSetId ->
-            val files = annotationSetContentFiles(noteId, annotationSetId)
-            val mergedStrokeData = readMergedStrokeData(noteId, annotationSetId).values.toList()
-            val mathWidgets = readMathWidgets(noteId, annotationSetId)
-            val imageObjects = readImageObjects(noteId, annotationSetId)
+        branchIds.forEach { branchId ->
+            val files = branchFiles(noteId, branchId)
+            val mergedStrokeData = readMergedStrokeData(noteId, branchId).values.toList()
 
             val shiftedStrokeSnapshot = NoteSnapshot(
                 version = 4,
@@ -1020,36 +968,48 @@ class NoteContentRepository(
                     }
                 }
             )
-            val shiftedMathSnapshot = MathSnapshot(
-                widgets = mathWidgets.map { widget ->
-                    if (widget.pageIndex >= insertedPageStart) {
-                        widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
-                    } else {
-                        widget
-                    }.toSnapshot()
-                }
-            )
-            val shiftedImageSnapshot = ImageObjectSnapshot(
-                objects = imageObjects.map { imageObject ->
-                    if (imageObject.pageIndex >= insertedPageStart) {
-                        imageObject.copy(pageIndex = imageObject.pageIndex + insertedPageCount)
-                    } else {
-                        imageObject
-                    }
-                }.normalizedImageObjects()
-            )
 
-            ensureAnnotationSetContentParent(noteId, annotationSetId)
+            ensureBranchParent(noteId, branchId)
             writeSnapshotAtomically(files.snapshotFile, files.operationFile, shiftedStrokeSnapshot)
-            writeMathSnapshotAtomically(files.mathSnapshotFile, shiftedMathSnapshot)
-            writeImageObjectSnapshotAtomically(files.imageObjectFile, shiftedImageSnapshot)
         }
     }
 
-    private fun readMathSnapshot(noteId: Long, annotationSetId: String = DEFAULT_PDF_ANNOTATION_SET_ID): MathSnapshot? {
-        val mathSnapshotFile = annotationSetContentFiles(noteId, annotationSetId).mathSnapshotFile
+    private fun shiftSharedPagesForPdfInsert(
+        noteId: Long,
+        insertedPageStart: Int,
+        insertedPageCount: Int,
+    ) {
+        val mathWidgets = readMathWidgets(noteId)
+        val imageObjects = readImageObjects(noteId)
+
+        val shiftedMathSnapshot = MathSnapshot(
+            widgets = mathWidgets.map { widget ->
+                if (widget.pageIndex >= insertedPageStart) {
+                    widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
+                } else {
+                    widget
+                }.toSnapshot()
+            }
+        )
+        val shiftedImageSnapshot = ImageObjectSnapshot(
+            objects = imageObjects.map { imageObject ->
+                if (imageObject.pageIndex >= insertedPageStart) {
+                    imageObject.copy(pageIndex = imageObject.pageIndex + insertedPageCount)
+                } else {
+                    imageObject
+                }
+            }.normalizedImageObjects()
+        )
+
+        fileStore.ensureNoteDir(noteId)
+        writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), shiftedMathSnapshot)
+        writeImageObjectSnapshotAtomically(fileStore.imageObjectFile(noteId), shiftedImageSnapshot)
+    }
+
+    private fun readMathSnapshot(noteId: Long): MathSnapshot? {
+        val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
         if (!mathSnapshotFile.exists()) {
-            android.util.Log.d(TAG, "readMathSnapshot missing noteId=$noteId annotationSetId=$annotationSetId path=${mathSnapshotFile.absolutePath}")
+            android.util.Log.d(TAG, "readMathSnapshot missing noteId=$noteId path=${mathSnapshotFile.absolutePath}")
             return null
         }
         return try {
@@ -1058,24 +1018,24 @@ class NoteContentRepository(
                 val snapshot = proto.decodeFromByteArray(MathSnapshot.serializer(), bytes)
                 android.util.Log.d(
                     TAG,
-                    "readMathSnapshot ok noteId=$noteId annotationSetId=$annotationSetId fileBytes=${mathSnapshotFile.length()} decodedBytes=${bytes.size} widgets=${snapshot.widgets.size}"
+                    "readMathSnapshot ok noteId=$noteId fileBytes=${mathSnapshotFile.length()} decodedBytes=${bytes.size} widgets=${snapshot.widgets.size}"
                 )
                 snapshot
             }
         } catch (exception: Exception) {
             android.util.Log.w(
                 TAG,
-                "readMathSnapshot failed noteId=$noteId annotationSetId=$annotationSetId fileBytes=${mathSnapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
+                "readMathSnapshot failed noteId=$noteId fileBytes=${mathSnapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
                 exception
             )
             null
         }
     }
 
-    private fun readMathWidgets(noteId: Long, annotationSetId: String = DEFAULT_PDF_ANNOTATION_SET_ID): List<MathWidget> {
-        val loadedWidgets = readMathSnapshot(noteId, annotationSetId)?.widgets?.map { it.toMathWidget() } ?: emptyList()
+    private fun readMathWidgets(noteId: Long): List<MathWidget> {
+        val loadedWidgets = readMathSnapshot(noteId)?.widgets?.map { it.toMathWidget() } ?: emptyList()
         if (loadedWidgets.isEmpty()) {
-            android.util.Log.d(TAG, "readMathWidgets noteId=$noteId annotationSetId=$annotationSetId empty")
+            android.util.Log.d(TAG, "readMathWidgets noteId=$noteId empty")
             return emptyList()
         }
 
@@ -1101,15 +1061,15 @@ class NoteContentRepository(
 
         android.util.Log.d(
             TAG,
-            "readMathWidgets noteId=$noteId annotationSetId=$annotationSetId loaded=${loadedWidgets.size} normalized=${normalizedWidgets.size} maxId=$maxNormalizedId maxDependencyGroupId=$maxDependencyGroupId"
+            "readMathWidgets noteId=$noteId loaded=${loadedWidgets.size} normalized=${normalizedWidgets.size} maxId=$maxNormalizedId maxDependencyGroupId=$maxDependencyGroupId"
         )
 
         return normalizedWidgets
     }
 
-    private fun readMergedStrokeData(noteId: Long, annotationSetId: String = DEFAULT_PDF_ANNOTATION_SET_ID): LinkedHashMap<Int, StrokeData> {
-        val snapshot = readSnapshot(noteId, annotationSetId)
-        val operations = readOperations(noteId, annotationSetId)
+    private fun readMergedStrokeData(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): LinkedHashMap<Int, StrokeData> {
+        val snapshot = readSnapshot(noteId, branchId)
+        val operations = readOperations(noteId, branchId)
         val strokeMap = LinkedHashMap<Int, StrokeData>()
 
         snapshot?.strokes?.forEach { strokeMap[it.id] = it }
@@ -1119,13 +1079,13 @@ class NoteContentRepository(
 
         android.util.Log.d(
             TAG,
-            "readMergedStrokeData noteId=$noteId annotationSetId=$annotationSetId snapshotStrokes=${snapshot?.strokes?.size ?: 0} ops=${operations.size} (${operationSummary(operations)}) merged=${strokeMap.size} pages=${strokeDataPageSummary(strokeMap.values)}"
+            "readMergedStrokeData noteId=$noteId branchId=$branchId snapshotStrokes=${snapshot?.strokes?.size ?: 0} ops=${operations.size} (${operationSummary(operations)}) merged=${strokeMap.size} pages=${strokeDataPageSummary(strokeMap.values)}"
         )
         return strokeMap
     }
 
-    private fun readMergedStrokes(noteId: Long, annotationSetId: String = DEFAULT_PDF_ANNOTATION_SET_ID): List<Stroke> {
-        val strokeMap = readMergedStrokeData(noteId, annotationSetId)
+    private fun readMergedStrokes(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): List<Stroke> {
+        val strokeMap = readMergedStrokeData(noteId, branchId)
         val rebuilt = ArrayList<Stroke>(strokeMap.size)
         var droppedCount = 0
         strokeMap.values.forEach { strokeData ->
@@ -1137,28 +1097,28 @@ class NoteContentRepository(
                 if (droppedCount <= 3) {
                     android.util.Log.w(
                         TAG,
-                        "readMergedStrokes dropped noteId=$noteId annotationSetId=$annotationSetId strokeId=${strokeData.id} points=${strokeData.points.size} width=${strokeData.width} pageIndex=${strokeData.pageIndex}"
+                        "readMergedStrokes dropped noteId=$noteId branchId=$branchId strokeId=${strokeData.id} points=${strokeData.points.size} width=${strokeData.width} pageIndex=${strokeData.pageIndex}"
                     )
                 }
             }
         }
         if (droppedCount > 3) {
-            android.util.Log.w(TAG, "readMergedStrokes noteId=$noteId annotationSetId=$annotationSetId droppedAdditional=${droppedCount - 3}")
+            android.util.Log.w(TAG, "readMergedStrokes noteId=$noteId branchId=$branchId droppedAdditional=${droppedCount - 3}")
         }
         android.util.Log.d(
             TAG,
-            "readMergedStrokes noteId=$noteId annotationSetId=$annotationSetId mergedData=${strokeMap.size} rebuilt=${rebuilt.size} dropped=$droppedCount pages=${strokePageSummary(rebuilt)}"
+            "readMergedStrokes noteId=$noteId branchId=$branchId mergedData=${strokeMap.size} rebuilt=${rebuilt.size} dropped=$droppedCount pages=${strokePageSummary(rebuilt)}"
         )
         if (rebuilt.isEmpty() && strokeMap.isNotEmpty()) {
-            android.util.Log.w(TAG, "readMergedStrokes rebuilt empty noteId=$noteId annotationSetId=$annotationSetId while mergedData=${strokeMap.size}")
+            android.util.Log.w(TAG, "readMergedStrokes rebuilt empty noteId=$noteId branchId=$branchId while mergedData=${strokeMap.size}")
         }
         return rebuilt
     }
 
-    private fun readOperations(noteId: Long, annotationSetId: String = DEFAULT_PDF_ANNOTATION_SET_ID): List<NoteOperation> {
-        val operationFile = annotationSetContentFiles(noteId, annotationSetId).operationFile
+    private fun readOperations(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): List<NoteOperation> {
+        val operationFile = branchFiles(noteId, branchId).operationFile
         if (!operationFile.exists()) {
-            android.util.Log.d(TAG, "readOperations missing noteId=$noteId annotationSetId=$annotationSetId path=${operationFile.absolutePath}")
+            android.util.Log.d(TAG, "readOperations missing noteId=$noteId branchId=$branchId path=${operationFile.absolutePath}")
             return emptyList()
         }
         val operations = mutableListOf<NoteOperation>()
@@ -1178,7 +1138,7 @@ class NoteContentRepository(
                 }
                 if (size > maxOperationPayloadSize) {
                     breakReason = "oversize:$size"
-                    android.util.Log.w(TAG, "readOperations invalid payload size=$size noteId=$noteId annotationSetId=$annotationSetId")
+                    android.util.Log.w(TAG, "readOperations invalid payload size=$size noteId=$noteId branchId=$branchId")
                     break
                 }
                 val payload = ByteArray(size)
@@ -1186,7 +1146,7 @@ class NoteContentRepository(
                     input.readFully(payload)
                 } catch (endOfFile: EOFException) {
                     breakReason = "truncated:$size"
-                    android.util.Log.w(TAG, "readOperations truncated payload noteId=$noteId annotationSetId=$annotationSetId size=$size")
+                    android.util.Log.w(TAG, "readOperations truncated payload noteId=$noteId branchId=$branchId size=$size")
                     break
                 }
                 try {
@@ -1194,14 +1154,14 @@ class NoteContentRepository(
                     operations.add(operation)
                 } catch (exception: Exception) {
                     breakReason = "decode-failure:${exception::class.java.simpleName}"
-                    android.util.Log.w(TAG, "readOperations decode failure noteId=$noteId annotationSetId=$annotationSetId", exception)
+                    android.util.Log.w(TAG, "readOperations decode failure noteId=$noteId branchId=$branchId", exception)
                     break
                 }
             }
         }
         android.util.Log.d(
             TAG,
-            "readOperations noteId=$noteId annotationSetId=$annotationSetId fileBytes=${operationFile.length()} ops=${operations.size} (${operationSummary(operations)}) stop=$breakReason"
+            "readOperations noteId=$noteId branchId=$branchId fileBytes=${operationFile.length()} ops=${operations.size} (${operationSummary(operations)}) stop=$breakReason"
         )
         return operations
     }
@@ -1284,8 +1244,8 @@ class NoteContentRepository(
 
     private fun writeMathSnapshotAtomically(mathSnapshotFile: File, snapshot: MathSnapshot) {
         val parentFile = mathSnapshotFile.parentFile ?: throw IOException("math snapshot file missing parent directory")
-        val tempFile = File(parentFile, "math.bin.tmp")
-        val backupFile = File(parentFile, "math.bin.bak")
+        val tempFile = File(parentFile, "math_snapshot.bin.tmp")
+        val backupFile = File(parentFile, "math_snapshot.bin.bak")
 
         if (backupFile.exists() && !backupFile.delete()) {
             throw IOException("Unable to clear stale math snapshot backup")
@@ -1427,28 +1387,28 @@ class NoteContentRepository(
         }
     }
 
-    private fun writePdfAnnotationSetSnapshotAtomically(annotationSetFile: File, snapshot: PdfAnnotationSetSnapshot) {
-        val parentFile = annotationSetFile.parentFile ?: throw IOException("PDF annotation set file missing parent directory")
+    private fun writeInkBranchSnapshotAtomically(branchesFile: File, snapshot: InkBranchSnapshot) {
+        val parentFile = branchesFile.parentFile ?: throw IOException("ink branch file missing parent directory")
         parentFile.mkdirs()
-        val tempFile = File(parentFile, "pdf_annotation_sets.bin.tmp")
-        val backupFile = File(parentFile, "pdf_annotation_sets.bin.bak")
+        val tempFile = File(parentFile, "branches.bin.tmp")
+        val backupFile = File(parentFile, "branches.bin.bak")
 
         if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale PDF annotation set backup")
+            throw IOException("Unable to clear stale ink branch backup")
         }
 
         GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(PdfAnnotationSetSnapshot.serializer(), snapshot))
+            outputStream.write(proto.encodeToByteArray(InkBranchSnapshot.serializer(), snapshot))
             outputStream.flush()
         }
 
         var replacedSnapshot = false
         try {
-            if (annotationSetFile.exists() && !annotationSetFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing PDF annotation set snapshot")
+            if (branchesFile.exists() && !branchesFile.renameTo(backupFile)) {
+                throw IOException("Unable to back up existing ink branch snapshot")
             }
-            if (!tempFile.renameTo(annotationSetFile)) {
-                throw IOException("Unable to replace PDF annotation set snapshot")
+            if (!tempFile.renameTo(branchesFile)) {
+                throw IOException("Unable to replace ink branch snapshot")
             }
             replacedSnapshot = true
         } catch (exception: Exception) {
@@ -1456,9 +1416,9 @@ class NoteContentRepository(
                 throw exception
             }
             if (replacedSnapshot) {
-                annotationSetFile.delete()
+                branchesFile.delete()
                 if (backupFile.exists()) {
-                    backupFile.renameTo(annotationSetFile)
+                    backupFile.renameTo(branchesFile)
                 }
             }
             throw exception
@@ -1469,6 +1429,169 @@ class NoteContentRepository(
             if (backupFile.exists() && replacedSnapshot) {
                 backupFile.delete()
             }
+        }
+    }
+
+    private fun migrateLegacyStorageIfNeeded(noteId: Long) {
+        val noteDir = fileStore.noteDir(noteId)
+        if (!noteDir.exists()) {
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val branchesFileExisted = fileStore.branchesFile(noteId).exists()
+        val legacyBranchSnapshot = readLegacyPdfAnnotationSetSnapshot(noteId)
+        val migratedBranches = normalizeLegacyInkBranches(legacyBranchSnapshot?.sets.orEmpty(), now)
+        if (!branchesFileExisted && migratedBranches.isNotEmpty()) {
+            writeInkBranchSnapshotAtomically(
+                branchesFile = fileStore.branchesFile(noteId),
+                snapshot = InkBranchSnapshot(branches = migratedBranches),
+            )
+        }
+
+        val branchIds = (readInkBranchSnapshot(noteId)?.branches ?: migratedBranches)
+            .map { it.branchId }
+            .ifEmpty { listOf(DEFAULT_INK_BRANCH_ID) }
+        branchIds.forEach { branchId ->
+            migrateLegacyBranchStrokeFilesIfNeeded(noteId, branchId)
+        }
+
+        val activeLegacyBranchId = migratedBranches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
+        migrateLegacySharedMathIfNeeded(noteId, activeLegacyBranchId)
+        migrateLegacySharedImagesIfNeeded(noteId, activeLegacyBranchId, branchesFileExisted)
+    }
+
+    private fun migrateLegacyBranchStrokeFilesIfNeeded(noteId: Long, branchId: String) {
+        val targetFiles = branchFiles(noteId, branchId)
+        val legacySnapshotFile = legacySnapshotFile(noteId, branchId)
+        val legacyOperationFile = legacyOperationFile(noteId, branchId)
+
+        if (!targetFiles.snapshotFile.exists() && legacySnapshotFile.exists()) {
+            ensureBranchParent(noteId, branchId)
+            legacySnapshotFile.copyTo(targetFiles.snapshotFile, overwrite = true)
+        }
+        if (!targetFiles.operationFile.exists() && legacyOperationFile.exists()) {
+            ensureBranchParent(noteId, branchId)
+            legacyOperationFile.copyTo(targetFiles.operationFile, overwrite = true)
+        }
+    }
+
+    private fun migrateLegacySharedMathIfNeeded(noteId: Long, activeLegacyBranchId: String) {
+        val targetFile = fileStore.mathSnapshotFile(noteId)
+        if (targetFile.exists()) {
+            return
+        }
+        val legacyFiles = listOf(
+            legacyMathSnapshotFile(noteId, activeLegacyBranchId),
+            fileStore.legacyMathSnapshotFile(noteId),
+        ).distinctBy { it.absolutePath }
+        val sourceFile = legacyFiles.firstOrNull { it.exists() } ?: return
+        fileStore.ensureNoteDir(noteId)
+        sourceFile.copyTo(targetFile, overwrite = true)
+    }
+
+    private fun migrateLegacySharedImagesIfNeeded(noteId: Long, activeLegacyBranchId: String, branchesFileExisted: Boolean) {
+        val targetFile = fileStore.imageObjectFile(noteId)
+        val activeLegacyFile = legacyImageObjectFile(noteId, activeLegacyBranchId)
+        if (!branchesFileExisted && activeLegacyBranchId != DEFAULT_INK_BRANCH_ID && activeLegacyFile.exists()) {
+            fileStore.ensureNoteDir(noteId)
+            activeLegacyFile.copyTo(targetFile, overwrite = true)
+            return
+        }
+        if (targetFile.exists()) {
+            return
+        }
+        val legacyFiles = listOf(
+            activeLegacyFile,
+            fileStore.imageObjectFile(noteId),
+        ).distinctBy { it.absolutePath }
+        val sourceFile = legacyFiles.firstOrNull { it.exists() } ?: return
+        fileStore.ensureNoteDir(noteId)
+        sourceFile.copyTo(targetFile, overwrite = true)
+    }
+
+    private fun readLegacyPdfAnnotationSetSnapshot(noteId: Long): LegacyPdfAnnotationSetSnapshot? {
+        val legacyFile = fileStore.legacyPdfAnnotationSetFile(noteId)
+        if (!legacyFile.exists()) {
+            return null
+        }
+        return try {
+            GZIPInputStream(BufferedInputStream(FileInputStream(legacyFile))).use { input ->
+                val bytes = input.readBytes()
+                proto.decodeFromByteArray(LegacyPdfAnnotationSetSnapshot.serializer(), bytes)
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w(TAG, "readLegacyPdfAnnotationSetSnapshot failed noteId=$noteId", t)
+            null
+        }
+    }
+
+    private fun normalizeLegacyInkBranches(
+        legacySets: List<LegacyPdfAnnotationSetData>,
+        now: Long,
+    ): List<InkBranchMeta> {
+        if (legacySets.isEmpty()) {
+            return emptyList()
+        }
+        val deduped = LinkedHashMap<String, InkBranchMeta>()
+        legacySets.forEach { legacySet ->
+            val legacyId = legacySet.annotationSetId.trim()
+            if (legacyId.isBlank()) {
+                return@forEach
+            }
+            val branchId = legacyBranchId(legacyId)
+            if (!deduped.containsKey(branchId)) {
+                val defaultName = if (branchId == DEFAULT_INK_BRANCH_ID) "Main" else "Branch ${deduped.size + 1}"
+                deduped[branchId] = InkBranchMeta(
+                    branchId = branchId,
+                    name = legacySet.name.trim().ifBlank { defaultName },
+                    createdAt = legacySet.createdAt.takeIf { it > 0L } ?: now,
+                    updatedAt = legacySet.updatedAt.takeIf { it > 0L } ?: now,
+                    active = legacySet.active,
+                )
+            }
+        }
+        if (deduped.isEmpty()) {
+            return emptyList()
+        }
+        val orderedBranches = deduped.values.toList()
+        val activeId = orderedBranches.firstOrNull { it.active }?.branchId ?: orderedBranches.first().branchId
+        return orderedBranches.map { branch -> branch.copy(active = branch.branchId == activeId) }
+    }
+
+    private fun legacyBranchId(legacyAnnotationSetId: String): String {
+        return if (legacyAnnotationSetId == "default") DEFAULT_INK_BRANCH_ID else legacyAnnotationSetId
+    }
+
+    private fun legacySnapshotFile(noteId: Long, branchId: String): File {
+        return if (branchId == DEFAULT_INK_BRANCH_ID) {
+            fileStore.legacySnapshotFile(noteId)
+        } else {
+            fileStore.legacyPdfAnnotationSetSnapshotFile(noteId, branchId)
+        }
+    }
+
+    private fun legacyOperationFile(noteId: Long, branchId: String): File {
+        return if (branchId == DEFAULT_INK_BRANCH_ID) {
+            fileStore.legacyOperationFile(noteId)
+        } else {
+            fileStore.legacyPdfAnnotationSetOperationFile(noteId, branchId)
+        }
+    }
+
+    private fun legacyMathSnapshotFile(noteId: Long, branchId: String): File {
+        return if (branchId == DEFAULT_INK_BRANCH_ID) {
+            fileStore.legacyMathSnapshotFile(noteId)
+        } else {
+            fileStore.legacyPdfAnnotationSetMathSnapshotFile(noteId, branchId)
+        }
+    }
+
+    private fun legacyImageObjectFile(noteId: Long, branchId: String): File {
+        return if (branchId == DEFAULT_INK_BRANCH_ID) {
+            fileStore.imageObjectFile(noteId)
+        } else {
+            fileStore.legacyPdfAnnotationSetImageObjectFile(noteId, branchId)
         }
     }
 
