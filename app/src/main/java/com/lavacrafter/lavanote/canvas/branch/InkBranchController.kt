@@ -54,6 +54,14 @@ internal class InkBranchController(
         }
     }
 
+    suspend fun createEmptyAndSwitchTo(name: String): InkBranchSwitchResult {
+        return switchMutex.withLock {
+            persistenceController.compactNow()?.join()
+            val created = contentRepository.createEmptyInkBranch(noteId, name)
+            loadAndApply(created.branchId)
+        }
+    }
+
     suspend fun switchTo(branchId: String): InkBranchSwitchResult? {
         return switchMutex.withLock {
             if (branchId == documentState.activeInkBranchId) {
