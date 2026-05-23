@@ -49,7 +49,7 @@ internal suspend fun PointerInputScope.handleViewportGestures(
 ) {
     awaitEachGesture {
         cancelViewportFling()
-        val firstDown = awaitFirstDown(requireUnconsumed = false)
+        val firstDown = awaitFirstDown(requireUnconsumed = true)
         if (shouldIgnoreGestureStart(firstDown.position)) {
             waitForUpOrCancellation()
             return@awaitEachGesture
