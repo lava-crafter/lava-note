@@ -32,6 +32,7 @@ internal class CanvasEraserController(
     private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
     private val recordPendingOperation: () -> Unit,
     private val compactNow: () -> kotlinx.coroutines.Job?,
+    private val currentAnnotationSetIdProvider: () -> String,
     private val noteId: Long,
     private val contentRepository: DocumentSource,
     private val pendingOperationCount: AtomicInteger,
@@ -119,8 +120,9 @@ internal class CanvasEraserController(
 
     private fun persistRemovedStrokes(removedStrokes: List<Stroke>) {
         val removedIds = removedStrokes.map { it.id }
+        val annotationSetId = currentAnnotationSetIdProvider()
         persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
-            contentRepository.appendRemoveMany(noteId, removedIds)
+            contentRepository.appendRemoveMany(noteId, annotationSetId, removedIds)
             recordPendingOperation()
             if (pendingOperationCount.get() >= 50) compactNow()
         }

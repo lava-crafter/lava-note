@@ -38,6 +38,7 @@ internal class CanvasStrokeController(
     private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val currentBrushProvider: () -> Brush,
     private val currentStrokeUnitLengthCmProvider: () -> Float,
+    private val currentAnnotationSetIdProvider: () -> String,
     private val contentRepository: DocumentSource,
     private val pendingOperationCount: AtomicInteger,
     private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
@@ -65,8 +66,9 @@ internal class CanvasStrokeController(
             )
         }
         historyRedrawBridge.onStrokesCommitted()
+        val annotationSetId = currentAnnotationSetIdProvider()
         persistChanges("appendAdd noteId=$noteId strokeId=${stroke.id}") {
-            contentRepository.appendAdd(noteId, stroke)
+            contentRepository.appendAdd(noteId, annotationSetId, stroke)
             recordPendingOperation()
             if (pendingOperationCount.get() >= 50) {
                 compactNow()

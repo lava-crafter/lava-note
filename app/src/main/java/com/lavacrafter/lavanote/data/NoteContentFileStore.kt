@@ -35,6 +35,28 @@ class NoteContentFileStore(private val context: Context) {
 
     fun imageObjectFile(noteId: Long): File = File(noteDir(noteId), "image_objects.bin")
 
+    fun pdfAnnotationSetFile(noteId: Long): File = File(noteDir(noteId), "pdf_annotation_sets.bin")
+
+    fun pdfAnnotationSetDir(noteId: Long, annotationSetId: String): File {
+        return File(File(noteDir(noteId), "annotation_sets"), annotationSetId.sanitizePathSegment())
+    }
+
+    fun pdfAnnotationSetSnapshotFile(noteId: Long, annotationSetId: String): File {
+        return File(pdfAnnotationSetDir(noteId, annotationSetId), "snapshot.bin")
+    }
+
+    fun pdfAnnotationSetOperationFile(noteId: Long, annotationSetId: String): File {
+        return File(pdfAnnotationSetDir(noteId, annotationSetId), "ops.bin")
+    }
+
+    fun pdfAnnotationSetMathSnapshotFile(noteId: Long, annotationSetId: String): File {
+        return File(pdfAnnotationSetDir(noteId, annotationSetId), "math.bin")
+    }
+
+    fun pdfAnnotationSetImageObjectFile(noteId: Long, annotationSetId: String): File {
+        return File(pdfAnnotationSetDir(noteId, annotationSetId), "image_objects.bin")
+    }
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")
@@ -49,6 +71,12 @@ class NoteContentFileStore(private val context: Context) {
 
     fun ensureImageAssetsDir(noteId: Long): File {
         val directory = imageAssetsDir(noteId)
+        directory.mkdirs()
+        return directory
+    }
+
+    fun ensurePdfAnnotationSetDir(noteId: Long, annotationSetId: String): File {
+        val directory = pdfAnnotationSetDir(noteId, annotationSetId)
         directory.mkdirs()
         return directory
     }
@@ -78,4 +106,8 @@ class NoteContentFileStore(private val context: Context) {
             }
         }
     }
+}
+
+private fun String.sanitizePathSegment(): String {
+    return replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "unnamed" }
 }

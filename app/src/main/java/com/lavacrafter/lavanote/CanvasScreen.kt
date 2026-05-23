@@ -311,6 +311,7 @@ fun CanvasScreen(
         historyRedrawBridge = historyRedrawBridge,
         currentBrushProvider = { brushController.currentBrush(selectedToolType) },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
+        currentAnnotationSetIdProvider = { documentState.activePdfAnnotationSetId },
         contentRepository = contentRepository,
         pendingOperationCount = pendingOperationCount,
         strokeManager = strokeManager,
@@ -353,8 +354,9 @@ fun CanvasScreen(
     }
 
     fun persistImageObjects() {
+        val annotationSetId = documentState.activePdfAnnotationSetId
         persistChanges("saveImageObjects noteId=$noteId") {
-            contentRepository.saveImageObjects(noteId, imageObjects.toList())
+            contentRepository.saveImageObjects(noteId, annotationSetId, imageObjects.toList())
         }
     }
 
