@@ -84,6 +84,8 @@ internal class CanvasDocumentState {
             drawingData.undoStack.clear()
             drawingData.redoStack.clear()
         }
+        imageObjects.clear()
+        imageObjects.addAll(content.imageObjects)
         inkBranches.clear()
         inkBranches.addAll(branches)
         activeInkBranchId = content.branchId

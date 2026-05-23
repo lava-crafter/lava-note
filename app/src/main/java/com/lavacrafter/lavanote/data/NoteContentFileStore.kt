@@ -45,7 +45,9 @@ class NoteContentFileStore(private val context: Context) {
 
     fun pageContentFile(noteId: Long): File = File(noteDir(noteId), "page_content.bin")
 
-    fun imageObjectFile(noteId: Long): File = File(noteDir(noteId), "image_objects.bin")
+    fun branchImageObjectFile(noteId: Long, branchId: String): File {
+        return File(branchDir(noteId, branchId), "image_objects.bin")
+    }
 
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 

@@ -38,17 +38,20 @@ internal class CanvasPersistenceController(
     val pendingOperationCount = AtomicInteger(0)
     val exitNavigationInProgress = AtomicBoolean(false)
 
+    private val persistenceQueue = PersistenceQueue(persistenceScope)
     private val compactInFlight = AtomicBoolean(false)
     private val compactJobRef = AtomicReference<Job?>(null)
 
-    fun persistChanges(label: String, block: suspend () -> Unit): Job = persistenceScope.launch {
-        try {
-            block()
-        } catch (t: Throwable) {
-            if (t is java.util.concurrent.CancellationException) {
-                throw t
+    fun persistChanges(label: String, block: suspend () -> Unit): Job {
+        return persistenceQueue.enqueue {
+            try {
+                block()
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.e("CanvasScreen", "$label failed", t)
             }
-            android.util.Log.e("CanvasScreen", "$label failed", t)
         }
     }
 
@@ -78,6 +81,15 @@ internal class CanvasPersistenceController(
 
     fun setPendingOperationCount(value: Int) {
         pendingOperationCount.set(value)
+    }
+
+    fun flush(): Job {
+        return persistenceQueue.flush()
+    }
+
+    suspend fun flushForBranchMutation() {
+        compactNow()?.join()
+        flush().join()
     }
 
     fun compactNow(): Job? {

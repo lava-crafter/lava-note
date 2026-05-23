@@ -48,7 +48,7 @@ internal class InkBranchController(
 
     suspend fun createAndSwitchTo(name: String): InkBranchSwitchResult {
         return switchMutex.withLock {
-            persistenceController.compactNow()?.join()
+            persistenceController.flushForBranchMutation()
             val created = contentRepository.createInkBranch(noteId, name)
             loadAndApply(created.branchId)
         }
@@ -56,7 +56,7 @@ internal class InkBranchController(
 
     suspend fun createEmptyAndSwitchTo(name: String): InkBranchSwitchResult {
         return switchMutex.withLock {
-            persistenceController.compactNow()?.join()
+            persistenceController.flushForBranchMutation()
             val created = contentRepository.createEmptyInkBranch(noteId, name)
             loadAndApply(created.branchId)
         }
@@ -67,7 +67,7 @@ internal class InkBranchController(
             if (branchId == documentState.activeInkBranchId) {
                 return@withLock null
             }
-            persistenceController.compactNow()?.join()
+            persistenceController.flushForBranchMutation()
             loadAndApply(branchId)
         }
     }

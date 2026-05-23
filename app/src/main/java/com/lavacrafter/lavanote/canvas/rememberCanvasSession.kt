@@ -87,13 +87,6 @@ internal fun rememberCanvasSession(
     val brushController = remember(noteId, appPreferences, brushState) {
         CanvasBrushController(state = brushState, appPreferences = appPreferences)
     }
-    val pdfImportController = remember(noteId, contentRepository, scope) {
-        CanvasPdfImportController(
-            noteId = noteId,
-            contentRepository = contentRepository,
-            scope = scope,
-        )
-    }
     val dialogState = rememberCanvasDialogState(noteId)
     val mathState = rememberCanvasMathState(
         noteId = noteId,
@@ -125,6 +118,14 @@ internal fun rememberCanvasSession(
             currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
             finishActiveStrokeForCompaction = finishActiveStrokeForCompaction,
             snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
+        )
+    }
+    val pdfImportController = remember(noteId, contentRepository, persistenceController, scope) {
+        CanvasPdfImportController(
+            noteId = noteId,
+            contentRepository = contentRepository,
+            flushPersistence = { persistenceController.flushForBranchMutation() },
+            scope = scope,
         )
     }
     val loadController = remember(noteId, noteDao, contentRepository, documentState, historyController, selectionController, strokeSelectionState, persistenceController) {
@@ -188,7 +189,7 @@ internal fun rememberCanvasSession(
             historyCanvasViewProvider = historyCanvasViewProvider,
         )
     }
-    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, scope) {
+    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, persistenceController, scope) {
         CanvasImageImportController(
             noteId = noteId,
             contentRepository = contentRepository,
@@ -196,6 +197,8 @@ internal fun rememberCanvasSession(
             historyController = historyController,
             historyCanvasViewProvider = historyCanvasViewProvider,
             historyRedrawBridge = historyRedrawBridge,
+            currentBranchIdProvider = { documentState.activeInkBranchId },
+            flushPersistence = { persistenceController.flushForBranchMutation() },
             scope = scope,
         )
     }

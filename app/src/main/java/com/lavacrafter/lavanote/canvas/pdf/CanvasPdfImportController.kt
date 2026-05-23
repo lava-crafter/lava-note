@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 internal class CanvasPdfImportController(
     private val noteId: Long,
     private val contentRepository: DocumentSource,
+    private val flushPersistence: suspend () -> Unit,
     private val scope: CoroutineScope,
 ) {
     fun importPdf(
@@ -49,6 +50,7 @@ internal class CanvasPdfImportController(
         return scope.launch {
             onStarted()
             try {
+                flushPersistence()
                 val result = withContext(Dispatchers.IO) {
                     contentRepository.importPdf(
                         noteId = noteId,

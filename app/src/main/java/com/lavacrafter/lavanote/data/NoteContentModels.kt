@@ -80,6 +80,7 @@ data class NoteLoadResult(
 data class InkBranchContent(
     val branchId: String,
     val strokes: List<com.lavacrafter.notes.manager.Stroke> = emptyList(),
+    val imageObjects: List<ImageObjectData> = emptyList(),
     val pendingOperationCount: Int = 0,
 )
 

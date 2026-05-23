@@ -188,39 +188,12 @@ class SharedNoteContentStore(
         return normalizedWidgets
     }
 
-    fun writeImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
-        fileStore.ensureNoteDir(noteId)
-        writeImageObjectSnapshotAtomically(
-            imageObjectFile = fileStore.imageObjectFile(noteId),
-            snapshot = ImageObjectSnapshot(objects = imageObjects.normalizedImageObjects()),
-        )
-        android.util.Log.d(TAG, "writeImageObjects noteId=$noteId images=${imageObjects.size}")
-    }
-
-    fun readImageObjects(noteId: Long): List<ImageObjectData> {
-        val imageObjectFile = fileStore.imageObjectFile(noteId)
-        if (!imageObjectFile.exists()) {
-            return emptyList()
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(imageObjectFile))).use { input ->
-                val bytes = input.readBytes()
-                val snapshot = proto.decodeFromByteArray(ImageObjectSnapshot.serializer(), bytes)
-                snapshot.objects.normalizedImageObjects()
-            }
-        } catch (t: Throwable) {
-            android.util.Log.w(TAG, "readImageObjects failed noteId=$noteId", t)
-            emptyList()
-        }
-    }
-
     fun shiftSharedPagesForPdfInsert(
         noteId: Long,
         insertedPageStart: Int,
         insertedPageCount: Int,
     ) {
         val mathWidgets = readMathWidgets(noteId)
-        val imageObjects = readImageObjects(noteId)
 
         writeMathSnapshotAtomically(
             fileStore.mathSnapshotFile(noteId),
@@ -232,18 +205,6 @@ class SharedNoteContentStore(
                         widget
                     }.toSnapshot()
                 },
-            ),
-        )
-        writeImageObjectSnapshotAtomically(
-            fileStore.imageObjectFile(noteId),
-            ImageObjectSnapshot(
-                objects = imageObjects.map { imageObject ->
-                    if (imageObject.pageIndex >= insertedPageStart) {
-                        imageObject.copy(pageIndex = imageObject.pageIndex + insertedPageCount)
-                    } else {
-                        imageObject
-                    }
-                }.normalizedImageObjects(),
             ),
         )
     }
@@ -422,47 +383,4 @@ class SharedNoteContentStore(
         }
     }
 
-    private fun writeImageObjectSnapshotAtomically(imageObjectFile: File, snapshot: ImageObjectSnapshot) {
-        val parentFile = imageObjectFile.parentFile ?: throw IOException("image object file missing parent directory")
-        val tempFile = File(parentFile, "image_objects.bin.tmp")
-        val backupFile = File(parentFile, "image_objects.bin.bak")
-
-        if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale image object backup")
-        }
-
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(ImageObjectSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
-
-        var replacedSnapshot = false
-        try {
-            if (imageObjectFile.exists() && !imageObjectFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing image object snapshot")
-            }
-            if (!tempFile.renameTo(imageObjectFile)) {
-                throw IOException("Unable to replace image object snapshot")
-            }
-            replacedSnapshot = true
-        } catch (exception: Exception) {
-            if (exception is java.util.concurrent.CancellationException) {
-                throw exception
-            }
-            if (replacedSnapshot) {
-                imageObjectFile.delete()
-                if (backupFile.exists()) {
-                    backupFile.renameTo(imageObjectFile)
-                }
-            }
-            throw exception
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
-            if (backupFile.exists() && replacedSnapshot) {
-                backupFile.delete()
-            }
-        }
-    }
 }

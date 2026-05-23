@@ -58,6 +58,7 @@ interface DocumentSource {
 
     suspend fun importImage(
         noteId: Long,
+        branchId: String,
         sourceUri: Uri,
         pageIndex: Int,
         pageWidthPx: Float,
@@ -66,7 +67,7 @@ interface DocumentSource {
         return null
     }
 
-    suspend fun saveImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
+    suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
     }
 
     suspend fun loadInkBranches(noteId: Long): List<InkBranchMeta> {
@@ -78,6 +79,7 @@ interface DocumentSource {
         return InkBranchContent(
             branchId = result.activeInkBranchId,
             strokes = result.strokes,
+            imageObjects = result.imageObjects,
             pendingOperationCount = result.pendingOperationCount,
         )
     }

@@ -62,6 +62,7 @@ class NoteContentRepository(
     private val fileStore = NoteContentFileStore(context)
     private val branchStore = InkBranchStore(fileStore, proto)
     private val strokeBranchStore = StrokeBranchStore(fileStore, strokeManager, proto)
+    private val imageBranchStore = ImageBranchStore(fileStore, proto)
     private val sharedContentStore = SharedNoteContentStore(context, fileStore, proto)
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
     private val mathWidgetRenderer = MathWidgetRenderer()
@@ -109,7 +110,7 @@ class NoteContentRepository(
             val rebuilt = strokeBranchStore.readMergedStrokes(noteId, resolvedActiveBranchId)
             val operations = strokeBranchStore.readOperations(noteId, resolvedActiveBranchId)
             val mathWidgets = sharedContentStore.readMathWidgets(noteId)
-            val imageObjects = sharedContentStore.readImageObjects(noteId)
+            val imageObjects = imageBranchStore.readImageObjects(noteId, resolvedActiveBranchId)
             android.util.Log.d(
                 TAG,
                 "loadNote done noteId=$noteId branchId=$resolvedActiveBranchId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})"
@@ -168,10 +169,10 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun saveImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
+    override suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                sharedContentStore.writeImageObjects(noteId, imageObjects)
+                imageBranchStore.writeImageObjects(noteId, branchId, imageObjects)
             }
         }
     }
@@ -188,6 +189,7 @@ class NoteContentRepository(
             val resolvedBranchId = normalizedBranches.firstOrNull { it.branchId == branchId }?.branchId
                 ?: DEFAULT_INK_BRANCH_ID
             val strokes = strokeBranchStore.readMergedStrokes(noteId, resolvedBranchId)
+            val imageObjects = imageBranchStore.readImageObjects(noteId, resolvedBranchId)
             val operations = strokeBranchStore.readOperations(noteId, resolvedBranchId)
             val maxStrokeId = strokeBranchStore
                 .maxPersistedStrokeId(noteId, normalizedBranches.map { it.branchId })
@@ -196,6 +198,7 @@ class NoteContentRepository(
             InkBranchContent(
                 branchId = resolvedBranchId,
                 strokes = strokes,
+                imageObjects = imageObjects,
                 pendingOperationCount = operations.size,
             )
         }
@@ -204,20 +207,24 @@ class NoteContentRepository(
     override suspend fun createInkBranch(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val sourceBranchId = branchStore.activeBranchId(noteId)
-            val created = branchStore.createBranchFromCurrentMetadata(noteId, name)
+            val created = branchStore.createBranchDraft(noteId, name)
             val sourceStrokes = strokeBranchStore.readMergedStrokeData(noteId, sourceBranchId).values.toList()
             strokeBranchStore.writeSnapshot(noteId, created.branchId, sourceStrokes)
-            android.util.Log.d(TAG, "createInkBranch noteId=$noteId id=${created.branchId} name=${created.name} sourceBranchId=$sourceBranchId")
-            created
+            imageBranchStore.copyImageObjects(noteId, sourceBranchId, created.branchId)
+            val committed = branchStore.commitCreatedBranch(noteId, created)
+            android.util.Log.d(TAG, "createInkBranch noteId=$noteId id=${committed.branchId} name=${committed.name} sourceBranchId=$sourceBranchId")
+            committed
         }
     }
 
     override suspend fun createEmptyInkBranch(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val created = branchStore.createEmptyBranchMetadata(noteId, name)
+            val created = branchStore.createBranchDraft(noteId, name)
             strokeBranchStore.initializeEmptyBranch(noteId, created.branchId)
-            android.util.Log.d(TAG, "createEmptyInkBranch noteId=$noteId id=${created.branchId} name=${created.name}")
-            created
+            imageBranchStore.initializeEmptyBranchImages(noteId, created.branchId)
+            val committed = branchStore.commitCreatedBranch(noteId, created)
+            android.util.Log.d(TAG, "createEmptyInkBranch noteId=$noteId id=${committed.branchId} name=${committed.name}")
+            committed
         }
     }
 
@@ -229,6 +236,7 @@ class NoteContentRepository(
 
     override suspend fun importImage(
         noteId: Long,
+        branchId: String,
         sourceUri: Uri,
         pageIndex: Int,
         pageWidthPx: Float,
@@ -267,8 +275,9 @@ class NoteContentRepository(
                 return@withLock null
             }
 
-            val existingObjects = sharedContentStore.readImageObjects(noteId)
-            val nextId = (existingObjects.maxOfOrNull { it.id } ?: 0L) + 1L
+            val branches = branchStore.ensureBranches(noteId)
+            val existingObjects = imageBranchStore.readImageObjects(noteId, branchId)
+            val nextId = imageBranchStore.maxPersistedImageObjectId(noteId, branches.map { it.branchId }) + 1L
             val targetSize = sharedContentStore.fitImageSize(
                 intrinsicWidth = dimensions.first,
                 intrinsicHeight = dimensions.second,
@@ -287,9 +296,9 @@ class NoteContentRepository(
                 intrinsicHeight = dimensions.second,
             )
             val updatedObjects = (existingObjects + imageObject).normalizedImageObjects()
-            sharedContentStore.writeImageObjects(noteId, updatedObjects)
+            imageBranchStore.writeImageObjects(noteId, branchId, updatedObjects)
 
-            android.util.Log.d(TAG, "importImage success noteId=$noteId path=${imageObject.sourcePath} page=${imageObject.pageIndex} size=${imageObject.width}x${imageObject.height}")
+            android.util.Log.d(TAG, "importImage success noteId=$noteId branchId=$branchId path=${imageObject.sourcePath} page=${imageObject.pageIndex} size=${imageObject.width}x${imageObject.height}")
             ImageImportResult(imageObject = imageObject, sourcePath = imageObject.sourcePath)
         }
     }
@@ -348,7 +357,7 @@ class NoteContentRepository(
             val branchIds = branches.map { it.branchId }.ifEmpty { listOf(DEFAULT_INK_BRANCH_ID) }
             val allBranchStrokes = branchIds.flatMap { branchId -> strokeBranchStore.readMergedStrokeData(noteId, branchId).values }
             val allMathWidgets = sharedContentStore.readMathWidgets(noteId)
-            val allImageObjects = sharedContentStore.readImageObjects(noteId)
+            val allImageObjects = branchIds.flatMap { branchId -> imageBranchStore.readImageObjects(noteId, branchId) }
             val highestKnownPageIndex = maxOf(
                 existingContents.maxOfOrNull { it.pageIndex } ?: -1,
                 allBranchStrokes.maxOfOrNull { it.pageIndex } ?: -1,
@@ -412,6 +421,12 @@ class NoteContentRepository(
 
             sharedContentStore.savePageContents(noteId, updatedPageContents)
             strokeBranchStore.shiftPagesForPdfInsert(
+                noteId = noteId,
+                branchIds = branchIds,
+                insertedPageStart = insertedPageStart,
+                insertedPageCount = pageCount,
+            )
+            imageBranchStore.shiftPagesForPdfInsert(
                 noteId = noteId,
                 branchIds = branchIds,
                 insertedPageStart = insertedPageStart,

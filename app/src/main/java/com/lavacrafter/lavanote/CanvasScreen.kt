@@ -354,8 +354,10 @@ fun CanvasScreen(
     }
 
     fun persistImageObjects() {
+        val branchId = documentState.activeInkBranchId
+        val snapshot = imageObjects.toList()
         persistChanges("saveImageObjects noteId=$noteId") {
-            contentRepository.saveImageObjects(noteId, imageObjects.toList())
+            contentRepository.saveImageObjects(noteId, branchId, snapshot)
         }
     }
 

@@ -69,19 +69,19 @@ class InkBranchStore(
         }
     }
 
-    suspend fun createBranchFromCurrentMetadata(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
+    suspend fun createBranchDraft(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            createBranchMetadataLocked(noteId, name)
+            createBranchDraftLocked(noteId, name)
         }
     }
 
-    suspend fun createEmptyBranchMetadata(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
+    suspend fun commitCreatedBranch(noteId: Long, created: InkBranchMeta): InkBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            createBranchMetadataLocked(noteId, name)
+            commitCreatedBranchLocked(noteId, created)
         }
     }
 
-    private fun createBranchMetadataLocked(noteId: Long, name: String): InkBranchMeta {
+    private fun createBranchDraftLocked(noteId: Long, name: String): InkBranchMeta {
         val existingBranches = ensureBranchesLocked(noteId)
         val now = System.currentTimeMillis()
         val resolvedName = name.trim().ifBlank { "Branch ${existingBranches.size + 1}" }
@@ -92,6 +92,13 @@ class InkBranchStore(
             updatedAt = now,
             active = true,
         )
+        fileStore.ensureBranchDir(noteId, created.branchId)
+        return created
+    }
+
+    private fun commitCreatedBranchLocked(noteId: Long, created: InkBranchMeta): InkBranchMeta {
+        val existingBranches = ensureBranchesLocked(noteId)
+        val now = System.currentTimeMillis()
         val updatedBranches = normalizeInkBranches(
             existingBranches.map { it.copy(active = false) } + created,
             now = now,
@@ -100,8 +107,7 @@ class InkBranchStore(
             branchesFile = fileStore.branchesFile(noteId),
             snapshot = InkBranchSnapshot(branches = updatedBranches),
         )
-        fileStore.ensureBranchDir(noteId, created.branchId)
-        return created
+        return updatedBranches.first { it.branchId == created.branchId }
     }
 
     private fun ensureBranchesLocked(noteId: Long): List<InkBranchMeta> {
