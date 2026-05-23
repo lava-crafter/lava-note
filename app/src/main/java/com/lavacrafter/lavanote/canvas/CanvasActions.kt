@@ -30,6 +30,7 @@ import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.selection.CanvasSelectionController
+import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
 import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.PageLayout
@@ -287,12 +288,7 @@ internal fun rememberCanvasToolbarActions(
     toolbarConfig: ToolbarLayoutConfig,
     onToolbarConfigChange: (ToolbarLayoutConfig) -> Unit,
     onToolbarBoundsChange: (Rect?) -> Unit,
-    onActiveMenuToolChange: (ToolType?) -> Unit,
-    onSelectedToolTypeChange: (ToolType) -> Unit,
-    onShapesModeEnabled: () -> Unit,
-    onSelectedPenPresetIdChange: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
-    onSelectedHighlighterPresetIdChange: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
-    onEraserSizeChange: (Float) -> Unit,
+    routeBindings: CanvasToolbarRouteBindings,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
@@ -300,12 +296,12 @@ internal fun rememberCanvasToolbarActions(
     return CanvasToolbarActions(
         onToolbarPositionChanged = { newPos -> onToolbarConfigChange(toolbarConfig.copy(position = newPos)) },
         onToolbarBoundsChanged = onToolbarBoundsChange,
-        onActiveMenuToolChange = onActiveMenuToolChange,
-        onSelectedToolTypeChange = onSelectedToolTypeChange,
-        onShapesModeEnabled = onShapesModeEnabled,
-        onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
-        onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
-        onEraserSizeChange = onEraserSizeChange,
+        onActiveMenuToolChange = { routeBindings.activeMenuTool = it },
+        onSelectedToolTypeChange = { routeBindings.selectedToolType = it },
+        onShapesModeEnabled = { routeBindings.shapesModeEnabled = true },
+        onSelectedPenPresetIdChange = { routeBindings.selectedPenPresetId = it },
+        onSelectedHighlighterPresetIdChange = { routeBindings.selectedHighlighterPresetId = it },
+        onEraserSizeChange = { routeBindings.eraserSize = it },
         onUndo = onUndo,
         onRedo = onRedo,
         onAddPage = onAddPage,

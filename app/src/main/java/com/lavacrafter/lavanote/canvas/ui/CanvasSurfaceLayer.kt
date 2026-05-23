@@ -125,8 +125,7 @@ internal data class CanvasSurfaceRenderState(
             loadVersion: Int,
             appliedLoadVersion: Int,
             useAndroidxInkBackend: Boolean,
-            inProgressStrokeClipBounds: android.graphics.Rect?,
-            inProgressOverlayVisible: Boolean,
+            inputRouteState: CanvasInputRouteState,
             selectedToolType: ToolType,
         ): CanvasSurfaceRenderState {
             return CanvasSurfaceRenderState(
@@ -136,8 +135,8 @@ internal data class CanvasSurfaceRenderState(
                 loadVersion = loadVersion,
                 appliedLoadVersion = appliedLoadVersion,
                 useAndroidxInkBackend = useAndroidxInkBackend,
-                inProgressStrokeClipBounds = inProgressStrokeClipBounds,
-                inProgressOverlayVisible = inProgressOverlayVisible,
+                inProgressStrokeClipBounds = inputRouteState.inProgressStrokeClipBounds(viewportTransform),
+                inProgressOverlayVisible = inputRouteState.inProgressOverlayVisible,
                 selectedToolType = selectedToolType,
             )
         }
@@ -146,6 +145,7 @@ internal data class CanvasSurfaceRenderState(
 
 internal data class CanvasSurfaceCallbacks(
     val onAppliedLoadVersionChange: (Int) -> Unit,
+    val onRequestHistoryRedraw: (reason: String, immediate: Boolean) -> Unit,
     val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
     val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
@@ -261,7 +261,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.noteContentFileStore = contentState.noteContentFileStore
             if (renderState.appliedLoadVersion != renderState.loadVersion) {
                 callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
-                view.rebuildHistory()
+                callbacks.onRequestHistoryRedraw("surface-load-version", true)
             } else if (!renderState.isTransforming) {
                 view.invalidate()
             }

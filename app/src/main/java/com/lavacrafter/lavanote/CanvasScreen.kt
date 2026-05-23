@@ -16,7 +16,6 @@ limitations under the License.
 */
 
 
-import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.net.Uri
@@ -46,13 +45,14 @@ import java.util.concurrent.atomic.AtomicReference
 import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.logCanvasDebug
+import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
 import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
 import com.lavacrafter.notes.canvas.rememberCanvasController
 import com.lavacrafter.notes.canvas.CanvasImportExportUiState
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportLaunchActions
 import com.lavacrafter.notes.canvas.rememberCanvasToolChangeActions
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
-import com.lavacrafter.notes.canvas.input.CanvasInputEnvironment
+import com.lavacrafter.notes.canvas.input.CanvasRouteInputEnvironmentFactory
 import com.lavacrafter.notes.canvas.input.handleViewportGestures
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
@@ -76,14 +76,16 @@ import com.lavacrafter.notes.canvas.ui.CanvasOverlayUiState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceMathState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceRenderState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
+import com.lavacrafter.notes.canvas.ui.CanvasInputRouteState
+import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
 import com.lavacrafter.notes.canvas.ui.CanvasRouteViewportState
+import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarUiState
 import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.canvas.rememberCanvasSession
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
-import com.lavacrafter.notes.canvas.viewport.toScreenClipBounds
 import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.ink.*
 import com.lavacrafter.notes.manager.*
@@ -91,10 +93,7 @@ import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.canvas.eraseStrokesAt
 import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
 import com.lavacrafter.notes.model.*
-import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
@@ -182,6 +181,7 @@ fun CanvasScreen(
     val inputState = canvasUiState.input
     val transientState = canvasUiState.transient
     val routeViewportState = CanvasRouteViewportState.from(viewportState, transientState)
+    val inputRouteState = CanvasInputRouteState.from(inputState, transientState)
 
     // Versioning to trigger redraws when content is loaded from disk.
     var loadVersion by routeViewportState::loadVersion
@@ -196,27 +196,12 @@ fun CanvasScreen(
     var offsetY by routeViewportState::offsetY
     var isTransforming by routeViewportState::isTransforming
 
-    // Tool state.
-    var activeMenuTool by toolState::activeMenuTool
-    var shapesModeEnabled by toolState::shapesModeEnabled
-    var sidebarVisible by toolState::sidebarVisible
+    val toolbarRouteBindings = CanvasToolbarRouteBindings.from(toolState, brushState)
+    var shapesModeEnabled by toolbarRouteBindings::shapesModeEnabled
 
     val useAndroidxInkBackend = true
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
-    var inProgressStrokeId by inputState::inProgressStrokeId
-    var inProgressInkId by inputState::inProgressInkId
-    var activePredictionSession by inputState::activePredictionSession
-    var activePointerId by inputState::activePointerId
-    var activeStrokePageIndex by inputState::activeStrokePageIndex
-    var activeStrokePageBounds by inputState::activeStrokePageBounds
-    var inProgressStrokeClipBounds by inputState::inProgressStrokeClipBounds
-    var activeStrokeEventToDocumentMatrix by inputState::activeStrokeEventToDocumentMatrix
-    var touchNavigationActive by inputState::touchNavigationActive
-    var touchNavigationCentroid by inputState::touchNavigationCentroid
-    var touchNavigationSpan by inputState::touchNavigationSpan
-    var touchNavigationPointerCount by inputState::touchNavigationPointerCount
     var activeLassoPageIndex by selectionState::activeLassoPageIndex
-    var inProgressOverlayVisible by inputState::inProgressOverlayVisible
     val strokeInputState = rememberStrokeInputState(noteId, canvasUiState)
     val touchNavigationController = remember(noteId, strokeInputState) { TouchNavigationController(strokeInputState) }
     val mathState = session.mathState
@@ -246,13 +231,10 @@ fun CanvasScreen(
     var savedCanvasWidth by routeViewportState::savedCanvasWidth
     var savedCanvasHeight by routeViewportState::savedCanvasHeight
 
-    var selectedToolType by toolState::selectedToolType
-    var selectedPenPresetId by brushState::selectedPenPresetId
-    var selectedHighlighterPresetId by brushState::selectedHighlighterPresetId
-    var selectedShapeMode by toolState::selectedShapeMode
+    var selectedToolType by toolbarRouteBindings::selectedToolType
+    var selectedShapeMode by toolbarRouteBindings::selectedShapeMode
     var brushSettingsLoaded by toolState::brushSettingsLoaded
 
-    var cursorPosition by transientState::cursorPosition
     var initialViewportSet by routeViewportState::initialViewportSet
     var lastViewportSize by routeViewportState::lastViewportSize
 
@@ -261,7 +243,7 @@ fun CanvasScreen(
     fun refreshInProgressOverlayVisibility() {
         lowLatencyHostRef.value?.let { host ->
             host.visibility = android.view.View.VISIBLE
-            host.alpha = if (inProgressOverlayVisible && !isTransforming) 1f else 0f
+            host.alpha = if (inputRouteState.inProgressOverlayVisible && !isTransforming) 1f else 0f
             host.inProgressView.visibility = android.view.View.VISIBLE
         }
     }
@@ -450,30 +432,14 @@ fun CanvasScreen(
         brushController.saveDebounced()
     }
 
-    var eraserSize by brushState::eraserSize
-    var isEraserActive by transientState::isEraserActive
-
-    BackHandler {
-        if (!exitNavigationInProgress.compareAndSet(false, true)) {
-            return@BackHandler
-        }
-        persistenceScope.launch {
-            try {
-                compactNow()?.join()
-            } finally {
-                onNavigateBack()
-            }
-        }
-    }
-
     val currentBrush = brushController.currentBrush(selectedToolType)
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
     val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
-    val touchNavigationActiveState = rememberUpdatedState(touchNavigationActive)
+    val touchNavigationActiveState = rememberUpdatedState(inputRouteState.touchNavigationActive)
     val currentBrushState = rememberUpdatedState(currentBrush)
 
     fun resetLassoState() {
-        activePointerId = -1
+        inputRouteState.activePointerId = -1
         activeLassoPageIndex = null
         selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
     }
@@ -623,22 +589,15 @@ fun CanvasScreen(
         )
     }
 
-    DisposableEffect(lifecycleOwner, noteId) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                strokeSession.flushPendingShapeStrokes("lifecycle-${event.name}")
-                compactNow()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            if (!exitNavigationInProgress.get()) {
-                strokeSession.flushPendingShapeStrokes("dispose")
-                compactNow()
-            }
-        }
-    }
+    CanvasLifecyclePersistenceBridge(
+        lifecycleOwner = lifecycleOwner,
+        noteId = noteId,
+        exitNavigationInProgress = exitNavigationInProgress,
+        persistenceScope = persistenceScope,
+        compactNow = ::compactNow,
+        flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
+        onNavigateBack = onNavigateBack,
+    )
 
     val pageLayout = viewportController.currentPageLayout()
     val canvasDimensions = pageLayout?.let {
@@ -663,23 +622,26 @@ fun CanvasScreen(
     val historySurfaceModifier = drawingSurfaceModifier
 
     CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE6E6E6))) {
-        val maxWidth = constraints.maxWidth.toFloat()
-        val maxHeight = constraints.maxHeight.toFloat()
-        
-        val topAnchorY = canvasTopInsetPx()
-        val minCanvasScale = pageLayout?.minScaleToFit(maxWidth, maxHeight, topAnchorY)?.coerceAtLeast(0.1f) ?: 1f
-        val pageCount = pageLayout?.pageCount ?: 0
-        val currentPageIndex = pageLayout?.pageIndexForViewport(
+        val routeMetrics = CanvasRouteMetrics.from(
+            viewportWidth = constraints.maxWidth.toFloat(),
+            viewportHeight = constraints.maxHeight.toFloat(),
+            pageLayout = pageLayout,
+            offsetX = offsetX,
             offsetY = offsetY,
-            scale = currentCanvasScale(),
-            viewportHeightPx = maxHeight,
-            topInsetPx = topAnchorY
-        ) ?: 0
+            viewportScale = scale,
+            currentCanvasScale = currentCanvasScale(),
+            topAnchorY = canvasTopInsetPx(),
+        )
+        val maxWidth = routeMetrics.viewportWidth
+        val maxHeight = routeMetrics.viewportHeight
+        val topAnchorY = routeMetrics.topAnchorY
+        val minCanvasScale = routeMetrics.minCanvasScale
+        val pageCount = routeMetrics.pageCount
+        val currentPageIndex = routeMetrics.currentPageIndex
 
         val fastScrollState = rememberCanvasFastScrollState()
         val fastScrollDraggingState = rememberUpdatedState(fastScrollState.dragging)
-
-        val currentScale = currentCanvasScale()
+        val currentScale = routeMetrics.currentScale
         val scrollProgress = fastScrollState.scrollProgress(
             offsetY = offsetY,
             documentHeightPx = viewportController.currentDocumentHeightPx(),
@@ -737,15 +699,7 @@ fun CanvasScreen(
             )
         }
         
-        val viewportRect = remember(scale, offsetX, offsetY, maxWidth, maxHeight) {
-            val invScale = 1f / scale.coerceAtLeast(0.001f)
-            RectF(
-                -offsetX * invScale,
-                -offsetY * invScale,
-                (-offsetX + maxWidth) * invScale,
-                (-offsetY + maxHeight) * invScale
-            )
-        }
+        val viewportRect = routeMetrics.viewportRect
 
         fun setMathSelectionPreview(previewWidgetIndex: Int?) {
             if (mathSelectionPreviewWidgetIndex == previewWidgetIndex) {
@@ -755,14 +709,14 @@ fun CanvasScreen(
             mathOverlayViewRef.value?.previewWidgetIndex = previewWidgetIndex
         }
 
-        val inputEnvironment = CanvasInputEnvironment(
+        val inputEnvironment = CanvasRouteInputEnvironmentFactory.create(
             viewportTransformProvider = { viewportTransformState.value },
-            currentCanvasScale = ::currentCanvasScale,
-            currentPageLayout = { pageLayout },
-            currentDocumentHeightPx = { viewportController.currentDocumentHeightPx() },
-            currentViewportWidthPx = { maxWidth },
-            currentViewportHeightPx = { maxHeight },
-            canvasConfig = { canvasConfig },
+            currentCanvasScaleProvider = ::currentCanvasScale,
+            currentPageLayoutProvider = { pageLayout },
+            currentDocumentHeightPxProvider = { viewportController.currentDocumentHeightPx() },
+            currentViewportWidthPxProvider = { maxWidth },
+            currentViewportHeightPxProvider = { maxHeight },
+            canvasConfigProvider = { canvasConfig },
             resolvePageSpecForPoint = { point ->
                 resolvePageSpecForPoint(
                     pageLayout = pageLayout,
@@ -771,11 +725,11 @@ fun CanvasScreen(
                     fallbackPageHeightPx = viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat()
                 )
             },
-            displayRefreshRate = { displayRefreshRate },
-            currentBrush = { currentBrushState.value },
-            currentStrokeUnitLengthCm = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
-            selectedToolType = { selectedToolTypeState.value },
-            palmRejectionEnabled = { palmRejectionEnabledState.value },
+            displayRefreshRateProvider = { displayRefreshRate },
+            currentBrushProvider = { currentBrushState.value },
+            currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
+            selectedToolTypeProvider = { selectedToolTypeState.value },
+            palmRejectionEnabledProvider = { palmRejectionEnabledState.value },
         )
 
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
@@ -878,12 +832,14 @@ fun CanvasScreen(
                     loadVersion = loadVersion,
                     appliedLoadVersion = appliedLoadVersion,
                     useAndroidxInkBackend = useAndroidxInkBackend,
-                    inProgressStrokeClipBounds = inProgressStrokeClipBounds?.toScreenClipBounds(viewportTransform),
-                    inProgressOverlayVisible = inProgressOverlayVisible,
+                    inputRouteState = inputRouteState,
                     selectedToolType = selectedToolTypeState.value,
                 ),
                 callbacks = CanvasSurfaceCallbacks(
                     onAppliedLoadVersionChange = { appliedLoadVersion = it },
+                    onRequestHistoryRedraw = { reason, immediate ->
+                        historyRedrawBridge.requestRedraw(reason = reason, immediate = immediate)
+                    },
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
                     onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
@@ -934,15 +890,14 @@ fun CanvasScreen(
                     viewportScale = viewportScale,
                     offsetX = offsetX,
                     offsetY = offsetY,
-                    isEraserActive = isEraserActive,
-                    cursorPosition = cursorPosition,
-                    eraserSize = eraserSize,
+                    inputRouteState = inputRouteState,
+                    eraserSize = toolbarRouteBindings.eraserSize,
                     selectionMenuVisible = selectionMenuVisible,
                     selectionMenuAnchor = selectionMenuAnchor,
                     selectedImageObjectId = selectedImageObjectId,
                     fastScrollVisible = fastScrollState.visible,
                     scrollProgress = scrollProgress,
-                    sidebarVisible = sidebarVisible,
+                    sidebarVisible = toolbarRouteBindings.sidebarVisible,
                     drawingData = drawingData,
                     canvasConfig = canvasConfig,
                     canvasPageGapPx = canvasPageGapPx,
@@ -997,7 +952,7 @@ fun CanvasScreen(
                         },
                     )
                 },
-                onSidebarVisibleChange = { sidebarVisible = it },
+                onSidebarVisibleChange = { toolbarRouteBindings.sidebarVisible = it },
                 onPageSelected = { index ->
                     fastScrollState.applyPageSelection(
                         pageIndex = index,
@@ -1012,7 +967,7 @@ fun CanvasScreen(
                             offsetX = normalizedOffsets.x
                             offsetY = normalizedOffsets.y
                         },
-                        onPageSelectedCallback = { sidebarVisible = false },
+                        onPageSelectedCallback = { toolbarRouteBindings.sidebarVisible = false },
                     )
                 },
             )
@@ -1024,12 +979,7 @@ fun CanvasScreen(
                     scope.launch { appPreferences.setToolbarConfig(newConfig) }
                 },
                 onToolbarBoundsChange = { bounds -> toolbarBoundsPx = bounds },
-                onActiveMenuToolChange = { activeMenuTool = it },
-                onSelectedToolTypeChange = { selectedToolType = it },
-                onShapesModeEnabled = { shapesModeEnabled = true },
-                onSelectedPenPresetIdChange = { selectedPenPresetId = it },
-                onSelectedHighlighterPresetIdChange = { selectedHighlighterPresetId = it },
-                onEraserSizeChange = { eraserSize = it },
+                routeBindings = toolbarRouteBindings,
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
                 onAddPage = ::addNextPage,
@@ -1097,14 +1047,9 @@ fun CanvasScreen(
                 controller = canvasController,
                 toolbarUiState = CanvasToolbarUiState.from(
                     toolbarConfig = toolbarConfig,
-                    selectedToolType = selectedToolType,
-                    activeMenuTool = activeMenuTool,
+                    routeBindings = toolbarRouteBindings,
                     brushState = brushState,
-                    selectedPenPresetId = selectedPenPresetId,
-                    selectedHighlighterPresetId = selectedHighlighterPresetId,
-                    eraserSize = eraserSize,
                     pdfImportInFlight = pdfImport.inFlight,
-                    selectedShapeMode = selectedShapeMode,
                     imageImportInFlight = imageImport.inFlight,
                     pdfExportInFlight = pdfExport.inFlight,
                 ),
