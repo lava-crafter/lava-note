@@ -21,6 +21,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
@@ -44,10 +45,15 @@ internal suspend fun PointerInputScope.handleViewportGestures(
     setTransforming: (Boolean) -> Unit,
     setHistoryCanvasInteracting: (Boolean) -> Unit,
     canStartViewportFling: () -> Boolean,
+    shouldIgnoreGestureStart: (Offset) -> Boolean = { false },
 ) {
     awaitEachGesture {
         cancelViewportFling()
         val firstDown = awaitFirstDown(requireUnconsumed = false)
+        if (shouldIgnoreGestureStart(firstDown.position)) {
+            waitForUpOrCancellation()
+            return@awaitEachGesture
+        }
         val velocityTracker = VelocityTracker()
         velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
         var canvasTransformActive = false
