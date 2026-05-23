@@ -21,8 +21,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import com.lavacrafter.notes.StrokePreviewRenderer
@@ -39,10 +37,7 @@ import com.lavacrafter.notes.data.toMathWidget
 import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
-import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PageLayout
-import com.lavacrafter.notes.model.PenMode
-import com.lavacrafter.notes.model.ToolType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -51,13 +46,9 @@ import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
-import io.legere.pdfiumandroid.PdfiumCore
 import java.io.File
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
@@ -65,7 +56,6 @@ import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
-import kotlin.math.round
 
 @OptIn(ExperimentalSerializationApi::class)
 class NoteContentRepository(
@@ -84,16 +74,10 @@ class NoteContentRepository(
         const val TAG = "NoteContentRepository"
     }
 
-    private data class InkBranchFiles(
-        val snapshotFile: File,
-        val operationFile: File,
-    )
-
-    // 2 MB upper bound to avoid OOM/crash when operation log is partially written after process kill.
-    private val maxOperationPayloadSize = 2 * 1024 * 1024
     private val proto = ProtoBuf
     private val fileStore = NoteContentFileStore(context)
     private val branchStore = InkBranchStore(fileStore, proto)
+    private val strokeBranchStore = StrokeBranchStore(fileStore, strokeManager, proto)
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
     private val mathWidgetRenderer = MathWidgetRenderer()
 
@@ -119,18 +103,6 @@ class NoteContentRepository(
         return "add=$addCount removeMany=$removeManyCount clear=$clearCount removeIds=$removedIdCount"
     }
 
-    private fun strokeDataPageSummary(strokes: Collection<StrokeData>): String {
-        if (strokes.isEmpty()) {
-            return "[]"
-        }
-        return strokes
-            .groupingBy { it.pageIndex }
-            .eachCount()
-            .toSortedMap()
-            .entries
-            .joinToString(prefix = "[", postfix = "]") { entry -> "p${entry.key}:${entry.value}" }
-    }
-
     private fun strokePageSummary(strokes: List<Stroke>): String {
         if (strokes.isEmpty()) {
             return "[]"
@@ -145,31 +117,21 @@ class NoteContentRepository(
 
     override suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val activeBranchId = branchStore.activeBranchId(noteId)
-            val activeBranchFiles = branchFiles(noteId, activeBranchId)
-            val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
-            android.util.Log.d(
-                TAG,
-                "loadNote start noteId=$noteId branchId=$activeBranchId snapshotExists=${activeBranchFiles.snapshotFile.exists()} snapshotBytes=${activeBranchFiles.snapshotFile.length()} opsExists=${activeBranchFiles.operationFile.exists()} opsBytes=${activeBranchFiles.operationFile.length()} mathExists=${mathSnapshotFile.exists()} mathBytes=${mathSnapshotFile.length()}"
-            )
             val pageContents = refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
             val inkBranches = branchStore.ensureBranches(noteId)
             val resolvedActiveBranchId = inkBranches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
-            val rebuilt = readMergedStrokes(noteId, resolvedActiveBranchId)
-            val operations = readOperations(noteId, resolvedActiveBranchId)
+            android.util.Log.d(TAG, "loadNote start noteId=$noteId branchId=$resolvedActiveBranchId")
+            val rebuilt = strokeBranchStore.readMergedStrokes(noteId, resolvedActiveBranchId)
+            val operations = strokeBranchStore.readOperations(noteId, resolvedActiveBranchId)
             val mathWidgets = readMathWidgets(noteId)
             val imageObjects = readImageObjects(noteId)
             android.util.Log.d(
                 TAG,
                 "loadNote done noteId=$noteId branchId=$resolvedActiveBranchId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})"
             )
-            if (rebuilt.isEmpty() && (activeBranchFiles.snapshotFile.exists() || activeBranchFiles.operationFile.exists())) {
-                android.util.Log.w(
-                    TAG,
-                    "loadNote empty result noteId=$noteId branchId=$resolvedActiveBranchId despite persisted files snapshotBytes=${activeBranchFiles.snapshotFile.length()} opsBytes=${activeBranchFiles.operationFile.length()}"
-                )
-            }
-            val maxStrokeId = maxPersistedStrokeId(noteId).coerceAtLeast(rebuilt.maxOfOrNull { it.id } ?: 0)
+            val maxStrokeId = strokeBranchStore
+                .maxPersistedStrokeId(noteId, inkBranches.map { it.branchId })
+                .coerceAtLeast(rebuilt.maxOfOrNull { it.id } ?: 0)
             strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
             NoteLoadResult(
                 strokes = rebuilt,
@@ -326,9 +288,11 @@ class NoteContentRepository(
             val normalizedBranches = branchStore.ensureBranches(noteId)
             val resolvedBranchId = normalizedBranches.firstOrNull { it.branchId == branchId }?.branchId
                 ?: DEFAULT_INK_BRANCH_ID
-            val strokes = readMergedStrokes(noteId, resolvedBranchId)
-            val operations = readOperations(noteId, resolvedBranchId)
-            val maxStrokeId = maxPersistedStrokeId(noteId).coerceAtLeast(strokes.maxOfOrNull { it.id } ?: 0)
+            val strokes = strokeBranchStore.readMergedStrokes(noteId, resolvedBranchId)
+            val operations = strokeBranchStore.readOperations(noteId, resolvedBranchId)
+            val maxStrokeId = strokeBranchStore
+                .maxPersistedStrokeId(noteId, normalizedBranches.map { it.branchId })
+                .coerceAtLeast(strokes.maxOfOrNull { it.id } ?: 0)
             strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
             InkBranchContent(
                 branchId = resolvedBranchId,
@@ -342,13 +306,8 @@ class NoteContentRepository(
         mutexFor(noteId).withLock {
             val sourceBranchId = branchStore.activeBranchId(noteId)
             val created = branchStore.createBranchFromCurrentMetadata(noteId, name)
-            val sourceStrokes = readMergedStrokeData(noteId, sourceBranchId).values.toList()
-            val targetFiles = branchFiles(noteId, created.branchId)
-            writeSnapshotAtomically(
-                targetFiles.snapshotFile,
-                targetFiles.operationFile,
-                NoteSnapshot(version = 4, strokes = sourceStrokes),
-            )
+            val sourceStrokes = strokeBranchStore.readMergedStrokeData(noteId, sourceBranchId).values.toList()
+            strokeBranchStore.writeSnapshot(noteId, created.branchId, sourceStrokes)
             android.util.Log.d(TAG, "createInkBranch noteId=$noteId id=${created.branchId} name=${created.name} sourceBranchId=$sourceBranchId")
             created
         }
@@ -357,7 +316,7 @@ class NoteContentRepository(
     override suspend fun createEmptyInkBranch(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val created = branchStore.createEmptyBranchMetadata(noteId, name)
-            appendOperationLocked(noteId, created.branchId, NoteOperation(type = OpType.CLEAR))
+            strokeBranchStore.initializeEmptyBranch(noteId, created.branchId)
             android.util.Log.d(TAG, "createEmptyInkBranch noteId=$noteId id=${created.branchId} name=${created.name}")
             created
         }
@@ -491,7 +450,7 @@ class NoteContentRepository(
             val existingContents = readPageContents(noteId)
             val branches = branchStore.ensureBranches(noteId)
             val branchIds = branches.map { it.branchId }.ifEmpty { listOf(DEFAULT_INK_BRANCH_ID) }
-            val allBranchStrokes = branchIds.flatMap { branchId -> readMergedStrokeData(noteId, branchId).values }
+            val allBranchStrokes = branchIds.flatMap { branchId -> strokeBranchStore.readMergedStrokeData(noteId, branchId).values }
             val allMathWidgets = readMathWidgets(noteId)
             val allImageObjects = readImageObjects(noteId)
             val highestKnownPageIndex = maxOf(
@@ -560,7 +519,7 @@ class NoteContentRepository(
                 pageContentFile = fileStore.pageContentFile(noteId),
                 snapshot = PageContentSnapshot(entries = updatedPageContents)
             )
-            shiftBranchPagesForPdfInsert(
+            strokeBranchStore.shiftPagesForPdfInsert(
                 noteId = noteId,
                 branchIds = branchIds,
                 insertedPageStart = insertedPageStart,
@@ -597,7 +556,7 @@ class NoteContentRepository(
         val mergedWidgets = existingWidgets.filterNot { it.pageIndex == pageIndex } + widgets.map { it.copy(pageIndex = pageIndex) }
         val snapshot = MathSnapshot(widgets = mergedWidgets.map { it.toSnapshot() })
         writeMathSnapshotAtomically(mathSnapshotFile, snapshot)
-        val strokes = readMergedStrokes(noteId, previewBranchId)
+        val strokes = strokeBranchStore.readMergedStrokes(noteId, previewBranchId)
         android.util.Log.d(
             TAG,
             "saveMathWidgets noteId=$noteId branchId=$previewBranchId pageIndex=$pageIndex incoming=${widgets.size} merged=${mergedWidgets.size} strokesForPreview=${strokes.size}"
@@ -619,13 +578,11 @@ class NoteContentRepository(
     }
 
     override suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
-        val strokeData = strokeManager.toStrokeData(stroke)
-        if (strokeData.points.isEmpty()) {
-            android.util.Log.w(TAG, "appendAdd skipped empty points noteId=$noteId branchId=$branchId strokeId=${stroke.id}")
-            return
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                strokeBranchStore.appendAdd(noteId, branchId, stroke)
+            }
         }
-        appendOperation(noteId, branchId, NoteOperation(type = OpType.ADD, stroke = strokeData))
-        android.util.Log.d(TAG, "appendAdd noteId=$noteId branchId=$branchId strokeId=${stroke.id} points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
     }
 
     override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
@@ -634,11 +591,11 @@ class NoteContentRepository(
     }
 
     override suspend fun appendRemoveMany(noteId: Long, branchId: String, targetIds: List<Int>) {
-        if (targetIds.isEmpty()) {
-            return
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                strokeBranchStore.appendRemoveMany(noteId, branchId, targetIds)
+            }
         }
-        appendOperation(noteId, branchId, NoteOperation(type = OpType.REMOVE_MANY, targetIds = targetIds))
-        android.util.Log.d(TAG, "appendRemoveMany noteId=$noteId branchId=$branchId ids=${targetIds.size}")
     }
 
     override suspend fun appendClear(noteId: Long) {
@@ -647,8 +604,11 @@ class NoteContentRepository(
     }
 
     override suspend fun appendClear(noteId: Long, branchId: String) {
-        appendOperation(noteId, branchId, NoteOperation(type = OpType.CLEAR))
-        android.util.Log.d(TAG, "appendClear noteId=$noteId branchId=$branchId")
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                strokeBranchStore.appendClear(noteId, branchId)
+            }
+        }
     }
 
     override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = withContext(Dispatchers.IO) {
@@ -665,28 +625,8 @@ class NoteContentRepository(
     }
 
     private fun compactLocked(noteId: Long, branchId: String, strokes: List<Stroke>): String? {
-        ensureBranchParent(noteId, branchId)
-        val files = branchFiles(noteId, branchId)
-        val mergedStrokeMap = readMergedStrokeData(noteId, branchId)
-        strokes
-            .map { strokeManager.toStrokeData(it) }
-            .filter { it.points.isNotEmpty() }
-            .forEach { strokeData ->
-                mergedStrokeMap[strokeData.id] = strokeData
-            }
-
-        val mergedStrokes = mergedStrokeMap.values.toList()
-        val snapshot = NoteSnapshot(version = 4, strokes = mergedStrokes)
-
-        writeSnapshotAtomically(files.snapshotFile, files.operationFile, snapshot)
-        android.util.Log.d(
-            TAG,
-            "compact noteId=$noteId branchId=$branchId snapshotStrokes=${mergedStrokes.size} pages=${strokeDataPageSummary(mergedStrokes)}"
-        )
+        val previewStrokes = strokeBranchStore.compact(noteId, branchId, strokes)
         return try {
-            val previewStrokes = mergedStrokes.mapNotNull { strokeData ->
-                strokeManager.buildStrokeFromData(strokeData)
-            }
             generatePreview(noteId, previewStrokes, readMathWidgets(noteId))
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
@@ -703,56 +643,6 @@ class NoteContentRepository(
 
     override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
         fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
-    }
-
-    private suspend fun appendOperation(noteId: Long, branchId: String, operation: NoteOperation) {
-        withContext(Dispatchers.IO) {
-            mutexFor(noteId).withLock {
-                appendOperationLocked(noteId, branchId, operation)
-            }
-        }
-    }
-
-    private fun appendOperationLocked(noteId: Long, branchId: String, operation: NoteOperation) {
-        ensureBranchParent(noteId, branchId)
-        val operationFile = branchFiles(noteId, branchId).operationFile
-        var payloadSize = 0
-        DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
-            val payload = proto.encodeToByteArray(NoteOperation.serializer(), operation)
-            payloadSize = payload.size
-            output.writeInt(payload.size)
-            output.write(payload)
-        }
-        android.util.Log.d(
-            TAG,
-            "appendOperation noteId=$noteId branchId=$branchId type=${operation.type} payloadBytes=$payloadSize opsBytesAfter=${operationFile.length()}"
-        )
-    }
-
-    private fun readSnapshot(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): NoteSnapshot? {
-        val snapshotFile = branchFiles(noteId, branchId).snapshotFile
-        if (!snapshotFile.exists()) {
-            android.util.Log.d(TAG, "readSnapshot missing noteId=$noteId branchId=$branchId path=${snapshotFile.absolutePath}")
-            return null
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(snapshotFile))).use { inputStream ->
-                val bytes = inputStream.readBytes()
-                val snapshot = proto.decodeFromByteArray(NoteSnapshot.serializer(), bytes)
-                android.util.Log.d(
-                    TAG,
-                    "readSnapshot ok noteId=$noteId branchId=$branchId fileBytes=${snapshotFile.length()} decodedBytes=${bytes.size} version=${snapshot.version} strokes=${snapshot.strokes.size} pages=${strokeDataPageSummary(snapshot.strokes)}"
-                )
-                snapshot
-            }
-        } catch (exception: Exception) {
-            android.util.Log.w(
-                TAG,
-                "readSnapshot failed noteId=$noteId branchId=$branchId fileBytes=${snapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
-                exception
-            )
-            null
-        }
     }
 
     private fun readPageContents(noteId: Long): List<PageContentData> {
@@ -786,54 +676,6 @@ class NoteContentRepository(
         } catch (t: Throwable) {
             android.util.Log.w(TAG, "readImageObjects failed noteId=$noteId", t)
             emptyList()
-        }
-    }
-
-    private suspend fun activeInkBranchId(noteId: Long): String = branchStore.activeBranchId(noteId)
-
-    private fun branchFiles(noteId: Long, branchId: String): InkBranchFiles {
-        return InkBranchFiles(
-            snapshotFile = fileStore.branchSnapshotFile(noteId, branchId),
-            operationFile = fileStore.branchOperationFile(noteId, branchId),
-        )
-    }
-
-    private fun ensureBranchParent(noteId: Long, branchId: String) {
-        fileStore.ensureNoteDir(noteId)
-        fileStore.ensureBranchDir(noteId, branchId)
-    }
-
-    private suspend fun maxPersistedStrokeId(noteId: Long): Int {
-        val branchIds = branchStore.ensureBranches(noteId).map { it.branchId }
-        return branchIds
-            .asSequence()
-            .mapNotNull { branchId -> readMergedStrokeData(noteId, branchId).keys.maxOrNull() }
-            .maxOrNull() ?: 0
-    }
-
-    private fun shiftBranchPagesForPdfInsert(
-        noteId: Long,
-        branchIds: List<String>,
-        insertedPageStart: Int,
-        insertedPageCount: Int,
-    ) {
-        branchIds.forEach { branchId ->
-            val files = branchFiles(noteId, branchId)
-            val mergedStrokeData = readMergedStrokeData(noteId, branchId).values.toList()
-
-            val shiftedStrokeSnapshot = NoteSnapshot(
-                version = 4,
-                strokes = mergedStrokeData.map { strokeData ->
-                    if (strokeData.pageIndex >= insertedPageStart) {
-                        strokeData.copy(pageIndex = strokeData.pageIndex + insertedPageCount)
-                    } else {
-                        strokeData
-                    }
-                }
-            )
-
-            ensureBranchParent(noteId, branchId)
-            writeSnapshotAtomically(files.snapshotFile, files.operationFile, shiftedStrokeSnapshot)
         }
     }
 
@@ -930,180 +772,6 @@ class NoteContentRepository(
         return normalizedWidgets
     }
 
-    private fun readMergedStrokeData(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): LinkedHashMap<Int, StrokeData> {
-        val snapshot = readSnapshot(noteId, branchId)
-        val operations = readOperations(noteId, branchId)
-        val strokeMap = LinkedHashMap<Int, StrokeData>()
-
-        snapshot?.strokes?.forEach { strokeMap[it.id] = it }
-        operations.forEach { operation ->
-            applyOperation(strokeMap, operation)
-        }
-
-        android.util.Log.d(
-            TAG,
-            "readMergedStrokeData noteId=$noteId branchId=$branchId snapshotStrokes=${snapshot?.strokes?.size ?: 0} ops=${operations.size} (${operationSummary(operations)}) merged=${strokeMap.size} pages=${strokeDataPageSummary(strokeMap.values)}"
-        )
-        return strokeMap
-    }
-
-    private fun readMergedStrokes(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): List<Stroke> {
-        val strokeMap = readMergedStrokeData(noteId, branchId)
-        val rebuilt = ArrayList<Stroke>(strokeMap.size)
-        var droppedCount = 0
-        strokeMap.values.forEach { strokeData ->
-            val rebuiltStroke = strokeManager.buildStrokeFromData(strokeData)
-            if (rebuiltStroke != null) {
-                rebuilt += rebuiltStroke
-            } else {
-                droppedCount += 1
-                if (droppedCount <= 3) {
-                    android.util.Log.w(
-                        TAG,
-                        "readMergedStrokes dropped noteId=$noteId branchId=$branchId strokeId=${strokeData.id} points=${strokeData.points.size} width=${strokeData.width} pageIndex=${strokeData.pageIndex}"
-                    )
-                }
-            }
-        }
-        if (droppedCount > 3) {
-            android.util.Log.w(TAG, "readMergedStrokes noteId=$noteId branchId=$branchId droppedAdditional=${droppedCount - 3}")
-        }
-        android.util.Log.d(
-            TAG,
-            "readMergedStrokes noteId=$noteId branchId=$branchId mergedData=${strokeMap.size} rebuilt=${rebuilt.size} dropped=$droppedCount pages=${strokePageSummary(rebuilt)}"
-        )
-        if (rebuilt.isEmpty() && strokeMap.isNotEmpty()) {
-            android.util.Log.w(TAG, "readMergedStrokes rebuilt empty noteId=$noteId branchId=$branchId while mergedData=${strokeMap.size}")
-        }
-        return rebuilt
-    }
-
-    private fun readOperations(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): List<NoteOperation> {
-        val operationFile = branchFiles(noteId, branchId).operationFile
-        if (!operationFile.exists()) {
-            android.util.Log.d(TAG, "readOperations missing noteId=$noteId branchId=$branchId path=${operationFile.absolutePath}")
-            return emptyList()
-        }
-        val operations = mutableListOf<NoteOperation>()
-        var breakReason = "eof"
-        val inputStream = DataInputStream(BufferedInputStream(FileInputStream(operationFile)))
-        inputStream.use { input ->
-            while (true) {
-                val size = try {
-                    input.readInt()
-                } catch (endOfFile: EOFException) {
-                    breakReason = "eof"
-                    break
-                }
-                if (size <= 0) {
-                    breakReason = "invalid-size:$size"
-                    break
-                }
-                if (size > maxOperationPayloadSize) {
-                    breakReason = "oversize:$size"
-                    android.util.Log.w(TAG, "readOperations invalid payload size=$size noteId=$noteId branchId=$branchId")
-                    break
-                }
-                val payload = ByteArray(size)
-                try {
-                    input.readFully(payload)
-                } catch (endOfFile: EOFException) {
-                    breakReason = "truncated:$size"
-                    android.util.Log.w(TAG, "readOperations truncated payload noteId=$noteId branchId=$branchId size=$size")
-                    break
-                }
-                try {
-                    val operation = proto.decodeFromByteArray(NoteOperation.serializer(), payload)
-                    operations.add(operation)
-                } catch (exception: Exception) {
-                    breakReason = "decode-failure:${exception::class.java.simpleName}"
-                    android.util.Log.w(TAG, "readOperations decode failure noteId=$noteId branchId=$branchId", exception)
-                    break
-                }
-            }
-        }
-        android.util.Log.d(
-            TAG,
-            "readOperations noteId=$noteId branchId=$branchId fileBytes=${operationFile.length()} ops=${operations.size} (${operationSummary(operations)}) stop=$breakReason"
-        )
-        return operations
-    }
-
-    private fun applyOperation(strokeMap: LinkedHashMap<Int, StrokeData>, operation: NoteOperation) {
-        when (operation.type) {
-            OpType.ADD -> {
-                val stroke = operation.stroke ?: return
-                strokeMap[stroke.id] = stroke
-            }
-            OpType.REMOVE_MANY -> {
-                operation.targetIds.forEach { targetId ->
-                    strokeMap.remove(targetId)
-                }
-            }
-            OpType.CLEAR -> {
-                strokeMap.clear()
-            }
-        }
-    }
-
-    private fun writeSnapshotAtomically(snapshotFile: File, operationFile: File, snapshot: NoteSnapshot) {
-        val parentFile = snapshotFile.parentFile ?: throw IOException("snapshot file missing parent directory")
-        val tempFile = File(parentFile, "snapshot.bin.tmp")
-        val backupFile = File(parentFile, "snapshot.bin.bak")
-
-        if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale snapshot backup")
-        }
-
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(NoteSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
-        android.util.Log.d(
-            TAG,
-            "writeSnapshotAtomically prepared path=${snapshotFile.absolutePath} tempBytes=${tempFile.length()} strokes=${snapshot.strokes.size}"
-        )
-
-        var replacedSnapshot = false
-        try {
-            if (snapshotFile.exists() && !snapshotFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing snapshot")
-            }
-            if (!tempFile.renameTo(snapshotFile)) {
-                throw IOException("Unable to replace snapshot")
-            }
-            replacedSnapshot = true
-
-            FileOutputStream(operationFile, false).use { }
-            android.util.Log.d(
-                TAG,
-                "writeSnapshotAtomically success path=${snapshotFile.absolutePath} snapshotBytes=${snapshotFile.length()} opsBytes=${operationFile.length()} strokes=${snapshot.strokes.size}"
-            )
-        } catch (exception: Exception) {
-            if (exception is java.util.concurrent.CancellationException) {
-                throw exception
-            }
-            android.util.Log.e(
-                TAG,
-                "writeSnapshotAtomically failed path=${snapshotFile.absolutePath} strokes=${snapshot.strokes.size}",
-                exception
-            )
-            if (replacedSnapshot) {
-                snapshotFile.delete()
-                if (backupFile.exists()) {
-                    backupFile.renameTo(snapshotFile)
-                }
-            }
-            throw exception
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
-            if (backupFile.exists() && replacedSnapshot) {
-                backupFile.delete()
-            }
-        }
-    }
 
     private fun writeMathSnapshotAtomically(mathSnapshotFile: File, snapshot: MathSnapshot) {
         val parentFile = mathSnapshotFile.parentFile ?: throw IOException("math snapshot file missing parent directory")

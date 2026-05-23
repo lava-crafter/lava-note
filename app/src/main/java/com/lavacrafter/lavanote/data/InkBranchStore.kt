@@ -26,12 +26,6 @@ class InkBranchStore(
     private companion object {
         const val TAG = "InkBranchStore"
     }
-
-    private data class InkBranchFiles(
-        val snapshotFile: File,
-        val operationFile: File,
-    )
-
     private val mutexByNote = mutableMapOf<Long, Mutex>()
 
     private fun mutexFor(noteId: Long): Mutex = synchronized(mutexByNote) {
