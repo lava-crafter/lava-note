@@ -37,7 +37,7 @@ fun resolveCanvasSurfaceModel(
     canvasDimensions: Size?,
     infiniteGridSizePx: Float = DEFAULT_INFINITE_GRID_SIZE_PX,
 ): CanvasSurfaceModel? {
-    if (canvasConfig.isInfinite) {
+    if (canvasConfig.format == CanvasFormat.INFINITE) {
         return CanvasSurfaceModel.Infinite(
             contentBounds = contentBounds?.let(::RectF),
             gridSizePx = infiniteGridSizePx,

@@ -67,7 +67,6 @@ internal class InkStrokeInputHandler(
         pointerId: Int,
         documentEvent: MotionEvent,
         pageSpec: PageSpec?,
-        pageBounds: RectF?,
         eventToDocumentMatrix: Matrix,
         isStylusLikeTool: Boolean,
     ): Boolean {
@@ -81,7 +80,6 @@ internal class InkStrokeInputHandler(
                         return false
                     }
                     val resolvedPageSpec = pageSpec ?: return false
-                    val resolvedPageBounds = pageBounds ?: return false
                     onActivePointerIdChanged(pointerId)
                     onUpdateTouchNavigationTracking(emptyList())
                     val strokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
@@ -95,13 +93,10 @@ internal class InkStrokeInputHandler(
                     onActivePredictionSessionChanged(if (predictionProfile.enabled) StrokePredictionSession(predictionProfile) else null)
                     state.activePredictionSession?.record(event)
                     onActiveStrokePageIndexChanged(resolvedPageSpec.index)
-                    onActiveStrokePageBoundsChanged(resolvedPageBounds)
-                    state.inProgressStrokeClipBounds = if (resolvedPageBounds.left >= 0f && resolvedPageBounds.top >= 0f) {
-                        RectF(resolvedPageBounds)
-                    } else {
-                        null
-                    }
-                    state.inProgressStrokeId = inkBackend.startStroke(documentEvent, activeBrush, resolvedPageSpec.index, resolvedPageBounds, currentStrokeUnitLengthCm())
+                    val pageBounds = RectF(0f, resolvedPageSpec.topPx, resolvedPageSpec.widthPx, resolvedPageSpec.bottomPx)
+                    onActiveStrokePageBoundsChanged(pageBounds)
+                    state.inProgressStrokeClipBounds = RectF(pageBounds)
+                    state.inProgressStrokeId = inkBackend.startStroke(documentEvent, activeBrush, resolvedPageSpec.index, pageBounds, currentStrokeUnitLengthCm())
                     val inkBrush = inkBackend.createInkBrush(activeBrush)
                     val inkInputTransform = viewport.inkInputTransform()
                     state.inProgressInkId = inkBackend.startInkStroke(inkView, event, pointerId, inkBrush, strokeEventToDocumentMatrix, inkInputTransform.strokeToWorldMatrix)

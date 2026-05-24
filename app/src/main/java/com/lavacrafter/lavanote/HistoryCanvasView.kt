@@ -59,14 +59,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     @Volatile
     private var lastSnapshotInvalidateUptimeMs: Long = 0L
     @Volatile
-    private var pendingSnapshotInvalidate: Boolean = false
-    @Volatile
     private var pendingSettleInvalidate: Boolean = false
-    private val snapshotInvalidateRunnable = Runnable {
-        pendingSnapshotInvalidate = false
-        lastSnapshotInvalidateUptimeMs = SystemClock.uptimeMillis()
-        postInvalidateOnAnimation()
-    }
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
@@ -138,10 +131,20 @@ class HistoryCanvasView @JvmOverloads constructor(
         setWillNotDraw(false)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
-            scheduleSnapshotInvalidate()
+            val now = SystemClock.uptimeMillis()
+            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
+                return@setOnSnapshotCachedListener
+            }
+            lastSnapshotInvalidateUptimeMs = now
+            postInvalidateOnAnimation()
         }
         com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared().setOnSnapshotCachedListener {
-            scheduleSnapshotInvalidate()
+            val now = SystemClock.uptimeMillis()
+            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
+                return@setOnSnapshotCachedListener
+            }
+            lastSnapshotInvalidateUptimeMs = now
+            postInvalidateOnAnimation()
         }
     }
 
@@ -289,33 +292,8 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        cancelSnapshotInvalidate()
         cancelSettleInvalidate()
         super.onDetachedFromWindow()
-    }
-
-    private fun scheduleSnapshotInvalidate() {
-        val now = SystemClock.uptimeMillis()
-        val elapsedMs = now - lastSnapshotInvalidateUptimeMs
-        if (elapsedMs >= SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
-            cancelSnapshotInvalidate()
-            lastSnapshotInvalidateUptimeMs = now
-            postInvalidateOnAnimation()
-            return
-        }
-        if (pendingSnapshotInvalidate) {
-            return
-        }
-        pendingSnapshotInvalidate = true
-        postDelayed(snapshotInvalidateRunnable, SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS - elapsedMs)
-    }
-
-    private fun cancelSnapshotInvalidate() {
-        if (!pendingSnapshotInvalidate) {
-            return
-        }
-        removeCallbacks(snapshotInvalidateRunnable)
-        pendingSnapshotInvalidate = false
     }
 
     private fun isEffectivelyInteracting(): Boolean {

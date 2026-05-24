@@ -56,7 +56,6 @@ import com.lavacrafter.notes.canvas.input.CanvasRouteInputEnvironmentFactory
 import com.lavacrafter.notes.canvas.input.handleViewportGestures
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
-import com.lavacrafter.notes.canvas.input.stylusOnlyInteractionGate
 import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
@@ -135,7 +134,6 @@ fun CanvasScreen(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
-    var noteCanvasConfig by remember(noteId) { mutableStateOf<CanvasConfig?>(null) }
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val canvasUiState = rememberCanvasUiState(
@@ -146,7 +144,7 @@ fun CanvasScreen(
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
-    val canvasConfig = noteCanvasConfig ?: defaultCanvasConfig
+    val canvasConfig = defaultCanvasConfig
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
     val session = rememberCanvasSession(
         noteId = noteId,
@@ -389,14 +387,13 @@ fun CanvasScreen(
     }
     LaunchedEffect(noteId, pdfImport.refreshToken) {
         val loadResult = loadController.loadNote()
-        noteCanvasConfig = loadResult.canvasConfig
         loadUiResetController.resetAfterLoad(
             loadResult = loadResult,
-            defaultCanvasPageHeight = (loadResult.canvasConfig ?: defaultCanvasConfig).dimensions?.height?.toFloat(),
+            defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
         )
     }
     
-    val stylusOnlyInteractionEnabled = isStylusOnlyFlow
+    var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
     var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
 
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
@@ -441,7 +438,7 @@ fun CanvasScreen(
 
     val currentBrush = brushController.currentBrush(selectedToolType)
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
-    val stylusOnlyInteractionEnabledState = rememberUpdatedState(stylusOnlyInteractionEnabled)
+    val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
     val touchNavigationActiveState = rememberUpdatedState(inputRouteState.touchNavigationActive)
     val currentBrushState = rememberUpdatedState(currentBrush)
 
@@ -635,6 +632,7 @@ fun CanvasScreen(
             pageLayout = pageLayout,
             offsetX = offsetX,
             offsetY = offsetY,
+            viewportScale = scale,
             currentCanvasScale = currentCanvasScale(),
             topAnchorY = canvasTopInsetPx(),
         )
@@ -727,7 +725,6 @@ fun CanvasScreen(
                 resolvePageSpecForPoint(
                     pageLayout = pageLayout,
                     documentPoint = point,
-                    canvasConfig = canvasConfig,
                     fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
                     fallbackPageHeightPx = viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat()
                 )
@@ -736,11 +733,12 @@ fun CanvasScreen(
             currentBrushProvider = { currentBrushState.value },
             currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
             selectedToolTypeProvider = { selectedToolTypeState.value },
-            palmRejectionEnabledProvider = { stylusOnlyInteractionEnabledState.value },
+            palmRejectionEnabledProvider = { palmRejectionEnabledState.value },
         )
 
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
             environment = inputEnvironment,
+            isStylusLikeToolType = canvasInputRouter::isStylusLikeToolType,
             isSamsungSpenLike = ::isSamsungSpenLike,
             onApplyTouchNavigationGesture = { event ->
                 canvasInputRouter.applyTouchNavigationGesture(
@@ -773,12 +771,11 @@ fun CanvasScreen(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars)
-            .stylusOnlyInteractionGate(stylusOnlyInteractionEnabledState.value)
-            .pointerInput(stylusOnlyInteractionEnabled, selectedToolType) {
+            .pointerInput(palmRejectionEnabled, selectedToolType) {
                 handleViewportGestures(
                     state = canvasUiState,
                     touchNavigationActive = { touchNavigationActiveState.value },
-                    stylusOnlyInteractionEnabled = { stylusOnlyInteractionEnabledState.value },
+                    palmRejectionEnabled = { palmRejectionEnabledState.value },
                     fastScrollDragging = { fastScrollDraggingState.value },
                     currentCanvasScale = ::currentCanvasScale,
                     minCanvasScale = { minCanvasScale },
@@ -810,7 +807,7 @@ fun CanvasScreen(
                     scheduleHistoryPrefetch = ::scheduleHistoryPrefetch,
                     setTransforming = { isTransforming = it },
                     setHistoryCanvasInteracting = { historyCanvasViewRef.value?.setInteracting(it) },
-                    canStartViewportFling = { canvasConfig.isInfinite || (canvasDimensions != null && pageLayout != null) },
+                    canStartViewportFling = { canvasDimensions != null && pageLayout != null },
                     shouldIgnoreGestureStart = { position ->
                         toolbarRouteBindings.sidebarVisible && position.x <= with(density) { 280.dp.toPx() }
                     },
@@ -877,7 +874,7 @@ fun CanvasScreen(
                             CanvasSelectionOverlayTouchInput(
                                 event = event,
                                 selectedToolIsLasso = selectedToolTypeState.value == ToolType.LASSO,
-                                palmRejectionEnabled = stylusOnlyInteractionEnabledState.value,
+                                palmRejectionEnabled = palmRejectionEnabledState.value,
                                 isSamsungSpenLike = ::isSamsungSpenLike,
                                 currentScale = currentCanvasScale(),
                                 screenToDocument = { point -> viewportTransform.screenToDocument(point) },
@@ -894,7 +891,6 @@ fun CanvasScreen(
         },
         overlayLayer = {
             CanvasOverlayLayer(
-                stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabledState.value,
                 state = CanvasOverlayUiState.from(
                     pageLayout = pageLayout,
                     pageCount = pageCount,
@@ -1159,7 +1155,6 @@ fun CanvasScreen(
             )
 
             CanvasChromeLayer(
-                stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabledState.value,
                 controller = canvasController,
                 toolbarUiState = CanvasToolbarUiState.from(
                     toolbarConfig = toolbarConfig,
@@ -1168,7 +1163,6 @@ fun CanvasScreen(
                     pdfImportInFlight = pdfImport.inFlight,
                     imageImportInFlight = imageImport.inFlight,
                     pdfExportInFlight = pdfExport.inFlight,
-                    canvasConfig = canvasConfig,
                 ),
                 dialogsUiState = dialogState.toCanvasDialogsUiState(
                     noteId = noteId,

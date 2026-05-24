@@ -128,23 +128,6 @@ class PageIndexedStrokeList(
         }
     }
 
-    fun visibleStrokes(viewportRect: RectF? = null): List<Stroke> {
-        val queryRect = viewportRect ?: return backing.toList()
-        if (queryRect.width() <= 0f || queryRect.height() <= 0f) {
-            return backing.toList()
-        }
-
-        val candidateStrokes = LinkedHashSet<Stroke>()
-        val cellKeys = cellKeysForBounds(queryRect)
-        spatialIndexByPage.values.forEach { pageSpatialIndex ->
-            cellKeys.forEach { cellKey ->
-                pageSpatialIndex[cellKey]?.let { candidateStrokes.addAll(it) }
-            }
-        }
-        strokesWithoutSpatialIndexByPage.values.forEach { candidateStrokes.addAll(it) }
-        return candidateStrokes.toList()
-    }
-
     private fun addToPageBucket(stroke: Stroke) {
         strokesByPage.getOrPut(stroke.pageIndex) { mutableListOf() }.add(stroke)
     }
@@ -271,10 +254,6 @@ class DrawingData {
 
     fun strokesInPage(pageIndex: Int, viewportRect: RectF? = null): List<Stroke> {
         return strokes.strokesInPage(pageIndex, viewportRect)
-    }
-
-    fun visibleStrokes(viewportRect: RectF? = null): List<Stroke> {
-        return strokes.visibleStrokes(viewportRect)
     }
 
     fun maxPageIndex(): Int {

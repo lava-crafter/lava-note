@@ -51,7 +51,6 @@ internal data class CanvasToolbarUiState(
     val selectedShapeMode: ShapeToolMode,
     val imageImportInFlight: Boolean,
     val pdfExportInFlight: Boolean,
-    val showAddPageAction: Boolean,
 ) {
     companion object {
         fun from(
@@ -61,7 +60,6 @@ internal data class CanvasToolbarUiState(
             pdfImportInFlight: Boolean,
             imageImportInFlight: Boolean,
             pdfExportInFlight: Boolean,
-            canvasConfig: CanvasConfig,
         ): CanvasToolbarUiState {
             return CanvasToolbarUiState(
                 toolbarConfig = toolbarConfig,
@@ -79,7 +77,6 @@ internal data class CanvasToolbarUiState(
                 selectedShapeMode = routeBindings.selectedShapeMode,
                 imageImportInFlight = imageImportInFlight,
                 pdfExportInFlight = pdfExportInFlight,
-                showAddPageAction = !canvasConfig.isInfinite,
             )
         }
     }
@@ -111,13 +108,11 @@ internal data class CanvasDialogsUiState(
 
 @Composable
 internal fun BoxScope.CanvasChromeLayer(
-    stylusOnlyInteractionEnabled: Boolean,
     controller: CanvasController,
     toolbarUiState: CanvasToolbarUiState,
     dialogsUiState: CanvasDialogsUiState,
 ) {
     CanvasToolbarLayer(
-        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
         toolbarConfig = toolbarUiState.toolbarConfig,
         onToolbarPositionChanged = controller.toolbarActions.onToolbarPositionChanged,
         onToolbarBoundsChanged = controller.toolbarActions.onToolbarBoundsChanged,
@@ -147,7 +142,6 @@ internal fun BoxScope.CanvasChromeLayer(
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,
         onAddPage = controller.toolbarActions.onAddPage,
-        showAddPageAction = toolbarUiState.showAddPageAction,
         imageImportInFlight = toolbarUiState.imageImportInFlight,
         onImportImage = controller.importExportActions.onImportImage,
         pdfExportInFlight = toolbarUiState.pdfExportInFlight,
@@ -155,7 +149,6 @@ internal fun BoxScope.CanvasChromeLayer(
     )
 
     CanvasDialogs(
-        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
         showPdfImportDialog = dialogsUiState.showPdfImportDialog,
         pdfImportAnchorPageIndex = dialogsUiState.pdfImportAnchorPageIndex,
         pdfImportAnchorPageCount = dialogsUiState.pdfImportAnchorPageCount,

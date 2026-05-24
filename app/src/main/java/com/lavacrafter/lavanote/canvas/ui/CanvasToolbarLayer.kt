@@ -62,10 +62,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.PdfImportInsertionPoint
-import com.lavacrafter.notes.canvas.input.stylusOnlyInteractionGate
-import com.lavacrafter.notes.canvas.input.stylusOnlyPopupProperties
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
 import com.lavacrafter.notes.model.ToolType
@@ -78,7 +77,6 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
 
 @Composable
 internal fun BoxScope.CanvasToolbarLayer(
-    stylusOnlyInteractionEnabled: Boolean,
     toolbarConfig: ToolbarLayoutConfig,
     onToolbarPositionChanged: (ToolbarPosition) -> Unit,
     onToolbarBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit,
@@ -108,14 +106,12 @@ internal fun BoxScope.CanvasToolbarLayer(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
-    showAddPageAction: Boolean,
     imageImportInFlight: Boolean,
     onImportImage: () -> Unit,
     pdfExportInFlight: Boolean,
     onOpenPdfExport: () -> Unit,
 ) {
     FloatingNoteToolbar(
-        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
         config = toolbarConfig,
         onPositionChanged = onToolbarPositionChanged,
         onBoundsChanged = onToolbarBoundsChanged,
@@ -126,12 +122,11 @@ internal fun BoxScope.CanvasToolbarLayer(
                     icon = Icons.Default.Draw,
                     isSelected = selectedToolType == ToolType.PEN,
                     onClick = {
-                        if (selectedToolType == ToolType.PEN) onActiveMenuToolChange(if (activeMenuTool == ToolType.PEN) null else ToolType.PEN)
+                        if (selectedToolType == ToolType.PEN) onActiveMenuToolChange(ToolType.PEN)
                         onSelectedToolTypeChange(ToolType.PEN)
                     },
                     showMenu = activeMenuTool == ToolType.PEN,
-                    onDismissMenu = { onActiveMenuToolChange(null) },
-                    stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
+                    onDismissMenu = { onActiveMenuToolChange(null) }
                 ) {
                     BrushSettingsPanel(
                         toolType = ToolType.PEN,
@@ -154,12 +149,11 @@ internal fun BoxScope.CanvasToolbarLayer(
                     icon = Icons.Default.Brush,
                     isSelected = selectedToolType == ToolType.HIGHLIGHTER,
                     onClick = {
-                        if (selectedToolType == ToolType.HIGHLIGHTER) onActiveMenuToolChange(if (activeMenuTool == ToolType.HIGHLIGHTER) null else ToolType.HIGHLIGHTER)
+                        if (selectedToolType == ToolType.HIGHLIGHTER) onActiveMenuToolChange(ToolType.HIGHLIGHTER)
                         onSelectedToolTypeChange(ToolType.HIGHLIGHTER)
                     },
                     showMenu = activeMenuTool == ToolType.HIGHLIGHTER,
-                    onDismissMenu = { onActiveMenuToolChange(null) },
-                    stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
+                    onDismissMenu = { onActiveMenuToolChange(null) }
                 ) {
                     BrushSettingsPanel(
                         toolType = ToolType.HIGHLIGHTER,
@@ -182,12 +176,11 @@ internal fun BoxScope.CanvasToolbarLayer(
                     icon = Icons.Default.CleaningServices,
                     isSelected = selectedToolType == ToolType.ERASER,
                     onClick = {
-                        if (selectedToolType == ToolType.ERASER) onActiveMenuToolChange(if (activeMenuTool == ToolType.ERASER) null else ToolType.ERASER)
+                        if (selectedToolType == ToolType.ERASER) onActiveMenuToolChange(ToolType.ERASER)
                         onSelectedToolTypeChange(ToolType.ERASER)
                     },
                     showMenu = activeMenuTool == ToolType.ERASER,
-                    onDismissMenu = { onActiveMenuToolChange(null) },
-                    stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
+                    onDismissMenu = { onActiveMenuToolChange(null) }
                 ) {
                     EraserSettingsPanel(eraserSize = eraserSize, onEraserSizeChange = onEraserSizeChange)
                 }
@@ -235,13 +228,12 @@ internal fun BoxScope.CanvasToolbarLayer(
                     icon = Icons.Default.Hexagon,
                     isSelected = selectedToolType == ToolType.SHAPES,
                     onClick = {
-                        if (selectedToolType == ToolType.SHAPES) onActiveMenuToolChange(if (activeMenuTool == ToolType.SHAPES) null else ToolType.SHAPES)
+                        if (selectedToolType == ToolType.SHAPES) onActiveMenuToolChange(ToolType.SHAPES)
                         onShapesModeEnabled()
                         onSelectedToolTypeChange(ToolType.SHAPES)
                     },
                     showMenu = activeMenuTool == ToolType.SHAPES,
-                    onDismissMenu = { onActiveMenuToolChange(null) },
-                    stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
+                    onDismissMenu = { onActiveMenuToolChange(null) }
                 ) {
                     ShapeSettingsPanel(
                         selectedMode = selectedShapeMode,
@@ -275,7 +267,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             .padding(16.dp)
     ) {
         FloatingActionButton(
-            onClick = { showMoreMenu = !showMoreMenu },
+            onClick = { showMoreMenu = true },
             shape = CircleShape,
             containerColor = ComposeColor(0xD9303030),
             contentColor = ComposeColor.White,
@@ -284,15 +276,8 @@ internal fun BoxScope.CanvasToolbarLayer(
             Icon(Icons.Default.MoreVert, contentDescription = "More options")
         }
 
-        DropdownMenu(
-            expanded = showMoreMenu,
-            onDismissRequest = { showMoreMenu = false },
-            modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
-            properties = stylusOnlyPopupProperties(stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled),
-        ) {
-            if (showAddPageAction) {
-                DropdownMenuItem(text = { Text("Add page") }, onClick = { onAddPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Add, null) })
-            }
+        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+            DropdownMenuItem(text = { Text("Add page") }, onClick = { onAddPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Add, null) })
             DropdownMenuItem(text = { Text("Import PDF") }, onClick = { onOpenPdfImport(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) })
             DropdownMenuItem(
                 text = { Text(if (imageImportInFlight) "Importing image..." else "Import Image") },
@@ -353,7 +338,6 @@ internal fun ToolButtonWithMenu(
     onClick: () -> Unit,
     showMenu: Boolean,
     onDismissMenu: () -> Unit,
-    stylusOnlyInteractionEnabled: Boolean,
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     Box {
@@ -363,12 +347,8 @@ internal fun ToolButtonWithMenu(
         DropdownMenu(
             expanded = showMenu,
             onDismissRequest = onDismissMenu,
-            modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
             offset = DpOffset(0.dp, 10.dp),
-            properties = stylusOnlyPopupProperties(
-                focusable = true,
-                stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
-            )
+            properties = PopupProperties(focusable = true)
         ) {
             menuContent()
         }

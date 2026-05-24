@@ -54,7 +54,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -63,8 +62,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -74,8 +71,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.lavacrafter.notes.canvas.input.stylusOnlyInteractionGate
-import com.lavacrafter.notes.canvas.input.stylusOnlyPopupProperties
+import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.InkBranchMeta
@@ -179,7 +175,6 @@ internal data class CanvasOverlayUiState(
 
 @Composable
 internal fun BoxScope.CanvasOverlayLayer(
-    stylusOnlyInteractionEnabled: Boolean,
     state: CanvasOverlayUiState,
     onDismissSelectionMenu: () -> Unit,
     onCutSelection: () -> Unit,
@@ -220,18 +215,9 @@ internal fun BoxScope.CanvasOverlayLayer(
     val activeInkBranchId = state.activeInkBranchId
     val branchActionInFlight = state.branchActionInFlight
     val noteContentFileStore = state.noteContentFileStore
-    val showPagedUi = !canvasConfig.isInfinite
-    var sidebarMode by remember(showPagedUi) {
-        mutableStateOf(if (showPagedUi) CanvasSidebarMode.Pages else CanvasSidebarMode.Branches)
-    }
+    var sidebarMode by remember { mutableStateOf(CanvasSidebarMode.Pages) }
 
-    LaunchedEffect(showPagedUi) {
-        if (!showPagedUi && sidebarMode == CanvasSidebarMode.Pages) {
-            sidebarMode = CanvasSidebarMode.Branches
-        }
-    }
-
-    if (showPagedUi && pageLayout != null && pageCount > 0) {
+    if (pageLayout != null && pageCount > 0) {
         ComposeCanvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -288,35 +274,27 @@ internal fun BoxScope.CanvasOverlayLayer(
             DropdownMenu(
                 expanded = true,
                 onDismissRequest = onDismissSelectionMenu,
-                modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
                 offset = androidx.compose.ui.unit.DpOffset(0.dp, 0.dp),
-                properties = stylusOnlyPopupProperties(
-                    focusable = true,
-                    stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
-                )
+                properties = PopupProperties(focusable = true)
             ) {
                 val imageSelected = selectedImageObjectId != null
                 DropdownMenuItem(text = { Text("剪切") }, onClick = onCutSelection, enabled = !imageSelected)
                 DropdownMenuItem(text = { Text("复制") }, onClick = onCopySelection, enabled = !imageSelected)
                 DropdownMenuItem(text = { Text("删除") }, onClick = onDeleteSelection)
-                DropdownMenuItem(text = { Text("关闭") }, onClick = onDismissSelectionMenu)
             }
         }
     }
 
-    if (showPagedUi) {
-        RightFastScrollIndicator(
-            visible = fastScrollVisible,
-            progress = scrollProgress,
-            onDragStateChange = onFastScrollDragStateChange,
-            onProgressChange = onFastScrollProgressChange,
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .stylusOnlyInteractionGate(stylusOnlyInteractionEnabled)
-                .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
-        )
-    }
+    RightFastScrollIndicator(
+        visible = fastScrollVisible,
+        progress = scrollProgress,
+        onDragStateChange = onFastScrollDragStateChange,
+        onProgressChange = onFastScrollProgressChange,
+        modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .fillMaxHeight()
+            .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
+    )
 
     AnimatedVisibility(
         visible = sidebarVisible,
@@ -326,44 +304,28 @@ internal fun BoxScope.CanvasOverlayLayer(
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(280.dp)
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(pass = PointerEventPass.Final)
-                            event.changes.forEach { change ->
-                                if (change.pressed) {
-                                    change.consume()
-                                }
-                            }
-                        }
-                    }
-                },
+                .width(280.dp),
             color = ComposeColor(0xFF303030)
         ) {
             CanvasSidebar(
                 mode = sidebarMode,
                 onModeChange = { sidebarMode = it },
-                showPagesTab = showPagedUi,
                 pagesContent = {
-                    if (showPagedUi) {
-                        PageThumbnailList(
-                            pageLayout = pageLayout,
-                            drawingData = drawingData,
-                            canvasConfig = canvasConfig,
-                            canvasPageGapPx = canvasPageGapPx,
-                            noteId = noteId,
-                            pageContents = pageContents,
-                            imageObjects = imageObjects,
-                            activeInkBranchId = activeInkBranchId,
-                            noteContentFileStore = noteContentFileStore,
-                            onPageSelected = onPageSelected,
-                        )
-                    }
+                    PageThumbnailList(
+                        pageLayout = pageLayout,
+                        drawingData = drawingData,
+                        canvasConfig = canvasConfig,
+                        canvasPageGapPx = canvasPageGapPx,
+                        noteId = noteId,
+                        pageContents = pageContents,
+                        imageObjects = imageObjects,
+                        activeInkBranchId = activeInkBranchId,
+                        noteContentFileStore = noteContentFileStore,
+                        onPageSelected = onPageSelected,
+                    )
                 },
                 branchesContent = {
                     InkBranchSidebar(
-                        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
                         branches = inkBranches,
                         activeBranchId = activeInkBranchId,
                         branchActionInFlight = branchActionInFlight,

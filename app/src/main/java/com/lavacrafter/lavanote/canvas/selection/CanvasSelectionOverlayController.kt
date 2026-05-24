@@ -36,7 +36,6 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.imageObjectSelectionBounds
 import com.lavacrafter.notes.isImageTransformHandle
-import com.lavacrafter.notes.canvas.input.StylusInputPolicy
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -244,31 +243,33 @@ internal class CanvasSelectionOverlayController(
     fun handleTouchEvent(
         input: CanvasSelectionOverlayTouchInput,
     ): Boolean {
+        selectionOverlayLongPressDetector?.onTouchEvent(input.event)
+
         val actionIndex = input.event.actionIndex
         val pointerId = input.event.getPointerId(actionIndex)
         val pointerIndex = when (input.event.actionMasked) {
-            MotionEvent.ACTION_MOVE,
-            MotionEvent.ACTION_CANCEL -> if (activePointerId != -1) input.event.findPointerIndex(activePointerId) else actionIndex
+            MotionEvent.ACTION_MOVE -> if (activePointerId != -1) input.event.findPointerIndex(activePointerId) else actionIndex
             else -> actionIndex
-        }
-        if (input.palmRejectionEnabled && !StylusInputPolicy.isStylusLike(input.event, pointerIndex, input.isSamsungSpenLike)) {
-            if (input.event.actionMasked == MotionEvent.ACTION_CANCEL || pointerId == activePointerId) {
-                requestDisallowIntercept(false)
-                activePointerId = -1
-            }
-            return true
         }
         if (!input.selectedToolIsLasso || pointerIndex == -1) {
             return false
         }
-
-        selectionOverlayLongPressDetector?.onTouchEvent(input.event)
+        if (input.palmRejectionEnabled) {
+            val toolType = input.event.getToolType(pointerIndex)
+            val allowed =
+                toolType == MotionEvent.TOOL_TYPE_STYLUS ||
+                    toolType == MotionEvent.TOOL_TYPE_ERASER ||
+                    input.event.isFromSource(android.view.InputDevice.SOURCE_STYLUS) ||
+                    input.isSamsungSpenLike(input.event)
+            if (!allowed) {
+                return false
+            }
+        }
 
         val currentPoint = input.screenToDocument(Offset(input.event.getX(actionIndex), input.event.getY(actionIndex)))
         val pageIndex = resolvePageSpecForPoint(
             pageLayout = currentPageLayoutProvider(),
             documentPoint = currentPoint,
-            canvasConfig = canvasConfigProvider(),
             fallbackPageWidthPx = canvasConfigProvider().dimensions?.width?.toFloat(),
             fallbackPageHeightPx = currentDocumentHeightProvider() ?: canvasConfigProvider().dimensions?.height?.toFloat(),
         )?.index
@@ -378,7 +379,6 @@ internal class CanvasSelectionOverlayController(
         val targetPageSpec = resolvePageSpecForPoint(
             pageLayout = pageLayout,
             documentPoint = anchorDocument,
-            canvasConfig = canvasConfig,
             fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
             fallbackPageHeightPx = currentDocumentHeightProvider() ?: canvasConfig.dimensions?.height?.toFloat(),
         ) ?: return false

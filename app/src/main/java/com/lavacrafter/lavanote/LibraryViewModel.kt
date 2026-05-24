@@ -73,9 +73,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             folderId = folderId,
             canvasWidth = width,
             canvasHeight = height,
-            canvasPageHeight = height,
-            canvasFormat = config.format.name,
-            canvasOrientation = config.orientation.name
+            canvasPageHeight = height
         ))
         emit(id)
     }

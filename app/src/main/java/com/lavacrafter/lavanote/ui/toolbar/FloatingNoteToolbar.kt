@@ -41,12 +41,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.lavacrafter.notes.canvas.input.consumeNonStylusPointers
 import kotlin.math.roundToInt
 
 @Composable
 fun FloatingNoteToolbar(
-    stylusOnlyInteractionEnabled: Boolean = false,
     config: ToolbarLayoutConfig,
     onPositionChanged: (ToolbarPosition) -> Unit,
     onBoundsChanged: (Rect) -> Unit = {},
@@ -89,7 +87,6 @@ fun FloatingNoteToolbar(
                         )
                     )
                 }
-                .consumeNonStylusPointers(stylusOnlyInteractionEnabled)
                 .pointerInput(
                     config.orientation,
                     viewportWidthPx,

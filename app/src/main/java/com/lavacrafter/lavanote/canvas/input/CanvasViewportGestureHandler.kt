@@ -24,13 +24,14 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import com.lavacrafter.notes.canvas.CanvasUiState
 
 internal suspend fun PointerInputScope.handleViewportGestures(
     state: CanvasUiState,
     touchNavigationActive: () -> Boolean,
-    stylusOnlyInteractionEnabled: () -> Boolean,
+    palmRejectionEnabled: () -> Boolean,
     fastScrollDragging: () -> Boolean,
     currentCanvasScale: () -> Float,
     minCanvasScale: () -> Float,
@@ -61,21 +62,15 @@ internal suspend fun PointerInputScope.handleViewportGestures(
         do {
             val event = awaitPointerEvent()
             val validChanges = event.changes.filter { !it.isConsumed }
-            val hasStylus = validChanges.any { StylusInputPolicy.isStylusLike(it.type) }
+            val hasStylus = validChanges.any { it.type == PointerType.Stylus || it.type == PointerType.Eraser }
             val isMultiTouch = validChanges.size >= 2
-            if (stylusOnlyInteractionEnabled()) {
-                val blockedChanges = validChanges.filterNot { StylusInputPolicy.isStylusLike(it.type) }
-                if (blockedChanges.isNotEmpty()) {
-                    blockedChanges.forEach { it.consume() }
-                    continue
-                }
-            }
+            val isSingleFingerTouch = validChanges.size == 1 && validChanges.firstOrNull()?.type == PointerType.Touch
             val isViewportGesture =
                 !touchNavigationActive() &&
                     !fastScrollDragging() &&
                     validChanges.isNotEmpty() &&
                     !hasStylus &&
-                    isMultiTouch
+                    (isMultiTouch || (palmRejectionEnabled() && isSingleFingerTouch))
 
             if (isViewportGesture) {
                 if (!canvasTransformActive) {
