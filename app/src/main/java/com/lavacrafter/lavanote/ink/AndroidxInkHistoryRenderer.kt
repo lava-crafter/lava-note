@@ -29,8 +29,10 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.documentBounds
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasSurfaceModel
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.model.resolveCanvasSurfaceModel
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -57,6 +59,15 @@ data class InkHistoryRenderState(
 ) {
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
+    }
+
+    val surfaceModel: CanvasSurfaceModel? by lazy(LazyThreadSafetyMode.NONE) {
+        resolveCanvasSurfaceModel(
+            canvasConfig = canvasConfig,
+            pageLayout = pageLayout,
+            contentBounds = null,
+            canvasDimensions = canvasDimensions,
+        )
     }
 }
 
@@ -97,7 +108,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         try {
             canvas.concat(documentToScreenMatrix)
 
-            if (state.canvasConfig.isInfinite) {
+            if (state.surfaceModel is CanvasSurfaceModel.Infinite) {
                 renderInfinite(canvas, state, drawingData, visibleRect, strokeDrawer)
                 return
             }
@@ -257,7 +268,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         visibleRect: RectF?,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
     ) {
-        drawInfiniteBackgroundGrid(canvas, visibleRect)
+        drawInfiniteBackgroundGrid(canvas, visibleRect, state)
 
         if (state.renderImageObjects) {
             val noteId = state.noteId
@@ -303,10 +314,11 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
     private fun drawInfiniteBackgroundGrid(
         canvas: Canvas,
         visibleRect: RectF?,
+        state: InkHistoryRenderState,
     ) {
         val rect = visibleRect ?: return
-        val majorStepPx = 240f
-        val minorStepPx = 48f
+        val minorStepPx = (state.surfaceModel as? CanvasSurfaceModel.Infinite)?.gridSizePx ?: 48f
+        val majorStepPx = minorStepPx * 5f
         val majorPaint = android.graphics.Paint().apply {
             color = android.graphics.Color.argb(28, 70, 70, 70)
             strokeWidth = 1f

@@ -20,6 +20,8 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.canvasConfigFromNoteStorage
 
 @Entity(
     tableName = "notes",
@@ -42,5 +44,14 @@ data class NoteEntity(
     val previewPath: String? = null,
     val canvasWidth: Float? = null,
     val canvasHeight: Float? = null,
-    val canvasPageHeight: Float? = null
+    val canvasPageHeight: Float? = null,
+    val canvasFormat: String? = null,
+    val canvasOrientation: String? = null,
+)
+
+fun NoteEntity.resolvedCanvasConfig(): CanvasConfig = canvasConfigFromNoteStorage(
+    formatValue = canvasFormat,
+    orientationValue = canvasOrientation,
+    width = canvasWidth,
+    pageHeight = canvasPageHeight,
 )

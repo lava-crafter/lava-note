@@ -8,8 +8,11 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteLoadResult
+import com.lavacrafter.notes.data.resolvedCanvasConfig
+import com.lavacrafter.notes.model.CanvasConfig
 
 internal data class CanvasLoadResult(
+    val canvasConfig: CanvasConfig?,
     val savedCanvasWidth: Float?,
     val savedCanvasHeight: Float?,
     val savedCanvasPageHeight: Float?,
@@ -30,6 +33,7 @@ internal class CanvasLoadController(
 ) {
     suspend fun loadNote(): CanvasLoadResult {
         val noteEntity = noteDao.getNoteById(noteId)
+        val canvasConfig = noteEntity?.resolvedCanvasConfig()
         val savedCanvasWidth = noteEntity?.canvasWidth
         val savedCanvasHeight = noteEntity?.canvasHeight
         val savedCanvasPageHeight = noteEntity?.canvasPageHeight
@@ -53,6 +57,7 @@ internal class CanvasLoadController(
         persistenceController.setPendingOperationCount(loadResult.pendingOperationCount)
 
         return CanvasLoadResult(
+            canvasConfig = canvasConfig,
             savedCanvasWidth = savedCanvasWidth,
             savedCanvasHeight = savedCanvasHeight,
             savedCanvasPageHeight = savedCanvasPageHeight,

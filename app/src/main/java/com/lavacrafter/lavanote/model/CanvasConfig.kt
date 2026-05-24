@@ -17,6 +17,8 @@ limitations under the License.
 
 
 import android.util.Size
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private const val CANVAS_PREF_DELIMITER = "|"
 
@@ -52,10 +54,48 @@ data class CanvasConfig(
                 CanvasOrientation.PORTRAIT -> portraitSize
                 CanvasOrientation.LANDSCAPE -> Size(portraitSize.height, portraitSize.width)
             }
-        }
+    }
 }
 
+private val finiteCanvasConfigs = listOf(
+    CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
+    CanvasConfig(CanvasFormat.A4, CanvasOrientation.LANDSCAPE),
+    CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.PORTRAIT),
+    CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.LANDSCAPE),
+    CanvasConfig(CanvasFormat.US_LEGAL, CanvasOrientation.PORTRAIT),
+    CanvasConfig(CanvasFormat.US_LEGAL, CanvasOrientation.LANDSCAPE),
+)
+
 fun CanvasConfig.toPreferenceValue(): String = "${format.name}$CANVAS_PREF_DELIMITER${orientation.name}"
+
+fun canvasConfigFromNoteStorage(
+    formatValue: String?,
+    orientationValue: String?,
+    width: Float?,
+    pageHeight: Float?,
+): CanvasConfig {
+    val format = formatValue?.let {
+        runCatching { CanvasFormat.valueOf(it) }.getOrNull()
+    }
+    val orientation = orientationValue?.let {
+        runCatching { CanvasOrientation.valueOf(it) }.getOrNull()
+    } ?: CanvasOrientation.PORTRAIT
+
+    if (format != null) {
+        return CanvasConfig(format = format, orientation = orientation)
+    }
+
+    if (width == null && pageHeight == null) {
+        return CanvasConfig()
+    }
+
+    val widthPx = width?.roundToInt() ?: return CanvasConfig()
+    val pageHeightPx = pageHeight?.roundToInt() ?: return CanvasConfig()
+    return finiteCanvasConfigs.minByOrNull { candidate ->
+        val dimensions = candidate.dimensions ?: return@minByOrNull Int.MAX_VALUE
+        abs(dimensions.width - widthPx) + abs(dimensions.height - pageHeightPx)
+    } ?: CanvasConfig()
+}
 
 fun canvasConfigFromPreference(value: String?): CanvasConfig {
     if (value.isNullOrBlank()) {

@@ -18,45 +18,60 @@ limitations under the License.
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.LruCache
 import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.model.CanvasSurfaceModel
 import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 class TiledInkHistoryRenderer(
     private val delegate: InkHistoryRenderer,
     private val tileSizePx: Int,
     maxCacheSizeKb: Int,
-    private val scaleBucketStep: Float = 0.125f
+    private val scaleBucketStep: Float = 0.125f,
+    private val tilePlanner: CanvasTilePlanner = DefaultCanvasTilePlanner(),
 ) : InkHistoryRenderer {
     private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private val imageObjectRenderer = ImageObjectRenderer()
-    private data class TileKey(
-        val contentRevision: Long,
-        val backgroundRendererType: String,
-        val backgroundRevision: Long,
-        val pageContentsHash: Int,
-        val imageObjectsHash: Int,
-        val hiddenStrokeIdsHash: Int,
-        val canvasWidthBits: Int,
-        val canvasHeightBits: Int,
-        val scaleBucketBits: Int,
-        val tileX: Int,
-        val tileY: Int,
-        val tileDocWidthBits: Int,
-        val tileDocHeightBits: Int,
-        val documentWidthBits: Int,
-        val documentHeightBits: Int,
-        val pageGapBits: Int,
-        val pageLayoutHash: Int,
-        val invertYAxis: Boolean
-    )
+    private sealed interface TileKey {
+        data class Paged(
+            val contentRevision: Long,
+            val backgroundRendererType: String,
+            val backgroundRevision: Long,
+            val pageContentsHash: Int,
+            val imageObjectsHash: Int,
+            val hiddenStrokeIdsHash: Int,
+            val canvasWidthBits: Int,
+            val canvasHeightBits: Int,
+            val scaleBucketBits: Int,
+            val tileX: Int,
+            val tileY: Int,
+            val tileDocWidthBits: Int,
+            val tileDocHeightBits: Int,
+            val documentWidthBits: Int,
+            val documentHeightBits: Int,
+            val pageGapBits: Int,
+            val pageLayoutHash: Int,
+            val invertYAxis: Boolean,
+        ) : TileKey
+
+        data class Infinite(
+            val contentRevision: Long,
+            val imageObjectsHash: Int,
+            val hiddenStrokeIdsHash: Int,
+            val gridRevision: Long,
+            val gridSizeBits: Int,
+            val scaleBucketBits: Int,
+            val tileX: Int,
+            val tileY: Int,
+            val tileDocWidthBits: Int,
+            val tileDocHeightBits: Int,
+            val invertYAxis: Boolean,
+        ) : TileKey
+    }
 
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         isFilterBitmap = true
@@ -79,87 +94,71 @@ class TiledInkHistoryRenderer(
         state: InkHistoryRenderState,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ) {
-        if (state.canvasConfig.isInfinite) {
-            delegate.render(canvas, state, strokeDrawer)
-            return
-        }
-
         val visibleDocumentRect = state.viewportRect
         if (visibleDocumentRect == null) {
             delegate.render(canvas, state, strokeDrawer)
             return
         }
 
-        val documentBounds = resolveDocumentBounds(state) ?: run {
+        val surfaceModel = state.surfaceModel ?: run {
             delegate.render(canvas, state, strokeDrawer)
             return
         }
 
-        val clippedVisibleDocumentRect = RectF(visibleDocumentRect)
-        if (!clippedVisibleDocumentRect.intersect(documentBounds)) {
+        if (surfaceModel is CanvasSurfaceModel.Infinite) {
+            delegate.render(canvas, state, strokeDrawer)
             return
         }
 
         val scaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
-        val tileDocumentSize = tileSizePx / scaleBucket
-        val startTileX = floor(clippedVisibleDocumentRect.left / tileDocumentSize).toInt()
-        val endTileX = floor((clippedVisibleDocumentRect.right - 0.0001f) / tileDocumentSize).toInt()
-        val startTileY = floor(clippedVisibleDocumentRect.top / tileDocumentSize).toInt()
-        val endTileY = floor((clippedVisibleDocumentRect.bottom - 0.0001f) / tileDocumentSize).toInt()
-        val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
-        val drawBackgroundOutsideTiles = state.hasPdfBackground() || state.imageObjects.isNotEmpty()
+        val tiles = tilePlanner.planTiles(
+            surface = surfaceModel,
+            viewportRect = visibleDocumentRect,
+            viewportTransform = state.viewportTransform,
+            scaleBucket = scaleBucket,
+            tileSizePx = tileSizePx,
+        )
+        if (tiles.isEmpty()) {
+            return
+        }
+
+        val drawBackgroundOutsideTiles = surfaceModel is CanvasSurfaceModel.Paged &&
+            (state.hasPdfBackground() || state.imageObjects.isNotEmpty())
         val backgroundRenderState = if (drawBackgroundOutsideTiles) {
-            drawVisiblePageBackgrounds(canvas, state, clippedVisibleDocumentRect)
+            drawVisiblePageBackgrounds(canvas, state, visibleDocumentRect)
             state.copy(renderPageBackgrounds = false)
         } else {
             state
         }
-        val renderState = if (backgroundRenderState.renderImageObjects && backgroundRenderState.imageObjects.isNotEmpty()) {
-            drawVisibleImageObjects(canvas, backgroundRenderState, clippedVisibleDocumentRect)
+        val renderState = if (
+            surfaceModel is CanvasSurfaceModel.Paged &&
+            backgroundRenderState.renderImageObjects &&
+            backgroundRenderState.imageObjects.isNotEmpty()
+        ) {
+            drawVisibleImageObjects(canvas, backgroundRenderState, visibleDocumentRect)
             backgroundRenderState.copy(renderImageObjects = false)
         } else {
             backgroundRenderState
         }
 
-        for (tileX in startTileX..endTileX) {
-            val tileLeft = tileX * tileDocumentSize
-            val tileRight = min(tileLeft + tileDocumentSize, documentBounds.right)
-            if (tileRight <= documentBounds.left) {
-                continue
-            }
-            for (tileY in startTileY..endTileY) {
-                val tileTop = tileY * tileDocumentSize
-                val tileBottom = min(tileTop + tileDocumentSize, documentBounds.bottom)
-                if (tileBottom <= documentBounds.top) {
-                    continue
-                }
-
-                val tileDocumentRect = RectF(
-                    max(tileLeft, documentBounds.left),
-                    max(tileTop, documentBounds.top),
-                    tileRight,
-                    tileBottom
-                )
-                if (tileDocumentRect.width() <= 0f || tileDocumentRect.height() <= 0f) {
-                    continue
-                }
-
-                val tileScreenRect = RectF(tileDocumentRect).apply {
-                    documentToScreenMatrix.mapRect(this)
-                }
-                if (tileScreenRect.width() <= 0f || tileScreenRect.height() <= 0f) {
-                    continue
-                }
-                // Round to integer pixels to eliminate sub-pixel offset blur
-                val roundedRect = RectF(
-                    Math.round(tileScreenRect.left).toFloat(),
-                    Math.round(tileScreenRect.top).toFloat(),
-                    Math.round(tileScreenRect.right).toFloat(),
-                    Math.round(tileScreenRect.bottom).toFloat()
-                )
-                val bitmap = obtainTileBitmap(renderState, tileDocumentRect, scaleBucket, tileX, tileY, strokeDrawer)
-                canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
-            }
+        tiles.forEach { tile ->
+            // Round to integer pixels to eliminate sub-pixel offset blur.
+            val roundedRect = RectF(
+                Math.round(tile.screenRect.left).toFloat(),
+                Math.round(tile.screenRect.top).toFloat(),
+                Math.round(tile.screenRect.right).toFloat(),
+                Math.round(tile.screenRect.bottom).toFloat(),
+            )
+            val bitmap = obtainTileBitmap(
+                state = renderState,
+                surfaceModel = surfaceModel,
+                renderDocumentRect = tile.documentRect,
+                scaleBucket = tile.scaleBucket,
+                tileX = tile.tileX,
+                tileY = tile.tileY,
+                strokeDrawer = strokeDrawer,
+            )
+            canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
         }
     }
 
@@ -190,7 +189,7 @@ class TiledInkHistoryRenderer(
                 return
             }
 
-            val documentBounds = resolveDocumentBounds(state) ?: return
+            val documentBounds = (state.surfaceModel as? CanvasSurfaceModel.Paged)?.documentBounds ?: return
             if (intersects(documentBounds, visibleDocumentRect)) {
                 state.pageBackgroundRenderer.renderPage(
                     canvas = canvas,
@@ -238,7 +237,7 @@ class TiledInkHistoryRenderer(
                 return
             }
 
-            val documentBounds = resolveDocumentBounds(state) ?: return
+            val documentBounds = (state.surfaceModel as? CanvasSurfaceModel.Paged)?.documentBounds ?: return
             val saveCount = canvas.save()
             try {
                 canvas.clipRect(documentBounds)
@@ -266,50 +265,30 @@ class TiledInkHistoryRenderer(
     }
 
     override fun prefetch(state: InkHistoryRenderState) {
-        if (state.canvasConfig.isInfinite) {
-            return
-        }
-
         val visibleDocumentRect = state.viewportRect ?: return
-        val documentBounds = resolveDocumentBounds(state) ?: return
+        val surfaceModel = state.surfaceModel ?: return
 
-        val clippedVisibleDocumentRect = RectF(visibleDocumentRect)
-        if (!clippedVisibleDocumentRect.intersect(documentBounds)) {
+        if (surfaceModel is CanvasSurfaceModel.Infinite) {
             return
         }
 
         val scaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
-        val tileDocumentSize = tileSizePx / scaleBucket
-        val startTileX = floor(clippedVisibleDocumentRect.left / tileDocumentSize).toInt()
-        val endTileX = floor((clippedVisibleDocumentRect.right - 0.0001f) / tileDocumentSize).toInt()
-        val startTileY = floor(clippedVisibleDocumentRect.top / tileDocumentSize).toInt()
-        val endTileY = floor((clippedVisibleDocumentRect.bottom - 0.0001f) / tileDocumentSize).toInt()
-
-        for (tileX in startTileX..endTileX) {
-            val tileLeft = tileX * tileDocumentSize
-            val tileRight = min(tileLeft + tileDocumentSize, documentBounds.right)
-            if (tileRight <= documentBounds.left) {
-                continue
-            }
-            for (tileY in startTileY..endTileY) {
-                val tileTop = tileY * tileDocumentSize
-                val tileBottom = min(tileTop + tileDocumentSize, documentBounds.bottom)
-                if (tileBottom <= documentBounds.top) {
-                    continue
-                }
-
-                val tileDocumentRect = RectF(
-                    max(tileLeft, documentBounds.left),
-                    max(tileTop, documentBounds.top),
-                    tileRight,
-                    tileBottom
-                )
-                if (tileDocumentRect.width() <= 0f || tileDocumentRect.height() <= 0f) {
-                    continue
-                }
-
-                obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY, null)
-            }
+        tilePlanner.planTiles(
+            surface = surfaceModel,
+            viewportRect = visibleDocumentRect,
+            viewportTransform = state.viewportTransform,
+            scaleBucket = scaleBucket,
+            tileSizePx = tileSizePx,
+        ).forEach { tile ->
+            obtainTileBitmap(
+                state = state,
+                surfaceModel = surfaceModel,
+                renderDocumentRect = tile.documentRect,
+                scaleBucket = tile.scaleBucket,
+                tileX = tile.tileX,
+                tileY = tile.tileY,
+                strokeDrawer = null,
+            )
         }
     }
 
@@ -320,13 +299,14 @@ class TiledInkHistoryRenderer(
 
     private fun obtainTileBitmap(
         state: InkHistoryRenderState,
+        surfaceModel: CanvasSurfaceModel,
         renderDocumentRect: RectF,
         scaleBucket: Float,
         tileX: Int,
         tileY: Int,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ): Bitmap {
-        val key = buildTileKey(state, renderDocumentRect, scaleBucket, tileX, tileY)
+        val key = buildTileKey(state, surfaceModel, renderDocumentRect, scaleBucket, tileX, tileY)
         synchronized(cache) {
             cache.get(key)?.let {
                 return it
@@ -373,56 +353,56 @@ class TiledInkHistoryRenderer(
 
     private fun buildTileKey(
         state: InkHistoryRenderState,
+        surfaceModel: CanvasSurfaceModel,
         renderDocumentRect: RectF,
         scaleBucket: Float,
         tileX: Int,
         tileY: Int
     ): TileKey {
-        val pageLayout = state.pageLayout
         val canvasDimensions = state.canvasDimensions
-        val documentWidthPx = pageLayout?.documentWidthPx
-            ?: canvasDimensions?.width?.toFloat()
-            ?: state.canvasConfig.dimensions?.width?.toFloat()
-            ?: renderDocumentRect.right
-        val documentHeightPx = pageLayout?.documentHeightPx
-            ?: canvasDimensions?.height?.toFloat()
-            ?: state.canvasConfig.dimensions?.height?.toFloat()
-            ?: renderDocumentRect.bottom
-        val backgroundRenderer = state.pageBackgroundRenderer
-        return TileKey(
-            contentRevision = state.contentRevision,
-            backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
-            backgroundRevision = if (state.renderPageBackgrounds) backgroundRenderer.cacheRevision else 0L,
-            pageContentsHash = state.pageContents.hashCode(),
-            imageObjectsHash = if (state.renderImageObjects) state.imageObjects.hashCode() else 0,
-            hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
-            canvasWidthBits = canvasDimensions?.width?.toFloat()?.toBits() ?: 0,
-            canvasHeightBits = canvasDimensions?.height?.toFloat()?.toBits() ?: 0,
-            scaleBucketBits = scaleBucket.toBits(),
-            tileX = tileX,
-            tileY = tileY,
-            tileDocWidthBits = renderDocumentRect.width().toBits(),
-            tileDocHeightBits = renderDocumentRect.height().toBits(),
-            documentWidthBits = documentWidthPx.toBits(),
-            documentHeightBits = documentHeightPx.toBits(),
-            pageGapBits = state.pageGapPx.toBits(),
-            pageLayoutHash = pageLayout.hashCode(),
-            invertYAxis = state.viewportTransform.invertYAxis
-        )
+        return when (surfaceModel) {
+            is CanvasSurfaceModel.Paged -> {
+                val backgroundRenderer = state.pageBackgroundRenderer
+                TileKey.Paged(
+                    contentRevision = state.contentRevision,
+                    backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
+                    backgroundRevision = if (state.renderPageBackgrounds) backgroundRenderer.cacheRevision else 0L,
+                    pageContentsHash = state.pageContents.hashCode(),
+                    imageObjectsHash = if (state.renderImageObjects) state.imageObjects.hashCode() else 0,
+                    hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
+                    canvasWidthBits = canvasDimensions?.width?.toFloat()?.toBits() ?: 0,
+                    canvasHeightBits = canvasDimensions?.height?.toFloat()?.toBits() ?: 0,
+                    scaleBucketBits = scaleBucket.toBits(),
+                    tileX = tileX,
+                    tileY = tileY,
+                    tileDocWidthBits = renderDocumentRect.width().toBits(),
+                    tileDocHeightBits = renderDocumentRect.height().toBits(),
+                    documentWidthBits = surfaceModel.documentBounds.width().toBits(),
+                    documentHeightBits = surfaceModel.documentBounds.height().toBits(),
+                    pageGapBits = state.pageGapPx.toBits(),
+                    pageLayoutHash = surfaceModel.pageLayout.hashCode(),
+                    invertYAxis = state.viewportTransform.invertYAxis,
+                )
+            }
+
+            is CanvasSurfaceModel.Infinite -> TileKey.Infinite(
+                contentRevision = state.contentRevision,
+                imageObjectsHash = if (state.renderImageObjects) state.imageObjects.hashCode() else 0,
+                hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
+                gridRevision = surfaceModel.gridSizePx.toBits().toLong(),
+                gridSizeBits = surfaceModel.gridSizePx.toBits(),
+                scaleBucketBits = scaleBucket.toBits(),
+                tileX = tileX,
+                tileY = tileY,
+                tileDocWidthBits = renderDocumentRect.width().toBits(),
+                tileDocHeightBits = renderDocumentRect.height().toBits(),
+                invertYAxis = state.viewportTransform.invertYAxis,
+            )
+        }
     }
 
     private fun bucketScale(scale: Float): Float {
         val stepped = ceil(scale / scaleBucketStep).toInt().coerceAtLeast(1) * scaleBucketStep
         return stepped.coerceAtLeast(scaleBucketStep)
-    }
-
-    private fun resolveDocumentBounds(state: InkHistoryRenderState): RectF? {
-        val pageLayout = state.pageLayout
-        if (pageLayout != null) {
-            return RectF(0f, 0f, pageLayout.documentWidthPx, pageLayout.documentHeightPx)
-        }
-
-        val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions ?: return null
-        return RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
     }
 }

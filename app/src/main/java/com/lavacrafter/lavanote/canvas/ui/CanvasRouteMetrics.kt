@@ -36,7 +36,6 @@ internal data class CanvasRouteMetrics(
             pageLayout: PageLayout?,
             offsetX: Float,
             offsetY: Float,
-            viewportScale: Float,
             currentCanvasScale: Float,
             topAnchorY: Float,
         ): CanvasRouteMetrics {
@@ -51,7 +50,7 @@ internal data class CanvasRouteMetrics(
                 viewportHeightPx = viewportHeight,
                 topInsetPx = topAnchorY,
             ) ?: 0
-            val safeScale = viewportScale.coerceAtLeast(0.001f)
+            val safeScale = currentCanvasScale.coerceAtLeast(0.001f)
             val invScale = 1f / safeScale
             return CanvasRouteMetrics(
                 viewportWidth = viewportWidth,

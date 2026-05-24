@@ -134,6 +134,7 @@ fun CanvasScreen(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
+    var noteCanvasConfig by remember(noteId) { mutableStateOf<CanvasConfig?>(null) }
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val canvasUiState = rememberCanvasUiState(
@@ -144,7 +145,7 @@ fun CanvasScreen(
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
-    val canvasConfig = defaultCanvasConfig
+    val canvasConfig = noteCanvasConfig ?: defaultCanvasConfig
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
     val session = rememberCanvasSession(
         noteId = noteId,
@@ -387,9 +388,10 @@ fun CanvasScreen(
     }
     LaunchedEffect(noteId, pdfImport.refreshToken) {
         val loadResult = loadController.loadNote()
+        noteCanvasConfig = loadResult.canvasConfig
         loadUiResetController.resetAfterLoad(
             loadResult = loadResult,
-            defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
+            defaultCanvasPageHeight = (loadResult.canvasConfig ?: defaultCanvasConfig).dimensions?.height?.toFloat(),
         )
     }
     
@@ -632,7 +634,6 @@ fun CanvasScreen(
             pageLayout = pageLayout,
             offsetX = offsetX,
             offsetY = offsetY,
-            viewportScale = scale,
             currentCanvasScale = currentCanvasScale(),
             topAnchorY = canvasTopInsetPx(),
         )
