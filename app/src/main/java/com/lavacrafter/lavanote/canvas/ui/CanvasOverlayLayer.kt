@@ -69,8 +69,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
@@ -306,19 +304,7 @@ internal fun BoxScope.CanvasOverlayLayer(
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(280.dp)
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                            event.changes.forEach { change ->
-                                if (change.pressed) {
-                                    change.consume()
-                                }
-                            }
-                        }
-                    }
-                },
+                .width(280.dp),
             color = ComposeColor(0xFF303030)
         ) {
             CanvasSidebar(

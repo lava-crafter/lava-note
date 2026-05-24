@@ -808,6 +808,9 @@ fun CanvasScreen(
                     setTransforming = { isTransforming = it },
                     setHistoryCanvasInteracting = { historyCanvasViewRef.value?.setInteracting(it) },
                     canStartViewportFling = { canvasDimensions != null && pageLayout != null },
+                    shouldIgnoreGestureStart = { position ->
+                        toolbarRouteBindings.sidebarVisible && position.x <= with(density) { 280.dp.toPx() }
+                    },
                 )
             },
         contentAlignment = Alignment.TopStart,
@@ -1028,12 +1031,17 @@ fun CanvasScreen(
                     scope.launch {
                         branchActionInFlight = true
                         try {
-                            selectionUiController.clearSelectionUi()
-                            resetLassoState()
+                            val deletingActiveBranch = branchId == documentState.activeInkBranchId
+                            if (deletingActiveBranch) {
+                                selectionUiController.clearSelectionUi()
+                                resetLassoState()
+                            }
                             val result = session.inkBranchController.delete(branchId)
                             if (result != null) {
-                                selectionMenuVisible = false
-                                selectedImageObjectId = null
+                                if (deletingActiveBranch) {
+                                    selectionMenuVisible = false
+                                    selectedImageObjectId = null
+                                }
                                 loadVersion += 1
                             }
                         } finally {
