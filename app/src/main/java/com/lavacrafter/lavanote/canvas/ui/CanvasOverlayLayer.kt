@@ -54,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -217,9 +218,18 @@ internal fun BoxScope.CanvasOverlayLayer(
     val activeInkBranchId = state.activeInkBranchId
     val branchActionInFlight = state.branchActionInFlight
     val noteContentFileStore = state.noteContentFileStore
-    var sidebarMode by remember { mutableStateOf(CanvasSidebarMode.Pages) }
+    val showPagedUi = !canvasConfig.isInfinite
+    var sidebarMode by remember(showPagedUi) {
+        mutableStateOf(if (showPagedUi) CanvasSidebarMode.Pages else CanvasSidebarMode.Branches)
+    }
 
-    if (pageLayout != null && pageCount > 0) {
+    LaunchedEffect(showPagedUi) {
+        if (!showPagedUi && sidebarMode == CanvasSidebarMode.Pages) {
+            sidebarMode = CanvasSidebarMode.Branches
+        }
+    }
+
+    if (showPagedUi && pageLayout != null && pageCount > 0) {
         ComposeCanvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -287,16 +297,18 @@ internal fun BoxScope.CanvasOverlayLayer(
         }
     }
 
-    RightFastScrollIndicator(
-        visible = fastScrollVisible,
-        progress = scrollProgress,
-        onDragStateChange = onFastScrollDragStateChange,
-        onProgressChange = onFastScrollProgressChange,
-        modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .fillMaxHeight()
-            .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
-    )
+    if (showPagedUi) {
+        RightFastScrollIndicator(
+            visible = fastScrollVisible,
+            progress = scrollProgress,
+            onDragStateChange = onFastScrollDragStateChange,
+            onProgressChange = onFastScrollProgressChange,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
+        )
+    }
 
     AnimatedVisibility(
         visible = sidebarVisible,
@@ -324,19 +336,22 @@ internal fun BoxScope.CanvasOverlayLayer(
             CanvasSidebar(
                 mode = sidebarMode,
                 onModeChange = { sidebarMode = it },
+                showPagesTab = showPagedUi,
                 pagesContent = {
-                    PageThumbnailList(
-                        pageLayout = pageLayout,
-                        drawingData = drawingData,
-                        canvasConfig = canvasConfig,
-                        canvasPageGapPx = canvasPageGapPx,
-                        noteId = noteId,
-                        pageContents = pageContents,
-                        imageObjects = imageObjects,
-                        activeInkBranchId = activeInkBranchId,
-                        noteContentFileStore = noteContentFileStore,
-                        onPageSelected = onPageSelected,
-                    )
+                    if (showPagedUi) {
+                        PageThumbnailList(
+                            pageLayout = pageLayout,
+                            drawingData = drawingData,
+                            canvasConfig = canvasConfig,
+                            canvasPageGapPx = canvasPageGapPx,
+                            noteId = noteId,
+                            pageContents = pageContents,
+                            imageObjects = imageObjects,
+                            activeInkBranchId = activeInkBranchId,
+                            noteContentFileStore = noteContentFileStore,
+                            onPageSelected = onPageSelected,
+                        )
+                    }
                 },
                 branchesContent = {
                     InkBranchSidebar(

@@ -25,6 +25,7 @@ internal enum class CanvasSidebarMode {
 internal fun CanvasSidebar(
     mode: CanvasSidebarMode,
     onModeChange: (CanvasSidebarMode) -> Unit,
+    showPagesTab: Boolean,
     pagesContent: @Composable () -> Unit,
     branchesContent: @Composable () -> Unit,
 ) {
@@ -35,12 +36,14 @@ internal fun CanvasSidebar(
                 .background(Color(0xFF262626))
                 .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
-            CanvasSidebarTab(
-                label = "Pages",
-                selected = mode == CanvasSidebarMode.Pages,
-                onClick = { onModeChange(CanvasSidebarMode.Pages) },
-                modifier = Modifier.weight(1f),
-            )
+            if (showPagesTab) {
+                CanvasSidebarTab(
+                    label = "Pages",
+                    selected = mode == CanvasSidebarMode.Pages,
+                    onClick = { onModeChange(CanvasSidebarMode.Pages) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
             CanvasSidebarTab(
                 label = "Branches",
                 selected = mode == CanvasSidebarMode.Branches,
@@ -51,7 +54,7 @@ internal fun CanvasSidebar(
 
         Box(modifier = Modifier.fillMaxSize()) {
             when (mode) {
-                CanvasSidebarMode.Pages -> pagesContent()
+                CanvasSidebarMode.Pages -> if (showPagesTab) pagesContent() else branchesContent()
                 CanvasSidebarMode.Branches -> branchesContent()
             }
         }

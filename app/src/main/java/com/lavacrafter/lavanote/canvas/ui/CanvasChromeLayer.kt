@@ -51,6 +51,7 @@ internal data class CanvasToolbarUiState(
     val selectedShapeMode: ShapeToolMode,
     val imageImportInFlight: Boolean,
     val pdfExportInFlight: Boolean,
+    val showAddPageAction: Boolean,
 ) {
     companion object {
         fun from(
@@ -60,6 +61,7 @@ internal data class CanvasToolbarUiState(
             pdfImportInFlight: Boolean,
             imageImportInFlight: Boolean,
             pdfExportInFlight: Boolean,
+            canvasConfig: CanvasConfig,
         ): CanvasToolbarUiState {
             return CanvasToolbarUiState(
                 toolbarConfig = toolbarConfig,
@@ -77,6 +79,7 @@ internal data class CanvasToolbarUiState(
                 selectedShapeMode = routeBindings.selectedShapeMode,
                 imageImportInFlight = imageImportInFlight,
                 pdfExportInFlight = pdfExportInFlight,
+                showAddPageAction = !canvasConfig.isInfinite,
             )
         }
     }
@@ -142,6 +145,7 @@ internal fun BoxScope.CanvasChromeLayer(
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,
         onAddPage = controller.toolbarActions.onAddPage,
+        showAddPageAction = toolbarUiState.showAddPageAction,
         imageImportInFlight = toolbarUiState.imageImportInFlight,
         onImportImage = controller.importExportActions.onImportImage,
         pdfExportInFlight = toolbarUiState.pdfExportInFlight,

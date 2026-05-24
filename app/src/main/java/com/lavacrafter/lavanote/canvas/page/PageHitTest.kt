@@ -19,15 +19,42 @@ limitations under the License.
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.PageSpec
+
+internal const val INFINITE_SURFACE_HALF_SPAN_PX = 1_000_000f
+
+internal fun infinitePageSpec(): PageSpec {
+    val span = INFINITE_SURFACE_HALF_SPAN_PX
+    return PageSpec(
+        index = 0,
+        topPx = -span,
+        bottomPx = span,
+        widthPx = span * 2f,
+        heightPx = span * 2f,
+        content = PageContentData(pageIndex = 0)
+    )
+}
+
+internal fun infiniteInputBounds() = android.graphics.RectF(
+    -INFINITE_SURFACE_HALF_SPAN_PX,
+    -INFINITE_SURFACE_HALF_SPAN_PX,
+    INFINITE_SURFACE_HALF_SPAN_PX,
+    INFINITE_SURFACE_HALF_SPAN_PX,
+)
 
 internal fun resolvePageSpecForPoint(
     pageLayout: PageLayout?,
     documentPoint: Offset,
+    canvasConfig: CanvasConfig? = null,
     fallbackPageWidthPx: Float? = null,
     fallbackPageHeightPx: Float? = null
 ): PageSpec? {
+    if (canvasConfig?.isInfinite == true) {
+        return infinitePageSpec()
+    }
+
     val layout = pageLayout
     if (layout != null) {
         return layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y)

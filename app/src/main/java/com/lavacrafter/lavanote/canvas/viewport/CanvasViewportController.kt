@@ -29,6 +29,7 @@ import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -52,6 +53,10 @@ internal class CanvasViewportController(
     private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val onViewportFlingFinished: () -> Unit,
 ) {
+    companion object {
+        private const val INFINITE_FLING_LIMIT_PX = 1_000_000
+    }
+
     fun canvasTopInsetPx(toolbarHeightPx: Float, canvasTopGapPx: Float): Float {
         val bounds = state.toolbarBoundsPx ?: return state.statusBarHeightPx + toolbarHeightPx + canvasTopGapPx
         val toolbarTouchesTop = bounds.top <= (state.statusBarHeightPx + canvasTopGapPx * 2f)
@@ -85,8 +90,13 @@ internal class CanvasViewportController(
     }
 
     fun persistCanvasMetrics() {
-        val pageLayout = currentPageLayout()
         val canvasConfig = defaultCanvasConfigProvider()
+        if (canvasConfig.isInfinite) {
+            historyCanvasViewProvider()?.pageLayout = null
+            return
+        }
+
+        val pageLayout = currentPageLayout()
         val currentWidth = state.savedCanvasWidth ?: canvasConfig.dimensions?.width?.toFloat() ?: return
         val defaultPageHeight = state.savedCanvasPageHeight ?: canvasConfig.dimensions?.height?.toFloat() ?: return
         val totalHeight = pageLayout?.documentHeightPx ?: state.savedCanvasHeight ?: defaultPageHeight
@@ -201,6 +211,10 @@ internal class CanvasViewportController(
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
     ): Offset {
+        if (defaultCanvasConfigProvider().isInfinite) {
+            return Offset(proposedOffsetX, proposedOffsetY)
+        }
+
         val layout = currentPageLayout()
         val pageWidthPx = layout?.documentWidthPx ?: state.savedCanvasWidth ?: defaultCanvasConfigProvider().dimensions?.width?.toFloat()
             ?: return Offset(proposedOffsetX, proposedOffsetY)
@@ -238,6 +252,18 @@ internal class CanvasViewportController(
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
     ) {
+        if (defaultCanvasConfigProvider().isInfinite) {
+            startInfiniteFling(
+                velocityX = velocityX,
+                velocityY = velocityY,
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                toolbarHeightPx = toolbarHeightPx,
+                canvasTopGapPx = canvasTopGapPx,
+            )
+            return
+        }
+
         val layout = currentPageLayout()
         val pageWidthPx = layout?.documentWidthPx ?: state.savedCanvasWidth ?: defaultCanvasConfigProvider().dimensions?.width?.toFloat() ?: return
         val currentScale = currentCanvasScale()
@@ -301,6 +327,52 @@ internal class CanvasViewportController(
         }
     }
 
+    private fun startInfiniteFling(
+        velocityX: Float,
+        velocityY: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+    ) {
+        cancelFling()
+        viewportScroller.fling(
+            state.offsetX.roundToInt(),
+            state.offsetY.roundToInt(),
+            velocityX.roundToInt(),
+            velocityY.roundToInt(),
+            -INFINITE_FLING_LIMIT_PX,
+            INFINITE_FLING_LIMIT_PX,
+            -INFINITE_FLING_LIMIT_PX,
+            INFINITE_FLING_LIMIT_PX,
+            0,
+            0
+        )
+        state.viewportFlingJob = scope.launch {
+            state.isTransforming = true
+            try {
+                while (viewportScroller.computeScrollOffset()) {
+                    val updatedOffsets = normalizedViewportOffsets(
+                        proposedOffsetX = viewportScroller.currX.toFloat(),
+                        proposedOffsetY = viewportScroller.currY.toFloat(),
+                        currentScale = currentCanvasScale(),
+                        viewportWidth = viewportWidth,
+                        viewportHeight = viewportHeight,
+                        toolbarHeightPx = toolbarHeightPx,
+                        canvasTopGapPx = canvasTopGapPx,
+                    )
+                    state.offsetX = updatedOffsets.x
+                    state.offsetY = updatedOffsets.y
+                    withFrameNanos { }
+                }
+            } finally {
+                state.isTransforming = false
+                state.viewportFlingJob = null
+                onViewportFlingFinished()
+            }
+        }
+    }
+
     fun handleViewportSizeChanged(
         canvasDimensions: Size?,
         viewportWidth: Float,
@@ -309,6 +381,7 @@ internal class CanvasViewportController(
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
     ) {
+        val canvasConfig = defaultCanvasConfigProvider()
         val currentViewportWidth = viewportWidth.roundToInt()
         val currentViewportHeight = viewportHeight.roundToInt()
         if (currentViewportWidth <= 0 || currentViewportHeight <= 0) {
@@ -317,6 +390,41 @@ internal class CanvasViewportController(
 
         val currentViewportSize = Size(currentViewportWidth, currentViewportHeight)
         val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
+
+        if (canvasConfig.isInfinite) {
+            if (state.scale < 0f) {
+                state.scale = 1f
+                state.offsetX = viewportWidth / 2f
+                state.offsetY = topAnchorY + (viewportHeight - topAnchorY) / 2f
+                state.initialViewportSet = true
+            }
+
+            val previousViewportSize = state.lastViewportSize
+            if (state.initialViewportSet && previousViewportSize != null && previousViewportSize != currentViewportSize) {
+                cancelFling()
+                val currentScale = currentCanvasScale()
+                val anchorDocumentPoint = viewportCenterDocumentPoint(
+                    offsetX = state.offsetX,
+                    offsetY = state.offsetY,
+                    scale = currentScale,
+                    viewportWidth = previousViewportSize.width.toFloat(),
+                    viewportHeight = previousViewportSize.height.toFloat(),
+                    topAnchorY = topAnchorY
+                )
+                val targetVisibleHeightPx = (currentViewportHeight.toFloat() - topAnchorY).coerceAtLeast(1f)
+                val targetCenterX = currentViewportWidth / 2f
+                val targetCenterY = topAnchorY + targetVisibleHeightPx / 2f
+                val viewportTransform = CanvasViewportTransform(
+                    scale = currentScale,
+                    offsetX = targetCenterX - anchorDocumentPoint.x * currentScale,
+                    offsetY = targetCenterY - anchorDocumentPoint.y * currentScale,
+                )
+                state.offsetX = viewportTransform.offsetX
+                state.offsetY = viewportTransform.offsetY
+            }
+            state.lastViewportSize = currentViewportSize
+            return
+        }
 
         if (canvasDimensions == null) {
             val bootstrapWidth = state.savedCanvasWidth ?: viewportWidth.coerceAtLeast(1f)

@@ -79,6 +79,11 @@ class TiledInkHistoryRenderer(
         state: InkHistoryRenderState,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ) {
+        if (state.canvasConfig.isInfinite) {
+            delegate.render(canvas, state, strokeDrawer)
+            return
+        }
+
         val visibleDocumentRect = state.viewportRect
         if (visibleDocumentRect == null) {
             delegate.render(canvas, state, strokeDrawer)
@@ -261,6 +266,10 @@ class TiledInkHistoryRenderer(
     }
 
     override fun prefetch(state: InkHistoryRenderState) {
+        if (state.canvasConfig.isInfinite) {
+            return
+        }
+
         val visibleDocumentRect = state.viewportRect ?: return
         val documentBounds = resolveDocumentBounds(state) ?: return
 

@@ -26,10 +26,13 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.documentBounds
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
+import kotlin.math.ceil
+import kotlin.math.floor
 
 data class InkHistoryRenderState(
     val drawingData: DrawingData?,
@@ -93,6 +96,11 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         canvas.save()
         try {
             canvas.concat(documentToScreenMatrix)
+
+            if (state.canvasConfig.isInfinite) {
+                renderInfinite(canvas, state, drawingData, visibleRect, strokeDrawer)
+                return
+            }
 
             if (pageLayout != null) {
                 val readLock = drawingData.lock.readLock()
@@ -240,6 +248,88 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
 
     override fun clearCache() {
         imageObjectRenderer.clearCache()
+    }
+
+    private fun renderInfinite(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        drawingData: DrawingData,
+        visibleRect: RectF?,
+        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+    ) {
+        drawInfiniteBackgroundGrid(canvas, visibleRect)
+
+        if (state.renderImageObjects) {
+            val noteId = state.noteId
+            if (noteId != null) {
+                state.imageObjects.forEach { imageObject ->
+                    val bounds = imageObject.documentBounds(pageTopPx = 0f)
+                    if (visibleRect == null || intersects(bounds, visibleRect)) {
+                        imageObjectRenderer.renderImage(
+                            canvas = canvas,
+                            imageObject = imageObject,
+                            noteId = noteId,
+                            fileStore = state.noteContentFileStore,
+                            pageTopPx = 0f,
+                            scale = state.viewportTransform.scale,
+                        )
+                    }
+                }
+            }
+        }
+
+        val readLock = drawingData.lock.readLock()
+        readLock.lock()
+        try {
+            drawingData.visibleStrokes(visibleRect).forEach strokeLoop@{ stroke ->
+                if (stroke.id in state.hiddenStrokeIds) {
+                    return@strokeLoop
+                }
+                val bounds = stroke.bounds
+                if (visibleRect != null && bounds != null && !intersects(bounds, visibleRect)) {
+                    return@strokeLoop
+                }
+                if (strokeDrawer != null) {
+                    strokeDrawer.invoke(stroke.inkStroke)
+                } else {
+                    drawStroke(canvas, stroke)
+                }
+            }
+        } finally {
+            readLock.unlock()
+        }
+    }
+
+    private fun drawInfiniteBackgroundGrid(
+        canvas: Canvas,
+        visibleRect: RectF?,
+    ) {
+        val rect = visibleRect ?: return
+        val majorStepPx = 240f
+        val minorStepPx = 48f
+        val majorPaint = android.graphics.Paint().apply {
+            color = android.graphics.Color.argb(28, 70, 70, 70)
+            strokeWidth = 1f
+        }
+        val minorPaint = android.graphics.Paint().apply {
+            color = android.graphics.Color.argb(14, 70, 70, 70)
+            strokeWidth = 1f
+        }
+        val startX = floor(rect.left / minorStepPx).toInt()
+        val endX = ceil(rect.right / minorStepPx).toInt()
+        val startY = floor(rect.top / minorStepPx).toInt()
+        val endY = ceil(rect.bottom / minorStepPx).toInt()
+
+        for (index in startX..endX) {
+            val x = index * minorStepPx
+            val paint = if (index % (majorStepPx / minorStepPx).toInt() == 0) majorPaint else minorPaint
+            canvas.drawLine(x, rect.top, x, rect.bottom, paint)
+        }
+        for (index in startY..endY) {
+            val y = index * minorStepPx
+            val paint = if (index % (majorStepPx / minorStepPx).toInt() == 0) majorPaint else minorPaint
+            canvas.drawLine(rect.left, y, rect.right, y, paint)
+        }
     }
 
     private fun intersects(left: RectF, right: RectF): Boolean {

@@ -106,6 +106,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
+    showAddPageAction: Boolean,
     imageImportInFlight: Boolean,
     onImportImage: () -> Unit,
     pdfExportInFlight: Boolean,
@@ -277,7 +278,9 @@ internal fun BoxScope.CanvasToolbarLayer(
         }
 
         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-            DropdownMenuItem(text = { Text("Add page") }, onClick = { onAddPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Add, null) })
+            if (showAddPageAction) {
+                DropdownMenuItem(text = { Text("Add page") }, onClick = { onAddPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Add, null) })
+            }
             DropdownMenuItem(text = { Text("Import PDF") }, onClick = { onOpenPdfImport(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) })
             DropdownMenuItem(
                 text = { Text(if (imageImportInFlight) "Importing image..." else "Import Image") },

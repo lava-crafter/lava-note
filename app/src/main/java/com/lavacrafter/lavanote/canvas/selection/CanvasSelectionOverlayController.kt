@@ -270,6 +270,7 @@ internal class CanvasSelectionOverlayController(
         val pageIndex = resolvePageSpecForPoint(
             pageLayout = currentPageLayoutProvider(),
             documentPoint = currentPoint,
+            canvasConfig = canvasConfigProvider(),
             fallbackPageWidthPx = canvasConfigProvider().dimensions?.width?.toFloat(),
             fallbackPageHeightPx = currentDocumentHeightProvider() ?: canvasConfigProvider().dimensions?.height?.toFloat(),
         )?.index
@@ -379,6 +380,7 @@ internal class CanvasSelectionOverlayController(
         val targetPageSpec = resolvePageSpecForPoint(
             pageLayout = pageLayout,
             documentPoint = anchorDocument,
+            canvasConfig = canvasConfig,
             fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
             fallbackPageHeightPx = currentDocumentHeightProvider() ?: canvasConfig.dimensions?.height?.toFloat(),
         ) ?: return false

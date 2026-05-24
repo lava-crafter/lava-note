@@ -18,11 +18,11 @@ limitations under the License.
 
 import android.graphics.Matrix
 import android.graphics.RectF
-import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokesView
+import com.lavacrafter.notes.canvas.page.infiniteInputBounds
 import com.lavacrafter.notes.model.ToolType
 
 internal class LowLatencyTouchDispatcher(
@@ -97,7 +97,13 @@ internal class LowLatencyTouchDispatcher(
         val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
         val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
         val effectivelyEraser = environment.selectedToolType() == ToolType.ERASER || isSideButtonPressed
+        val isInfiniteCanvas = environment.canvasConfig().isInfinite
         val pageSpec = environment.resolvePageSpecForPoint(documentPoint)
+        val pageBounds = if (isInfiniteCanvas) {
+            infiniteInputBounds()
+        } else {
+            pageSpec?.let { RectF(0f, it.topPx, it.widthPx, it.bottomPx) }
+        }
 
         eraserController.updateCursorState(
             event = event,
@@ -113,9 +119,10 @@ internal class LowLatencyTouchDispatcher(
                 if (state.inProgressInkId == null) {
                     if (effectivelyEraser) {
                         val spec = pageSpec ?: return false
-                        eraserController.handleDown(actionIndex, pointerId, eventToDocumentMatrix, currentScale, spec.index, RectF(0f, spec.topPx, spec.widthPx, spec.bottomPx), documentEvent)
+                        val bounds = pageBounds ?: return false
+                        eraserController.handleDown(actionIndex, pointerId, eventToDocumentMatrix, currentScale, spec.index, bounds, documentEvent)
                     } else {
-                        strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                        strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, pageBounds, eventToDocumentMatrix, isStylusLikeTool)
                     }
                 }
             }
@@ -127,7 +134,7 @@ internal class LowLatencyTouchDispatcher(
                             val eraserPageIndex = state.activeStrokePageIndex ?: return false
                             eraserController.handleMove(pointerIndex, eraserPageIndex, currentScale, documentEvent)
                         } else {
-                            strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                            strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, pageBounds, eventToDocumentMatrix, isStylusLikeTool)
                         }
                     }
                 }
@@ -137,7 +144,7 @@ internal class LowLatencyTouchDispatcher(
                     if (effectivelyEraser) {
                         eraserController.handleUpOrCancel()
                     } else {
-                        strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                        strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, pageBounds, eventToDocumentMatrix, isStylusLikeTool)
                     }
                 }
             }
@@ -145,7 +152,7 @@ internal class LowLatencyTouchDispatcher(
                 if (effectivelyEraser) {
                     eraserController.handleUpOrCancel()
                 } else {
-                    strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                    strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, pageBounds, eventToDocumentMatrix, isStylusLikeTool)
                 }
             }
             else -> handled = false

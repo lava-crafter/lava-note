@@ -725,6 +725,7 @@ fun CanvasScreen(
                 resolvePageSpecForPoint(
                     pageLayout = pageLayout,
                     documentPoint = point,
+                    canvasConfig = canvasConfig,
                     fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
                     fallbackPageHeightPx = viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat()
                 )
@@ -807,7 +808,7 @@ fun CanvasScreen(
                     scheduleHistoryPrefetch = ::scheduleHistoryPrefetch,
                     setTransforming = { isTransforming = it },
                     setHistoryCanvasInteracting = { historyCanvasViewRef.value?.setInteracting(it) },
-                    canStartViewportFling = { canvasDimensions != null && pageLayout != null },
+                    canStartViewportFling = { canvasConfig.isInfinite || (canvasDimensions != null && pageLayout != null) },
                     shouldIgnoreGestureStart = { position ->
                         toolbarRouteBindings.sidebarVisible && position.x <= with(density) { 280.dp.toPx() }
                     },
@@ -1163,6 +1164,7 @@ fun CanvasScreen(
                     pdfImportInFlight = pdfImport.inFlight,
                     imageImportInFlight = imageImport.inFlight,
                     pdfExportInFlight = pdfExport.inFlight,
+                    canvasConfig = canvasConfig,
                 ),
                 dialogsUiState = dialogState.toCanvasDialogsUiState(
                     noteId = noteId,

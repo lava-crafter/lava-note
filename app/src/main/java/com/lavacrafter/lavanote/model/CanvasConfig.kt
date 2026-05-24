@@ -36,6 +36,9 @@ data class CanvasConfig(
     val format: CanvasFormat = CanvasFormat.INFINITE,
     val orientation: CanvasOrientation = CanvasOrientation.PORTRAIT
 ) {
+    val isInfinite: Boolean
+        get() = format == CanvasFormat.INFINITE
+
     val dimensions: Size?
         get() {
             val portraitSize = when (format) {
