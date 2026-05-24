@@ -30,6 +30,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.canvas.input.stylusOnlyDialogProperties
+import com.lavacrafter.notes.canvas.input.stylusOnlyInteractionGate
 
 enum class PdfImportInsertionPoint {
     BEFORE_CURRENT_PAGE,
@@ -54,6 +56,7 @@ fun resolvePdfImportInsertAtPageIndex(
 
 @Composable
 fun PdfImportDialog(
+    stylusOnlyInteractionEnabled: Boolean = false,
     currentPageIndex: Int,
     pageCount: Int,
     selectedInsertionPoint: PdfImportInsertionPoint,
@@ -73,6 +76,8 @@ fun PdfImportDialog(
 
     AlertDialog(
         onDismissRequest = onDismissRequest,
+        modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
+        properties = stylusOnlyDialogProperties(stylusOnlyInteractionEnabled),
         title = {
             Text(text = "Import PDF")
         },

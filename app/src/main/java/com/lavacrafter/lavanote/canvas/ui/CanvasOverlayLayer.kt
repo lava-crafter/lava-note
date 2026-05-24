@@ -74,7 +74,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.PopupProperties
+import com.lavacrafter.notes.canvas.input.stylusOnlyInteractionGate
+import com.lavacrafter.notes.canvas.input.stylusOnlyPopupProperties
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.InkBranchMeta
@@ -178,6 +179,7 @@ internal data class CanvasOverlayUiState(
 
 @Composable
 internal fun BoxScope.CanvasOverlayLayer(
+    stylusOnlyInteractionEnabled: Boolean,
     state: CanvasOverlayUiState,
     onDismissSelectionMenu: () -> Unit,
     onCutSelection: () -> Unit,
@@ -286,13 +288,18 @@ internal fun BoxScope.CanvasOverlayLayer(
             DropdownMenu(
                 expanded = true,
                 onDismissRequest = onDismissSelectionMenu,
+                modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
                 offset = androidx.compose.ui.unit.DpOffset(0.dp, 0.dp),
-                properties = PopupProperties(focusable = true)
+                properties = stylusOnlyPopupProperties(
+                    focusable = true,
+                    stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
+                )
             ) {
                 val imageSelected = selectedImageObjectId != null
                 DropdownMenuItem(text = { Text("剪切") }, onClick = onCutSelection, enabled = !imageSelected)
                 DropdownMenuItem(text = { Text("复制") }, onClick = onCopySelection, enabled = !imageSelected)
                 DropdownMenuItem(text = { Text("删除") }, onClick = onDeleteSelection)
+                DropdownMenuItem(text = { Text("关闭") }, onClick = onDismissSelectionMenu)
             }
         }
     }
@@ -306,6 +313,7 @@ internal fun BoxScope.CanvasOverlayLayer(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
+                .stylusOnlyInteractionGate(stylusOnlyInteractionEnabled)
                 .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
         )
     }
@@ -355,6 +363,7 @@ internal fun BoxScope.CanvasOverlayLayer(
                 },
                 branchesContent = {
                     InkBranchSidebar(
+                        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
                         branches = inkBranches,
                         activeBranchId = activeInkBranchId,
                         branchActionInFlight = branchActionInFlight,

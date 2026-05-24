@@ -272,16 +272,28 @@ class TiledInkHistoryRenderer(
             return
         }
 
-        val scaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
+        val prefetchState = if (
+            surfaceModel is CanvasSurfaceModel.Paged &&
+            (state.hasPdfBackground() || state.imageObjects.isNotEmpty())
+        ) {
+            state.copy(
+                renderPageBackgrounds = false,
+                renderImageObjects = false,
+            )
+        } else {
+            state
+        }
+
+        val scaleBucket = bucketScale(prefetchState.renderScaleBucket ?: prefetchState.viewportTransform.safeScale)
         tilePlanner.planTiles(
             surface = surfaceModel,
             viewportRect = visibleDocumentRect,
-            viewportTransform = state.viewportTransform,
+            viewportTransform = prefetchState.viewportTransform,
             scaleBucket = scaleBucket,
             tileSizePx = tileSizePx,
         ).forEach { tile ->
             obtainTileBitmap(
-                state = state,
+                state = prefetchState,
                 surfaceModel = surfaceModel,
                 renderDocumentRect = tile.documentRect,
                 scaleBucket = tile.scaleBucket,

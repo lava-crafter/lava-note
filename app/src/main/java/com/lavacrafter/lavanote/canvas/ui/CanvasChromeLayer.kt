@@ -111,11 +111,13 @@ internal data class CanvasDialogsUiState(
 
 @Composable
 internal fun BoxScope.CanvasChromeLayer(
+    stylusOnlyInteractionEnabled: Boolean,
     controller: CanvasController,
     toolbarUiState: CanvasToolbarUiState,
     dialogsUiState: CanvasDialogsUiState,
 ) {
     CanvasToolbarLayer(
+        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
         toolbarConfig = toolbarUiState.toolbarConfig,
         onToolbarPositionChanged = controller.toolbarActions.onToolbarPositionChanged,
         onToolbarBoundsChanged = controller.toolbarActions.onToolbarBoundsChanged,
@@ -153,6 +155,7 @@ internal fun BoxScope.CanvasChromeLayer(
     )
 
     CanvasDialogs(
+        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
         showPdfImportDialog = dialogsUiState.showPdfImportDialog,
         pdfImportAnchorPageIndex = dialogsUiState.pdfImportAnchorPageIndex,
         pdfImportAnchorPageCount = dialogsUiState.pdfImportAnchorPageCount,

@@ -49,10 +49,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.canvas.input.stylusOnlyInteractionGate
+import com.lavacrafter.notes.canvas.input.stylusOnlyPopupProperties
 
 @Composable
 fun MathEditorDialog(
     visible: Boolean,
+    stylusOnlyInteractionEnabled: Boolean = false,
     request: MathEditorRequest,
     widgets: List<MathWidget>,
     pageIndex: Int = 0,
@@ -238,6 +241,7 @@ fun MathEditorDialog(
         shadowElevation = 14.dp,
         modifier = modifier
             .padding(12.dp)
+            .stylusOnlyInteractionGate(stylusOnlyInteractionEnabled)
             .widthIn(min = 260.dp, max = 380.dp)
             .heightIn(max = 560.dp)
     ) {
@@ -298,7 +302,8 @@ fun MathEditorDialog(
                 },
                 expanded = isOperationMenuExpanded,
                 onExpandedChange = { isOperationMenuExpanded = it },
-                operations = menuOperations
+                operations = menuOperations,
+                stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
             )
 
             if (selectedWidget != null) {
@@ -816,13 +821,19 @@ private fun BoxedOperationMenu(
     onOperationChange: (MathEditorOperation) -> Unit,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
-    operations: List<MathEditorOperation>
+    operations: List<MathEditorOperation>,
+    stylusOnlyInteractionEnabled: Boolean,
 ) {
     androidx.compose.foundation.layout.Box {
-        TextButton(onClick = { onExpandedChange(true) }) {
+        TextButton(onClick = { onExpandedChange(!expanded) }) {
             Text(operationLabel(operation))
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
+            properties = stylusOnlyPopupProperties(stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled),
+        ) {
             operations.forEach { entry ->
                 DropdownMenuItem(
                     text = { Text(operationLabel(entry)) },

@@ -26,6 +26,7 @@ import com.lavacrafter.notes.SelectionMode
 import com.lavacrafter.notes.SelectionTransform
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.computeSelectionTransform
+import com.lavacrafter.notes.canvas.input.StylusInputPolicy
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
@@ -197,11 +198,7 @@ internal class SelectionSessionController(
             return true
         }
 
-        val toolType = event.getToolType(pointerIndex)
-        return toolType == MotionEvent.TOOL_TYPE_STYLUS ||
-            toolType == MotionEvent.TOOL_TYPE_ERASER ||
-            event.isFromSource(InputDevice.SOURCE_STYLUS) ||
-            isSamsungSpenLike(event)
+        return StylusInputPolicy.isStylusLike(event, pointerIndex, isSamsungSpenLike)
     }
 
     fun handleLassoTouchEvent(

@@ -56,6 +56,7 @@ import com.lavacrafter.notes.canvas.input.CanvasRouteInputEnvironmentFactory
 import com.lavacrafter.notes.canvas.input.handleViewportGestures
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
+import com.lavacrafter.notes.canvas.input.stylusOnlyInteractionGate
 import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
@@ -395,7 +396,7 @@ fun CanvasScreen(
         )
     }
     
-    var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
+    val stylusOnlyInteractionEnabled = isStylusOnlyFlow
     var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
 
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
@@ -440,7 +441,7 @@ fun CanvasScreen(
 
     val currentBrush = brushController.currentBrush(selectedToolType)
     val selectedToolTypeState = rememberUpdatedState(selectedToolType)
-    val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
+    val stylusOnlyInteractionEnabledState = rememberUpdatedState(stylusOnlyInteractionEnabled)
     val touchNavigationActiveState = rememberUpdatedState(inputRouteState.touchNavigationActive)
     val currentBrushState = rememberUpdatedState(currentBrush)
 
@@ -735,12 +736,11 @@ fun CanvasScreen(
             currentBrushProvider = { currentBrushState.value },
             currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
             selectedToolTypeProvider = { selectedToolTypeState.value },
-            palmRejectionEnabledProvider = { palmRejectionEnabledState.value },
+            palmRejectionEnabledProvider = { stylusOnlyInteractionEnabledState.value },
         )
 
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
             environment = inputEnvironment,
-            isStylusLikeToolType = canvasInputRouter::isStylusLikeToolType,
             isSamsungSpenLike = ::isSamsungSpenLike,
             onApplyTouchNavigationGesture = { event ->
                 canvasInputRouter.applyTouchNavigationGesture(
@@ -773,11 +773,12 @@ fun CanvasScreen(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars)
-            .pointerInput(palmRejectionEnabled, selectedToolType) {
+            .stylusOnlyInteractionGate(stylusOnlyInteractionEnabledState.value)
+            .pointerInput(stylusOnlyInteractionEnabled, selectedToolType) {
                 handleViewportGestures(
                     state = canvasUiState,
                     touchNavigationActive = { touchNavigationActiveState.value },
-                    palmRejectionEnabled = { palmRejectionEnabledState.value },
+                    stylusOnlyInteractionEnabled = { stylusOnlyInteractionEnabledState.value },
                     fastScrollDragging = { fastScrollDraggingState.value },
                     currentCanvasScale = ::currentCanvasScale,
                     minCanvasScale = { minCanvasScale },
@@ -876,7 +877,7 @@ fun CanvasScreen(
                             CanvasSelectionOverlayTouchInput(
                                 event = event,
                                 selectedToolIsLasso = selectedToolTypeState.value == ToolType.LASSO,
-                                palmRejectionEnabled = palmRejectionEnabledState.value,
+                                palmRejectionEnabled = stylusOnlyInteractionEnabledState.value,
                                 isSamsungSpenLike = ::isSamsungSpenLike,
                                 currentScale = currentCanvasScale(),
                                 screenToDocument = { point -> viewportTransform.screenToDocument(point) },
@@ -893,6 +894,7 @@ fun CanvasScreen(
         },
         overlayLayer = {
             CanvasOverlayLayer(
+                stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabledState.value,
                 state = CanvasOverlayUiState.from(
                     pageLayout = pageLayout,
                     pageCount = pageCount,
@@ -1157,6 +1159,7 @@ fun CanvasScreen(
             )
 
             CanvasChromeLayer(
+                stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabledState.value,
                 controller = canvasController,
                 toolbarUiState = CanvasToolbarUiState.from(
                     toolbarConfig = toolbarConfig,

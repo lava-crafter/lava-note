@@ -59,9 +59,7 @@ internal class CanvasInputRouter(
     private val lassoInputHandler = LassoInputHandler(selectionSessionController)
 
     fun isStylusLikeToolType(toolType: Int): Boolean {
-        return toolType == MotionEvent.TOOL_TYPE_STYLUS ||
-            toolType == MotionEvent.TOOL_TYPE_ERASER ||
-            toolType == MotionEvent.TOOL_TYPE_MOUSE
+        return StylusInputPolicy.isStylusLike(toolType)
     }
 
     fun touchNavigationPoints(event: MotionEvent, excludeActionIndex: Boolean = false): List<Offset> {

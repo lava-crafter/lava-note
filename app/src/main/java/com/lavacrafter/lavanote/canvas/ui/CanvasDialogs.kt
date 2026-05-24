@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.lavacrafter.notes.canvas.input.stylusOnlyDialogProperties
+import com.lavacrafter.notes.canvas.input.stylusOnlyInteractionGate
 import com.lavacrafter.notes.NotePdfExportOptions
 import com.lavacrafter.notes.PdfExportScreen
 import com.lavacrafter.notes.PdfImportDialog
@@ -39,6 +41,7 @@ import com.lavacrafter.notes.model.PageLayout
 
 @Composable
 internal fun BoxScope.CanvasDialogs(
+    stylusOnlyInteractionEnabled: Boolean,
     showPdfImportDialog: Boolean,
     pdfImportAnchorPageIndex: Int,
     pdfImportAnchorPageCount: Int,
@@ -75,6 +78,7 @@ internal fun BoxScope.CanvasDialogs(
 ) {
     if (showPdfImportDialog) {
         PdfImportDialog(
+            stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
             currentPageIndex = pdfImportAnchorPageIndex,
             pageCount = pdfImportAnchorPageCount,
             selectedInsertionPoint = pdfImportInsertionPoint,
@@ -106,6 +110,8 @@ internal fun BoxScope.CanvasDialogs(
     if (pdfImportErrorMessage != null) {
         AlertDialog(
             onDismissRequest = onDismissPdfImportError,
+            modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
+            properties = stylusOnlyDialogProperties(stylusOnlyInteractionEnabled),
             title = { Text(text = "PDF import failed") },
             text = { Text(text = pdfImportErrorMessage) },
             confirmButton = {
@@ -119,6 +125,8 @@ internal fun BoxScope.CanvasDialogs(
     if (imageImportErrorMessage != null) {
         AlertDialog(
             onDismissRequest = onDismissImageImportError,
+            modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
+            properties = stylusOnlyDialogProperties(stylusOnlyInteractionEnabled),
             title = { Text(text = "Image import failed") },
             text = { Text(text = imageImportErrorMessage) },
             confirmButton = {
@@ -132,6 +140,8 @@ internal fun BoxScope.CanvasDialogs(
     if (pdfExportErrorMessage != null) {
         AlertDialog(
             onDismissRequest = onDismissPdfExportError,
+            modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
+            properties = stylusOnlyDialogProperties(stylusOnlyInteractionEnabled),
             title = { Text(text = "PDF export failed") },
             text = { Text(text = pdfExportErrorMessage) },
             confirmButton = {
@@ -145,6 +155,7 @@ internal fun BoxScope.CanvasDialogs(
     if (showMathEditor) {
         MathEditorDialog(
             visible = showMathEditor,
+            stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
             request = mathEditorRequest,
             widgets = currentMathPageWidgets,
             pageIndex = activeMathPageIndex,

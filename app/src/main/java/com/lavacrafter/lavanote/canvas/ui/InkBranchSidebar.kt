@@ -26,10 +26,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.canvas.input.stylusOnlyDialogProperties
+import com.lavacrafter.notes.canvas.input.stylusOnlyInteractionGate
+import com.lavacrafter.notes.canvas.input.stylusOnlyPopupProperties
 import com.lavacrafter.notes.data.InkBranchMeta
 
 @Composable
 internal fun InkBranchSidebar(
+    stylusOnlyInteractionEnabled: Boolean,
     branches: List<InkBranchMeta>,
     activeBranchId: String,
     branchActionInFlight: Boolean,
@@ -51,6 +55,7 @@ internal fun InkBranchSidebar(
     val deleteTarget = branches.firstOrNull { it.branchId == deleteTargetId }
 
     BranchNameDialog(
+        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
         visible = createMode != null,
         title = "Create branch",
         confirmText = "Create",
@@ -74,6 +79,7 @@ internal fun InkBranchSidebar(
     )
 
     BranchNameDialog(
+        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
         visible = renameTarget != null,
         title = "Rename branch",
         confirmText = "Rename",
@@ -92,6 +98,7 @@ internal fun InkBranchSidebar(
     )
 
     BranchNameDialog(
+        stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
         visible = duplicateTarget != null,
         title = "Duplicate branch",
         confirmText = "Duplicate",
@@ -116,6 +123,8 @@ internal fun InkBranchSidebar(
                     deleteTargetId = null
                 }
             },
+            modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
+            properties = stylusOnlyDialogProperties(stylusOnlyInteractionEnabled),
             title = { Text("Delete branch?") },
             text = {
                 Text("Delete \"${deleteTarget.name}\"? This removes strokes and images stored only in this branch. Shared pages/PDF content will remain.")
@@ -159,6 +168,7 @@ internal fun InkBranchSidebar(
         items(branches, key = { it.branchId }) { branch ->
             BranchRow(
                 branch = branch,
+                stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled,
                 active = branch.branchId == activeBranchId,
                 enabled = !branchActionInFlight,
                 canDelete = branches.size > 1,
@@ -206,6 +216,7 @@ private enum class InkBranchCreateMode {
 
 @Composable
 private fun BranchNameDialog(
+    stylusOnlyInteractionEnabled: Boolean,
     visible: Boolean,
     title: String,
     confirmText: String,
@@ -220,6 +231,8 @@ private fun BranchNameDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
+        properties = stylusOnlyDialogProperties(stylusOnlyInteractionEnabled),
         title = { Text(title) },
         text = {
             OutlinedTextField(
@@ -246,6 +259,7 @@ private fun BranchNameDialog(
 @Composable
 private fun BranchRow(
     branch: InkBranchMeta,
+    stylusOnlyInteractionEnabled: Boolean,
     active: Boolean,
     enabled: Boolean,
     canDelete: Boolean,
@@ -287,12 +301,14 @@ private fun BranchRow(
             )
         }
         Box {
-            IconButton(onClick = { menuExpanded = true }, enabled = enabled) {
+            IconButton(onClick = { menuExpanded = !menuExpanded }, enabled = enabled) {
                 Icon(Icons.Default.MoreVert, contentDescription = "Branch actions", tint = Color.White)
             }
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
+                modifier = Modifier.stylusOnlyInteractionGate(stylusOnlyInteractionEnabled),
+                properties = stylusOnlyPopupProperties(stylusOnlyInteractionEnabled = stylusOnlyInteractionEnabled),
             ) {
                 DropdownMenuItem(
                     text = { Text("Rename") },
