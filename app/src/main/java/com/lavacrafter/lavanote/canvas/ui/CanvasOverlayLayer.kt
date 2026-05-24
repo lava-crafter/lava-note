@@ -62,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -304,7 +306,19 @@ internal fun BoxScope.CanvasOverlayLayer(
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(280.dp),
+                .width(280.dp)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Final)
+                            event.changes.forEach { change ->
+                                if (change.pressed) {
+                                    change.consume()
+                                }
+                            }
+                        }
+                    }
+                },
             color = ComposeColor(0xFF303030)
         ) {
             CanvasSidebar(
