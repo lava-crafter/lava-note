@@ -34,6 +34,7 @@ import com.lavacrafter.notes.model.PageLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal class CanvasViewportController(
@@ -390,6 +391,19 @@ internal class CanvasViewportController(
 
         val currentViewportSize = Size(currentViewportWidth, currentViewportHeight)
         val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
+        val previousCanvasDimensions = state.lastCanvasDimensions
+        val canvasDimensionsChanged = previousCanvasDimensions != null &&
+            canvasDimensions != null &&
+            previousCanvasDimensions != canvasDimensions
+
+        fun fitScaleFor(dimensions: Size?): Float? {
+            val targetDimensions = dimensions ?: return null
+            val availableHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
+            return minOf(
+                viewportWidth / targetDimensions.width.coerceAtLeast(1).toFloat(),
+                availableHeightPx / targetDimensions.height.coerceAtLeast(1).toFloat(),
+            )
+        }
 
         if (canvasConfig.isInfinite) {
             if (state.scale < 0f) {
@@ -423,6 +437,7 @@ internal class CanvasViewportController(
                 state.offsetY = viewportTransform.offsetY
             }
             state.lastViewportSize = currentViewportSize
+            state.lastCanvasDimensions = canvasDimensions
             return
         }
 
@@ -448,6 +463,7 @@ internal class CanvasViewportController(
 
         if (state.toolbarBoundsPx == null) {
             state.lastViewportSize = currentViewportSize
+            state.lastCanvasDimensions = canvasDimensions
             return
         }
 
@@ -457,6 +473,7 @@ internal class CanvasViewportController(
             state.offsetY = topAnchorY
             state.initialViewportSet = true
             state.lastViewportSize = currentViewportSize
+            state.lastCanvasDimensions = canvasDimensions
             return
         }
 
@@ -465,38 +482,56 @@ internal class CanvasViewportController(
             state.offsetX = 0f
             state.offsetY = topAnchorY
             state.lastViewportSize = currentViewportSize
+            state.lastCanvasDimensions = canvasDimensions
             return
         }
 
         val previousViewportSize = state.lastViewportSize
-        if (state.initialViewportSet && previousViewportSize != null && previousViewportSize != currentViewportSize) {
+        if (state.initialViewportSet && (
+                (previousViewportSize != null && previousViewportSize != currentViewportSize) ||
+                    canvasDimensionsChanged
+                )) {
             cancelFling()
             val currentScale = currentCanvasScale()
+            val previousFitScale = fitScaleFor(previousCanvasDimensions)
+            val targetScale = if (
+                canvasDimensionsChanged &&
+                previousFitScale != null &&
+                abs(currentScale - previousFitScale) <= 0.01f
+            ) {
+                minCanvasScale
+            } else {
+                currentScale
+            }
+            val anchorViewportWidth = previousViewportSize?.width?.toFloat() ?: currentViewportWidth.toFloat()
+            val anchorViewportHeight = previousViewportSize?.height?.toFloat() ?: currentViewportHeight.toFloat()
             val anchorDocumentPoint = viewportCenterDocumentPoint(
                 offsetX = state.offsetX,
                 offsetY = state.offsetY,
                 scale = currentScale,
-                viewportWidth = previousViewportSize.width.toFloat(),
-                viewportHeight = previousViewportSize.height.toFloat(),
+                viewportWidth = anchorViewportWidth,
+                viewportHeight = anchorViewportHeight,
                 topAnchorY = topAnchorY
             )
             val targetVisibleHeightPx = (currentViewportHeight.toFloat() - topAnchorY).coerceAtLeast(1f)
             val targetCenterX = currentViewportWidth / 2f
             val targetCenterY = topAnchorY + targetVisibleHeightPx / 2f
-            val proposedOffsetX = targetCenterX - anchorDocumentPoint.x * currentScale
-            val proposedOffsetY = targetCenterY - anchorDocumentPoint.y * currentScale
+            val proposedOffsetX = targetCenterX - anchorDocumentPoint.x * targetScale
+            val proposedOffsetY = targetCenterY - anchorDocumentPoint.y * targetScale
             val normalizedOffsets = normalizedViewportOffsets(
                 proposedOffsetX = proposedOffsetX,
                 proposedOffsetY = proposedOffsetY,
-                currentScale = currentScale,
+                currentScale = targetScale,
                 viewportWidth = currentViewportWidth.toFloat(),
                 viewportHeight = currentViewportHeight.toFloat(),
                 toolbarHeightPx = toolbarHeightPx,
                 canvasTopGapPx = canvasTopGapPx,
             )
+            state.scale = targetScale
             state.offsetX = normalizedOffsets.x
             state.offsetY = normalizedOffsets.y
         }
         state.lastViewportSize = currentViewportSize
+        state.lastCanvasDimensions = canvasDimensions
     }
 }

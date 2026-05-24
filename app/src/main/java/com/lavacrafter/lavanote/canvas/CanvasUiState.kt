@@ -175,6 +175,7 @@ internal class CanvasUiState(
     var isEraserActive by mutableStateOf(false)
     var initialViewportSet by mutableStateOf(false)
     var lastViewportSize by mutableStateOf<Size?>(null)
+    var lastCanvasDimensions by mutableStateOf<Size?>(null)
 
     val viewport = CanvasViewportState(this)
     val tool = CanvasToolState(this)
