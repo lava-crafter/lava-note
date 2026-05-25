@@ -330,13 +330,17 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { overlayView ->
+            val lassoActive = renderState.selectedToolType == ToolType.LASSO
             overlayView.scaleX = 1f
             overlayView.scaleY = 1f
             overlayView.translationX = 0f
             overlayView.translationY = 0f
             overlayView.pivotX = 0f
             overlayView.pivotY = 0f
-            overlayView.isClickable = renderState.selectedToolType == ToolType.LASSO
+            overlayView.isClickable = lassoActive
+            if (lassoActive && overlayView.visibility != android.view.View.VISIBLE) {
+                overlayView.visibility = android.view.View.VISIBLE
+            }
             overlayView.bringToFront()
         }
     )
