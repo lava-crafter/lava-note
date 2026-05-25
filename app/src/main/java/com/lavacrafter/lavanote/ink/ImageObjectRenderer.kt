@@ -74,6 +74,18 @@ class ImageObjectRenderer {
         bitmapCache.clear()
     }
 
+    fun trimToHalf() {
+        val targetSize = (bitmapCache.size / 2).coerceAtLeast(0)
+        while (bitmapCache.size > targetSize) {
+            val eldestKey = bitmapCache.entries.firstOrNull()?.key ?: break
+            bitmapCache.remove(eldestKey)?.let { bitmap ->
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            }
+        }
+    }
+
     private fun loadBitmap(noteId: Long, sourcePath: String, fileStore: NoteContentFileStore?): Bitmap? {
         val file = resolveImageFile(noteId, sourcePath, fileStore) ?: return null
         val key = file.absolutePath

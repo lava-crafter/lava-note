@@ -21,6 +21,7 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.content.ComponentCallbacks2
 import android.util.LruCache
 import com.lavacrafter.notes.data.PageContentType
 import kotlin.math.ceil
@@ -307,6 +308,28 @@ class TiledInkHistoryRenderer(
     override fun clearCache() {
         cache.evictAll()
         bitmapPool.clear()
+        imageObjectRenderer.clearCache()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun trimMemory(level: Int) {
+        when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                cache.evictAll()
+                bitmapPool.clear()
+                imageObjectRenderer.clearCache()
+            }
+
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                cache.trimToSize((cache.maxSize() / 2).coerceAtLeast(1))
+                bitmapPool.trimToHalf()
+                imageObjectRenderer.trimToHalf()
+            }
+        }
     }
 
     private fun obtainTileBitmap(

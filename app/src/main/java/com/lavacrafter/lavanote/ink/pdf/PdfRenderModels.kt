@@ -21,8 +21,18 @@ import java.io.File
 
 internal enum class PdfRenderQuality {
     LOW,
+    MEDIUM,
     HIGH,
 }
+
+internal data class PdfRenderJob(
+    val request: PdfRenderRequest,
+    val priority: Int,
+    val generation: Long,
+    val distanceToViewport: Float,
+    val directionBias: Int,
+    val enqueuedAtUptimeMs: Long,
+)
 
 internal data class PdfPageIdentity(
     val noteId: Long,

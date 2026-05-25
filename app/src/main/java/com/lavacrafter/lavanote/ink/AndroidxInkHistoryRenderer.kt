@@ -42,6 +42,11 @@ data class InkHistoryRenderState(
     val renderScaleBucket: Float? = null,
     val viewportRect: RectF?,
     val isInteracting: Boolean = false,
+    val scrollVelocityY: Float = 0f,
+    val scrollDirection: ScrollDirection = ScrollDirection.None,
+    val isFastScrolling: Boolean = false,
+    val stableRenderScale: Float = viewportTransform.safeScale,
+    val viewportGeneration: Long = 0L,
     val contentRevision: Long,
     val noteId: Long? = null,
     val pageContents: List<PageContentData> = emptyList(),
@@ -57,6 +62,12 @@ data class InkHistoryRenderState(
     }
 }
 
+enum class ScrollDirection {
+    Up,
+    Down,
+    None,
+}
+
 interface InkHistoryRenderer {
     fun render(
         canvas: Canvas,
@@ -68,6 +79,9 @@ interface InkHistoryRenderer {
     }
 
     fun clearCache() {
+    }
+
+    fun trimMemory(level: Int) {
     }
 }
 

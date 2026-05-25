@@ -89,6 +89,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
 import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.ink.*
+import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.canvas.eraseStrokesAt
@@ -277,6 +278,13 @@ fun CanvasScreen(
     
     fun scheduleHistoryPrefetch() {
         // Reserved for future history tile prefetching.
+    }
+
+    fun setHistoryCanvasInteracting(interacting: Boolean) {
+        if (interacting) {
+            PdfRenderCoordinator.shared(context)?.cancelNonLowQualityWork(noteId)
+        }
+        historyCanvasViewRef.value?.setInteracting(interacting)
     }
 
     fun replaceImageObject(updated: ImageObjectData) {
@@ -830,7 +838,7 @@ fun CanvasScreen(
                     cancelHistoryPrefetch = ::cancelHistoryPrefetch,
                     scheduleHistoryPrefetch = ::scheduleHistoryPrefetch,
                     setTransforming = { isTransforming = it },
-                    setHistoryCanvasInteracting = { historyCanvasViewRef.value?.setInteracting(it) },
+                    setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
                     canStartViewportFling = { canvasDimensions != null && pageLayout != null },
                     shouldIgnoreGestureStart = { position ->
                         val sidebarHit =
@@ -989,7 +997,7 @@ fun CanvasScreen(
                     fastScrollState.onDragStateChange(
                         dragging = dragging,
                         cancelViewportFling = viewportController::cancelFling,
-                        setHistoryCanvasInteracting = { historyCanvasViewRef.value?.setInteracting(it) },
+                        setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
                     )
                 },
                 onFastScrollProgressChange = { progress ->

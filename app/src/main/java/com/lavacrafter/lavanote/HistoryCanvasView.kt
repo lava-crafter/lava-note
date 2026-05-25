@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import android.content.Context
+import android.content.ComponentCallbacks2
 import android.graphics.Matrix
 import android.os.SystemClock
 import android.graphics.RectF
@@ -31,6 +32,7 @@ import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
+import com.lavacrafter.notes.ink.ScrollDirection
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -42,8 +44,10 @@ class HistoryCanvasView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
     companion object {
         private const val TRANSFORM_ACTIVE_WINDOW_MS: Long = 120L
+        private const val STABLE_RENDER_SCALE_DELAY_MS: Long = 160L
         private const val SETTLE_INVALIDATE_MARGIN_MS: Long = 8L
         private const val SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS: Long = 32L
+        private const val FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC: Float = 2200f
     }
 
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
@@ -51,6 +55,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var renderScaleBucket: Float = 1f
+    private var requestedRenderScaleBucket: Float = 1f
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
     @Volatile
     private var isInteracting: Boolean = false
@@ -60,10 +65,28 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var lastSnapshotInvalidateUptimeMs: Long = 0L
     @Volatile
     private var pendingSettleInvalidate: Boolean = false
+    @Volatile
+    private var pendingStableRenderScaleApply: Boolean = false
+    @Volatile
+    private var viewportGeneration: Long = 0L
+    @Volatile
+    private var scrollVelocityY: Float = 0f
+    @Volatile
+    private var scrollDirection: ScrollDirection = ScrollDirection.None
+    @Volatile
+    private var isFastScrolling: Boolean = false
+    private var lastViewportRectSample: RectF? = null
+    private var lastViewportRectSampleUptimeMs: Long = 0L
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
             postInvalidateOnAnimation()
+        }
+    }
+    private val stableRenderScaleApplyRunnable = Runnable {
+        pendingStableRenderScaleApply = false
+        if (!shouldHoldStableRenderScale()) {
+            applyRequestedRenderScaleBucket()
         }
     }
     var noteId: Long? = null
@@ -121,7 +144,10 @@ class HistoryCanvasView @JvmOverloads constructor(
             if (field == value) {
                 return
             }
-            field = value?.let { RectF(it) }
+            val copiedValue = value?.let { RectF(it) }
+            field = copiedValue
+            updateScrollState(copiedValue)
+            viewportGeneration += 1L
             postInvalidate()
         }
 
@@ -163,10 +189,28 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun setRenderScaleBucket(scaleBucket: Float) {
         val normalizedScale = scaleBucket.coerceAtLeast(0.001f)
+        requestedRenderScaleBucket = normalizedScale
+        if (shouldHoldStableRenderScale()) {
+            scheduleStableRenderScaleApplyIfNeeded()
+            return
+        }
+        applyRequestedRenderScaleBucket()
+    }
+
+    fun trimMemory(level: Int) {
+        historyRenderer.trimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            pageBackgroundRenderer.clearPrefetchState()
+        }
+    }
+
+    private fun applyRequestedRenderScaleBucket() {
+        val normalizedScale = requestedRenderScaleBucket.coerceAtLeast(0.001f)
         if (renderScaleBucket == normalizedScale) {
             return
         }
         renderScaleBucket = normalizedScale
+        viewportGeneration += 1L
         postInvalidate()
     }
 
@@ -175,8 +219,10 @@ class HistoryCanvasView @JvmOverloads constructor(
         this.isInteracting = interacting
         if (interacting) {
             cancelSettleInvalidate()
+            cancelStableRenderScaleApply()
         } else {
             scheduleSettleInvalidateIfNeeded()
+            scheduleStableRenderScaleApplyIfNeeded()
         }
         postInvalidate()
     }
@@ -194,6 +240,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     fun snapshotRenderState(renderScaleBucket: Float? = null): InkHistoryRenderState? {
         val currentDrawingData = drawingData ?: return null
         val effectiveInteracting = isEffectivelyInteracting()
+        val effectiveRenderScaleBucket = renderScaleBucket ?: this.renderScaleBucket
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
@@ -202,9 +249,14 @@ class HistoryCanvasView @JvmOverloads constructor(
             pageLayout = pageLayout,
             pageGapPx = pageGapPx,
             viewportTransform = viewportTransform,
-            renderScaleBucket = renderScaleBucket,
+            renderScaleBucket = effectiveRenderScaleBucket,
             viewportRect = viewportRect?.let { RectF(it) },
             isInteracting = effectiveInteracting,
+            scrollVelocityY = scrollVelocityY,
+            scrollDirection = scrollDirection,
+            isFastScrolling = isFastScrolling,
+            stableRenderScale = this.renderScaleBucket,
+            viewportGeneration = viewportGeneration,
             contentRevision = currentDrawingData.contentRevision,
             noteId = noteId,
             pageContents = pageContents,
@@ -272,6 +324,11 @@ class HistoryCanvasView @JvmOverloads constructor(
                 renderScaleBucket = renderScaleBucket,
                 viewportRect = this.viewportRect,
                 isInteracting = effectiveInteracting,
+                scrollVelocityY = scrollVelocityY,
+                scrollDirection = scrollDirection,
+                isFastScrolling = isFastScrolling,
+                stableRenderScale = renderScaleBucket,
+                viewportGeneration = viewportGeneration,
                 contentRevision = currentRevision,
                 noteId = noteId,
                 pageContents = pageContents,
@@ -293,6 +350,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         cancelSettleInvalidate()
+        cancelStableRenderScaleApply()
         super.onDetachedFromWindow()
     }
 
@@ -314,12 +372,61 @@ class HistoryCanvasView @JvmOverloads constructor(
         postDelayed(settleInvalidateRunnable, remainingMs + SETTLE_INVALIDATE_MARGIN_MS)
     }
 
+    private fun scheduleStableRenderScaleApplyIfNeeded() {
+        if (pendingStableRenderScaleApply || renderScaleBucket == requestedRenderScaleBucket) {
+            return
+        }
+        val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
+        val remainingTransformMs = (TRANSFORM_ACTIVE_WINDOW_MS - elapsedMs).coerceAtLeast(0L)
+        val delayMs = maxOf(STABLE_RENDER_SCALE_DELAY_MS, remainingTransformMs + SETTLE_INVALIDATE_MARGIN_MS)
+        pendingStableRenderScaleApply = true
+        postDelayed(stableRenderScaleApplyRunnable, delayMs)
+    }
+
     private fun cancelSettleInvalidate() {
         if (!pendingSettleInvalidate) {
             return
         }
         removeCallbacks(settleInvalidateRunnable)
         pendingSettleInvalidate = false
+    }
+
+    private fun cancelStableRenderScaleApply() {
+        if (!pendingStableRenderScaleApply) {
+            return
+        }
+        removeCallbacks(stableRenderScaleApplyRunnable)
+        pendingStableRenderScaleApply = false
+    }
+
+    private fun shouldHoldStableRenderScale(): Boolean {
+        return isInteracting || isEffectivelyInteracting()
+    }
+
+    private fun updateScrollState(nextViewportRect: RectF?) {
+        val now = SystemClock.uptimeMillis()
+        val previousRect = lastViewportRectSample
+        val previousSampleTime = lastViewportRectSampleUptimeMs
+        lastViewportRectSample = nextViewportRect?.let { RectF(it) }
+        lastViewportRectSampleUptimeMs = now
+
+        if (nextViewportRect == null || previousRect == null || previousSampleTime <= 0L) {
+            scrollVelocityY = 0f
+            scrollDirection = ScrollDirection.None
+            isFastScrolling = false
+            return
+        }
+
+        val deltaMs = (now - previousSampleTime).coerceAtLeast(1L)
+        val deltaCenterY = nextViewportRect.centerY() - previousRect.centerY()
+        val velocity = (deltaCenterY / deltaMs.toFloat()) * 1000f
+        scrollVelocityY = velocity
+        scrollDirection = when {
+            kotlin.math.abs(deltaCenterY) < 0.5f -> ScrollDirection.None
+            deltaCenterY > 0f -> ScrollDirection.Down
+            else -> ScrollDirection.Up
+        }
+        isFastScrolling = kotlin.math.abs(velocity) >= FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC
     }
 
     private fun Matrix.toCanvasViewportTransform(fallback: CanvasViewportTransform): CanvasViewportTransform {

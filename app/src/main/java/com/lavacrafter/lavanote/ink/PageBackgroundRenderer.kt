@@ -40,16 +40,35 @@ class PageBackgroundRenderer(context: Context) {
     companion object {
         private const val TAG: String = "PageBackgroundRenderer"
         private const val RENDER_SCALE_STEP: Float = 0.25f
-        private const val LOW_QUALITY_WHOLE_PAGE_SCALE: Float = 0.5f
-        private const val LOW_QUALITY_PREFETCH_RADIUS: Int = 1
+        private const val LOW_QUALITY_WHOLE_PAGE_SCALE: Float = 0.75f
+        private const val MEDIUM_QUALITY_WHOLE_PAGE_SCALE: Float = 1.0f
+        private const val MEDIUM_QUALITY_PREFETCH_RADIUS: Int = 2
+        private const val LOW_QUALITY_PREFETCH_RADIUS: Int = 4
         private const val MAX_TILE_RENDER_DIMENSION: Int = 4096
     }
 
+    private data class NearbyPrefetchSignature(
+        val noteId: Long,
+        val centerPageIndex: Int,
+        val contentRevision: Long,
+        val pageCount: Int,
+        val scrollDirection: ScrollDirection,
+        val isFastScrolling: Boolean,
+        val stableRenderScaleBits: Int,
+    )
+
     private val applicationContext: Context = context.applicationContext
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var lastMediumQualityPrefetchSignature: NearbyPrefetchSignature? = null
+    private var lastLowQualityPrefetchSignature: NearbyPrefetchSignature? = null
 
     val cacheRevision: Long
         get() = PdfRenderCoordinator.shared(applicationContext)?.snapshotRevision ?: 0L
+
+    fun clearPrefetchState() {
+        lastMediumQualityPrefetchSignature = null
+        lastLowQualityPrefetchSignature = null
+    }
 
     fun renderPage(
         canvas: Canvas,
@@ -94,12 +113,30 @@ class PageBackgroundRenderer(context: Context) {
             return
         }
 
-        prefetchLowQualityWholePages(
-            state = state,
-            coordinator = coordinator,
-            noteId = noteId,
-            centerPageIndex = pageIndex,
-        )
+        val prefetchCenterPageIndex = resolvePrefetchCenterPageIndex(state, pageIndex)
+        if (prefetchCenterPageIndex == pageIndex) {
+            coordinator.updateViewportContext(
+                noteId = noteId,
+                currentPageIndex = prefetchCenterPageIndex,
+                scrollDirection = state.scrollDirection,
+                isFastScrolling = state.isFastScrolling,
+                isInteracting = state.isInteracting,
+                stableRenderScale = state.stableRenderScale,
+                generation = state.viewportGeneration,
+            )
+            prefetchMediumQualityWholePages(
+                state = state,
+                coordinator = coordinator,
+                noteId = noteId,
+                centerPageIndex = pageIndex,
+            )
+            prefetchLowQualityWholePages(
+                state = state,
+                coordinator = coordinator,
+                noteId = noteId,
+                centerPageIndex = pageIndex,
+            )
+        }
 
         drawPdfPage(
             canvas = canvas,
@@ -112,6 +149,7 @@ class PageBackgroundRenderer(context: Context) {
             visibleRect = visibleRect,
             scaleBucket = renderRequest.scaleBucket,
             isInteracting = state.isInteracting,
+            isFastScrolling = state.isFastScrolling,
             preferLowQualityPdf = state.preferLowQualityPdf,
         )
     }
@@ -127,8 +165,16 @@ class PageBackgroundRenderer(context: Context) {
         visibleRect: RectF,
         scaleBucket: Float,
         isInteracting: Boolean,
+        isFastScrolling: Boolean,
         preferLowQualityPdf: Boolean,
     ) {
+        val mediumQualityRequest = buildMediumQualityWholePageRequest(
+            noteId = noteId,
+            sourcePath = sourcePath,
+            sourceFile = sourceFile,
+            sourcePageIndex = sourcePageIndex,
+            pageRect = pageRect,
+        )
         val lowQualityRequest = buildLowQualityWholePageRequest(
             noteId = noteId,
             sourcePath = sourcePath,
@@ -136,19 +182,22 @@ class PageBackgroundRenderer(context: Context) {
             sourcePageIndex = sourcePageIndex,
             pageRect = pageRect,
         )
-        val lowQualitySnapshot = coordinator.requestSnapshot(lowQualityRequest)
-            ?: coordinator.peekSnapshot(lowQualityRequest)
-        if (lowQualitySnapshot != null) {
+        val wholePageFallbackSnapshot = if (isFastScrolling) {
+            coordinator.peekSnapshot(mediumQualityRequest)
+                ?: coordinator.peekSnapshot(lowQualityRequest)
+        } else {
+            coordinator.requestSnapshot(mediumQualityRequest)
+                ?: coordinator.peekSnapshot(mediumQualityRequest)
+                ?: coordinator.requestSnapshot(lowQualityRequest)
+                ?: coordinator.peekSnapshot(lowQualityRequest)
+        }
+        if (wholePageFallbackSnapshot != null) {
             drawTileBitmap(
                 canvas = canvas,
-                snapshot = lowQualitySnapshot,
+                snapshot = wholePageFallbackSnapshot,
                 pageRect = pageRect,
                 destinationRect = visibleRect,
             )
-        }
-
-        if (isInteracting || preferLowQualityPdf) {
-            return
         }
 
         val tileRects = visibleRectTiles(visibleRect, scaleBucket)
@@ -162,7 +211,11 @@ class PageBackgroundRenderer(context: Context) {
                 visibleRect = tileRect,
                 scaleBucket = scaleBucket,
             ) ?: return@forEach
-            val resolvedSnapshot = coordinator.requestSnapshot(request) ?: coordinator.peekSnapshot(request)
+            val resolvedSnapshot = if (isInteracting || preferLowQualityPdf || isFastScrolling) {
+                coordinator.peekSnapshot(request)
+            } else {
+                coordinator.requestSnapshot(request) ?: coordinator.peekSnapshot(request)
+            }
                 ?: return@forEach
             drawTileBitmap(
                 canvas = canvas,
@@ -179,10 +232,61 @@ class PageBackgroundRenderer(context: Context) {
         noteId: Long,
         centerPageIndex: Int,
     ) {
+        if (lastLowQualityPrefetchSignature == nearbyPrefetchSignature(state, centerPageIndex)) {
+            return
+        }
+        prefetchWholePages(
+            state = state,
+            coordinator = coordinator,
+            pageIndices = buildLowQualityPrefetchPageIndices(state, centerPageIndex),
+            requestBuilder = { sourcePath, sourceFile, sourcePageIndex, pageRect ->
+                buildLowQualityWholePageRequest(
+                    noteId = noteId,
+                    sourcePath = sourcePath,
+                    sourceFile = sourceFile,
+                    sourcePageIndex = sourcePageIndex,
+                    pageRect = pageRect,
+                )
+            },
+        )
+        lastLowQualityPrefetchSignature = nearbyPrefetchSignature(state, centerPageIndex)
+    }
+
+    private fun prefetchMediumQualityWholePages(
+        state: InkHistoryRenderState,
+        coordinator: PdfRenderCoordinator,
+        noteId: Long,
+        centerPageIndex: Int,
+    ) {
+        if (lastMediumQualityPrefetchSignature == nearbyPrefetchSignature(state, centerPageIndex)) {
+            return
+        }
+        prefetchWholePages(
+            state = state,
+            coordinator = coordinator,
+            pageIndices = buildMediumQualityPrefetchPageIndices(state, centerPageIndex),
+            requestBuilder = { sourcePath, sourceFile, sourcePageIndex, pageRect ->
+                buildMediumQualityWholePageRequest(
+                    noteId = noteId,
+                    sourcePath = sourcePath,
+                    sourceFile = sourceFile,
+                    sourcePageIndex = sourcePageIndex,
+                    pageRect = pageRect,
+                )
+            },
+        )
+        lastMediumQualityPrefetchSignature = nearbyPrefetchSignature(state, centerPageIndex)
+    }
+
+    private fun prefetchWholePages(
+        state: InkHistoryRenderState,
+        coordinator: PdfRenderCoordinator,
+        pageIndices: List<Int>,
+        requestBuilder: (String, File, Int, RectF) -> PdfRenderRequest,
+    ) {
+        val noteId = state.noteId ?: return
         val pageLayout = state.pageLayout ?: return
-        val startPage = (centerPageIndex - LOW_QUALITY_PREFETCH_RADIUS).coerceAtLeast(0)
-        val endPage = min(centerPageIndex + LOW_QUALITY_PREFETCH_RADIUS, pageLayout.pageCount - 1)
-        for (pageIndex in startPage..endPage) {
+        for (pageIndex in pageIndices) {
             val pageContent = state.pageContentsByPageIndex[pageIndex]
             if (pageContent?.type != PageContentType.PDF) {
                 continue
@@ -198,15 +302,119 @@ class PageBackgroundRenderer(context: Context) {
             val pageSpec = pageLayout.pageSpec(pageIndex) ?: continue
             val pageRect = pageLayout.pageRect(pageSpec)
             coordinator.prefetch(
-                buildLowQualityWholePageRequest(
-                    noteId = noteId,
-                    sourcePath = sourcePath,
-                    sourceFile = sourceFile,
-                    sourcePageIndex = pageContent.sourcePageIndex,
-                    pageRect = pageRect,
+                requestBuilder(
+                    sourcePath,
+                    sourceFile,
+                    pageContent.sourcePageIndex,
+                    pageRect,
                 )
             )
         }
+    }
+
+    private fun nearbyPrefetchSignature(
+        state: InkHistoryRenderState,
+        centerPageIndex: Int,
+    ): NearbyPrefetchSignature {
+        return NearbyPrefetchSignature(
+            noteId = state.noteId ?: -1L,
+            centerPageIndex = centerPageIndex,
+            contentRevision = state.contentRevision,
+            pageCount = state.pageLayout?.pageCount ?: 0,
+            scrollDirection = state.scrollDirection,
+            isFastScrolling = state.isFastScrolling,
+            stableRenderScaleBits = state.stableRenderScale.toBits(),
+        )
+    }
+
+    private fun buildMediumQualityPrefetchPageIndices(
+        state: InkHistoryRenderState,
+        centerPageIndex: Int,
+    ): List<Int> {
+        val pageLayout = state.pageLayout ?: return emptyList()
+        val offsets = when {
+            state.isFastScrolling -> directionalOffsets(state.scrollDirection, forwardStart = 1, forwardEnd = 8, backwardCount = 0)
+            state.scrollDirection != ScrollDirection.None -> directionalOffsets(state.scrollDirection, forwardStart = 1, forwardEnd = MEDIUM_QUALITY_PREFETCH_RADIUS + 1, backwardCount = 1)
+            else -> listOf(0, -1, 1, -MEDIUM_QUALITY_PREFETCH_RADIUS, MEDIUM_QUALITY_PREFETCH_RADIUS)
+        }
+        return resolvePrefetchPageIndices(pageLayout.pageCount, centerPageIndex, offsets)
+    }
+
+    private fun buildLowQualityPrefetchPageIndices(
+        state: InkHistoryRenderState,
+        centerPageIndex: Int,
+    ): List<Int> {
+        val pageLayout = state.pageLayout ?: return emptyList()
+        val offsets = when {
+            state.isFastScrolling -> directionalOffsets(state.scrollDirection, forwardStart = 1, forwardEnd = 8, backwardCount = 2)
+            state.scrollDirection != ScrollDirection.None -> directionalOffsets(state.scrollDirection, forwardStart = 1, forwardEnd = LOW_QUALITY_PREFETCH_RADIUS, backwardCount = 2)
+            else -> buildList {
+                add(0)
+                for (distance in 1..LOW_QUALITY_PREFETCH_RADIUS) {
+                    add(-distance)
+                    add(distance)
+                }
+            }
+        }
+        return resolvePrefetchPageIndices(pageLayout.pageCount, centerPageIndex, offsets)
+    }
+
+    private fun directionalOffsets(
+        direction: ScrollDirection,
+        forwardStart: Int,
+        forwardEnd: Int,
+        backwardCount: Int,
+    ): List<Int> {
+        if (direction == ScrollDirection.None) {
+            return buildList {
+                add(0)
+                for (distance in 1..forwardEnd) {
+                    add(-distance)
+                    add(distance)
+                }
+            }
+        }
+        val sign = if (direction == ScrollDirection.Down) 1 else -1
+        return buildList {
+            add(0)
+            for (distance in forwardStart..forwardEnd) {
+                add(distance * sign)
+            }
+            for (distance in 1..backwardCount) {
+                add(distance * -sign)
+            }
+        }
+    }
+
+    private fun resolvePrefetchPageIndices(
+        pageCount: Int,
+        centerPageIndex: Int,
+        offsets: List<Int>,
+    ): List<Int> {
+        return offsets
+            .map { centerPageIndex + it }
+            .filter { it in 0 until pageCount }
+            .distinct()
+    }
+
+    private fun resolvePrefetchCenterPageIndex(
+        state: InkHistoryRenderState,
+        fallbackPageIndex: Int,
+    ): Int {
+        val pageLayout = state.pageLayout ?: return fallbackPageIndex
+        val viewportRect = state.viewportRect ?: return fallbackPageIndex
+        val centerY = viewportRect.centerY()
+        pageLayout.pageSpecForCanvasY(centerY)?.let { return it.index }
+        return pageLayout.orderedPageSpecs()
+            .minByOrNull { pageSpec ->
+                when {
+                    centerY < pageSpec.topPx -> pageSpec.topPx - centerY
+                    centerY > pageSpec.bottomPx -> centerY - pageSpec.bottomPx
+                    else -> 0f
+                }
+            }
+            ?.index
+            ?: fallbackPageIndex
     }
 
     private fun visibleRectForPage(pageRect: RectF, viewportRect: RectF?): RectF? {
@@ -332,6 +540,33 @@ class PageBackgroundRenderer(context: Context) {
             widthPx = (pageRect.width() * renderScale).roundToInt().coerceAtLeast(1),
             heightPx = (pageRect.height() * renderScale).roundToInt().coerceAtLeast(1),
             quality = PdfRenderQuality.LOW,
+            scaleBucket = renderScale,
+            visible = true,
+            nearVisible = true,
+            isWholePage = true,
+            nativeWidthPoints = pageRect.width().roundToInt(),
+            nativeHeightPoints = pageRect.height().roundToInt(),
+        )
+    }
+
+    private fun buildMediumQualityWholePageRequest(
+        noteId: Long,
+        sourcePath: String,
+        sourceFile: File,
+        sourcePageIndex: Int,
+        pageRect: RectF,
+    ): PdfRenderRequest {
+        val renderScale = MEDIUM_QUALITY_WHOLE_PAGE_SCALE
+        return PdfRenderRequest(
+            identity = PdfPageIdentity(
+                noteId = noteId,
+                sourcePath = sourcePath,
+                pageIndex = sourcePageIndex,
+            ),
+            sourceFile = sourceFile,
+            widthPx = (pageRect.width() * renderScale).roundToInt().coerceAtLeast(1),
+            heightPx = (pageRect.height() * renderScale).roundToInt().coerceAtLeast(1),
+            quality = PdfRenderQuality.MEDIUM,
             scaleBucket = renderScale,
             visible = true,
             nearVisible = true,

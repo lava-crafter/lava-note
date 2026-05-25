@@ -17,26 +17,39 @@ limitations under the License.
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.ArrayDeque
 
 class BitmapPool(private val maxSizeBytes: Int) {
-    private val currentSizeBytes = AtomicInteger(0)
-    private val pools = ConcurrentHashMap<Int, MutableList<Bitmap>>()
+    private data class BitmapPoolKey(
+        val width: Int,
+        val height: Int,
+        val config: Bitmap.Config,
+    )
+
+    private val lock = Any()
+    private val pools = HashMap<BitmapPoolKey, ArrayDeque<Bitmap>>()
+    private var currentSizeBytes: Int = 0
+
+    fun currentSizeBytes(): Int = synchronized(lock) { currentSizeBytes }
 
     fun obtain(width: Int, height: Int, config: Bitmap.Config): Bitmap {
-        val key = width xor (height shl 16) // Simple key for size matching
+        val key = BitmapPoolKey(width, height, config)
 
-        synchronized(pools) {
+        synchronized(lock) {
             val pool = pools[key]
-            if (pool != null && pool.isNotEmpty()) {
-                val bitmap = pool.removeAt(pool.size - 1)
-                if (bitmap.width == width && bitmap.height == height && bitmap.config == config) {
+            while (pool != null && pool.isNotEmpty()) {
+                val bitmap = pool.removeLast()
+                currentSizeBytes = (currentSizeBytes - bitmapByteSize(bitmap)).coerceAtLeast(0)
+                if (!bitmap.isRecycled && bitmap.width == width && bitmap.height == height && bitmap.config == config) {
                     bitmap.eraseColor(Color.TRANSPARENT)
                     return bitmap
                 }
-                // If mismatch, recycle it and decrease current size
-                bitmap.recycle()
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            }
+            if (pool != null && pool.isEmpty()) {
+                pools.remove(key)
             }
         }
 
@@ -44,28 +57,62 @@ class BitmapPool(private val maxSizeBytes: Int) {
     }
 
     fun recycle(bitmap: Bitmap) {
-        val width = bitmap.width
-        val height = bitmap.height
-        val size = width * height * 4
-        val key = width xor (height shl 16)
+        if (bitmap.isRecycled || !bitmap.isMutable) {
+            return
+        }
+        val config = bitmap.config ?: Bitmap.Config.ARGB_8888
+        val size = bitmapByteSize(bitmap)
+        val key = BitmapPoolKey(bitmap.width, bitmap.height, config)
 
-        synchronized(pools) {
-            if (currentSizeBytes.get() + size > maxSizeBytes) {
+        synchronized(lock) {
+            if (currentSizeBytes + size > maxSizeBytes) {
                 bitmap.recycle()
                 return
             }
-            pools.getOrPut(key) { mutableListOf() }.add(bitmap)
-            currentSizeBytes.addAndGet(size)
+            pools.getOrPut(key) { ArrayDeque() }.addLast(bitmap)
+            currentSizeBytes += size
+        }
+    }
+
+    fun trimToHalf() {
+        trimToSize(maxSizeBytes / 2)
+    }
+
+    fun trimToSize(targetBytes: Int) {
+        val normalizedTarget = targetBytes.coerceAtLeast(0)
+        synchronized(lock) {
+            if (currentSizeBytes <= normalizedTarget) {
+                return
+            }
+
+            while (currentSizeBytes > normalizedTarget) {
+                val entry = pools.entries
+                    .filter { it.value.isNotEmpty() }
+                    .maxByOrNull { (_, bitmaps) -> bitmapByteSize(bitmaps.last()) }
+                    ?: break
+                val bitmap = entry.value.removeFirst()
+                currentSizeBytes = (currentSizeBytes - bitmapByteSize(bitmap)).coerceAtLeast(0)
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+                if (entry.value.isEmpty()) {
+                    pools.remove(entry.key)
+                }
+            }
         }
     }
 
     fun clear() {
-        synchronized(pools) {
+        synchronized(lock) {
             pools.values.forEach { pool ->
                 pool.forEach { it.recycle() }
             }
             pools.clear()
-            currentSizeBytes.set(0)
+            currentSizeBytes = 0
         }
+    }
+
+    private fun bitmapByteSize(bitmap: Bitmap): Int {
+        return bitmap.allocationByteCount
     }
 }
