@@ -33,6 +33,7 @@ internal suspend fun PointerInputScope.handleViewportGestures(
     touchNavigationActive: () -> Boolean,
     palmRejectionEnabled: () -> Boolean,
     fastScrollDragging: () -> Boolean,
+    gesturesEnabled: () -> Boolean = { true },
     currentCanvasScale: () -> Float,
     minCanvasScale: () -> Float,
     viewportWidth: () -> Float,
@@ -48,6 +49,10 @@ internal suspend fun PointerInputScope.handleViewportGestures(
     shouldIgnoreGestureStart: (Offset) -> Boolean = { false },
 ) {
     awaitEachGesture {
+        if (!gesturesEnabled()) {
+            waitForUpOrCancellation()
+            return@awaitEachGesture
+        }
         cancelViewportFling()
         val firstDown = awaitFirstDown(requireUnconsumed = true)
         if (shouldIgnoreGestureStart(firstDown.position)) {

@@ -224,6 +224,13 @@ fun CanvasScreen(
     val pdfImport = dialogState.pdfImport
     val imageImport = dialogState.imageImport
     val pdfExport = dialogState.pdfExport
+    val modalUiVisible =
+        pdfExport.showExportScreen ||
+            pdfImport.showDialog ||
+            pdfImport.errorMessage != null ||
+            imageImport.errorMessage != null ||
+            pdfExport.errorMessage != null ||
+            showMathEditor
     var pendingPdfExportOptions by routeViewportState::pendingPdfExportOptions
     var toolbarBoundsPx by routeViewportState::toolbarBoundsPx
     var statusBarHeightPx by routeViewportState::statusBarHeightPx
@@ -786,12 +793,13 @@ fun CanvasScreen(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars)
-            .pointerInput(palmRejectionEnabled, selectedToolType) {
+            .pointerInput(palmRejectionEnabled, selectedToolType, modalUiVisible) {
                 handleViewportGestures(
                     state = canvasUiState,
                     touchNavigationActive = { touchNavigationActiveState.value },
                     palmRejectionEnabled = { palmRejectionEnabledState.value },
                     fastScrollDragging = { fastScrollDraggingState.value },
+                    gesturesEnabled = { !modalUiVisible },
                     currentCanvasScale = ::currentCanvasScale,
                     minCanvasScale = { minCanvasScale },
                     viewportWidth = { maxWidth },

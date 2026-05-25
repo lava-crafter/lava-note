@@ -206,6 +206,7 @@ fun PdfExportScreen(
                                 .padding(16.dp),
                         ) {
                             PdfExportForm(
+                                modifier = Modifier.fillMaxSize(),
                                 state = state,
                                 pageCount = pageLayout.pageCount,
                                 pageSelectionResult = pageSelectionResult.getOrNull(),
@@ -234,6 +235,7 @@ fun PdfExportScreen(
 
 @Composable
 private fun PdfExportForm(
+    modifier: Modifier = Modifier,
     state: PdfExportScreenState,
     pageCount: Int,
     pageSelectionResult: PdfPageSelectionResult?,
@@ -241,7 +243,7 @@ private fun PdfExportForm(
     dpiError: String?,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
