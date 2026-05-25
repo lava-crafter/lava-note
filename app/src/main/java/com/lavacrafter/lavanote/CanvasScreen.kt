@@ -76,6 +76,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasOverlayUiState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceMathState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceRenderState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
+import com.lavacrafter.notes.canvas.ui.isFastScrollGutterHit
 import com.lavacrafter.notes.canvas.ui.CanvasInputRouteState
 import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
 import com.lavacrafter.notes.canvas.ui.CanvasRouteViewportState
@@ -832,7 +833,17 @@ fun CanvasScreen(
                     setHistoryCanvasInteracting = { historyCanvasViewRef.value?.setInteracting(it) },
                     canStartViewportFling = { canvasDimensions != null && pageLayout != null },
                     shouldIgnoreGestureStart = { position ->
-                        toolbarRouteBindings.sidebarVisible && position.x <= with(density) { 280.dp.toPx() }
+                        val sidebarHit =
+                            toolbarRouteBindings.sidebarVisible &&
+                                position.x <= with(density) { 280.dp.toPx() }
+                        val fastScrollHit = isFastScrollGutterHit(
+                            position = position,
+                            viewportWidth = maxWidth,
+                            density = density,
+                            fastScrollVisible = fastScrollState.visible,
+                            fastScrollDragging = fastScrollState.dragging,
+                        )
+                        sidebarHit || fastScrollHit
                     },
                 )
             },
@@ -876,7 +887,19 @@ fun CanvasScreen(
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inProgressViewRef.value = it },
                     onLowLatencyTouchEvent = { inkView, rawEvent ->
-                        lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                        val position = Offset(rawEvent.x, rawEvent.y)
+                        val fastScrollHit = isFastScrollGutterHit(
+                            position = position,
+                            viewportWidth = maxWidth,
+                            density = density,
+                            fastScrollVisible = fastScrollState.visible,
+                            fastScrollDragging = fastScrollState.dragging,
+                        )
+                        if (fastScrollHit) {
+                            false
+                        } else {
+                            lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                        }
                     },
                     onFinishedInkStrokes = { inkView, strokes ->
                         strokeSession.commitAndDrainFinishedSdkStrokes(inkView, strokes)

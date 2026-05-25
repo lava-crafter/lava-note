@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -39,6 +40,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.canvas.ui.FastScrollGutterWidth
 import kotlin.math.roundToInt
 
 @Composable
@@ -55,12 +57,12 @@ fun RightFastScrollIndicator(
 
     BoxWithConstraints(
         modifier = modifier
-            .width(18.dp)
+            .width(FastScrollGutterWidth)
             .fillMaxHeight()
             .alpha(if (visible) 1f else 0f)
-            .clip(RoundedCornerShape(999.dp))
-            .background(Color(0x33222222))
-            .pointerInput(Unit) {
+            .pointerInput(visible) {
+                if (!visible) return@pointerInput
+
                 detectDragGestures(
                     onDragStart = { offset ->
                         onDragStateChange(true)
@@ -89,16 +91,26 @@ fun RightFastScrollIndicator(
 
         Box(
             modifier = Modifier
-                .offset {
-                    IntOffset(
-                        x = 0,
-                        y = (thumbTravelPx * progress.coerceIn(0f, 1f)).roundToInt(),
-                    )
-                }
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
                 .width(18.dp)
-                .height(thumbHeight)
-                .clip(CircleShape)
-                .background(Color(0xCC1E88E5)),
-        )
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0x33222222)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset {
+                        IntOffset(
+                            x = 0,
+                            y = (thumbTravelPx * progress.coerceIn(0f, 1f)).roundToInt(),
+                        )
+                    }
+                    .width(18.dp)
+                    .height(thumbHeight)
+                    .clip(CircleShape)
+                    .background(Color(0xCC1E88E5)),
+            )
+        }
     }
 }
