@@ -297,7 +297,11 @@ fun CanvasScreen(
     }
 
     fun drainFinishedInkCleanupQueue(inkView: InProgressStrokesView) {
-        inkBackend.removeFinishedInkStrokes(inkView, emptySet())
+        android.util.Log.d(
+            "CanvasScreen",
+            "drainFinishedInkCleanupQueue: sdkFinishedCount=${runCatching { inkBackend.getFinishedInkStrokes(inkView).size }.getOrDefault(-1)}"
+        )
+        strokeSessionRef.get()?.commitAndDrainFinishedSdkStrokes(inkView, null)
     }
 
     val persistenceController = session.persistenceController
@@ -910,6 +914,10 @@ fun CanvasScreen(
                         }
                     },
                     onFinishedInkStrokes = { inkView, strokes ->
+                        android.util.Log.d(
+                            "CanvasScreen",
+                            "onFinishedInkStrokes: callbackCount=${strokes.size} sdkFinishedCount=${runCatching { inkBackend.getFinishedInkStrokes(inkView).size }.getOrDefault(-1)}"
+                        )
                         strokeSession.commitAndDrainFinishedSdkStrokes(inkView, strokes)
                     },
                     onDrainFinishedInkCleanupQueue = ::drainFinishedInkCleanupQueue,

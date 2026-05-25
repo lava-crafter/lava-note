@@ -32,5 +32,7 @@ internal class LowLatencyInProgressStrokesHost(context: Context) : android.widge
 
     fun render() {
         inProgressView.requestHandoff()
+        inProgressView.postInvalidateOnAnimation()
+        postInvalidateOnAnimation()
     }
 }

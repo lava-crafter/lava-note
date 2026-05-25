@@ -132,10 +132,7 @@ internal class InkStrokeInputHandler(
                         state.activePredictionSession?.record(event)
                         inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
                         onLowLatencyHostRender()
-                        val committedCount = commitAndDrainFinishedSdkStrokes(inkView, null)
-                        if (committedCount == 0 && finishedStroke != null) {
-                            // wait for SDK callback
-                        }
+                        commitAndDrainFinishedSdkStrokes(inkView, null)
                     }
                     onActivePredictionSessionChanged(null)
                     onInProgressInkIdChanged(null)

@@ -49,6 +49,7 @@ internal class CanvasStrokeController(
     private val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
     private val onCommitFinishedStroke: (Stroke) -> Unit,
     private val onRefreshInProgressOverlayVisibility: () -> Unit,
+    private val onLowLatencyHostRender: () -> Unit,
     private val inkBackend: InkInputBackend,
 ) {
     fun commitFinishedStroke(stroke: Stroke) {
@@ -141,8 +142,6 @@ internal class CanvasStrokeController(
                         renderReadyStroke
                     }
 
-                    inProgressInkBrushes.remove(inkId)
-
                     val shouldCommit = committedInkIds.putIfAbsent(inkId, true) == null
                     if (shouldCommit) {
                         if (pendingStroke != null) {
@@ -176,10 +175,25 @@ internal class CanvasStrokeController(
                         }
                     }
 
+                    val finishedBeforeRemoveCount = try {
+                        inkBackend.getFinishedInkStrokes(inkView).size
+                    } catch (_: Throwable) {
+                        -1
+                    }
                     inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
-                    pendingStrokesByInkId.remove(inkId)
+                    val finishedAfterRemoveCount = try {
+                        inkBackend.getFinishedInkStrokes(inkView).size
+                    } catch (_: Throwable) {
+                        -1
+                    }
+                    Log.d(
+                        "CanvasScreen",
+                        "commitAndDrainFinishedSdkStrokes: removed inkId=$inkId strokeId=${mergedStroke.id} finishedBeforeRemove=$finishedBeforeRemoveCount finishedAfterRemove=$finishedAfterRemoveCount"
+                    )
+                    clearFinishedInkTracking(inkId)
                 }
                 onRefreshInProgressOverlayVisibility()
+                onLowLatencyHostRender()
                 Log.d(
                     "CanvasScreen",
                     "commitAndDrainFinishedSdkStrokes: handled=${finishedEntries.size} pending=${pendingStrokesByInkId.size} committed=${committedInkIds.size} overlayVisible=${state.inProgressOverlayVisible}"
@@ -189,5 +203,11 @@ internal class CanvasStrokeController(
             Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes failed", t)
         }
         return committedCount
+    }
+
+    private fun clearFinishedInkTracking(inkId: InProgressStrokeId) {
+        inProgressInkBrushes.remove(inkId)
+        pendingStrokesByInkId.remove(inkId)
+        committedInkIds.remove(inkId)
     }
 }
