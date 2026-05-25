@@ -196,7 +196,7 @@ class PageBackgroundRenderer(context: Context) {
                 continue
             }
             val pageSpec = pageLayout.pageSpec(pageIndex) ?: continue
-            val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+            val pageRect = pageLayout.pageRect(pageSpec)
             coordinator.prefetch(
                 buildLowQualityWholePageRequest(
                     noteId = noteId,

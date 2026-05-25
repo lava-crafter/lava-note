@@ -31,11 +31,13 @@ class ImageObjectRenderer {
         state: InkHistoryRenderState,
     ) {
         val noteId = state.noteId ?: return
+        val pageLayout = state.pageLayout
+        val pageLeftPx = pageLayout?.pageSpec(pageIndex)?.let { pageLayout.pageLeft(it) } ?: 0f
         state.imageObjects
             .asSequence()
             .filter { it.pageIndex == pageIndex }
             .forEach { imageObject ->
-                val bounds = imageObject.documentBounds(pageTopPx)
+                val bounds = imageObject.documentBounds(pageTopPx, pageLeftPx)
                 if (viewportRect == null || RectF.intersects(bounds, viewportRect)) {
                     renderImage(
                         canvas = canvas,
@@ -43,6 +45,7 @@ class ImageObjectRenderer {
                         noteId = noteId,
                         fileStore = state.noteContentFileStore,
                         pageTopPx = pageTopPx,
+                        pageLeftPx = pageLeftPx,
                         scale = state.viewportTransform.scale,
                     )
                 }
@@ -55,10 +58,11 @@ class ImageObjectRenderer {
         noteId: Long,
         fileStore: NoteContentFileStore?,
         pageTopPx: Float,
+        pageLeftPx: Float = 0f,
         scale: Float,
     ) {
         val bitmap = loadBitmap(noteId, imageObject.sourcePath, fileStore) ?: return
-        val destination = imageObject.documentBounds(pageTopPx)
+        val destination = imageObject.documentBounds(pageTopPx, pageLeftPx)
         if (destination.width() <= 0f || destination.height() <= 0f) {
             return
         }

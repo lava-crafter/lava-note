@@ -170,7 +170,7 @@ class TiledInkHistoryRenderer(
             canvas.concat(documentToScreenMatrix)
             if (pageLayout != null) {
                 pageLayout.orderedPageSpecs().forEach { pageSpec ->
-                    val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                    val pageRect = pageLayout.pageRect(pageSpec)
                     if (!intersects(pageRect, visibleDocumentRect)) {
                         return@forEach
                     }
@@ -212,7 +212,7 @@ class TiledInkHistoryRenderer(
             val pageLayout = state.pageLayout
             if (pageLayout != null) {
                 pageLayout.orderedPageSpecs().forEach { pageSpec ->
-                    val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                    val pageRect = pageLayout.pageRect(pageSpec)
                     if (!intersects(pageRect, visibleDocumentRect)) {
                         return@forEach
                     }

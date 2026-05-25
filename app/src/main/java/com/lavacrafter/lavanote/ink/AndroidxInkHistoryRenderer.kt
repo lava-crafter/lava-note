@@ -99,7 +99,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 readLock.lock()
                 try {
                     pageLayout.orderedPageSpecs().forEach pageLoop@{ pageSpec ->
-                        val paperRectDocument = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                        val paperRectDocument = pageLayout.pageRect(pageSpec)
 
                         // viewportRect is already in document space.
                         if (visibleRect != null) {

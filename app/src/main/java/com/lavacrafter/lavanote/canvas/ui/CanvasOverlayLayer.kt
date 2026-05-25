@@ -238,7 +238,7 @@ internal fun BoxScope.CanvasOverlayLayer(
             val totalPages = pageCount.coerceAtLeast(1)
             pageLayout.pageSpecs.forEach { spec ->
                 val label = "${spec.index + 1}/$totalPages"
-                val x = spec.widthPx - (14f / viewportScale)
+                val x = pageLayout.pageLeft(spec) + spec.widthPx - (14f / viewportScale)
                 val y = spec.bottomPx - (12f / viewportScale)
                 drawContext.canvas.nativeCanvas.drawText(label, x, y, textPaint)
             }
@@ -464,6 +464,7 @@ private fun PageThumbnailItem(
             canvas.save()
             try {
                 canvas.concat(transform.documentToScreenMatrix())
+                val pageLeft = pageSpec?.let { spec -> requireNotNull(layout).pageLeft(spec) } ?: 0f
                 imageObjects
                     .filter { it.pageIndex == spec.index }
                     .forEach { imageObject ->
@@ -473,6 +474,7 @@ private fun PageThumbnailItem(
                             noteId = noteId,
                             fileStore = noteContentFileStore,
                             pageTopPx = pageTop,
+                            pageLeftPx = pageLeft,
                             scale = scale,
                         )
                     }

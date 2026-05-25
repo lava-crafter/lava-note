@@ -701,6 +701,21 @@ fun CanvasScreen(
                 toolbarHeightPx = toolbarHeightPx,
                 canvasTopGapPx = canvasTopGapPx,
             )
+            if (toolbarBoundsPx != null && initialViewportSet && canvasDimensions != null) {
+                val normalizedOffsets = viewportController.normalizedViewportOffsets(
+                    proposedOffsetX = offsetX,
+                    proposedOffsetY = offsetY,
+                    currentScale = currentCanvasScale(),
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight,
+                    toolbarHeightPx = toolbarHeightPx,
+                    canvasTopGapPx = canvasTopGapPx,
+                )
+                if (normalizedOffsets.x != offsetX || normalizedOffsets.y != offsetY) {
+                    offsetX = normalizedOffsets.x
+                    offsetY = normalizedOffsets.y
+                }
+            }
         }
         
         val viewportRect = routeMetrics.viewportRect

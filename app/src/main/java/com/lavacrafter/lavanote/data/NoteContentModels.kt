@@ -169,11 +169,11 @@ data class ImageObjectSnapshot(
     val objects: List<ImageObjectData> = emptyList()
 )
 
-fun ImageObjectData.documentBounds(pageTopPx: Float): RectF {
+fun ImageObjectData.documentBounds(pageTopPx: Float, pageLeftPx: Float = 0f): RectF {
     return RectF(
-        xOnPage,
+        pageLeftPx + xOnPage,
         pageTopPx + yOnPage,
-        xOnPage + width,
+        pageLeftPx + xOnPage + width,
         pageTopPx + yOnPage + height,
     )
 }
