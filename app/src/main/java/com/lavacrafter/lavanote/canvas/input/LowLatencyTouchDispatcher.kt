@@ -16,9 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import android.graphics.Matrix
 import android.graphics.RectF
-import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
@@ -75,6 +73,18 @@ internal class LowLatencyTouchDispatcher(
                     return true
                 }
             }
+        }
+
+        if (environment.selectedToolType() == ToolType.LASSO) {
+            state.activePredictionSession = null
+            state.inProgressInkId = null
+            state.inProgressStrokeId = null
+            state.activeStrokePageIndex = null
+            state.activeStrokePageBounds = null
+            state.activePointerId = -1
+            state.activeStrokeEventToDocumentMatrix = null
+            state.inProgressOverlayVisible = false
+            return false
         }
 
         if (rawEvent.pointerCount >= 2 && !isStylusLikeTool && !isActivePointerStylus) {
