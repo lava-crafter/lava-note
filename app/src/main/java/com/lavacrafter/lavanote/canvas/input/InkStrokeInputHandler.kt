@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.util.Log
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokeId
@@ -38,6 +39,7 @@ internal class InkStrokeInputHandler(
     private val currentStrokeUnitLengthCm: () -> Float,
     private val displayRefreshRate: () -> Float,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
+    private val commitPendingStrokeOnce: (InProgressStrokeId) -> Boolean,
     private val commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int,
     private val commitOrQueueFinishedStroke: (Stroke) -> Unit,
     private val onUpdateTouchNavigationTracking: (List<Offset>) -> Unit,
@@ -58,6 +60,42 @@ internal class InkStrokeInputHandler(
     private val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
     private val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
 ) {
+    private fun schedulePostUpSdkCleanup(
+        inkView: InProgressStrokesView,
+        inkId: InProgressStrokeId,
+        upEvent: MotionEvent,
+    ) {
+        val cleanupEvent = MotionEvent.obtain(upEvent)
+        inkView.postOnAnimation {
+            try {
+                if (pendingFinishedInkIds.remove(inkId) != true) {
+                    return@postOnAnimation
+                }
+                val finishedStroke = runCatching {
+                    inkBackend.getFinishedInkStrokes(inkView)[inkId]
+                }.getOrNull()
+                if (finishedStroke != null) {
+                    Log.d("CanvasScreen", "schedulePostUpSdkCleanup: draining finished inkId=$inkId")
+                    commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to finishedStroke))
+                    return@postOnAnimation
+                }
+
+                Log.w("CanvasScreen", "schedulePostUpSdkCleanup: canceling unfinished inkId=$inkId")
+                runCatching {
+                    inkBackend.cancelInkStroke(inkView, inkId, cleanupEvent)
+                }.onFailure { error ->
+                    Log.w("CanvasScreen", "schedulePostUpSdkCleanup: cancel failed inkId=$inkId", error)
+                }
+                inProgressInkBrushes.remove(inkId)
+                pendingStrokesByInkId.remove(inkId)
+                onLowLatencyHostRender()
+                onRefreshInProgressOverlayVisibility()
+            } finally {
+                cleanupEvent.recycle()
+            }
+        }
+    }
+
     fun handleTouchEvent(
         inkView: InProgressStrokesView,
         event: MotionEvent,
@@ -128,11 +166,16 @@ internal class InkStrokeInputHandler(
                     val inkId = state.inProgressInkId
                     if (inkId != null) {
                         val finishedStroke = state.inProgressStrokeId?.let { inkBackend.finishStroke(it, documentEvent) }
-                        if (finishedStroke != null) pendingStrokesByInkId[inkId] = finishedStroke
+                        if (finishedStroke != null) {
+                            pendingStrokesByInkId[inkId] = finishedStroke
+                            pendingFinishedInkIds[inkId] = true
+                            commitPendingStrokeOnce(inkId)
+                        }
                         state.activePredictionSession?.record(event)
                         inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
                         onLowLatencyHostRender()
                         commitAndDrainFinishedSdkStrokes(inkView, null)
+                        schedulePostUpSdkCleanup(inkView, inkId, event)
                     }
                     onActivePredictionSessionChanged(null)
                     onInProgressInkIdChanged(null)
@@ -153,6 +196,7 @@ internal class InkStrokeInputHandler(
                 state.activePredictionSession?.record(event)
                 if (canceledInkId != null && canceledStroke != null) {
                     pendingStrokesByInkId[canceledInkId] = canceledStroke
+                    pendingFinishedInkIds[canceledInkId] = true
                     try {
                         inkBackend.finishInkStroke(inkView, event, activePointerId, canceledInkId)
                         commitAndDrainFinishedSdkStrokes(inkView, null)

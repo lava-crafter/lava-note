@@ -70,6 +70,7 @@ internal class CanvasStrokeSession(
         inProgressInkBrushes = inProgressInkBrushes,
         committedInkIds = committedInkIds,
         pendingStrokesByInkId = pendingStrokesByInkId,
+        pendingFinishedInkIds = pendingFinishedInkIds,
         onCommitFinishedStroke = { stroke -> commitFinishedStroke(stroke) },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
@@ -96,6 +97,7 @@ internal class CanvasStrokeSession(
         displayRefreshRate = displayRefreshRateProvider,
         currentBrush = currentBrushProvider,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
+        commitPendingStrokeOnce = { inkId -> commitPendingStrokeOnce(inkId) },
         commitAndDrainFinishedSdkStrokes = { inkView, finishedStrokes ->
             commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
         },
@@ -150,6 +152,10 @@ internal class CanvasStrokeSession(
         finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null,
     ): Int {
         return strokeController.commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
+    }
+
+    fun commitPendingStrokeOnce(inkId: InProgressStrokeId): Boolean {
+        return strokeController.commitPendingStrokeOnce(inkId)
     }
 
     fun finishActiveStrokeForCompaction(): Stroke? {
