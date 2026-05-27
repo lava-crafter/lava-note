@@ -113,6 +113,7 @@ class PageBackgroundRenderer(context: Context) {
             return
         }
 
+        val pdfZoomingOutActive = state.pdfZoomingOutActive
         val prefetchCenterPageIndex = resolvePrefetchCenterPageIndex(state, pageIndex)
         if (prefetchCenterPageIndex == pageIndex) {
             coordinator.updateViewportContext(
@@ -124,18 +125,20 @@ class PageBackgroundRenderer(context: Context) {
                 stableRenderScale = state.stableRenderScale,
                 generation = state.viewportGeneration,
             )
-            prefetchMediumQualityWholePages(
-                state = state,
-                coordinator = coordinator,
-                noteId = noteId,
-                centerPageIndex = pageIndex,
-            )
-            prefetchLowQualityWholePages(
-                state = state,
-                coordinator = coordinator,
-                noteId = noteId,
-                centerPageIndex = pageIndex,
-            )
+            if (!pdfZoomingOutActive) {
+                prefetchMediumQualityWholePages(
+                    state = state,
+                    coordinator = coordinator,
+                    noteId = noteId,
+                    centerPageIndex = pageIndex,
+                )
+                prefetchLowQualityWholePages(
+                    state = state,
+                    coordinator = coordinator,
+                    noteId = noteId,
+                    centerPageIndex = pageIndex,
+                )
+            }
         }
 
         drawPdfPage(
@@ -151,6 +154,7 @@ class PageBackgroundRenderer(context: Context) {
             isInteracting = state.isInteracting,
             isFastScrolling = state.isFastScrolling,
             preferLowQualityPdf = state.preferLowQualityPdf,
+            pdfZoomingOutActive = pdfZoomingOutActive,
         )
     }
 
@@ -167,7 +171,23 @@ class PageBackgroundRenderer(context: Context) {
         isInteracting: Boolean,
         isFastScrolling: Boolean,
         preferLowQualityPdf: Boolean,
+        pdfZoomingOutActive: Boolean,
     ) {
+        if (pdfZoomingOutActive) {
+            drawCachedPdfDuringZoomOut(
+                canvas = canvas,
+                pageRect = pageRect,
+                coordinator = coordinator,
+                noteId = noteId,
+                sourcePath = sourcePath,
+                sourceFile = sourceFile,
+                sourcePageIndex = sourcePageIndex,
+                visibleRect = visibleRect,
+                scaleBucket = scaleBucket,
+            )
+            return
+        }
+
         val mediumQualityRequest = buildMediumQualityWholePageRequest(
             noteId = noteId,
             sourcePath = sourcePath,
@@ -222,6 +242,63 @@ class PageBackgroundRenderer(context: Context) {
                 snapshot = resolvedSnapshot,
                 pageRect = pageRect,
                 destinationRect = tileRect,
+            )
+        }
+    }
+
+    private fun drawCachedPdfDuringZoomOut(
+        canvas: Canvas,
+        pageRect: RectF,
+        coordinator: PdfRenderCoordinator,
+        noteId: Long,
+        sourcePath: String,
+        sourceFile: File,
+        sourcePageIndex: Int,
+        visibleRect: RectF,
+        scaleBucket: Float,
+    ) {
+        val mediumQualityRequest = buildMediumQualityWholePageRequest(
+            noteId = noteId,
+            sourcePath = sourcePath,
+            sourceFile = sourceFile,
+            sourcePageIndex = sourcePageIndex,
+            pageRect = pageRect,
+        )
+        val lowQualityRequest = buildLowQualityWholePageRequest(
+            noteId = noteId,
+            sourcePath = sourcePath,
+            sourceFile = sourceFile,
+            sourcePageIndex = sourcePageIndex,
+            pageRect = pageRect,
+        )
+        val cachedWholePageSnapshot = coordinator.peekSnapshot(mediumQualityRequest)
+            ?: coordinator.peekSnapshot(lowQualityRequest)
+        if (cachedWholePageSnapshot != null) {
+            drawTileBitmap(
+                canvas = canvas,
+                snapshot = cachedWholePageSnapshot,
+                pageRect = pageRect,
+                destinationRect = visibleRect,
+            )
+        }
+
+        val cachedHighSnapshot = buildRenderRequest(
+            noteId = noteId,
+            sourcePath = sourcePath,
+            sourceFile = sourceFile,
+            sourcePageIndex = sourcePageIndex,
+            pageRect = pageRect,
+            visibleRect = visibleRect,
+            scaleBucket = scaleBucket,
+        )?.let { request ->
+            coordinator.peekHighQualitySnapshot(request)
+        }
+        if (cachedHighSnapshot != null) {
+            drawTileBitmap(
+                canvas = canvas,
+                snapshot = cachedHighSnapshot,
+                pageRect = pageRect,
+                destinationRect = visibleRect,
             )
         }
     }

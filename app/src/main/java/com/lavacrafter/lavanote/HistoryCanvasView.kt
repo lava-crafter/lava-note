@@ -48,6 +48,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         private const val SETTLE_INVALIDATE_MARGIN_MS: Long = 8L
         private const val SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS: Long = 32L
         private const val FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC: Float = 2200f
+        private const val PDF_ZOOM_SCALE_EPSILON: Float = 0.001f
     }
 
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
@@ -241,6 +242,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         val currentDrawingData = drawingData ?: return null
         val effectiveInteracting = isEffectivelyInteracting()
         val effectiveRenderScaleBucket = renderScaleBucket ?: this.renderScaleBucket
+        val pdfZoomingOutActive = isPdfZoomingOutActive()
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
@@ -262,7 +264,8 @@ class HistoryCanvasView @JvmOverloads constructor(
             pageContents = pageContents,
             imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
-            pageBackgroundRenderer = pageBackgroundRenderer
+            pageBackgroundRenderer = pageBackgroundRenderer,
+            pdfZoomingOutActive = pdfZoomingOutActive,
         )
     }
 
@@ -311,6 +314,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             lastLoggedContentRevision = currentRevision
         }
         val effectiveInteracting = isEffectivelyInteracting()
+        val pdfZoomingOutActive = isPdfZoomingOutActive()
         historyRenderer.render(
             canvas,
             InkHistoryRenderState(
@@ -334,7 +338,8 @@ class HistoryCanvasView @JvmOverloads constructor(
                 pageContents = pageContents,
                 imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
-                pageBackgroundRenderer = pageBackgroundRenderer
+                pageBackgroundRenderer = pageBackgroundRenderer,
+                pdfZoomingOutActive = pdfZoomingOutActive,
             )
         )
         if (!isInteracting && effectiveInteracting) {
@@ -401,6 +406,14 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     private fun shouldHoldStableRenderScale(): Boolean {
         return isInteracting || isEffectivelyInteracting()
+    }
+
+    private fun isPdfZoomingOutActive(): Boolean {
+        if (!isInteracting) {
+            return false
+        }
+        val currentScale = viewportTransform.safeScale.coerceAtLeast(0.001f)
+        return currentScale + PDF_ZOOM_SCALE_EPSILON < renderScaleBucket
     }
 
     private fun updateScrollState(nextViewportRect: RectF?) {

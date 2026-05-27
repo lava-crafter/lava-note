@@ -53,6 +53,7 @@ data class InkHistoryRenderState(
     val imageObjects: List<ImageObjectData> = emptyList(),
     val noteContentFileStore: NoteContentFileStore? = null,
     val pageBackgroundRenderer: PageBackgroundRenderer,
+    val pdfZoomingOutActive: Boolean = false,
     val preferLowQualityPdf: Boolean = false,
     val renderImageObjects: Boolean = true,
     val renderPageBackgrounds: Boolean = true,

@@ -219,6 +219,18 @@ internal class PdfRenderCoordinator private constructor(
         return findWholePageFallback(normalizedRequest)
     }
 
+    fun peekHighQualitySnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
+        val normalizedRequest: PdfRenderRequest = request.normalizeViewportRequest()
+        val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
+        synchronized(highQualityCache) {
+            highQualityCache.get(exactKey)?.let { snapshot ->
+                return snapshot
+            }
+        }
+        findHighQualityViewportFallback(normalizedRequest, exactKey)?.let { return it }
+        return findAnyHighQualityFallback(normalizedRequest)
+    }
+
     private fun findViewportFallback(
         request: PdfRenderRequest,
         requestKey: PdfBitmapCacheKey,
