@@ -97,6 +97,7 @@ class TiledInkHistoryRenderer(
         }
 
         val scaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
+        val useCachedTilesOnly = shouldUseCachedTilesOnly(state)
         val tileDocumentSize = tileSizePx / scaleBucket
         val startTileX = floor(clippedVisibleDocumentRect.left / tileDocumentSize).toInt()
         val endTileX = floor((clippedVisibleDocumentRect.right - 0.0001f) / tileDocumentSize).toInt()
@@ -153,7 +154,15 @@ class TiledInkHistoryRenderer(
                     Math.round(tileScreenRect.right).toFloat(),
                     Math.round(tileScreenRect.bottom).toFloat()
                 )
-                val bitmap = obtainTileBitmap(renderState, tileDocumentRect, scaleBucket, tileX, tileY, strokeDrawer)
+                val bitmap = obtainTileBitmap(
+                    state = renderState,
+                    renderDocumentRect = tileDocumentRect,
+                    scaleBucket = scaleBucket,
+                    tileX = tileX,
+                    tileY = tileY,
+                    strokeDrawer = strokeDrawer,
+                    allowSynchronousRender = !useCachedTilesOnly,
+                ) ?: continue
                 canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
             }
         }
@@ -300,7 +309,15 @@ class TiledInkHistoryRenderer(
                     continue
                 }
 
-                obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY, null)
+                obtainTileBitmap(
+                    state = state,
+                    renderDocumentRect = tileDocumentRect,
+                    scaleBucket = scaleBucket,
+                    tileX = tileX,
+                    tileY = tileY,
+                    strokeDrawer = null,
+                    allowSynchronousRender = true,
+                )
             }
         }
     }
@@ -338,13 +355,17 @@ class TiledInkHistoryRenderer(
         scaleBucket: Float,
         tileX: Int,
         tileY: Int,
-        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
-    ): Bitmap {
+        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        allowSynchronousRender: Boolean,
+    ): Bitmap? {
         val key = buildTileKey(state, renderDocumentRect, scaleBucket, tileX, tileY)
         synchronized(cache) {
             cache.get(key)?.let {
                 return it
             }
+        }
+        if (!allowSynchronousRender) {
+            return null
         }
 
         val bitmap = renderTileBitmap(state, renderDocumentRect, scaleBucket, strokeDrawer)
@@ -352,6 +373,10 @@ class TiledInkHistoryRenderer(
             cache.put(key, bitmap)
         }
         return bitmap
+    }
+
+    private fun shouldUseCachedTilesOnly(state: InkHistoryRenderState): Boolean {
+        return state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive
     }
 
     private fun renderTileBitmap(

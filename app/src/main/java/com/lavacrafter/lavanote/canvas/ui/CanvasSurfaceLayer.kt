@@ -248,6 +248,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.translationY = 0f
             view.pivotX = 0f
             view.pivotY = 0f
+            view.setInteracting(renderState.isTransforming)
             view.setViewportTransform(renderState.viewportTransform)
             view.setRenderScaleBucket(renderState.viewportTransform.safeScale)
             view.canvasConfig = contentState.canvasConfig

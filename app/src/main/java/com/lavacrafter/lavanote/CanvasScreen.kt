@@ -282,7 +282,7 @@ fun CanvasScreen(
 
     fun setHistoryCanvasInteracting(interacting: Boolean) {
         if (interacting) {
-            PdfRenderCoordinator.shared(context)?.cancelNonLowQualityWork(noteId)
+            PdfRenderCoordinator.shared(context)?.cancelViewportHighQualityWork(noteId)
         }
         historyCanvasViewRef.value?.setInteracting(interacting)
     }
