@@ -376,7 +376,7 @@ class TiledInkHistoryRenderer(
     }
 
     private fun shouldUseCachedTilesOnly(state: InkHistoryRenderState): Boolean {
-        return state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive
+        return state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive || state.viewportScaleUnsettled
     }
 
     private fun renderTileBitmap(

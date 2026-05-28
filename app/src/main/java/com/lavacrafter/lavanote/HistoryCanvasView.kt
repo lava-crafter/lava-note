@@ -58,6 +58,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         private const val SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS: Long = 32L
         private const val FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC: Float = 2200f
         private const val PDF_ZOOM_SCALE_EPSILON: Float = 0.001f
+        private const val VIEWPORT_SCALE_UNSETTLED_EPSILON: Float = 0.05f
     }
 
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
@@ -261,9 +262,11 @@ class HistoryCanvasView @JvmOverloads constructor(
         val effectiveInteracting = isEffectivelyInteracting()
         val effectiveRenderScaleBucket = renderScaleBucket ?: this.renderScaleBucket
         val pdfZoomingOutActive = isPdfZoomingOutActive()
+        val viewportScaleUnsettled = isViewportScaleUnsettled()
         val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
             effectiveInteracting = effectiveInteracting,
             pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
         )
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
@@ -288,6 +291,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             noteContentFileStore = noteContentFileStore,
             pageBackgroundRenderer = pageBackgroundRenderer,
             pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
             pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
         )
     }
@@ -338,9 +342,11 @@ class HistoryCanvasView @JvmOverloads constructor(
         }
         val effectiveInteracting = isEffectivelyInteracting()
         val pdfZoomingOutActive = isPdfZoomingOutActive()
+        val viewportScaleUnsettled = isViewportScaleUnsettled()
         val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
             effectiveInteracting = effectiveInteracting,
             pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
         )
         logPdfRenderStateIfNeeded(
             liveViewportScale = viewportTransform.safeScale,
@@ -351,6 +357,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             isFastScrolling = isFastScrolling,
             preferLowQualityPdf = false,
             pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
             pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
         )
         historyRenderer.render(
@@ -378,6 +385,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 noteContentFileStore = noteContentFileStore,
                 pageBackgroundRenderer = pageBackgroundRenderer,
                 pdfZoomingOutActive = pdfZoomingOutActive,
+                viewportScaleUnsettled = viewportScaleUnsettled,
                 pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
             )
         )
@@ -458,8 +466,9 @@ class HistoryCanvasView @JvmOverloads constructor(
     private fun resolvePdfHighQualityAllowedPages(
         effectiveInteracting: Boolean,
         pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
     ): Set<Int> {
-        if (effectiveInteracting || isFastScrolling || pdfZoomingOutActive) {
+        if (effectiveInteracting || isFastScrolling || pdfZoomingOutActive || viewportScaleUnsettled) {
             return emptySet()
         }
         val layout = pageLayout ?: return emptySet()
@@ -502,6 +511,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         isFastScrolling: Boolean,
         preferLowQualityPdf: Boolean,
         pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
         pdfHighQualityAllowedPages: Set<Int>,
     ) {
         if (!BuildConfig.DEBUG) {
@@ -516,6 +526,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             isFastScrolling,
             preferLowQualityPdf,
             pdfZoomingOutActive,
+            viewportScaleUnsettled,
             pdfHighQualityAllowedPages.joinToString(","),
             viewportRect?.toDebugRectString().orEmpty(),
         ).joinToString("|")
@@ -525,7 +536,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         lastLoggedPdfRenderStateSignature = signature
         Log.d(
             "HistoryCanvasView",
-            "pdfState liveViewportScale=$liveViewportScale renderScaleBucket=$renderScaleBucket stableRenderScale=$stableRenderScale viewportGeneration=$viewportGeneration isInteracting=$isInteracting isFastScrolling=$isFastScrolling preferLowQualityPdf=$preferLowQualityPdf pdfZoomingOutActive=$pdfZoomingOutActive allowedHighQualityPages=$pdfHighQualityAllowedPages viewportRect=${viewportRect?.toDebugRectString()}"
+            "pdfState liveViewportScale=$liveViewportScale renderScaleBucket=$renderScaleBucket stableRenderScale=$stableRenderScale viewportGeneration=$viewportGeneration isInteracting=$isInteracting isFastScrolling=$isFastScrolling preferLowQualityPdf=$preferLowQualityPdf pdfZoomingOutActive=$pdfZoomingOutActive viewportScaleUnsettled=$viewportScaleUnsettled allowedHighQualityPages=$pdfHighQualityAllowedPages viewportRect=${viewportRect?.toDebugRectString()}"
         )
     }
 
@@ -535,6 +546,10 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     private fun shouldDeferSnapshotInvalidate(): Boolean {
         return isInteracting || isEffectivelyInteracting()
+    }
+
+    private fun isViewportScaleUnsettled(): Boolean {
+        return kotlin.math.abs(viewportTransform.safeScale - renderScaleBucket) > VIEWPORT_SCALE_UNSETTLED_EPSILON
     }
 
     private fun updateScrollState(nextViewportRect: RectF?) {

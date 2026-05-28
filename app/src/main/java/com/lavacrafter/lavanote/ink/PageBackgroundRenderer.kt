@@ -130,6 +130,7 @@ class PageBackgroundRenderer(context: Context) {
             isFastScrolling = state.isFastScrolling,
             preferLowQualityPdf = state.preferLowQualityPdf,
             pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = state.viewportScaleUnsettled,
         )
         val prefetchCenterPageIndex = resolvePrefetchCenterPageIndex(state, pageIndex)
         if (prefetchCenterPageIndex == pageIndex) {
@@ -167,6 +168,7 @@ class PageBackgroundRenderer(context: Context) {
             isFastScrolling = state.isFastScrolling,
             preferLowQualityPdf = state.preferLowQualityPdf,
             pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = state.viewportScaleUnsettled,
             preferWholePagePdfFallback = preferWholePagePdfFallback,
             allowHighQualityRequestsForPage = state.pdfHighQualityAllowedPages.contains(pageIndex),
             visibleRect = visibleRect,
@@ -187,6 +189,7 @@ class PageBackgroundRenderer(context: Context) {
             isFastScrolling = state.isFastScrolling,
             preferLowQualityPdf = state.preferLowQualityPdf,
             pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = state.viewportScaleUnsettled,
             allowHighQualityRequestsForPage = state.pdfHighQualityAllowedPages.contains(pageIndex),
         )
     }
@@ -205,6 +208,7 @@ class PageBackgroundRenderer(context: Context) {
         isFastScrolling: Boolean,
         preferLowQualityPdf: Boolean,
         pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
         allowHighQualityRequestsForPage: Boolean,
     ) {
         val preferWholePagePdfFallback = shouldPreferWholePagePdfFallback(
@@ -212,6 +216,7 @@ class PageBackgroundRenderer(context: Context) {
             isFastScrolling = isFastScrolling,
             preferLowQualityPdf = preferLowQualityPdf,
             pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
         )
         if (preferWholePagePdfFallback) {
             drawWholePageFallbackPdf(
@@ -761,6 +766,7 @@ class PageBackgroundRenderer(context: Context) {
         isFastScrolling: Boolean,
         preferLowQualityPdf: Boolean,
         pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
         preferWholePagePdfFallback: Boolean,
         allowHighQualityRequestsForPage: Boolean,
         visibleRect: RectF,
@@ -791,6 +797,7 @@ class PageBackgroundRenderer(context: Context) {
             isFastScrolling,
             preferLowQualityPdf,
             pdfZoomingOutActive,
+            viewportScaleUnsettled,
             preferWholePagePdfFallback,
             allowHighQualityRequestsForPage,
             tileCount,
@@ -805,7 +812,7 @@ class PageBackgroundRenderer(context: Context) {
         lastPdfDrawDecisionSignatureByPage[pageKey] = signature
         Log.d(
             TAG,
-            "drawPdfPage noteId=$noteId page=$sourcePageIndex renderScaleBucket=$renderScaleBucket stableRenderScale=$stableRenderScale viewportGeneration=$viewportGeneration isInteracting=$isInteracting isFastScrolling=$isFastScrolling preferLowQualityPdf=$preferLowQualityPdf pdfZoomingOutActive=$pdfZoomingOutActive fallbackMode=$fallbackMode highRequestMode=$highRequestMode tileCount=$tileCount visibleRect=[${visibleRect.left.roundToInt()},${visibleRect.top.roundToInt()},${visibleRect.right.roundToInt()},${visibleRect.bottom.roundToInt()}]"
+            "drawPdfPage noteId=$noteId page=$sourcePageIndex renderScaleBucket=$renderScaleBucket stableRenderScale=$stableRenderScale viewportGeneration=$viewportGeneration isInteracting=$isInteracting isFastScrolling=$isFastScrolling preferLowQualityPdf=$preferLowQualityPdf pdfZoomingOutActive=$pdfZoomingOutActive viewportScaleUnsettled=$viewportScaleUnsettled fallbackMode=$fallbackMode highRequestMode=$highRequestMode tileCount=$tileCount visibleRect=[${visibleRect.left.roundToInt()},${visibleRect.top.roundToInt()},${visibleRect.right.roundToInt()},${visibleRect.bottom.roundToInt()}]"
         )
     }
 
@@ -814,8 +821,9 @@ class PageBackgroundRenderer(context: Context) {
         isFastScrolling: Boolean,
         preferLowQualityPdf: Boolean,
         pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
     ): Boolean {
-        return isInteracting || isFastScrolling || preferLowQualityPdf || pdfZoomingOutActive
+        return isInteracting || isFastScrolling || preferLowQualityPdf || pdfZoomingOutActive || viewportScaleUnsettled
     }
 
     private fun visibleRectTiles(visibleRect: RectF, renderScale: Float): List<RectF> {
