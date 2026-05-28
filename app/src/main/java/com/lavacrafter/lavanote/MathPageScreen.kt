@@ -224,8 +224,6 @@ fun MathPageScreen(
     val activity = context as? ComponentActivity
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     val density = LocalDensity.current
-    val toolbarHeight = 72.dp
-    val toolbarHeightPx = with(density) { toolbarHeight.toPx() }
     val mathHitRadiusPx = with(density) { 40.dp.toPx() }
     val mathPageIndex = 0
     val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
@@ -382,7 +380,11 @@ fun MathPageScreen(
                     persistMathWidgets()
                 },
                 onFocusedWidgetChanged = { focusedIndex -> selectedWidgetIndex = focusedIndex },
-                onWidgetTapped = { widgetIndex -> openMathEditorForWidget(widgetIndex) }
+                onWidgetTapped = { widgetIndex ->
+                    if (!showMathEditor || !mathEditorRequest.requiresCanvasSelection()) {
+                        openMathEditorForWidget(widgetIndex)
+                    }
+                }
             )
         ).also {
             it.allowStylusDirectInteraction = true
@@ -429,7 +431,7 @@ fun MathPageScreen(
     ) {
         val viewportWidth = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val viewportHeight = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val contentTopInset = toolbarHeightPx + with(density) { 12.dp.toPx() }
+        val contentTopInset = 0f
 
         fun setWorkspaceScale(targetScale: Float) {
             val currentTransform = viewportTransformState.value

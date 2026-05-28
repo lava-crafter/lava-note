@@ -274,30 +274,10 @@ class MathOverlayView @JvmOverloads constructor(
             return
         }
 
-        val enableBodyBitmapCache = shouldUseBodyBitmapCache(widget, zoom)
-        val bitmap = if (enableBodyBitmapCache) {
-            val bodyScale = resolveBodyRenderScale(widget, zoom)
-            val densityDpi = resources.displayMetrics.densityDpi
-            val cacheKey = widget.bodyRenderCacheKey(bodyScale, densityDpi)
-            bodyBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled } ?: try {
-                renderer.renderBodyBitmap(widget, bodyScale)?.also { renderedBitmap ->
-                    if (renderedBitmap.width > 0 && renderedBitmap.height > 0 && bodyBitmapCache.get(cacheKey) == null) {
-                        bodyBitmapCache.put(cacheKey, renderedBitmap)
-                    }
-                }
-            } catch (throwable: Throwable) {
-                android.util.Log.w("MathOverlayView", "renderBodyBitmap failed for widget=${widget.id}", throwable)
-                null
-            }
-        } else {
-            null
-        }
-
-        if (bitmap != null && !bitmap.isRecycled) {
-            canvas.drawBitmap(bitmap, null, widget.bounds, bodyBitmapPaint)
-        } else {
-            renderer.drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
-        }
+        // Always render the body with the vector pipeline so geometry stays perfectly aligned
+        // with the document grid. The bitmap cache is kept in place for future use, but bypassed
+        // here because the cached path can introduce coordinate drift for math objects.
+        renderer.drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
 
         renderer.drawChrome(
             canvas = canvas,
