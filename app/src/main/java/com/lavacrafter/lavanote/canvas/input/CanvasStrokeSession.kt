@@ -52,6 +52,9 @@ internal class CanvasStrokeSession(
     isSamsungSpenLike: (MotionEvent) -> Boolean,
     viewportProvider: () -> com.lavacrafter.notes.model.CanvasViewportTransform,
     onLowLatencyHostRender: () -> Unit,
+    onHandoffStrokeAdded: (Stroke) -> Boolean,
+    onHandoffStrokeRemoveRequested: (Set<Int>) -> Unit,
+    scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
 ) {
     val strokeController: CanvasStrokeController = CanvasStrokeController(
@@ -75,6 +78,9 @@ internal class CanvasStrokeSession(
         onCommitFinishedStroke = { stroke -> commitFinishedStroke(stroke) },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
+        onHandoffStrokeAdded = onHandoffStrokeAdded,
+        onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
+        scheduleAfterNextFrame = scheduleAfterNextFrame,
         inkBackend = inkBackend,
     )
 
@@ -104,6 +110,7 @@ internal class CanvasStrokeSession(
         },
         commitOrQueueFinishedStroke = { stroke -> commitOrQueueFinishedStroke(stroke) },
         onUpdateTouchNavigationTracking = touchNavigationController::updateTouchNavigationTracking,
+        onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,
@@ -153,6 +160,17 @@ internal class CanvasStrokeSession(
         finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null,
     ): Int {
         return strokeController.commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
+    }
+
+    fun onHistoryStrokeIdsRendered(
+        inkView: InProgressStrokesView?,
+        renderedStrokeIds: Set<Int>,
+    ) {
+        strokeController.onHistoryStrokeIdsRendered(inkView, renderedStrokeIds)
+    }
+
+    fun clearHandoffState() {
+        strokeController.clearHandoffState()
     }
 
     fun commitPendingStrokeOnce(

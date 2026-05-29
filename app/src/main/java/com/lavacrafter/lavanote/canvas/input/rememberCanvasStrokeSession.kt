@@ -42,6 +42,9 @@ internal fun rememberCanvasStrokeSession(
     isSamsungSpenLike: (MotionEvent) -> Boolean,
     viewportProvider: () -> CanvasViewportTransform,
     onLowLatencyHostRender: () -> Unit,
+    onHandoffStrokeAdded: (Stroke) -> Boolean,
+    onHandoffStrokeRemoveRequested: (Set<Int>) -> Unit,
+    scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
     touchNavigationController: TouchNavigationController,
     shapeRecognitionScope: CoroutineScope,
@@ -89,6 +92,9 @@ internal fun rememberCanvasStrokeSession(
             isSamsungSpenLike = isSamsungSpenLike,
             viewportProvider = viewportProvider,
             onLowLatencyHostRender = onLowLatencyHostRender,
+            onHandoffStrokeAdded = onHandoffStrokeAdded,
+            onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
+            scheduleAfterNextFrame = scheduleAfterNextFrame,
             inkBackend = inkBackend,
         )
     }

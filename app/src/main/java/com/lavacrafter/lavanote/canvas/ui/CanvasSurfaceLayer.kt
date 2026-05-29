@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.viewinterop.AndroidView
+import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
 import com.lavacrafter.notes.SelectionOverlayView
@@ -149,6 +150,7 @@ internal data class CanvasSurfaceCallbacks(
     val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
     val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
+    val onFinishedStrokeHandoffOverlayCreated: (FinishedStrokeHandoffOverlayView?) -> Unit,
     val onLowLatencyHostCreated: (LowLatencyInProgressStrokesHost?) -> Unit,
     val onInProgressViewCreated: (InProgressStrokesView?) -> Unit,
     val onLowLatencyTouchEvent: (InProgressStrokesView, MotionEvent) -> Boolean,
@@ -268,6 +270,35 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
             view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             callbacks.onHistoryCanvasViewCreated(view)
+        }
+    )
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            FinishedStrokeHandoffOverlayView(ctx).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                isClickable = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                viewportTransform = renderState.viewportTransform
+                viewportRect = renderState.viewportRect
+                pageLayout = contentState.pageLayout
+                callbacks.onFinishedStrokeHandoffOverlayCreated(this)
+            }
+        },
+        update = { view ->
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.translationX = 0f
+            view.translationY = 0f
+            view.pivotX = 0f
+            view.pivotY = 0f
+            view.viewportTransform = renderState.viewportTransform
+            view.viewportRect = renderState.viewportRect
+            view.pageLayout = contentState.pageLayout
+            callbacks.onFinishedStrokeHandoffOverlayCreated(view)
         }
     )
 

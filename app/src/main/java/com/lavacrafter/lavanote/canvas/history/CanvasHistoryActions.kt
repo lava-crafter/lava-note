@@ -27,10 +27,12 @@ internal class CanvasHistoryActions(
     private val persistImageObjects: () -> Unit,
     private val setSelectionMenuVisible: (Boolean) -> Unit,
     private val rebuildSelectionFromCurrentStrokes: () -> Unit,
+    private val clearFinishedStrokeHandoffOverlay: () -> Unit,
 ) {
     fun performUndo() {
         flushPendingShapeStrokes("undo")
         val result = historyController.performUndo() ?: return
+        clearFinishedStrokeHandoffOverlay()
         historyRedrawBridge.onSelectionMutated()
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)
@@ -48,6 +50,7 @@ internal class CanvasHistoryActions(
     fun performRedo() {
         flushPendingShapeStrokes("redo")
         val result = historyController.performRedo() ?: return
+        clearFinishedStrokeHandoffOverlay()
         historyRedrawBridge.onSelectionMutated()
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)

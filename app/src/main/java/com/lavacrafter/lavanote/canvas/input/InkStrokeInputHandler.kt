@@ -178,9 +178,10 @@ internal class InkStrokeInputHandler(
                     val inkBrush = inkBackend.createInkBrush(activeBrush)
                     val inkInputTransform = viewport.inkInputTransform()
                     state.inProgressInkId = inkBackend.startInkStroke(inkView, event, pointerId, inkBrush, strokeEventToDocumentMatrix, inkInputTransform.strokeToWorldMatrix)
-                    onLowLatencyHostRender()
                     state.inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
                     onInProgressOverlayVisibleChanged(true)
+                    onRefreshInProgressOverlayVisibility()
+                    onLowLatencyHostRender()
                 }
             }
 
@@ -222,8 +223,6 @@ internal class InkStrokeInputHandler(
                     onActiveStrokePageBoundsChanged(null)
                     onActivePointerIdChanged(-1)
                     onActiveStrokeEventToDocumentMatrixChanged(null)
-                    onInProgressOverlayVisibleChanged(false)
-                    onRefreshInProgressOverlayVisibility()
                 }
             }
 
