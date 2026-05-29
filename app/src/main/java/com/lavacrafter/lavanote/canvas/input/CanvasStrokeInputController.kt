@@ -24,6 +24,7 @@ import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.ink.InkInputBackend
+import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePredictionSession
 import com.lavacrafter.notes.model.Brush
@@ -38,9 +39,11 @@ internal class CanvasStrokeInputController(
     private val displayRefreshRate: () -> Float,
     private val currentBrush: () -> Brush,
     private val currentStrokeUnitLengthCm: () -> Float,
+    private val commitPendingStrokeOnce: (InProgressStrokeId, StrokeCommitSource) -> Boolean,
     private val commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int,
     private val commitOrQueueFinishedStroke: (Stroke) -> Unit,
     private val onUpdateTouchNavigationTracking: (List<androidx.compose.ui.geometry.Offset>) -> Unit,
+    private val onRefreshInProgressOverlayVisibility: () -> Unit,
     private val onLowLatencyHostRender: () -> Unit,
     private val viewportProvider: () -> CanvasViewportTransform,
     private val inkBackend: InkInputBackend,
@@ -55,6 +58,7 @@ internal class CanvasStrokeInputController(
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCm,
         displayRefreshRate = displayRefreshRate,
         isSamsungSpenLike = isSamsungSpenLike,
+        commitPendingStrokeOnce = commitPendingStrokeOnce,
         commitAndDrainFinishedSdkStrokes = commitAndDrainFinishedSdkStrokes,
         commitOrQueueFinishedStroke = commitOrQueueFinishedStroke,
         onUpdateTouchNavigationTracking = onUpdateTouchNavigationTracking,
@@ -66,7 +70,7 @@ internal class CanvasStrokeInputController(
         onActiveStrokePageBoundsChanged = { state.activeStrokePageBounds = it },
         onActiveStrokeEventToDocumentMatrixChanged = { state.activeStrokeEventToDocumentMatrix = it },
         onInProgressOverlayVisibleChanged = { state.inProgressOverlayVisible = it },
-        onRefreshInProgressOverlayVisibility = { /* handled by caller */ },
+        onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,

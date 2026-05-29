@@ -58,6 +58,7 @@ interface DocumentSource {
 
     suspend fun importImage(
         noteId: Long,
+        branchId: String,
         sourceUri: Uri,
         pageIndex: Int,
         pageWidthPx: Float,
@@ -66,16 +67,72 @@ interface DocumentSource {
         return null
     }
 
-    suspend fun saveImageObjects(noteId: Long, imageObjects: List<ImageObjectData>) {
+    suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
+    }
+
+    suspend fun loadInkBranches(noteId: Long): List<InkBranchMeta> {
+        return listOf(defaultInkBranch())
+    }
+
+    suspend fun loadInkBranchContent(noteId: Long, branchId: String): InkBranchContent {
+        val result = loadNote(noteId)
+        return InkBranchContent(
+            branchId = result.activeInkBranchId,
+            strokes = result.strokes,
+            imageObjects = result.imageObjects,
+            pendingOperationCount = result.pendingOperationCount,
+        )
+    }
+
+    suspend fun createInkBranch(noteId: Long, name: String): InkBranchMeta {
+        return defaultInkBranch().copy(name = name)
+    }
+
+    suspend fun createEmptyInkBranch(noteId: Long, name: String): InkBranchMeta {
+        val created = createInkBranch(noteId, name)
+        appendClear(noteId, created.branchId)
+        return created
+    }
+
+    suspend fun renameInkBranch(noteId: Long, branchId: String, name: String): List<InkBranchMeta> {
+        return loadInkBranches(noteId)
+    }
+
+    suspend fun duplicateInkBranch(noteId: Long, sourceBranchId: String, name: String): InkBranchMeta {
+        return createInkBranch(noteId, name)
+    }
+
+    suspend fun deleteInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
+        return loadInkBranches(noteId)
+    }
+
+    suspend fun setActiveInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
+        return loadInkBranches(noteId)
     }
 
     suspend fun appendAdd(noteId: Long, stroke: Stroke)
 
+    suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
+        appendAdd(noteId, stroke)
+    }
+
     suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>)
+
+    suspend fun appendRemoveMany(noteId: Long, branchId: String, targetIds: List<Int>) {
+        appendRemoveMany(noteId, targetIds)
+    }
 
     suspend fun appendClear(noteId: Long)
 
+    suspend fun appendClear(noteId: Long, branchId: String) {
+        appendClear(noteId)
+    }
+
     suspend fun compact(noteId: Long, strokes: List<Stroke>): String?
+
+    suspend fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): String? {
+        return compact(noteId, strokes)
+    }
 
     fun deleteNoteFiles(noteId: Long)
 

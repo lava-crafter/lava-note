@@ -72,8 +72,50 @@ data class NoteLoadResult(
     val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val pageContents: List<PageContentData> = emptyList(),
     val imageObjects: List<ImageObjectData> = emptyList(),
+    val inkBranches: List<InkBranchMeta> = listOf(defaultInkBranch()),
+    val activeInkBranchId: String = DEFAULT_INK_BRANCH_ID,
     val pendingOperationCount: Int
 )
+
+data class InkBranchContent(
+    val branchId: String,
+    val strokes: List<com.lavacrafter.notes.manager.Stroke> = emptyList(),
+    val imageObjects: List<ImageObjectData> = emptyList(),
+    val pendingOperationCount: Int = 0,
+)
+
+data class InkBranchDeleteResult(
+    val branches: List<InkBranchMeta>,
+    val deletedBranchId: String?,
+    val activeBranchId: String,
+)
+
+const val DEFAULT_INK_BRANCH_ID = "main"
+
+@Serializable
+data class InkBranchMeta(
+    val branchId: String,
+    val name: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val active: Boolean = false,
+)
+
+@Serializable
+data class InkBranchSnapshot(
+    val version: Int = 1,
+    val branches: List<InkBranchMeta> = emptyList(),
+)
+
+fun defaultInkBranch(now: Long = System.currentTimeMillis()): InkBranchMeta {
+    return InkBranchMeta(
+        branchId = DEFAULT_INK_BRANCH_ID,
+        name = "Main",
+        createdAt = now,
+        updatedAt = now,
+        active = true,
+    )
+}
 
 @Serializable
 enum class PageContentType {
@@ -127,11 +169,11 @@ data class ImageObjectSnapshot(
     val objects: List<ImageObjectData> = emptyList()
 )
 
-fun ImageObjectData.documentBounds(pageTopPx: Float): RectF {
+fun ImageObjectData.documentBounds(pageTopPx: Float, pageLeftPx: Float = 0f): RectF {
     return RectF(
-        xOnPage,
+        pageLeftPx + xOnPage,
         pageTopPx + yOnPage,
-        xOnPage + width,
+        pageLeftPx + xOnPage + width,
         pageTopPx + yOnPage + height,
     )
 }

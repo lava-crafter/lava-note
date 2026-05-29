@@ -16,6 +16,7 @@ limitations under the License.
 */
 
 
+import android.graphics.RectF
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 
@@ -46,6 +47,17 @@ data class PageLayout(
     fun orderedPageSpecs(): List<PageSpec> = pageSpecs
 
     fun pageSpec(pageIndex: Int): PageSpec? = pageSpecs.getOrNull(pageIndex)
+
+    fun pageLeft(pageSpec: PageSpec): Float = ((documentWidthPx - pageSpec.widthPx) * 0.5f).coerceAtLeast(0f)
+
+    fun pageRight(pageSpec: PageSpec): Float = pageLeft(pageSpec) + pageSpec.widthPx
+
+    fun pageRect(pageSpec: PageSpec): RectF {
+        val left = pageLeft(pageSpec)
+        return RectF(left, pageSpec.topPx, left + pageSpec.widthPx, pageSpec.bottomPx)
+    }
+
+    fun pageRect(pageIndex: Int): RectF? = pageSpec(pageIndex)?.let(::pageRect)
 
     fun pageTop(pageIndex: Int): Float = pageSpec(pageIndex)?.topPx ?: insertionTop(pageIndex)
 
@@ -92,7 +104,9 @@ data class PageLayout(
 
     fun pageSpecForCanvasPoint(canvasX: Float, canvasY: Float): PageSpec? {
         val pageSpec = pageSpecForCanvasY(canvasY) ?: return null
-        return if (canvasX in 0f..pageSpec.widthPx) pageSpec else null
+        val left = pageLeft(pageSpec)
+        val right = left + pageSpec.widthPx
+        return if (canvasX in left..right) pageSpec else null
     }
 
     fun pageIndexForCanvasPoint(canvasX: Float, canvasY: Float): Int? {

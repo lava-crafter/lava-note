@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.viewinterop.AndroidView
+import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
 import com.lavacrafter.notes.SelectionOverlayView
@@ -147,8 +148,10 @@ internal data class CanvasSurfaceCallbacks(
     val onAppliedLoadVersionChange: (Int) -> Unit,
     val onRequestHistoryRedraw: (reason: String, immediate: Boolean) -> Unit,
     val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
+    val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
     val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
+    val onFinishedStrokeHandoffOverlayCreated: (FinishedStrokeHandoffOverlayView?) -> Unit,
     val onLowLatencyHostCreated: (LowLatencyInProgressStrokesHost?) -> Unit,
     val onInProgressViewCreated: (InProgressStrokesView?) -> Unit,
     val onLowLatencyTouchEvent: (InProgressStrokesView, MotionEvent) -> Boolean,
@@ -248,6 +251,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.translationY = 0f
             view.pivotX = 0f
             view.pivotY = 0f
+            view.setInteracting(renderState.isTransforming)
             view.setViewportTransform(renderState.viewportTransform)
             view.setRenderScaleBucket(renderState.viewportTransform.safeScale)
             view.canvasConfig = contentState.canvasConfig
@@ -267,6 +271,37 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
             view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             callbacks.onHistoryCanvasViewCreated(view)
+        }
+    )
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            FinishedStrokeHandoffOverlayView(ctx).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                isClickable = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                viewportTransform = renderState.viewportTransform
+                viewportRect = renderState.viewportRect
+                pageLayout = contentState.pageLayout
+                onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
+                callbacks.onFinishedStrokeHandoffOverlayCreated(this)
+            }
+        },
+        update = { view ->
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.translationX = 0f
+            view.translationY = 0f
+            view.pivotX = 0f
+            view.pivotY = 0f
+            view.viewportTransform = renderState.viewportTransform
+            view.viewportRect = renderState.viewportRect
+            view.pageLayout = contentState.pageLayout
+            view.onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
+            callbacks.onFinishedStrokeHandoffOverlayCreated(view)
         }
     )
 
@@ -302,7 +337,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
                         addRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat(), android.graphics.Path.Direction.CW)
                     }
                 }
-                callbacksState.value.onDrainFinishedInkCleanupQueue(inkView)
                 val shouldBeVisible = renderState.inProgressOverlayVisible
                 host.visibility = android.view.View.VISIBLE
                 host.alpha = if (shouldBeVisible) 1f else 0f
@@ -331,6 +365,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { overlayView ->
+            val lassoActive = renderState.selectedToolType == ToolType.LASSO
             overlayView.scaleX = 1f
             overlayView.scaleY = 1f
             overlayView.translationX = 0f
@@ -338,8 +373,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
             overlayView.pivotX = 0f
             overlayView.pivotY = 0f
             overlayView.setViewportTransform(renderState.viewportTransform)
-            overlayView.isClickable = renderState.selectedToolType == ToolType.LASSO
-            if (renderState.selectedToolType == ToolType.LASSO) {
+            overlayView.isClickable = lassoActive
+            if (lassoActive && overlayView.visibility != android.view.View.VISIBLE) {
                 overlayView.visibility = android.view.View.VISIBLE
             }
             overlayView.bringToFront()

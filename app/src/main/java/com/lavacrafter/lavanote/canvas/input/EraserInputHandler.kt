@@ -40,6 +40,7 @@ internal class EraserInputHandler(
     private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
     private val recordPendingOperation: () -> Unit,
     private val compactNow: () -> kotlinx.coroutines.Job?,
+    private val currentBranchIdProvider: () -> String,
     private val noteId: Long,
     private val contentRepository: DocumentSource,
     private val pendingOperationCount: AtomicInteger,
@@ -86,8 +87,9 @@ internal class EraserInputHandler(
         val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, resolvedPageSpec.index)
         if (removedStrokes.isNotEmpty()) {
             val removedIds = removedStrokes.map { it.id }
+            val branchId = currentBranchIdProvider()
             persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
-                contentRepository.appendRemoveMany(noteId, removedIds)
+                contentRepository.appendRemoveMany(noteId, branchId, removedIds)
                 recordPendingOperation()
                 if (pendingOperationCount.get() >= 50) compactNow()
             }
@@ -104,8 +106,9 @@ internal class EraserInputHandler(
         val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), 20f / currentScale, eraserPageIndex)
         if (removedStrokes.isNotEmpty()) {
             val removedIds = removedStrokes.map { it.id }
+            val branchId = currentBranchIdProvider()
             persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
-                contentRepository.appendRemoveMany(noteId, removedIds)
+                contentRepository.appendRemoveMany(noteId, branchId, removedIds)
                 recordPendingOperation()
                 if (pendingOperationCount.get() >= 50) compactNow()
             }

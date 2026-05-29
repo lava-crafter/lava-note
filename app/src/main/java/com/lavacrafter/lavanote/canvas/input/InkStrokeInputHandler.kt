@@ -18,12 +18,14 @@ limitations under the License.
 
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.util.Log
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePredictionSession
@@ -32,12 +34,15 @@ import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.model.ToolType
 
+private const val ENABLE_STROKE_HANDOFF_DIAGNOSTICS = true
+
 internal class InkStrokeInputHandler(
     private val state: CanvasUiState,
     private val currentBrush: () -> Brush,
     private val currentStrokeUnitLengthCm: () -> Float,
     private val displayRefreshRate: () -> Float,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
+    private val commitPendingStrokeOnce: (InProgressStrokeId, StrokeCommitSource) -> Boolean,
     private val commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int,
     private val commitOrQueueFinishedStroke: (Stroke) -> Unit,
     private val onUpdateTouchNavigationTracking: (List<Offset>) -> Unit,
@@ -58,6 +63,80 @@ internal class InkStrokeInputHandler(
     private val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
     private val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
 ) {
+    private fun cleanupRealtimeInkStroke(
+        inkView: InProgressStrokesView,
+        inkId: InProgressStrokeId,
+        cleanupEvent: MotionEvent,
+        reason: String,
+    ) {
+        var removedFinished = false
+        val finishedContainsInkId = runCatching {
+            inkBackend.getFinishedInkStrokes(inkView).containsKey(inkId)
+        }.getOrElse { error ->
+            Log.w("CanvasScreen", "cleanupRealtimeInkStroke: read finished failed inkId=$inkId reason=$reason", error)
+            false
+        }
+
+        if (finishedContainsInkId) {
+            runCatching {
+                inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
+                removedFinished = true
+            }.onFailure { error ->
+                Log.w("CanvasScreen", "cleanupRealtimeInkStroke: remove finished failed inkId=$inkId reason=$reason", error)
+            }
+        }
+
+        if (!removedFinished) {
+            runCatching {
+                inkBackend.cancelInkStroke(inkView, inkId, cleanupEvent)
+            }.onFailure { error ->
+                Log.w("CanvasScreen", "cleanupRealtimeInkStroke: cancel failed inkId=$inkId reason=$reason", error)
+            }
+        }
+
+        logDiagnostics(
+            "cleanupRealtimeInkStroke: inkId=$inkId reason=$reason finishedContains=$finishedContainsInkId removedFinished=$removedFinished"
+        )
+        onLowLatencyHostRender()
+        onRefreshInProgressOverlayVisibility()
+    }
+
+    private fun scheduleSdkFinishedDrainRetry(
+        inkView: InProgressStrokesView,
+        inkId: InProgressStrokeId,
+        attemptIndex: Int = 0,
+    ) {
+        val delayMs = SDK_FINISHED_RETRY_DELAYS_MS[attemptIndex]
+        inkView.postDelayed({
+            if (pendingFinishedInkIds[inkId] != true) {
+                logDiagnostics("scheduleSdkFinishedDrainRetry: skip cleared inkId=$inkId attempt=$attemptIndex")
+                return@postDelayed
+            }
+            val finishedStroke = runCatching {
+                inkBackend.getFinishedInkStrokes(inkView)[inkId]
+            }.getOrElse { error ->
+                Log.w("CanvasScreen", "scheduleSdkFinishedDrainRetry: read failed inkId=$inkId attempt=$attemptIndex", error)
+                null
+            }
+            if (finishedStroke != null) {
+                logDiagnostics("scheduleSdkFinishedDrainRetry: draining finished inkId=$inkId attempt=$attemptIndex")
+                commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to finishedStroke))
+                return@postDelayed
+            }
+
+            val nextAttemptIndex = attemptIndex + 1
+            if (nextAttemptIndex < SDK_FINISHED_RETRY_DELAYS_MS.size) {
+                logDiagnostics("scheduleSdkFinishedDrainRetry: retry inkId=$inkId nextAttempt=$nextAttemptIndex")
+                scheduleSdkFinishedDrainRetry(inkView, inkId, nextAttemptIndex)
+            } else {
+                Log.w(
+                    "CanvasScreen",
+                    "scheduleSdkFinishedDrainRetry: sdk finished unavailable; pending retained inkId=$inkId attempts=${SDK_FINISHED_RETRY_DELAYS_MS.size}"
+                )
+            }
+        }, delayMs)
+    }
+
     fun handleTouchEvent(
         inkView: InProgressStrokesView,
         event: MotionEvent,
@@ -75,7 +154,6 @@ internal class InkStrokeInputHandler(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (state.inProgressInkId == null) {
-                    commitAndDrainFinishedSdkStrokes(inkView, null)
                     if (event.findPointerIndex(pointerId) == -1) {
                         return false
                     }
@@ -100,9 +178,10 @@ internal class InkStrokeInputHandler(
                     val inkBrush = inkBackend.createInkBrush(activeBrush)
                     val inkInputTransform = viewport.inkInputTransform()
                     state.inProgressInkId = inkBackend.startInkStroke(inkView, event, pointerId, inkBrush, strokeEventToDocumentMatrix, inkInputTransform.strokeToWorldMatrix)
-                    onLowLatencyHostRender()
                     state.inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
                     onInProgressOverlayVisibleChanged(true)
+                    onRefreshInProgressOverlayVisibility()
+                    onLowLatencyHostRender()
                 }
             }
 
@@ -128,14 +207,14 @@ internal class InkStrokeInputHandler(
                     val inkId = state.inProgressInkId
                     if (inkId != null) {
                         val finishedStroke = state.inProgressStrokeId?.let { inkBackend.finishStroke(it, documentEvent) }
-                        if (finishedStroke != null) pendingStrokesByInkId[inkId] = finishedStroke
+                        if (finishedStroke != null) {
+                            pendingStrokesByInkId[inkId] = finishedStroke
+                            pendingFinishedInkIds[inkId] = true
+                        }
                         state.activePredictionSession?.record(event)
                         inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
                         onLowLatencyHostRender()
-                        val committedCount = commitAndDrainFinishedSdkStrokes(inkView, null)
-                        if (committedCount == 0 && finishedStroke != null) {
-                            // wait for SDK callback
-                        }
+                        scheduleSdkFinishedDrainRetry(inkView, inkId)
                     }
                     onActivePredictionSessionChanged(null)
                     onInProgressInkIdChanged(null)
@@ -144,8 +223,6 @@ internal class InkStrokeInputHandler(
                     onActiveStrokePageBoundsChanged(null)
                     onActivePointerIdChanged(-1)
                     onActiveStrokeEventToDocumentMatrixChanged(null)
-                    onInProgressOverlayVisibleChanged(false)
-                    onRefreshInProgressOverlayVisibility()
                 }
             }
 
@@ -156,11 +233,18 @@ internal class InkStrokeInputHandler(
                 state.activePredictionSession?.record(event)
                 if (canceledInkId != null && canceledStroke != null) {
                     pendingStrokesByInkId[canceledInkId] = canceledStroke
+                    pendingFinishedInkIds[canceledInkId] = true
                     try {
                         inkBackend.finishInkStroke(inkView, event, activePointerId, canceledInkId)
-                        commitAndDrainFinishedSdkStrokes(inkView, null)
+                        scheduleSdkFinishedDrainRetry(inkView, canceledInkId)
                     } catch (_: Throwable) {
-                        commitOrQueueFinishedStroke(canceledStroke)
+                        if (!commitPendingStrokeOnce(canceledInkId, StrokeCommitSource.CancelFallback)) {
+                            commitOrQueueFinishedStroke(canceledStroke)
+                        }
+                        inProgressInkBrushes.remove(canceledInkId)
+                        pendingStrokesByInkId.remove(canceledInkId)
+                        pendingFinishedInkIds.remove(canceledInkId)
+                        cleanupRealtimeInkStroke(inkView, canceledInkId, event, "cancel-fallback")
                     }
                 } else if (canceledStroke != null) {
                     commitOrQueueFinishedStroke(canceledStroke)
@@ -171,9 +255,10 @@ internal class InkStrokeInputHandler(
                 }
                 canceledInkId?.let {
                     inProgressInkBrushes.remove(it)
-                    committedInkIds.remove(it)
-                    pendingStrokesByInkId.remove(it)
-                    pendingFinishedInkIds.remove(it)
+                    if (pendingFinishedInkIds[it] != true) {
+                        pendingStrokesByInkId.remove(it)
+                        pendingFinishedInkIds.remove(it)
+                    }
                 }
                 onActivePredictionSessionChanged(null)
                 onInProgressInkIdChanged(null)
@@ -190,5 +275,15 @@ internal class InkStrokeInputHandler(
         }
 
         return true
+    }
+
+    private fun logDiagnostics(message: String) {
+        if (ENABLE_STROKE_HANDOFF_DIAGNOSTICS) {
+            Log.d("CanvasScreen", message)
+        }
+    }
+
+    private companion object {
+        val SDK_FINISHED_RETRY_DELAYS_MS = longArrayOf(64L, 128L, 256L, 512L, 1024L)
     }
 }

@@ -30,6 +30,7 @@ internal class CanvasPersistenceController(
     private val persistenceScope: CoroutineScope,
     private val contentRepository: DocumentSource,
     private val onPreviewPathUpdated: (String?) -> Unit,
+    private val currentBranchId: () -> String,
     private val currentActiveStrokeId: () -> Int?,
     private val finishActiveStrokeForCompaction: () -> Stroke?,
     private val snapshotCurrentStrokes: () -> List<Stroke>,
@@ -37,17 +38,20 @@ internal class CanvasPersistenceController(
     val pendingOperationCount = AtomicInteger(0)
     val exitNavigationInProgress = AtomicBoolean(false)
 
+    private val persistenceQueue = PersistenceQueue(persistenceScope)
     private val compactInFlight = AtomicBoolean(false)
     private val compactJobRef = AtomicReference<Job?>(null)
 
-    fun persistChanges(label: String, block: suspend () -> Unit): Job = persistenceScope.launch {
-        try {
-            block()
-        } catch (t: Throwable) {
-            if (t is java.util.concurrent.CancellationException) {
-                throw t
+    fun persistChanges(label: String, block: suspend () -> Unit): Job {
+        return persistenceQueue.enqueue {
+            try {
+                block()
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.e("CanvasScreen", "$label failed", t)
             }
-            android.util.Log.e("CanvasScreen", "$label failed", t)
         }
     }
 
@@ -59,13 +63,14 @@ internal class CanvasPersistenceController(
         if (removedIds.isEmpty() && addedStrokes.isEmpty()) {
             return
         }
+        val branchId = currentBranchId()
         persistChanges("selection mutation noteId=$noteId") {
             if (removedIds.isNotEmpty()) {
-                contentRepository.appendRemoveMany(noteId, removedIds)
+                contentRepository.appendRemoveMany(noteId, branchId, removedIds)
                 recordPendingOperation()
             }
             for (stroke in addedStrokes) {
-                contentRepository.appendAdd(noteId, stroke)
+                contentRepository.appendAdd(noteId, branchId, stroke)
                 recordPendingOperation()
             }
             if (pendingOperationCount.get() >= 50) {
@@ -78,6 +83,15 @@ internal class CanvasPersistenceController(
         pendingOperationCount.set(value)
     }
 
+    fun flush(): Job {
+        return persistenceQueue.flush()
+    }
+
+    suspend fun flushForBranchMutation() {
+        compactNow()?.join()
+        flush().join()
+    }
+
     fun compactNow(): Job? {
         compactJobRef.get()?.takeIf { it.isActive }?.let { return it }
         if (!compactInFlight.compareAndSet(false, true)) {
@@ -88,16 +102,17 @@ internal class CanvasPersistenceController(
             return compactJobRef.get()?.takeIf { it.isActive }
         }
 
+        val branchId = currentBranchId()
         val unfinishedStroke = finishActiveStrokeForCompaction()
         val currentStrokes = snapshotCurrentStrokes()
         val job = persistChanges("compact noteId=$noteId") {
             var compactSucceeded = false
             try {
                 unfinishedStroke?.let { stroke ->
-                    contentRepository.appendAdd(noteId, stroke)
+                    contentRepository.appendAdd(noteId, branchId, stroke)
                     recordPendingOperation()
                 }
-                val previewPath = contentRepository.compact(noteId, currentStrokes)
+                val previewPath = contentRepository.compact(noteId, branchId, currentStrokes)
                 compactSucceeded = true
                 onPreviewPathUpdated(previewPath)
             } finally {

@@ -24,6 +24,7 @@ import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.selection.ImageSelectionController
 import com.lavacrafter.notes.canvas.selection.SelectionSessionController
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
+import com.lavacrafter.notes.canvas.branch.InkBranchController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
 import com.lavacrafter.notes.canvas.tools.CanvasBrushController
@@ -53,6 +54,7 @@ internal data class CanvasSession(
     val loadController: CanvasLoadController,
     val viewportController: CanvasViewportController,
     val pageController: CanvasPageController,
+    val inkBranchController: InkBranchController,
     val imageImportController: CanvasImageImportController,
     val mathController: CanvasMathController,
     val pdfExportController: CanvasPdfExportController,

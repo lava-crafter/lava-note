@@ -233,10 +233,12 @@ object InkBackendFactory {
         val activityManager = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memoryClassKb = (activityManager?.memoryClass ?: 256) * 1024
         val cacheSizeKb = (memoryClassKb / HISTORY_CACHE_FRACTION).coerceIn(HISTORY_CACHE_MIN_KB, HISTORY_CACHE_MAX_KB)
-        return TiledInkHistoryRenderer(
-            delegate = AndroidxInkHistoryRenderer(),
-            tileSizePx = HISTORY_TILE_SIZE_PX,
-            maxCacheSizeKb = cacheSizeKb
+        return RenderMemoryCoordinator.registerHistoryRenderer(
+            TiledInkHistoryRenderer(
+                delegate = AndroidxInkHistoryRenderer(),
+                tileSizePx = HISTORY_TILE_SIZE_PX,
+                maxCacheSizeKb = cacheSizeKb
+            )
         )
     }
 }

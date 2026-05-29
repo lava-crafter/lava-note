@@ -76,6 +76,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasOverlayUiState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceMathState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceRenderState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
+import com.lavacrafter.notes.canvas.ui.isFastScrollGutterHit
 import com.lavacrafter.notes.canvas.ui.CanvasInputRouteState
 import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
 import com.lavacrafter.notes.canvas.ui.CanvasRouteViewportState
@@ -88,6 +89,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
 import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.ink.*
+import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.canvas.eraseStrokesAt
@@ -124,6 +126,7 @@ fun CanvasScreen(
     val inProgressViewRef = viewRefs.inProgressViewRef
     val lowLatencyHostRef = viewRefs.lowLatencyHostRef
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
+    val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
     val historyRedrawBridge = remember(historyCanvasViewRef) {
         CanvasHistoryRedrawBridge { historyCanvasViewRef.value }
@@ -224,6 +227,13 @@ fun CanvasScreen(
     val pdfImport = dialogState.pdfImport
     val imageImport = dialogState.imageImport
     val pdfExport = dialogState.pdfExport
+    val modalUiVisible =
+        pdfExport.showExportScreen ||
+            pdfImport.showDialog ||
+            pdfImport.errorMessage != null ||
+            imageImport.errorMessage != null ||
+            pdfExport.errorMessage != null ||
+            showMathEditor
     var pendingPdfExportOptions by routeViewportState::pendingPdfExportOptions
     var toolbarBoundsPx by routeViewportState::toolbarBoundsPx
     var statusBarHeightPx by routeViewportState::statusBarHeightPx
@@ -271,17 +281,33 @@ fun CanvasScreen(
         // Reserved for future history tile prefetching.
     }
 
+    fun setHistoryCanvasInteracting(interacting: Boolean) {
+        if (interacting) {
+            PdfRenderCoordinator.shared(context)?.cancelViewportHighQualityWork(noteId)
+        }
+        historyCanvasViewRef.value?.setInteracting(interacting)
+    }
+
     fun replaceImageObject(updated: ImageObjectData) {
         imageSelectionController.replaceImageObject(updated)
     }
 
 
+    fun clearFinishedStrokeHandoffOverlay() {
+        strokeSessionRef.get()?.clearHandoffState()
+        finishedStrokeHandoffOverlayRef.value?.clearStrokes()
+    }
+
     fun onHistoryStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
-        // Reserved for future history stroke visibility tracking.
+        strokeSessionRef.get()?.onHistoryStrokeIdsRendered(inProgressViewRef.value, renderedStrokeIds)
+    }
+
+    fun onHandoffOverlayStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
+        strokeSessionRef.get()?.onHandoffOverlayStrokeIdsRendered(inProgressViewRef.value, renderedStrokeIds)
     }
 
     fun drainFinishedInkCleanupQueue(inkView: InProgressStrokesView) {
-        inkBackend.removeFinishedInkStrokes(inkView, emptySet())
+        strokeSessionRef.get()?.commitAndDrainFinishedSdkStrokes(inkView, null)
     }
 
     val persistenceController = session.persistenceController
@@ -311,6 +337,7 @@ fun CanvasScreen(
         historyRedrawBridge = historyRedrawBridge,
         currentBrushProvider = { brushController.currentBrush(selectedToolType) },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
+        currentBranchIdProvider = { documentState.activeInkBranchId },
         contentRepository = contentRepository,
         pendingOperationCount = pendingOperationCount,
         strokeManager = strokeManager,
@@ -327,6 +354,20 @@ fun CanvasScreen(
             )
         },
         onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
+        onHandoffStrokeAdded = { stroke ->
+            finishedStrokeHandoffOverlayRef.value?.addStroke(stroke) != null
+        },
+        onHandoffStrokeRemoveRequested = { strokeIds ->
+            finishedStrokeHandoffOverlayRef.value?.removeStrokes(strokeIds)
+        },
+        scheduleAfterNextFrame = { block ->
+            val scheduler = finishedStrokeHandoffOverlayRef.value ?: lowLatencyHostRef.value
+            if (scheduler != null) {
+                scheduler.postOnAnimation { block() }
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post(block)
+            }
+        },
         inkBackend = inkBackend,
         touchNavigationController = touchNavigationController,
         shapeRecognitionScope = scope,
@@ -353,8 +394,10 @@ fun CanvasScreen(
     }
 
     fun persistImageObjects() {
+        val branchId = documentState.activeInkBranchId
+        val snapshot = imageObjects.toList()
         persistChanges("saveImageObjects noteId=$noteId") {
-            contentRepository.saveImageObjects(noteId, imageObjects.toList())
+            contentRepository.saveImageObjects(noteId, branchId, snapshot)
         }
     }
 
@@ -384,6 +427,7 @@ fun CanvasScreen(
     }
     LaunchedEffect(noteId, pdfImport.refreshToken) {
         val loadResult = loadController.loadNote()
+        clearFinishedStrokeHandoffOverlay()
         loadUiResetController.resetAfterLoad(
             loadResult = loadResult,
             defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
@@ -391,6 +435,7 @@ fun CanvasScreen(
     }
     
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
+    var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
 
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
     val canvasInputRouter = remember(noteId, selectionSessionController) { CanvasInputRouter(canvasUiState, selectionSessionController) }
@@ -586,6 +631,7 @@ fun CanvasScreen(
             persistImageObjects = ::persistImageObjects,
             setSelectionMenuVisible = { selectionMenuVisible = it },
             rebuildSelectionFromCurrentStrokes = { rebuildSelectionFromCurrentStrokes(showMenu = false) },
+            clearFinishedStrokeHandoffOverlay = ::clearFinishedStrokeHandoffOverlay,
         )
     }
 
@@ -615,6 +661,7 @@ fun CanvasScreen(
     }
 
     LaunchedEffect(pageLayout) {
+        clearFinishedStrokeHandoffOverlay()
         viewportController.persistCanvasMetrics()
     }
 
@@ -697,6 +744,21 @@ fun CanvasScreen(
                 toolbarHeightPx = toolbarHeightPx,
                 canvasTopGapPx = canvasTopGapPx,
             )
+            if (toolbarBoundsPx != null && initialViewportSet && canvasDimensions != null) {
+                val normalizedOffsets = viewportController.normalizedViewportOffsets(
+                    proposedOffsetX = offsetX,
+                    proposedOffsetY = offsetY,
+                    currentScale = currentCanvasScale(),
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight,
+                    toolbarHeightPx = toolbarHeightPx,
+                    canvasTopGapPx = canvasTopGapPx,
+                )
+                if (normalizedOffsets.x != offsetX || normalizedOffsets.y != offsetY) {
+                    offsetX = normalizedOffsets.x
+                    offsetY = normalizedOffsets.y
+                }
+            }
         }
         
         val viewportRect = routeMetrics.viewportRect
@@ -767,12 +829,13 @@ fun CanvasScreen(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars)
-            .pointerInput(palmRejectionEnabled, selectedToolType) {
+            .pointerInput(palmRejectionEnabled, selectedToolType, modalUiVisible) {
                 handleViewportGestures(
                     state = canvasUiState,
                     touchNavigationActive = { touchNavigationActiveState.value },
                     palmRejectionEnabled = { palmRejectionEnabledState.value },
                     fastScrollDragging = { fastScrollDraggingState.value },
+                    gesturesEnabled = { !modalUiVisible },
                     currentCanvasScale = ::currentCanvasScale,
                     minCanvasScale = { minCanvasScale },
                     viewportWidth = { maxWidth },
@@ -802,8 +865,21 @@ fun CanvasScreen(
                     cancelHistoryPrefetch = ::cancelHistoryPrefetch,
                     scheduleHistoryPrefetch = ::scheduleHistoryPrefetch,
                     setTransforming = { isTransforming = it },
-                    setHistoryCanvasInteracting = { historyCanvasViewRef.value?.setInteracting(it) },
+                    setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
                     canStartViewportFling = { canvasDimensions != null && pageLayout != null },
+                    shouldIgnoreGestureStart = { position ->
+                        val sidebarHit =
+                            toolbarRouteBindings.sidebarVisible &&
+                                position.x <= with(density) { 280.dp.toPx() }
+                        val fastScrollHit = isFastScrollGutterHit(
+                            position = position,
+                            viewportWidth = maxWidth,
+                            density = density,
+                            fastScrollVisible = fastScrollState.visible,
+                            fastScrollDragging = fastScrollState.dragging,
+                        )
+                        sidebarHit || fastScrollHit
+                    },
                 )
             },
         contentAlignment = Alignment.TopStart,
@@ -841,12 +917,26 @@ fun CanvasScreen(
                         historyRedrawBridge.requestRedraw(reason = reason, immediate = immediate)
                     },
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
+                    onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
                     onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
+                    onFinishedStrokeHandoffOverlayCreated = { finishedStrokeHandoffOverlayRef.value = it },
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inProgressViewRef.value = it },
                     onLowLatencyTouchEvent = { inkView, rawEvent ->
-                        lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                        val position = Offset(rawEvent.x, rawEvent.y)
+                        val fastScrollHit = isFastScrollGutterHit(
+                            position = position,
+                            viewportWidth = maxWidth,
+                            density = density,
+                            fastScrollVisible = fastScrollState.visible,
+                            fastScrollDragging = fastScrollState.dragging,
+                        )
+                        if (fastScrollHit) {
+                            false
+                        } else {
+                            lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                        }
                     },
                     onFinishedInkStrokes = { inkView, strokes ->
                         strokeSession.commitAndDrainFinishedSdkStrokes(inkView, strokes)
@@ -904,6 +994,9 @@ fun CanvasScreen(
                     noteId = noteId,
                     pageContents = pageContents,
                     imageObjects = imageObjects,
+                    inkBranches = documentState.inkBranches.toList(),
+                    activeInkBranchId = documentState.activeInkBranchId,
+                    branchActionInFlight = branchActionInFlight,
                     noteContentFileStore = noteContentFileStore,
                 ),
                 onDismissSelectionMenu = { selectionMenuVisible = false },
@@ -933,7 +1026,7 @@ fun CanvasScreen(
                     fastScrollState.onDragStateChange(
                         dragging = dragging,
                         cancelViewportFling = viewportController::cancelFling,
-                        setHistoryCanvasInteracting = { historyCanvasViewRef.value?.setInteracting(it) },
+                        setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
                     )
                 },
                 onFastScrollProgressChange = { progress ->
@@ -969,6 +1062,113 @@ fun CanvasScreen(
                         },
                         onPageSelectedCallback = { toolbarRouteBindings.sidebarVisible = false },
                     )
+                },
+                onSwitchInkBranch = { branchId ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            val result = session.inkBranchController.switchTo(branchId)
+                            if (result != null) {
+                                selectionMenuVisible = false
+                                selectedImageObjectId = null
+                                clearFinishedStrokeHandoffOverlay()
+                                loadVersion += 1
+                            }
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onRenameInkBranch = { branchId, name ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            session.inkBranchController.rename(branchId, name)
+                            clearFinishedStrokeHandoffOverlay()
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onDuplicateInkBranch = { branchId, name ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            session.inkBranchController.duplicate(branchId, name)
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            clearFinishedStrokeHandoffOverlay()
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onDeleteInkBranch = { branchId ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            val deletingActiveBranch = branchId == documentState.activeInkBranchId
+                            if (deletingActiveBranch) {
+                                selectionUiController.clearSelectionUi()
+                                resetLassoState()
+                            }
+                            val result = session.inkBranchController.delete(branchId)
+                            if (result != null) {
+                                if (deletingActiveBranch) {
+                                    selectionMenuVisible = false
+                                    selectedImageObjectId = null
+                                }
+                                clearFinishedStrokeHandoffOverlay()
+                                loadVersion += 1
+                            }
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onCreateInkBranchFromCurrent = { name ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            session.inkBranchController.createAndSwitchTo(name)
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            clearFinishedStrokeHandoffOverlay()
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onCreateEmptyInkBranch = { name ->
+                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            session.inkBranchController.createEmptyAndSwitchTo(name)
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            clearFinishedStrokeHandoffOverlay()
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
                 },
             )
         },

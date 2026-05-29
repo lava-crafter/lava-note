@@ -18,10 +18,16 @@ limitations under the License.
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.lavacrafter.notes.data.DEFAULT_INK_BRANCH_ID
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.InkBranchContent
+import com.lavacrafter.notes.data.InkBranchMeta
 import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
@@ -36,6 +42,8 @@ internal class CanvasDocumentState {
     val mathWidgets = mutableStateListOf<MathWidget>()
     val pageContents = mutableStateListOf<PageContentData>()
     val imageObjects = mutableStateListOf<ImageObjectData>()
+    val inkBranches = mutableStateListOf<InkBranchMeta>()
+    var activeInkBranchId by mutableStateOf(DEFAULT_INK_BRANCH_ID)
 
     fun clearForReload() {
         synchronized(drawingData.lock) {
@@ -46,6 +54,8 @@ internal class CanvasDocumentState {
         mathWidgets.clear()
         pageContents.clear()
         imageObjects.clear()
+        inkBranches.clear()
+        activeInkBranchId = DEFAULT_INK_BRANCH_ID
     }
 
     fun applyLoadResult(result: NoteLoadResult) {
@@ -60,6 +70,31 @@ internal class CanvasDocumentState {
         pageContents.addAll(result.pageContents)
         imageObjects.clear()
         imageObjects.addAll(result.imageObjects)
+        inkBranches.clear()
+        inkBranches.addAll(result.inkBranches)
+        activeInkBranchId = result.activeInkBranchId
+    }
+
+    fun applyInkBranchContent(
+        content: InkBranchContent,
+        branches: List<InkBranchMeta>,
+    ) {
+        synchronized(drawingData.lock) {
+            drawingData.strokes.replaceAll(content.strokes)
+            drawingData.undoStack.clear()
+            drawingData.redoStack.clear()
+        }
+        imageObjects.clear()
+        imageObjects.addAll(content.imageObjects)
+        inkBranches.clear()
+        inkBranches.addAll(branches)
+        activeInkBranchId = content.branchId
+    }
+
+    fun applyInkBranches(branches: List<InkBranchMeta>) {
+        inkBranches.clear()
+        inkBranches.addAll(branches)
+        activeInkBranchId = branches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
     }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {

@@ -9,6 +9,7 @@ import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
+import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.ink.InkInputBackend
@@ -37,6 +38,7 @@ internal class CanvasStrokeSession(
     historyRedrawBridge: CanvasHistoryRedrawBridge,
     currentBrushProvider: () -> Brush,
     currentStrokeUnitLengthCmProvider: () -> Float,
+    currentBranchIdProvider: () -> String,
     contentRepository: DocumentSource,
     pendingOperationCount: java.util.concurrent.atomic.AtomicInteger,
     persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
@@ -50,6 +52,9 @@ internal class CanvasStrokeSession(
     isSamsungSpenLike: (MotionEvent) -> Boolean,
     viewportProvider: () -> com.lavacrafter.notes.model.CanvasViewportTransform,
     onLowLatencyHostRender: () -> Unit,
+    onHandoffStrokeAdded: (Stroke) -> Boolean,
+    onHandoffStrokeRemoveRequested: (Set<Int>) -> Unit,
+    scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
 ) {
     val strokeController: CanvasStrokeController = CanvasStrokeController(
@@ -60,6 +65,7 @@ internal class CanvasStrokeSession(
         historyRedrawBridge = historyRedrawBridge,
         currentBrushProvider = currentBrushProvider,
         currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
+        currentBranchIdProvider = currentBranchIdProvider,
         contentRepository = contentRepository,
         pendingOperationCount = pendingOperationCount,
         persistChanges = persistChanges,
@@ -68,8 +74,13 @@ internal class CanvasStrokeSession(
         inProgressInkBrushes = inProgressInkBrushes,
         committedInkIds = committedInkIds,
         pendingStrokesByInkId = pendingStrokesByInkId,
+        pendingFinishedInkIds = pendingFinishedInkIds,
         onCommitFinishedStroke = { stroke -> commitFinishedStroke(stroke) },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
+        onLowLatencyHostRender = onLowLatencyHostRender,
+        onHandoffStrokeAdded = onHandoffStrokeAdded,
+        onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
+        scheduleAfterNextFrame = scheduleAfterNextFrame,
         inkBackend = inkBackend,
     )
 
@@ -93,11 +104,13 @@ internal class CanvasStrokeSession(
         displayRefreshRate = displayRefreshRateProvider,
         currentBrush = currentBrushProvider,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
+        commitPendingStrokeOnce = { inkId, source -> commitPendingStrokeOnce(inkId, source) },
         commitAndDrainFinishedSdkStrokes = { inkView, finishedStrokes ->
             commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
         },
         commitOrQueueFinishedStroke = { stroke -> commitOrQueueFinishedStroke(stroke) },
         onUpdateTouchNavigationTracking = touchNavigationController::updateTouchNavigationTracking,
+        onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,
@@ -116,6 +129,7 @@ internal class CanvasStrokeSession(
         persistChanges = persistChanges,
         recordPendingOperation = recordPendingOperation,
         compactNow = compactNow,
+        currentBranchIdProvider = currentBranchIdProvider,
         noteId = noteId,
         contentRepository = contentRepository,
         pendingOperationCount = pendingOperationCount,
@@ -146,6 +160,31 @@ internal class CanvasStrokeSession(
         finishedStrokes: Map<InProgressStrokeId, InkStroke>? = null,
     ): Int {
         return strokeController.commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
+    }
+
+    fun onHistoryStrokeIdsRendered(
+        inkView: InProgressStrokesView?,
+        renderedStrokeIds: Set<Int>,
+    ) {
+        strokeController.onHistoryStrokeIdsRendered(inkView, renderedStrokeIds)
+    }
+
+    fun onHandoffOverlayStrokeIdsRendered(
+        inkView: InProgressStrokesView?,
+        renderedStrokeIds: Set<Int>,
+    ) {
+        strokeController.onHandoffOverlayStrokeIdsRendered(inkView, renderedStrokeIds)
+    }
+
+    fun clearHandoffState() {
+        strokeController.clearHandoffState()
+    }
+
+    fun commitPendingStrokeOnce(
+        inkId: InProgressStrokeId,
+        source: StrokeCommitSource = StrokeCommitSource.PendingFallback,
+    ): Boolean {
+        return strokeController.commitPendingStrokeOnce(inkId, source)
     }
 
     fun finishActiveStrokeForCompaction(): Stroke? {

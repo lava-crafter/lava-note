@@ -33,6 +33,7 @@ import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.math.rememberCanvasMathState
 import com.lavacrafter.notes.canvas.page.CanvasPageController
+import com.lavacrafter.notes.canvas.branch.InkBranchController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
@@ -86,13 +87,6 @@ internal fun rememberCanvasSession(
     val brushController = remember(noteId, appPreferences, brushState) {
         CanvasBrushController(state = brushState, appPreferences = appPreferences)
     }
-    val pdfImportController = remember(noteId, contentRepository, scope) {
-        CanvasPdfImportController(
-            noteId = noteId,
-            contentRepository = contentRepository,
-            scope = scope,
-        )
-    }
     val dialogState = rememberCanvasDialogState(noteId)
     val mathState = rememberCanvasMathState(
         noteId = noteId,
@@ -120,9 +114,18 @@ internal fun rememberCanvasSession(
             persistenceScope = scope,
             contentRepository = contentRepository,
             onPreviewPathUpdated = onPreviewPathUpdated,
+            currentBranchId = { documentState.activeInkBranchId },
             currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
             finishActiveStrokeForCompaction = finishActiveStrokeForCompaction,
             snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
+        )
+    }
+    val pdfImportController = remember(noteId, contentRepository, persistenceController, scope) {
+        CanvasPdfImportController(
+            noteId = noteId,
+            contentRepository = contentRepository,
+            flushPersistence = { persistenceController.flushForBranchMutation() },
+            scope = scope,
         )
     }
     val loadController = remember(noteId, noteDao, contentRepository, documentState, historyController, selectionController, strokeSelectionState, persistenceController) {
@@ -173,7 +176,20 @@ internal fun rememberCanvasSession(
             persistChanges = persistenceController::persistChanges,
         )
     }
-    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, scope) {
+    val inkBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawBridge, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
+        InkBranchController(
+            noteId = noteId,
+            contentRepository = contentRepository,
+            documentState = documentState,
+            historyController = historyController,
+            historyRedrawBridge = historyRedrawBridge,
+            selectionController = selectionController,
+            strokeSelectionState = strokeSelectionState,
+            persistenceController = persistenceController,
+            historyCanvasViewProvider = historyCanvasViewProvider,
+        )
+    }
+    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, persistenceController, scope) {
         CanvasImageImportController(
             noteId = noteId,
             contentRepository = contentRepository,
@@ -181,6 +197,8 @@ internal fun rememberCanvasSession(
             historyController = historyController,
             historyCanvasViewProvider = historyCanvasViewProvider,
             historyRedrawBridge = historyRedrawBridge,
+            currentBranchIdProvider = { documentState.activeInkBranchId },
+            flushPersistence = { persistenceController.flushForBranchMutation() },
             scope = scope,
         )
     }
@@ -239,6 +257,7 @@ internal fun rememberCanvasSession(
         loadController = loadController,
         viewportController = viewportController,
         pageController = pageController,
+        inkBranchController = inkBranchController,
         imageImportController = imageImportController,
         mathController = mathController,
         pdfExportController = pdfExportController,

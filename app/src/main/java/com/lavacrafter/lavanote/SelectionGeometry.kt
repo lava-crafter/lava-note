@@ -55,7 +55,8 @@ fun selectionMenuAnchorForBounds(
 
 fun imageObjectSelectionBounds(imageObject: ImageObjectData, pageLayout: PageLayout?): SelectionBounds? {
     val pageTop = pageLayout?.pageTop(imageObject.pageIndex) ?: 0f
-    val bounds = imageObject.documentBounds(pageTop)
+    val pageLeft = pageLayout?.pageSpec(imageObject.pageIndex)?.let { pageLayout.pageLeft(it) } ?: 0f
+    val bounds = imageObject.documentBounds(pageTop, pageLeft)
     if (bounds.width() <= 0f || bounds.height() <= 0f) {
         return null
     }
@@ -114,9 +115,15 @@ fun transformImageObject(
     val targetPage = pageLayout?.pageSpecForCanvasY(center.y)
     val targetPageIndex = targetPage?.index ?: imageObject.pageIndex
     val pageTop = targetPage?.topPx ?: pageLayout?.pageTop(targetPageIndex) ?: 0f
+    val layout = pageLayout
+    val pageLeft = when {
+        targetPage != null -> requireNotNull(layout).pageLeft(targetPage)
+        layout != null -> layout.pageSpec(targetPageIndex)?.let { layout.pageLeft(it) } ?: 0f
+        else -> 0f
+    }
     return imageObject.copy(
         pageIndex = targetPageIndex,
-        xOnPage = left,
+        xOnPage = left - pageLeft,
         yOnPage = top - pageTop,
         width = width,
         height = height,

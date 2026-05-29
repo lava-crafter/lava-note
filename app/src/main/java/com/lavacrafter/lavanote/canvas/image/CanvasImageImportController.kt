@@ -35,6 +35,8 @@ internal class CanvasImageImportController(
     private val historyController: CanvasHistoryController,
     private val historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
     private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val currentBranchIdProvider: () -> String,
+    private val flushPersistence: suspend () -> Unit,
     private val scope: CoroutineScope,
 ) {
     fun importImage(
@@ -50,9 +52,12 @@ internal class CanvasImageImportController(
         return scope.launch {
             onStarted()
             try {
+                flushPersistence()
+                val branchId = currentBranchIdProvider()
                 val result = withContext(Dispatchers.IO) {
                     contentRepository.importImage(
                         noteId = noteId,
+                        branchId = branchId,
                         sourceUri = sourceUri,
                         pageIndex = pageIndex,
                         pageWidthPx = pageWidthPx,
@@ -60,13 +65,15 @@ internal class CanvasImageImportController(
                     )
                 } ?: throw IllegalStateException("Unable to import image. Supported formats: JPG, PNG, WEBP, BMP.")
 
-                documentState.imageObjects.add(result.imageObject)
-                synchronized(documentState.drawingData.lock) {
-                    historyController.addUndoAction(com.lavacrafter.notes.data.HistoryAction.AddImageObject(result.imageObject))
-                    historyController.clearRedo()
+                if (documentState.activeInkBranchId == branchId) {
+                    documentState.imageObjects.add(result.imageObject)
+                    synchronized(documentState.drawingData.lock) {
+                        historyController.addUndoAction(com.lavacrafter.notes.data.HistoryAction.AddImageObject(result.imageObject))
+                        historyController.clearRedo()
+                    }
+                    historyRedrawBridge.onSelectionMutated()
+                    onImported(result.imageObject)
                 }
-                historyRedrawBridge.onSelectionMutated()
-                onImported(result.imageObject)
             } catch (throwable: Throwable) {
                 if (throwable is java.util.concurrent.CancellationException) {
                     throw throwable

@@ -21,6 +21,7 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.content.ComponentCallbacks2
 import android.util.LruCache
 import com.lavacrafter.notes.data.PageContentType
 import kotlin.math.ceil
@@ -96,6 +97,7 @@ class TiledInkHistoryRenderer(
         }
 
         val scaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
+        val useCachedTilesOnly = shouldUseCachedTilesOnly(state)
         val tileDocumentSize = tileSizePx / scaleBucket
         val startTileX = floor(clippedVisibleDocumentRect.left / tileDocumentSize).toInt()
         val endTileX = floor((clippedVisibleDocumentRect.right - 0.0001f) / tileDocumentSize).toInt()
@@ -152,7 +154,15 @@ class TiledInkHistoryRenderer(
                     Math.round(tileScreenRect.right).toFloat(),
                     Math.round(tileScreenRect.bottom).toFloat()
                 )
-                val bitmap = obtainTileBitmap(renderState, tileDocumentRect, scaleBucket, tileX, tileY, strokeDrawer)
+                val bitmap = obtainTileBitmap(
+                    state = renderState,
+                    renderDocumentRect = tileDocumentRect,
+                    scaleBucket = scaleBucket,
+                    tileX = tileX,
+                    tileY = tileY,
+                    strokeDrawer = strokeDrawer,
+                    allowSynchronousRender = !useCachedTilesOnly,
+                ) ?: continue
                 canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
             }
         }
@@ -170,7 +180,7 @@ class TiledInkHistoryRenderer(
             canvas.concat(documentToScreenMatrix)
             if (pageLayout != null) {
                 pageLayout.orderedPageSpecs().forEach { pageSpec ->
-                    val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                    val pageRect = pageLayout.pageRect(pageSpec)
                     if (!intersects(pageRect, visibleDocumentRect)) {
                         return@forEach
                     }
@@ -212,7 +222,7 @@ class TiledInkHistoryRenderer(
             val pageLayout = state.pageLayout
             if (pageLayout != null) {
                 pageLayout.orderedPageSpecs().forEach { pageSpec ->
-                    val pageRect = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                    val pageRect = pageLayout.pageRect(pageSpec)
                     if (!intersects(pageRect, visibleDocumentRect)) {
                         return@forEach
                     }
@@ -299,7 +309,15 @@ class TiledInkHistoryRenderer(
                     continue
                 }
 
-                obtainTileBitmap(state, tileDocumentRect, scaleBucket, tileX, tileY, null)
+                obtainTileBitmap(
+                    state = state,
+                    renderDocumentRect = tileDocumentRect,
+                    scaleBucket = scaleBucket,
+                    tileX = tileX,
+                    tileY = tileY,
+                    strokeDrawer = null,
+                    allowSynchronousRender = true,
+                )
             }
         }
     }
@@ -307,6 +325,28 @@ class TiledInkHistoryRenderer(
     override fun clearCache() {
         cache.evictAll()
         bitmapPool.clear()
+        imageObjectRenderer.clearCache()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun trimMemory(level: Int) {
+        when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                cache.evictAll()
+                bitmapPool.clear()
+                imageObjectRenderer.clearCache()
+            }
+
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                cache.trimToSize((cache.maxSize() / 2).coerceAtLeast(1))
+                bitmapPool.trimToHalf()
+                imageObjectRenderer.trimToHalf()
+            }
+        }
     }
 
     private fun obtainTileBitmap(
@@ -315,13 +355,17 @@ class TiledInkHistoryRenderer(
         scaleBucket: Float,
         tileX: Int,
         tileY: Int,
-        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
-    ): Bitmap {
+        strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        allowSynchronousRender: Boolean,
+    ): Bitmap? {
         val key = buildTileKey(state, renderDocumentRect, scaleBucket, tileX, tileY)
         synchronized(cache) {
             cache.get(key)?.let {
                 return it
             }
+        }
+        if (!allowSynchronousRender) {
+            return null
         }
 
         val bitmap = renderTileBitmap(state, renderDocumentRect, scaleBucket, strokeDrawer)
@@ -329,6 +373,10 @@ class TiledInkHistoryRenderer(
             cache.put(key, bitmap)
         }
         return bitmap
+    }
+
+    private fun shouldUseCachedTilesOnly(state: InkHistoryRenderState): Boolean {
+        return state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive || state.viewportScaleUnsettled
     }
 
     private fun renderTileBitmap(

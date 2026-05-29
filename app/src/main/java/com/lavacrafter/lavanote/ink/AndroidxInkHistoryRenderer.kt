@@ -42,12 +42,20 @@ data class InkHistoryRenderState(
     val renderScaleBucket: Float? = null,
     val viewportRect: RectF?,
     val isInteracting: Boolean = false,
+    val scrollVelocityY: Float = 0f,
+    val scrollDirection: ScrollDirection = ScrollDirection.None,
+    val isFastScrolling: Boolean = false,
+    val stableRenderScale: Float = viewportTransform.safeScale,
+    val viewportGeneration: Long = 0L,
     val contentRevision: Long,
     val noteId: Long? = null,
     val pageContents: List<PageContentData> = emptyList(),
     val imageObjects: List<ImageObjectData> = emptyList(),
     val noteContentFileStore: NoteContentFileStore? = null,
     val pageBackgroundRenderer: PageBackgroundRenderer,
+    val pdfZoomingOutActive: Boolean = false,
+    val viewportScaleUnsettled: Boolean = false,
+    val pdfHighQualityAllowedPages: Set<Int> = emptySet(),
     val preferLowQualityPdf: Boolean = false,
     val renderImageObjects: Boolean = true,
     val renderPageBackgrounds: Boolean = true,
@@ -55,6 +63,12 @@ data class InkHistoryRenderState(
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
     }
+}
+
+enum class ScrollDirection {
+    Up,
+    Down,
+    None,
 }
 
 interface InkHistoryRenderer {
@@ -69,12 +83,14 @@ interface InkHistoryRenderer {
 
     fun clearCache() {
     }
+
+    fun trimMemory(level: Int) {
+    }
 }
 
 @OptIn(ExperimentalInkCustomBrushApi::class)
 class AndroidxInkHistoryRenderer : InkHistoryRenderer {
     private val strokeRenderer = CanvasStrokeRenderer.create()
-    private val identityMatrix = Matrix()
     private val imageObjectRenderer = ImageObjectRenderer()
 
     override fun render(
@@ -99,7 +115,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 readLock.lock()
                 try {
                     pageLayout.orderedPageSpecs().forEach pageLoop@{ pageSpec ->
-                        val paperRectDocument = RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+                        val paperRectDocument = pageLayout.pageRect(pageSpec)
 
                         // viewportRect is already in document space.
                         if (visibleRect != null) {
@@ -157,7 +173,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                     if (strokeDrawer != null) {
                                         strokeDrawer.invoke(stroke.inkStroke)
                                     } else {
-                                        drawStroke(canvas, stroke)
+                                        drawStroke(canvas, stroke, documentToScreenMatrix)
                                     }
                                     renderedStrokeCount += 1
                                 }
@@ -220,7 +236,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                     if (strokeDrawer != null) {
                                         strokeDrawer.invoke(stroke.inkStroke)
                                     } else {
-                                        drawStroke(canvas, stroke)
+                                        drawStroke(canvas, stroke, documentToScreenMatrix)
                                     }
                                     renderedStrokeCount += 1
                                 }
@@ -246,11 +262,11 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top
     }
 
-    private fun drawStroke(canvas: Canvas, stroke: Stroke) {
+    private fun drawStroke(canvas: Canvas, stroke: Stroke, strokeToScreenTransform: Matrix) {
         try {
-            // Canvas is already transformed to document space, so use identity matrix
+            // Canvas is already transformed; this tells Ink the real screen scale for sampling.
             // textureAnimationProgress=0f means no animation
-            strokeRenderer.draw(canvas, stroke.inkStroke, identityMatrix, 0f)
+            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenTransform, 0f)
         } catch (e: RuntimeException) {
             android.util.Log.w(
                 "AndroidxInkHistoryRenderer",

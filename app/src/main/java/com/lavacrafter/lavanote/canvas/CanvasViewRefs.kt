@@ -21,6 +21,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.ink.authoring.InProgressStrokesView
+import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
 import com.lavacrafter.notes.SelectionOverlayView
@@ -29,6 +30,7 @@ import com.lavacrafter.notes.math.MathOverlayView
 @Stable
 internal class CanvasViewRefs {
     val historyCanvasViewRef = mutableStateOf<HistoryCanvasView?>(null)
+    val finishedStrokeHandoffOverlayRef = mutableStateOf<FinishedStrokeHandoffOverlayView?>(null)
     val mathOverlayViewRef = mutableStateOf<MathOverlayView?>(null)
     val selectionOverlayViewRef = mutableStateOf<SelectionOverlayView?>(null)
     val inProgressViewRef = mutableStateOf<InProgressStrokesView?>(null)

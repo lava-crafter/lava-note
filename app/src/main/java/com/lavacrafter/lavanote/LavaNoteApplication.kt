@@ -17,9 +17,15 @@ limitations under the License.
 
 
 import android.app.Application
+import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 
 class LavaNoteApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        RenderMemoryCoordinator.trimMemory(level)
     }
 }
