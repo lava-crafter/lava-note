@@ -281,7 +281,7 @@ class StrokeManager {
             if (sample.x < data.pageBounds.left || sample.x > data.pageBounds.right || sample.y < data.pageBounds.top || sample.y >= data.pageBounds.bottom) {
                 continue
             }
-            if (lastSample == sample) {
+            if (lastSample.hasSamePositionAndElapsedTime(sample)) {
                 continue
             }
             inputBatch.add(createStrokeInput(sample, toolType, data.strokeUnitLengthCm))
@@ -311,7 +311,7 @@ class StrokeManager {
             }
             return
         }
-        if (lastSample != currentSample) {
+        if (!lastSample.hasSamePositionAndElapsedTime(currentSample)) {
             inputBatch.add(createStrokeInput(currentSample, toolType, data.strokeUnitLengthCm))
             addedCount++
             data.points.add(createStrokePoint(currentSample))
@@ -321,7 +321,9 @@ class StrokeManager {
 
         if (addedCount > 0) {
             inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
-            lastInputByStroke[id] = lastSample
+            if (lastSample != null) {
+                lastInputByStroke[id] = lastSample
+            }
             if (filterState != null) {
                 filterStateByStroke[id] = filterState
             }
@@ -683,8 +685,8 @@ class StrokeManager {
             filteredPressure = raw.pressure.coerceIn(0f, 1f)
             velocity = 0f
         } else {
-            filteredX = previousState.x * (1f - POSITION_SMOOTHING) + raw.x * POSITION_SMOOTHING
-            filteredY = previousState.y * (1f - POSITION_SMOOTHING) + raw.y * POSITION_SMOOTHING
+            filteredX = raw.x
+            filteredY = raw.y
             filteredPressure = previousState.pressure * (1f - PRESSURE_SMOOTHING) + raw.pressure.coerceIn(0f, 1f) * PRESSURE_SMOOTHING
             val dtMs = (raw.elapsedTimeMillis - previousState.elapsedTimeMillis).coerceAtLeast(1L)
             velocity = (hypot(filteredX - previousState.x, filteredY - previousState.y) / dtMs).coerceAtMost(MAX_VELOCITY)
@@ -777,6 +779,13 @@ private data class ProcessedInputSample(
     val sample: InputSample,
     val filterState: StrokeFilterState
 )
+
+private fun InputSample?.hasSamePositionAndElapsedTime(other: InputSample): Boolean {
+    if (this == null) {
+        return false
+    }
+    return x == other.x && y == other.y && elapsedTimeMillis == other.elapsedTimeMillis
+}
 
 private data class StrokeFilterState(
     val x: Float,

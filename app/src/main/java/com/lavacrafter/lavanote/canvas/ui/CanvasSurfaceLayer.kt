@@ -303,7 +303,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
                         addRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat(), android.graphics.Path.Direction.CW)
                     }
                 }
-                callbacksState.value.onDrainFinishedInkCleanupQueue(inkView)
                 val shouldBeVisible = renderState.inProgressOverlayVisible
                 host.visibility = android.view.View.VISIBLE
                 host.alpha = if (shouldBeVisible) 1f else 0f

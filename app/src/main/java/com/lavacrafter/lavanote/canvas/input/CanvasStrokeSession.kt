@@ -9,6 +9,7 @@ import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
+import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.ink.InkInputBackend
@@ -97,7 +98,7 @@ internal class CanvasStrokeSession(
         displayRefreshRate = displayRefreshRateProvider,
         currentBrush = currentBrushProvider,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
-        commitPendingStrokeOnce = { inkId -> commitPendingStrokeOnce(inkId) },
+        commitPendingStrokeOnce = { inkId, source -> commitPendingStrokeOnce(inkId, source) },
         commitAndDrainFinishedSdkStrokes = { inkView, finishedStrokes ->
             commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
         },
@@ -154,8 +155,11 @@ internal class CanvasStrokeSession(
         return strokeController.commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
     }
 
-    fun commitPendingStrokeOnce(inkId: InProgressStrokeId): Boolean {
-        return strokeController.commitPendingStrokeOnce(inkId)
+    fun commitPendingStrokeOnce(
+        inkId: InProgressStrokeId,
+        source: StrokeCommitSource = StrokeCommitSource.PendingFallback,
+    ): Boolean {
+        return strokeController.commitPendingStrokeOnce(inkId, source)
     }
 
     fun finishActiveStrokeForCompaction(): Stroke? {

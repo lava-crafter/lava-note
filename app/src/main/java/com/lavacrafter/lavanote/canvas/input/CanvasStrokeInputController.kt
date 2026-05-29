@@ -24,6 +24,7 @@ import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.ink.InkInputBackend
+import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePredictionSession
 import com.lavacrafter.notes.model.Brush
@@ -38,7 +39,7 @@ internal class CanvasStrokeInputController(
     private val displayRefreshRate: () -> Float,
     private val currentBrush: () -> Brush,
     private val currentStrokeUnitLengthCm: () -> Float,
-    private val commitPendingStrokeOnce: (InProgressStrokeId) -> Boolean,
+    private val commitPendingStrokeOnce: (InProgressStrokeId, StrokeCommitSource) -> Boolean,
     private val commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int,
     private val commitOrQueueFinishedStroke: (Stroke) -> Unit,
     private val onUpdateTouchNavigationTracking: (List<androidx.compose.ui.geometry.Offset>) -> Unit,
