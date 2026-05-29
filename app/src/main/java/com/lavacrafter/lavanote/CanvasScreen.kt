@@ -288,6 +288,10 @@ fun CanvasScreen(
         historyCanvasViewRef.value?.setInteracting(interacting)
     }
 
+    fun markRealtimeInputActive() {
+        historyCanvasViewRef.value?.markRealtimeInputActive()
+    }
+
     fun replaceImageObject(updated: ImageObjectData) {
         imageSelectionController.replaceImageObject(updated)
     }
@@ -935,6 +939,7 @@ fun CanvasScreen(
                         if (fastScrollHit) {
                             false
                         } else {
+                            markRealtimeInputActive()
                             lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                         }
                     },

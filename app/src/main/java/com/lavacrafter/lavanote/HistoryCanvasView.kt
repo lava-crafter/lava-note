@@ -59,6 +59,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         private const val FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC: Float = 2200f
         private const val PDF_ZOOM_SCALE_EPSILON: Float = 0.001f
         private const val VIEWPORT_SCALE_UNSETTLED_EPSILON: Float = 0.05f
+        private const val REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS: Long = 120L
     }
 
     private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
@@ -78,6 +79,10 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var pendingSettleInvalidate: Boolean = false
     @Volatile
     private var pendingStableRenderScaleApply: Boolean = false
+    @Volatile
+    private var realtimeInputActiveUntilUptimeMs: Long = 0L
+    @Volatile
+    private var pendingDeferredHistoryCatchUp: Boolean = false
     @Volatile
     private var viewportGeneration: Long = 0L
     @Volatile
@@ -99,6 +104,14 @@ class HistoryCanvasView @JvmOverloads constructor(
         pendingStableRenderScaleApply = false
         if (!shouldHoldStableRenderScale()) {
             applyRequestedRenderScaleBucket()
+        }
+    }
+    private val deferredHistoryCatchUpRunnable = Runnable {
+        pendingDeferredHistoryCatchUp = false
+        if (isRealtimeInputActive()) {
+            scheduleDeferredHistoryCatchUp()
+        } else {
+            postInvalidateOnAnimation()
         }
     }
     var noteId: Long? = null
@@ -247,6 +260,10 @@ class HistoryCanvasView @JvmOverloads constructor(
         postInvalidate()
     }
 
+    fun markRealtimeInputActive() {
+        realtimeInputActiveUntilUptimeMs = SystemClock.uptimeMillis() + REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS
+    }
+
     fun clearCache() {
         historyRenderer.clearCache()
         postInvalidate()
@@ -293,6 +310,9 @@ class HistoryCanvasView @JvmOverloads constructor(
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
             pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
+            deferCacheMisses = isRealtimeInputActive(),
+            onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
+            onRenderedStrokeIds = onRenderedStrokeIds,
         )
     }
 
@@ -387,6 +407,9 @@ class HistoryCanvasView @JvmOverloads constructor(
                 pdfZoomingOutActive = pdfZoomingOutActive,
                 viewportScaleUnsettled = viewportScaleUnsettled,
                 pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
+                deferCacheMisses = isRealtimeInputActive(),
+                onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
+                onRenderedStrokeIds = onRenderedStrokeIds,
             )
         )
         if (!isInteracting && effectiveInteracting) {
@@ -394,16 +417,34 @@ class HistoryCanvasView @JvmOverloads constructor(
         } else {
             cancelSettleInvalidate()
         }
-        val renderedStrokeIds = currentDrawingData?.strokes?.mapTo(hashSetOf()) { it.id }.orEmpty()
-        if (renderedStrokeIds.isNotEmpty()) {
-            onRenderedStrokeIds?.invoke(renderedStrokeIds)
-        }
     }
 
     override fun onDetachedFromWindow() {
         cancelSettleInvalidate()
         cancelStableRenderScaleApply()
+        cancelDeferredHistoryCatchUp()
         super.onDetachedFromWindow()
+    }
+
+    private fun isRealtimeInputActive(): Boolean {
+        return SystemClock.uptimeMillis() <= realtimeInputActiveUntilUptimeMs
+    }
+
+    private fun scheduleDeferredHistoryCatchUp() {
+        if (pendingDeferredHistoryCatchUp) {
+            return
+        }
+        val delayMs = (realtimeInputActiveUntilUptimeMs - SystemClock.uptimeMillis()).coerceAtLeast(0L) + SETTLE_INVALIDATE_MARGIN_MS
+        pendingDeferredHistoryCatchUp = true
+        postDelayed(deferredHistoryCatchUpRunnable, delayMs)
+    }
+
+    private fun cancelDeferredHistoryCatchUp() {
+        if (!pendingDeferredHistoryCatchUp) {
+            return
+        }
+        removeCallbacks(deferredHistoryCatchUpRunnable)
+        pendingDeferredHistoryCatchUp = false
     }
 
     private fun isEffectivelyInteracting(): Boolean {

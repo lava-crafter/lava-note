@@ -59,6 +59,9 @@ data class InkHistoryRenderState(
     val preferLowQualityPdf: Boolean = false,
     val renderImageObjects: Boolean = true,
     val renderPageBackgrounds: Boolean = true,
+    val deferCacheMisses: Boolean = false,
+    val onCacheMissDeferred: (() -> Unit)? = null,
+    val onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null,
 ) {
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
@@ -104,6 +107,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         var renderedStrokeCount = 0
         var skippedHiddenStrokeCount = 0
         var skippedViewportStrokeCount = 0
+        val renderedStrokeIds = linkedSetOf<Int>()
         val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
 
         canvas.save()
@@ -170,12 +174,16 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                             return@strokeLoop
                                         }
                                     }
-                                    if (strokeDrawer != null) {
+                                    val rendered = if (strokeDrawer != null) {
                                         strokeDrawer.invoke(stroke.inkStroke)
+                                        true
                                     } else {
                                         drawStroke(canvas, stroke, documentToScreenMatrix)
                                     }
-                                    renderedStrokeCount += 1
+                                    if (rendered) {
+                                        renderedStrokeIds += stroke.id
+                                        renderedStrokeCount += 1
+                                    }
                                 }
                             }
                         } finally {
@@ -233,12 +241,16 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                             return@strokeLoop
                                         }
                                     }
-                                    if (strokeDrawer != null) {
+                                    val rendered = if (strokeDrawer != null) {
                                         strokeDrawer.invoke(stroke.inkStroke)
+                                        true
                                     } else {
                                         drawStroke(canvas, stroke, documentToScreenMatrix)
                                     }
-                                    renderedStrokeCount += 1
+                                    if (rendered) {
+                                        renderedStrokeIds += stroke.id
+                                        renderedStrokeCount += 1
+                                    }
                                 }
                             }
                         } finally {
@@ -252,6 +264,9 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         } finally {
             canvas.restore()
         }
+        if (renderedStrokeIds.isNotEmpty()) {
+            state.onRenderedStrokeIds?.invoke(renderedStrokeIds)
+        }
     }
 
     override fun clearCache() {
@@ -262,17 +277,19 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top
     }
 
-    private fun drawStroke(canvas: Canvas, stroke: Stroke, strokeToScreenTransform: Matrix) {
+    private fun drawStroke(canvas: Canvas, stroke: Stroke, strokeToScreenTransform: Matrix): Boolean {
         try {
             // Canvas is already transformed; this tells Ink the real screen scale for sampling.
             // textureAnimationProgress=0f means no animation
             strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenTransform, 0f)
+            return true
         } catch (e: RuntimeException) {
             android.util.Log.w(
                 "AndroidxInkHistoryRenderer",
                 "CanvasStrokeRenderer failed for strokeId=${stroke.id}; skipping stroke",
                 e
             )
+            return false
         }
     }
 }

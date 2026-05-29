@@ -24,6 +24,7 @@ import android.graphics.RectF
 import android.content.ComponentCallbacks2
 import android.util.LruCache
 import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.manager.Stroke
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -39,7 +40,11 @@ class TiledInkHistoryRenderer(
     private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private val imageObjectRenderer = ImageObjectRenderer()
     private data class TileKey(
-        val contentRevision: Long,
+        val strokeSignature: Long,
+        val fallbackKey: TileFallbackKey,
+    )
+
+    private data class TileFallbackKey(
         val backgroundRendererType: String,
         val backgroundRevision: Long,
         val pageContentsHash: Int,
@@ -59,18 +64,27 @@ class TiledInkHistoryRenderer(
         val invertYAxis: Boolean
     )
 
+    private data class TileSnapshot(
+        val bitmap: Bitmap,
+        val renderedStrokeIds: Set<Int>,
+    )
+
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         isFilterBitmap = true
         isAntiAlias = true
     }
-    private val cache = object : LruCache<TileKey, Bitmap>(maxCacheSizeKb) {
-        override fun sizeOf(key: TileKey, value: Bitmap): Int {
-            return value.allocationByteCount / 1024
+    private val latestTileKeyByFallbackKey = LinkedHashMap<TileFallbackKey, TileKey>()
+    private val cache = object : LruCache<TileKey, TileSnapshot>(maxCacheSizeKb) {
+        override fun sizeOf(key: TileKey, value: TileSnapshot): Int {
+            return value.bitmap.allocationByteCount / 1024
         }
 
-        override fun entryRemoved(evicted: Boolean, key: TileKey, oldValue: Bitmap, newValue: Bitmap?) {
-            if (oldValue !== newValue && !oldValue.isRecycled) {
-                bitmapPool.recycle(oldValue)
+        override fun entryRemoved(evicted: Boolean, key: TileKey, oldValue: TileSnapshot, newValue: TileSnapshot?) {
+            if (latestTileKeyByFallbackKey[key.fallbackKey] == key) {
+                latestTileKeyByFallbackKey.remove(key.fallbackKey)
+            }
+            if (oldValue.bitmap !== newValue?.bitmap && !oldValue.bitmap.isRecycled) {
+                bitmapPool.recycle(oldValue.bitmap)
             }
         }
     }
@@ -117,6 +131,8 @@ class TiledInkHistoryRenderer(
         } else {
             backgroundRenderState
         }
+        val requiredVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
+        val renderedVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
 
         for (tileX in startTileX..endTileX) {
             val tileLeft = tileX * tileDocumentSize
@@ -154,7 +170,11 @@ class TiledInkHistoryRenderer(
                     Math.round(tileScreenRect.right).toFloat(),
                     Math.round(tileScreenRect.bottom).toFloat()
                 )
-                val bitmap = obtainTileBitmap(
+                val tileStrokeIds = renderableStrokeIdsForTile(renderState, tileDocumentRect)
+                tileStrokeIds.forEach { strokeId ->
+                    requiredVisibleTileCountByStrokeId[strokeId] = (requiredVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
+                }
+                val tileSnapshot = obtainTileBitmap(
                     state = renderState,
                     renderDocumentRect = tileDocumentRect,
                     scaleBucket = scaleBucket,
@@ -162,9 +182,82 @@ class TiledInkHistoryRenderer(
                     tileY = tileY,
                     strokeDrawer = strokeDrawer,
                     allowSynchronousRender = !useCachedTilesOnly,
-                ) ?: continue
-                canvas.drawBitmap(bitmap, null, roundedRect, bitmapPaint)
+                )
+                if (tileSnapshot == null) {
+                    if (renderState.deferCacheMisses) {
+                        drawDeferredTilePlaceholder(canvas, renderState, tileDocumentRect)
+                    }
+                    continue
+                }
+                canvas.drawBitmap(tileSnapshot.bitmap, null, roundedRect, bitmapPaint)
+                tileSnapshot.renderedStrokeIds.forEach { strokeId ->
+                    renderedVisibleTileCountByStrokeId[strokeId] = (renderedVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
+                }
             }
+        }
+        val fullyRenderedStrokeIds = renderedVisibleTileCountByStrokeId
+            .filter { (strokeId, renderedTileCount) -> renderedTileCount >= (requiredVisibleTileCountByStrokeId[strokeId] ?: Int.MAX_VALUE) }
+            .keys
+        if (fullyRenderedStrokeIds.isNotEmpty()) {
+            state.onRenderedStrokeIds?.invoke(fullyRenderedStrokeIds)
+        }
+    }
+
+    private fun drawDeferredTilePlaceholder(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        tileDocumentRect: RectF,
+    ) {
+        if (!state.renderPageBackgrounds) {
+            return
+        }
+        val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
+        val saveCount = canvas.save()
+        try {
+            canvas.concat(documentToScreenMatrix)
+            val pageLayout = state.pageLayout
+            if (pageLayout != null) {
+                pageLayout.orderedPageSpecs().forEach { pageSpec ->
+                    val pageRect = pageLayout.pageRect(pageSpec)
+                    if (!intersects(pageRect, tileDocumentRect)) {
+                        return@forEach
+                    }
+                    val pageSaveCount = canvas.save()
+                    try {
+                        canvas.clipRect(tileDocumentRect)
+                        state.pageBackgroundRenderer.renderPage(
+                            canvas = canvas,
+                            pageIndex = pageSpec.index,
+                            pageRect = pageRect,
+                            viewportRect = tileDocumentRect,
+                            state = state,
+                        )
+                    } finally {
+                        canvas.restoreToCount(pageSaveCount)
+                    }
+                }
+                return
+            }
+
+            val documentBounds = resolveDocumentBounds(state) ?: return
+            if (!intersects(documentBounds, tileDocumentRect)) {
+                return
+            }
+            val pageSaveCount = canvas.save()
+            try {
+                canvas.clipRect(tileDocumentRect)
+                state.pageBackgroundRenderer.renderPage(
+                    canvas = canvas,
+                    pageIndex = 0,
+                    pageRect = documentBounds,
+                    viewportRect = tileDocumentRect,
+                    state = state,
+                )
+            } finally {
+                canvas.restoreToCount(pageSaveCount)
+            }
+        } finally {
+            canvas.restoreToCount(saveCount)
         }
     }
 
@@ -324,6 +417,7 @@ class TiledInkHistoryRenderer(
 
     override fun clearCache() {
         cache.evictAll()
+        latestTileKeyByFallbackKey.clear()
         bitmapPool.clear()
         imageObjectRenderer.clearCache()
     }
@@ -336,6 +430,7 @@ class TiledInkHistoryRenderer(
             ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
             ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
                 cache.evictAll()
+                latestTileKeyByFallbackKey.clear()
                 bitmapPool.clear()
                 imageObjectRenderer.clearCache()
             }
@@ -357,7 +452,7 @@ class TiledInkHistoryRenderer(
         tileY: Int,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         allowSynchronousRender: Boolean,
-    ): Bitmap? {
+    ): TileSnapshot? {
         val key = buildTileKey(state, renderDocumentRect, scaleBucket, tileX, tileY)
         synchronized(cache) {
             cache.get(key)?.let {
@@ -365,18 +460,29 @@ class TiledInkHistoryRenderer(
             }
         }
         if (!allowSynchronousRender) {
+            if (state.deferCacheMisses) {
+                state.onCacheMissDeferred?.invoke()
+            }
+            synchronized(cache) {
+                latestTileKeyByFallbackKey[key.fallbackKey]?.let { latestTileKey ->
+                    cache.get(latestTileKey)?.let { staleSnapshot ->
+                        return staleSnapshot
+                    }
+                }
+            }
             return null
         }
 
-        val bitmap = renderTileBitmap(state, renderDocumentRect, scaleBucket, strokeDrawer)
+        val tileSnapshot = renderTileBitmap(state, renderDocumentRect, scaleBucket, strokeDrawer)
         synchronized(cache) {
-            cache.put(key, bitmap)
+            cache.put(key, tileSnapshot)
+            latestTileKeyByFallbackKey[key.fallbackKey] = key
         }
-        return bitmap
+        return tileSnapshot
     }
 
     private fun shouldUseCachedTilesOnly(state: InkHistoryRenderState): Boolean {
-        return state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive || state.viewportScaleUnsettled
+        return state.deferCacheMisses || state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive || state.viewportScaleUnsettled
     }
 
     private fun renderTileBitmap(
@@ -384,7 +490,7 @@ class TiledInkHistoryRenderer(
         renderDocumentRect: RectF,
         scaleBucket: Float,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
-    ): Bitmap {
+    ): TileSnapshot {
         val renderWidthPx = max(1, (renderDocumentRect.width() * scaleBucket).roundToInt())
         val renderHeightPx = max(1, (renderDocumentRect.height() * scaleBucket).roundToInt())
         val bitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
@@ -403,11 +509,16 @@ class TiledInkHistoryRenderer(
             tileCanvas,
             state.copy(
                 viewportTransform = tileTransform,
-                viewportRect = RectF(renderDocumentRect)
+                viewportRect = RectF(renderDocumentRect),
+                onCacheMissDeferred = null,
+                onRenderedStrokeIds = null,
             ),
             strokeDrawer
         )
-        return bitmap
+        return TileSnapshot(
+            bitmap = bitmap,
+            renderedStrokeIds = renderableStrokeIdsForTile(state, renderDocumentRect),
+        )
     }
 
     private fun buildTileKey(
@@ -429,7 +540,8 @@ class TiledInkHistoryRenderer(
             ?: renderDocumentRect.bottom
         val backgroundRenderer = state.pageBackgroundRenderer
         return TileKey(
-            contentRevision = state.contentRevision,
+            strokeSignature = strokeSignatureForTile(state, renderDocumentRect),
+            fallbackKey = TileFallbackKey(
             backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
             backgroundRevision = if (state.renderPageBackgrounds) backgroundRenderer.cacheRevision else 0L,
             pageContentsHash = state.pageContents.hashCode(),
@@ -447,6 +559,7 @@ class TiledInkHistoryRenderer(
             pageGapBits = state.pageGapPx.toBits(),
             pageLayoutHash = pageLayout.hashCode(),
             invertYAxis = state.viewportTransform.invertYAxis
+            )
         )
     }
 
@@ -463,5 +576,64 @@ class TiledInkHistoryRenderer(
 
         val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions ?: return null
         return RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
+    }
+
+    private fun strokeSignatureForTile(state: InkHistoryRenderState, renderDocumentRect: RectF): Long {
+        val strokes = renderableStrokesForTile(state, renderDocumentRect)
+        var signature = 1125899906842597L
+        strokes.forEach { stroke ->
+            signature = signature * 31L + stroke.id.toLong()
+            signature = signature * 31L + stroke.pageIndex.toLong()
+            signature = signature * 31L + stroke.brush.hashCode().toLong()
+            signature = signature * 31L + stroke.points.hashCode().toLong()
+            signature = signature * 31L + stroke.inkStroke.hashCode().toLong()
+            signature = signature * 31L + stroke.strokeUnitLengthCm.toBits().toLong()
+            stroke.bounds?.let { bounds ->
+                signature = signature * 31L + bounds.left.toBits().toLong()
+                signature = signature * 31L + bounds.top.toBits().toLong()
+                signature = signature * 31L + bounds.right.toBits().toLong()
+                signature = signature * 31L + bounds.bottom.toBits().toLong()
+            }
+        }
+        return signature
+    }
+
+    private fun renderableStrokeIdsForTile(state: InkHistoryRenderState, renderDocumentRect: RectF): Set<Int> {
+        return renderableStrokesForTile(state, renderDocumentRect).mapTo(linkedSetOf()) { it.id }
+    }
+
+    private fun renderableStrokesForTile(state: InkHistoryRenderState, renderDocumentRect: RectF): List<Stroke> {
+        val drawingData = state.drawingData ?: return emptyList()
+        val readLock = drawingData.lock.readLock()
+        readLock.lock()
+        try {
+            val pageLayout = state.pageLayout
+            if (pageLayout != null) {
+                val strokes = ArrayList<Stroke>()
+                pageLayout.orderedPageSpecs().forEach { pageSpec ->
+                    val pageRect = pageLayout.pageRect(pageSpec)
+                    if (!intersects(pageRect, renderDocumentRect)) {
+                        return@forEach
+                    }
+                    val pageStrokeViewport = RectF(renderDocumentRect).apply { intersect(pageRect) }
+                    drawingData.strokesInPage(pageSpec.index, pageStrokeViewport).forEach { stroke ->
+                        if (stroke.id !in state.hiddenStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect)) {
+                            strokes += stroke
+                        }
+                    }
+                }
+                return strokes
+            }
+
+            return drawingData.strokesInPage(0, renderDocumentRect)
+                .filter { stroke -> stroke.id !in state.hiddenStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect) }
+        } finally {
+            readLock.unlock()
+        }
+    }
+
+    private fun strokeIntersectsTile(stroke: Stroke, renderDocumentRect: RectF): Boolean {
+        val bounds = stroke.bounds ?: return true
+        return intersects(bounds, renderDocumentRect)
     }
 }
