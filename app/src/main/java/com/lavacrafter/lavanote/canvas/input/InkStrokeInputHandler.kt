@@ -34,7 +34,7 @@ import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.model.ToolType
 
-private const val ENABLE_STROKE_HANDOFF_DIAGNOSTICS = false
+private const val ENABLE_STROKE_HANDOFF_DIAGNOSTICS = true
 
 internal class InkStrokeInputHandler(
     private val state: CanvasUiState,
@@ -63,45 +63,78 @@ internal class InkStrokeInputHandler(
     private val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
     private val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
 ) {
-    private fun schedulePendingStrokeFallback(
+    private fun cleanupRealtimeInkStroke(
         inkView: InProgressStrokesView,
         inkId: InProgressStrokeId,
-        terminalEvent: MotionEvent,
-        source: StrokeCommitSource,
+        cleanupEvent: MotionEvent,
+        reason: String,
     ) {
-        val cleanupEvent = MotionEvent.obtain(terminalEvent)
-        inkView.postDelayed({
-            try {
-                if (pendingFinishedInkIds[inkId] != true) {
-                    return@postDelayed
-                }
-                val finishedStroke = runCatching {
-                    inkBackend.getFinishedInkStrokes(inkView)[inkId]
-                }.getOrNull()
-                if (finishedStroke != null) {
-                    logDiagnostics("schedulePendingStrokeFallback: draining finished inkId=$inkId")
-                    commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to finishedStroke))
-                    return@postDelayed
-                }
+        var removedFinished = false
+        val finishedContainsInkId = runCatching {
+            inkBackend.getFinishedInkStrokes(inkView).containsKey(inkId)
+        }.getOrElse { error ->
+            Log.w("CanvasScreen", "cleanupRealtimeInkStroke: read finished failed inkId=$inkId reason=$reason", error)
+            false
+        }
 
-                if (!commitPendingStrokeOnce(inkId, source)) {
-                    return@postDelayed
-                }
-
-                pendingFinishedInkIds.remove(inkId)
-                runCatching {
-                    inkBackend.cancelInkStroke(inkView, inkId, cleanupEvent)
-                }.onFailure { error ->
-                    Log.w("CanvasScreen", "schedulePendingStrokeFallback: cancel failed inkId=$inkId", error)
-                }
-                inProgressInkBrushes.remove(inkId)
-                pendingStrokesByInkId.remove(inkId)
-                onLowLatencyHostRender()
-                onRefreshInProgressOverlayVisibility()
-            } finally {
-                cleanupEvent.recycle()
+        if (finishedContainsInkId) {
+            runCatching {
+                inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
+                removedFinished = true
+            }.onFailure { error ->
+                Log.w("CanvasScreen", "cleanupRealtimeInkStroke: remove finished failed inkId=$inkId reason=$reason", error)
             }
-        }, FINISHED_STROKE_FALLBACK_TIMEOUT_MS)
+        }
+
+        if (!removedFinished) {
+            runCatching {
+                inkBackend.cancelInkStroke(inkView, inkId, cleanupEvent)
+            }.onFailure { error ->
+                Log.w("CanvasScreen", "cleanupRealtimeInkStroke: cancel failed inkId=$inkId reason=$reason", error)
+            }
+        }
+
+        logDiagnostics(
+            "cleanupRealtimeInkStroke: inkId=$inkId reason=$reason finishedContains=$finishedContainsInkId removedFinished=$removedFinished"
+        )
+        onLowLatencyHostRender()
+        onRefreshInProgressOverlayVisibility()
+    }
+
+    private fun scheduleSdkFinishedDrainRetry(
+        inkView: InProgressStrokesView,
+        inkId: InProgressStrokeId,
+        attemptIndex: Int = 0,
+    ) {
+        val delayMs = SDK_FINISHED_RETRY_DELAYS_MS[attemptIndex]
+        inkView.postDelayed({
+            if (pendingFinishedInkIds[inkId] != true) {
+                logDiagnostics("scheduleSdkFinishedDrainRetry: skip cleared inkId=$inkId attempt=$attemptIndex")
+                return@postDelayed
+            }
+            val finishedStroke = runCatching {
+                inkBackend.getFinishedInkStrokes(inkView)[inkId]
+            }.getOrElse { error ->
+                Log.w("CanvasScreen", "scheduleSdkFinishedDrainRetry: read failed inkId=$inkId attempt=$attemptIndex", error)
+                null
+            }
+            if (finishedStroke != null) {
+                logDiagnostics("scheduleSdkFinishedDrainRetry: draining finished inkId=$inkId attempt=$attemptIndex")
+                commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to finishedStroke))
+                return@postDelayed
+            }
+
+            val nextAttemptIndex = attemptIndex + 1
+            if (nextAttemptIndex < SDK_FINISHED_RETRY_DELAYS_MS.size) {
+                logDiagnostics("scheduleSdkFinishedDrainRetry: retry inkId=$inkId nextAttempt=$nextAttemptIndex")
+                scheduleSdkFinishedDrainRetry(inkView, inkId, nextAttemptIndex)
+            } else {
+                Log.w(
+                    "CanvasScreen",
+                    "scheduleSdkFinishedDrainRetry: sdk finished unavailable; pending retained inkId=$inkId attempts=${SDK_FINISHED_RETRY_DELAYS_MS.size}"
+                )
+            }
+        }, delayMs)
     }
 
     fun handleTouchEvent(
@@ -180,7 +213,7 @@ internal class InkStrokeInputHandler(
                         state.activePredictionSession?.record(event)
                         inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
                         onLowLatencyHostRender()
-                        schedulePendingStrokeFallback(inkView, inkId, event, StrokeCommitSource.TimeoutFallback)
+                        scheduleSdkFinishedDrainRetry(inkView, inkId)
                     }
                     onActivePredictionSessionChanged(null)
                     onInProgressInkIdChanged(null)
@@ -204,7 +237,7 @@ internal class InkStrokeInputHandler(
                     pendingFinishedInkIds[canceledInkId] = true
                     try {
                         inkBackend.finishInkStroke(inkView, event, activePointerId, canceledInkId)
-                        schedulePendingStrokeFallback(inkView, canceledInkId, event, StrokeCommitSource.TimeoutFallback)
+                        scheduleSdkFinishedDrainRetry(inkView, canceledInkId)
                     } catch (_: Throwable) {
                         if (!commitPendingStrokeOnce(canceledInkId, StrokeCommitSource.CancelFallback)) {
                             commitOrQueueFinishedStroke(canceledStroke)
@@ -212,6 +245,7 @@ internal class InkStrokeInputHandler(
                         inProgressInkBrushes.remove(canceledInkId)
                         pendingStrokesByInkId.remove(canceledInkId)
                         pendingFinishedInkIds.remove(canceledInkId)
+                        cleanupRealtimeInkStroke(inkView, canceledInkId, event, "cancel-fallback")
                     }
                 } else if (canceledStroke != null) {
                     commitOrQueueFinishedStroke(canceledStroke)
@@ -251,6 +285,6 @@ internal class InkStrokeInputHandler(
     }
 
     private companion object {
-        const val FINISHED_STROKE_FALLBACK_TIMEOUT_MS = 48L
+        val SDK_FINISHED_RETRY_DELAYS_MS = longArrayOf(64L, 128L, 256L, 512L, 1024L)
     }
 }

@@ -49,7 +49,7 @@ internal class CanvasHistoryRedrawBridge(
     }
 
     fun onStrokesCommitted() {
-        requestRedraw(reason = "strokes-committed", immediate = true)
+        requestRedraw(reason = "strokes-committed")
     }
 
     fun onStrokesErased() {

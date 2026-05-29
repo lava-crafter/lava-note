@@ -473,15 +473,16 @@ class StrokeManager {
         
         // 转换为不可变的 InkStroke
         val inkStroke = data.inProgressStroke.toImmutable()
+        val strokePoints = data.points
         
         // 计算边界
         val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(
             id = id,
             brush = data.brush,
             inkStroke = inkStroke,
-            geomData = extractMeshFromInkStroke(inkStroke),
+            geomData = null,
             bounds = null,
-            points = data.points.toList(),
+            points = strokePoints,
             pageIndex = data.pageIndex,
             strokeUnitLengthCm = data.strokeUnitLengthCm
         )
@@ -491,9 +492,9 @@ class StrokeManager {
             id = id,
             brush = data.brush,
             inkStroke = inkStroke,
-            geomData = extractMeshFromInkStroke(inkStroke),
+            geomData = null,
             bounds = bounds,
-            points = data.points.toList(),
+            points = strokePoints,
             pageIndex = data.pageIndex,
             strokeUnitLengthCm = data.strokeUnitLengthCm
         )

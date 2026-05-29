@@ -31,7 +31,7 @@ import com.lavacrafter.notes.model.Brush
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicInteger
 
-private const val ENABLE_STROKE_HANDOFF_DIAGNOSTICS = false
+private const val ENABLE_STROKE_HANDOFF_DIAGNOSTICS = true
 
 internal class CanvasStrokeController(
     private val noteId: Long,
@@ -201,6 +201,7 @@ internal class CanvasStrokeController(
                 } finally {
                     runCatching {
                         inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
+                        logDiagnostics("commitAndDrainFinishedSdkStrokes: remove finished ok inkId=$inkId strokeId=$removedStrokeId")
                     }.onFailure { removeError ->
                         Log.w(
                             "CanvasScreen",
