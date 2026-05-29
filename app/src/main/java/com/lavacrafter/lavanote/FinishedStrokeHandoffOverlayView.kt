@@ -48,6 +48,8 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
 
     var onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null
 
+    private var presentedViewportTransformBase: CanvasViewportTransform? = null
+
     var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
         set(value) {
             if (field == value) return
@@ -72,6 +74,30 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
     init {
         setWillNotDraw(false)
         setLayerType(LAYER_TYPE_HARDWARE, null)
+    }
+
+    fun setViewportTransformPresentation(presentedViewportTransform: CanvasViewportTransform?) {
+        if (presentedViewportTransform == null) {
+            presentedViewportTransformBase = null
+            pivotX = 0f
+            pivotY = 0f
+            scaleX = 1f
+            scaleY = 1f
+            translationX = 0f
+            translationY = 0f
+            return
+        }
+
+        val baseTransform = presentedViewportTransformBase ?: viewportTransform.also {
+            presentedViewportTransformBase = it
+        }
+        val scaleRatio = presentedViewportTransform.safeScale / baseTransform.safeScale
+        pivotX = 0f
+        pivotY = 0f
+        scaleX = scaleRatio
+        scaleY = scaleRatio
+        translationX = presentedViewportTransform.offsetX - (baseTransform.offsetX * scaleRatio)
+        translationY = presentedViewportTransform.offsetY - (baseTransform.offsetY * scaleRatio)
     }
 
     fun addStroke(stroke: Stroke) {
@@ -133,6 +159,7 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        setViewportTransformPresentation(null)
         clearStrokes()
         super.onDetachedFromWindow()
     }

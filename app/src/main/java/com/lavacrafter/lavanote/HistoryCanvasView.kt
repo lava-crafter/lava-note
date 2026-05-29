@@ -66,6 +66,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     private val pageBackgroundRenderer = PageBackgroundRenderer(context)
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
+    private var presentedViewportTransformBase: CanvasViewportTransform? = null
     private var renderScaleBucket: Float = 1f
     private var requestedRenderScaleBucket: Float = 1f
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
@@ -217,6 +218,30 @@ class HistoryCanvasView @JvmOverloads constructor(
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
         }
         this.viewportTransform = viewportTransform
+    }
+
+    fun setViewportTransformPresentation(presentedViewportTransform: CanvasViewportTransform?) {
+        if (presentedViewportTransform == null) {
+            presentedViewportTransformBase = null
+            pivotX = 0f
+            pivotY = 0f
+            scaleX = 1f
+            scaleY = 1f
+            translationX = 0f
+            translationY = 0f
+            return
+        }
+
+        val baseTransform = presentedViewportTransformBase ?: viewportTransform.also {
+            presentedViewportTransformBase = it
+        }
+        val scaleRatio = presentedViewportTransform.safeScale / baseTransform.safeScale
+        pivotX = 0f
+        pivotY = 0f
+        scaleX = scaleRatio
+        scaleY = scaleRatio
+        translationX = presentedViewportTransform.offsetX - (baseTransform.offsetX * scaleRatio)
+        translationY = presentedViewportTransform.offsetY - (baseTransform.offsetY * scaleRatio)
     }
 
     fun setRenderScaleBucket(scaleBucket: Float) {
@@ -423,6 +448,7 @@ class HistoryCanvasView @JvmOverloads constructor(
         cancelSettleInvalidate()
         cancelStableRenderScaleApply()
         cancelDeferredHistoryCatchUp()
+        setViewportTransformPresentation(null)
         super.onDetachedFromWindow()
     }
 

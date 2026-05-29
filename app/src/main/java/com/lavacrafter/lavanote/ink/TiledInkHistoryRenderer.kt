@@ -163,13 +163,19 @@ class TiledInkHistoryRenderer(
                 if (tileScreenRect.width() <= 0f || tileScreenRect.height() <= 0f) {
                     continue
                 }
-                // Round to integer pixels to eliminate sub-pixel offset blur
-                val roundedRect = RectF(
-                    Math.round(tileScreenRect.left).toFloat(),
-                    Math.round(tileScreenRect.top).toFloat(),
-                    Math.round(tileScreenRect.right).toFloat(),
-                    Math.round(tileScreenRect.bottom).toFloat()
-                )
+                val targetRect = if (state.isInteracting || state.viewportScaleUnsettled || state.deferCacheMisses) {
+                    // Keep drag/zoom motion aligned with PDF by using the exact transformed rect
+                    // while the viewport is unsettled.
+                    tileScreenRect
+                } else {
+                    // When settled, snap back to whole pixels so static ink stays crisp.
+                    RectF(
+                        Math.round(tileScreenRect.left).toFloat(),
+                        Math.round(tileScreenRect.top).toFloat(),
+                        Math.round(tileScreenRect.right).toFloat(),
+                        Math.round(tileScreenRect.bottom).toFloat()
+                    )
+                }
                 val tileStrokeIds = renderableStrokeIdsForTile(renderState, tileDocumentRect)
                 tileStrokeIds.forEach { strokeId ->
                     requiredVisibleTileCountByStrokeId[strokeId] = (requiredVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
@@ -184,12 +190,9 @@ class TiledInkHistoryRenderer(
                     allowSynchronousRender = !useCachedTilesOnly,
                 )
                 if (tileSnapshot == null) {
-                    if (renderState.deferCacheMisses) {
-                        drawDeferredTilePlaceholder(canvas, renderState, tileDocumentRect)
-                    }
                     continue
                 }
-                canvas.drawBitmap(tileSnapshot.bitmap, null, roundedRect, bitmapPaint)
+                canvas.drawBitmap(tileSnapshot.bitmap, null, targetRect, bitmapPaint)
                 tileSnapshot.renderedStrokeIds.forEach { strokeId ->
                     renderedVisibleTileCountByStrokeId[strokeId] = (renderedVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
                 }
@@ -200,64 +203,6 @@ class TiledInkHistoryRenderer(
             .keys
         if (fullyRenderedStrokeIds.isNotEmpty()) {
             state.onRenderedStrokeIds?.invoke(fullyRenderedStrokeIds)
-        }
-    }
-
-    private fun drawDeferredTilePlaceholder(
-        canvas: Canvas,
-        state: InkHistoryRenderState,
-        tileDocumentRect: RectF,
-    ) {
-        if (!state.renderPageBackgrounds) {
-            return
-        }
-        val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
-        val saveCount = canvas.save()
-        try {
-            canvas.concat(documentToScreenMatrix)
-            val pageLayout = state.pageLayout
-            if (pageLayout != null) {
-                pageLayout.orderedPageSpecs().forEach { pageSpec ->
-                    val pageRect = pageLayout.pageRect(pageSpec)
-                    if (!intersects(pageRect, tileDocumentRect)) {
-                        return@forEach
-                    }
-                    val pageSaveCount = canvas.save()
-                    try {
-                        canvas.clipRect(tileDocumentRect)
-                        state.pageBackgroundRenderer.renderPage(
-                            canvas = canvas,
-                            pageIndex = pageSpec.index,
-                            pageRect = pageRect,
-                            viewportRect = tileDocumentRect,
-                            state = state,
-                        )
-                    } finally {
-                        canvas.restoreToCount(pageSaveCount)
-                    }
-                }
-                return
-            }
-
-            val documentBounds = resolveDocumentBounds(state) ?: return
-            if (!intersects(documentBounds, tileDocumentRect)) {
-                return
-            }
-            val pageSaveCount = canvas.save()
-            try {
-                canvas.clipRect(tileDocumentRect)
-                state.pageBackgroundRenderer.renderPage(
-                    canvas = canvas,
-                    pageIndex = 0,
-                    pageRect = documentBounds,
-                    viewportRect = tileDocumentRect,
-                    state = state,
-                )
-            } finally {
-                canvas.restoreToCount(pageSaveCount)
-            }
-        } finally {
-            canvas.restoreToCount(saveCount)
         }
     }
 

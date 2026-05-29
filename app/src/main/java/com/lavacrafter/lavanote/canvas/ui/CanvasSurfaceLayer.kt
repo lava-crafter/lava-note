@@ -245,13 +245,16 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { view ->
-            view.scaleX = 1f
-            view.scaleY = 1f
-            view.translationX = 0f
-            view.translationY = 0f
-            view.pivotX = 0f
-            view.pivotY = 0f
-            view.setInteracting(renderState.isTransforming)
+            view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
+            if (renderState.isTransforming) {
+                view.setInteracting(true)
+                view.setViewportTransformPresentation(renderState.viewportTransform)
+                callbacks.onHistoryCanvasViewCreated(view)
+                return@AndroidView
+            }
+
+            view.setViewportTransformPresentation(null)
+            view.setInteracting(false)
             view.setViewportTransform(renderState.viewportTransform)
             view.setRenderScaleBucket(renderState.viewportTransform.safeScale)
             view.canvasConfig = contentState.canvasConfig
@@ -266,10 +269,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
             if (renderState.appliedLoadVersion != renderState.loadVersion) {
                 callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
                 callbacks.onRequestHistoryRedraw("surface-load-version", true)
-            } else if (!renderState.isTransforming) {
+            } else {
                 view.invalidate()
             }
-            view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             callbacks.onHistoryCanvasViewCreated(view)
         }
     )
@@ -291,16 +293,17 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { view ->
-            view.scaleX = 1f
-            view.scaleY = 1f
-            view.translationX = 0f
-            view.translationY = 0f
-            view.pivotX = 0f
-            view.pivotY = 0f
+            view.onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
+            if (renderState.isTransforming) {
+                view.setViewportTransformPresentation(renderState.viewportTransform)
+                callbacks.onFinishedStrokeHandoffOverlayCreated(view)
+                return@AndroidView
+            }
+
+            view.setViewportTransformPresentation(null)
             view.viewportTransform = renderState.viewportTransform
             view.viewportRect = renderState.viewportRect
             view.pageLayout = contentState.pageLayout
-            view.onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
             callbacks.onFinishedStrokeHandoffOverlayCreated(view)
         }
     )
