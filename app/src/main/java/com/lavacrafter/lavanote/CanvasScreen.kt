@@ -302,6 +302,10 @@ fun CanvasScreen(
         strokeSessionRef.get()?.onHistoryStrokeIdsRendered(inProgressViewRef.value, renderedStrokeIds)
     }
 
+    fun onHandoffOverlayStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
+        strokeSessionRef.get()?.onHandoffOverlayStrokeIdsRendered(inProgressViewRef.value, renderedStrokeIds)
+    }
+
     fun drainFinishedInkCleanupQueue(inkView: InProgressStrokesView) {
         strokeSessionRef.get()?.commitAndDrainFinishedSdkStrokes(inkView, null)
     }
@@ -913,6 +917,7 @@ fun CanvasScreen(
                         historyRedrawBridge.requestRedraw(reason = reason, immediate = immediate)
                     },
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
+                    onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
                     onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
                     onFinishedStrokeHandoffOverlayCreated = { finishedStrokeHandoffOverlayRef.value = it },

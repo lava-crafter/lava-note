@@ -46,6 +46,8 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
     private val handoffStrokes = LinkedHashMap<Int, HandoffStroke>()
     private val failsafeRunnable = Runnable { removeExpiredStrokes() }
 
+    var onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null
+
     var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
         set(value) {
             if (field == value) return
@@ -119,8 +121,14 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
 
         val visibleRect = viewportRect
         val documentToScreenMatrix = viewportTransform.documentToScreenMatrix()
+        val renderedStrokeIds = linkedSetOf<Int>()
         handoffStrokes.values.forEach { handoffStroke ->
-            drawStroke(canvas, handoffStroke.stroke, visibleRect, documentToScreenMatrix)
+            if (drawStroke(canvas, handoffStroke.stroke, visibleRect, documentToScreenMatrix)) {
+                renderedStrokeIds += handoffStroke.stroke.id
+            }
+        }
+        if (renderedStrokeIds.isNotEmpty()) {
+            onRenderedStrokeIds?.invoke(renderedStrokeIds)
         }
     }
 
@@ -134,23 +142,30 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
         stroke: Stroke,
         visibleRect: RectF?,
         documentToScreenMatrix: Matrix,
-    ) {
+    ): Boolean {
         val bounds = stroke.bounds
         if (visibleRect != null && bounds != null && !intersects(bounds, visibleRect)) {
-            return
+            return false
         }
 
         val pageRect = pageLayout?.pageRect(stroke.pageIndex)
+        if (visibleRect != null && pageRect != null && !intersects(pageRect, visibleRect)) {
+            return false
+        }
         val saveCount = canvas.save()
         try {
             if (pageRect != null) {
-                val screenPageRect = RectF(pageRect)
-                documentToScreenMatrix.mapRect(screenPageRect)
-                canvas.clipRect(screenPageRect)
+                canvas.concat(documentToScreenMatrix)
+                canvas.clipRect(pageRect)
+                strokeRenderer.draw(canvas, stroke.inkStroke, documentToScreenMatrix, 0f)
+            } else {
+                canvas.concat(documentToScreenMatrix)
+                strokeRenderer.draw(canvas, stroke.inkStroke, documentToScreenMatrix, 0f)
             }
-            strokeRenderer.draw(canvas, stroke.inkStroke, documentToScreenMatrix, 0f)
+            return true
         } catch (e: RuntimeException) {
             Log.w(TAG, "CanvasStrokeRenderer failed for handoff strokeId=${stroke.id}; skipping stroke", e)
+            return false
         } finally {
             canvas.restoreToCount(saveCount)
         }

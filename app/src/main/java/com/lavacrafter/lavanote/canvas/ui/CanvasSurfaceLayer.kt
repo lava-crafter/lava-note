@@ -148,6 +148,7 @@ internal data class CanvasSurfaceCallbacks(
     val onAppliedLoadVersionChange: (Int) -> Unit,
     val onRequestHistoryRedraw: (reason: String, immediate: Boolean) -> Unit,
     val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
+    val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
     val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
     val onFinishedStrokeHandoffOverlayCreated: (FinishedStrokeHandoffOverlayView?) -> Unit,
@@ -285,6 +286,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 viewportTransform = renderState.viewportTransform
                 viewportRect = renderState.viewportRect
                 pageLayout = contentState.pageLayout
+                onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
                 callbacks.onFinishedStrokeHandoffOverlayCreated(this)
             }
         },
@@ -298,6 +300,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.viewportTransform = renderState.viewportTransform
             view.viewportRect = renderState.viewportRect
             view.pageLayout = contentState.pageLayout
+            view.onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
             callbacks.onFinishedStrokeHandoffOverlayCreated(view)
         }
     )

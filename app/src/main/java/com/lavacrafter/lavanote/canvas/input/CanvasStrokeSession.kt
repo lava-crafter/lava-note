@@ -169,6 +169,13 @@ internal class CanvasStrokeSession(
         strokeController.onHistoryStrokeIdsRendered(inkView, renderedStrokeIds)
     }
 
+    fun onHandoffOverlayStrokeIdsRendered(
+        inkView: InProgressStrokesView?,
+        renderedStrokeIds: Set<Int>,
+    ) {
+        strokeController.onHandoffOverlayStrokeIdsRendered(inkView, renderedStrokeIds)
+    }
+
     fun clearHandoffState() {
         strokeController.clearHandoffState()
     }

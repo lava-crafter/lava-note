@@ -91,7 +91,6 @@ interface InkHistoryRenderer {
 @OptIn(ExperimentalInkCustomBrushApi::class)
 class AndroidxInkHistoryRenderer : InkHistoryRenderer {
     private val strokeRenderer = CanvasStrokeRenderer.create()
-    private val identityMatrix = Matrix()
     private val imageObjectRenderer = ImageObjectRenderer()
 
     override fun render(
@@ -174,7 +173,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                     if (strokeDrawer != null) {
                                         strokeDrawer.invoke(stroke.inkStroke)
                                     } else {
-                                        drawStroke(canvas, stroke)
+                                        drawStroke(canvas, stroke, documentToScreenMatrix)
                                     }
                                     renderedStrokeCount += 1
                                 }
@@ -237,7 +236,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                     if (strokeDrawer != null) {
                                         strokeDrawer.invoke(stroke.inkStroke)
                                     } else {
-                                        drawStroke(canvas, stroke)
+                                        drawStroke(canvas, stroke, documentToScreenMatrix)
                                     }
                                     renderedStrokeCount += 1
                                 }
@@ -263,11 +262,11 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top
     }
 
-    private fun drawStroke(canvas: Canvas, stroke: Stroke) {
+    private fun drawStroke(canvas: Canvas, stroke: Stroke, strokeToScreenTransform: Matrix) {
         try {
-            // Canvas is already transformed to document space, so use identity matrix
+            // Canvas is already transformed; this tells Ink the real screen scale for sampling.
             // textureAnimationProgress=0f means no animation
-            strokeRenderer.draw(canvas, stroke.inkStroke, identityMatrix, 0f)
+            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenTransform, 0f)
         } catch (e: RuntimeException) {
             android.util.Log.w(
                 "AndroidxInkHistoryRenderer",
