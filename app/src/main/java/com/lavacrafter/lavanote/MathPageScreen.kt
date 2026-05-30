@@ -209,8 +209,21 @@ private val mathAxisScaleOptions = listOf(
     "8x" to 8f,
     "16x" to 16f,
     "32x" to 32f,
-    "64x" to 64f
+    "64x" to 64f,
+    "128x" to 128f,
+    "256x" to 256f,
+    "512x" to 512f,
+    "1024x" to 1024f
 )
+
+private const val DEFAULT_MATH_WORKSPACE_SCALE = 32f
+private const val MAX_MATH_WORKSPACE_SCALE = 1024f
+
+private fun initialMathWorkspaceScale(viewportWidth: Float, viewportHeight: Float): Float {
+    val targetVisibleUnits = 10f
+    val targetScale = min(viewportWidth, viewportHeight) / targetVisibleUnits
+    return targetScale.coerceIn(DEFAULT_MATH_WORKSPACE_SCALE, MAX_MATH_WORKSPACE_SCALE)
+}
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun MathPageScreen(
@@ -437,7 +450,7 @@ fun MathPageScreen(
             val currentTransform = viewportTransformState.value
             val anchorPoint = Offset(viewportWidth * 0.5f, (viewportHeight + contentTopInset) * 0.5f)
             val anchorDocumentPoint = currentTransform.screenToDocument(anchorPoint)
-            val clampedScale = targetScale.coerceIn(0.25f, 64f)
+            val clampedScale = targetScale.coerceIn(0.25f, MAX_MATH_WORKSPACE_SCALE)
             scale = clampedScale
             offsetX = anchorPoint.x - anchorDocumentPoint.x * clampedScale
             offsetY = anchorPoint.y + anchorDocumentPoint.y * clampedScale
@@ -445,9 +458,9 @@ fun MathPageScreen(
 
         LaunchedEffect(viewportWidth, viewportHeight) {
             if (scale < 0f) {
-                scale = 1f
-                offsetX = 0f
-                offsetY = contentTopInset
+                scale = initialMathWorkspaceScale(viewportWidth, viewportHeight)
+                offsetX = viewportWidth * 0.5f
+                offsetY = viewportHeight * 0.5f
             }
         }
 
@@ -912,47 +925,49 @@ private fun DrawScope.drawMathWorkspaceGrid(
     val bottom = max(topLeft.y, bottomRight.y)
 
     val safeScale = viewportTransform.safeScale.coerceAtLeast(0.001f)
-    val spacing = chooseAdaptiveGridSpacing(64f, safeScale)
-    val strokeScale = 1f / safeScale
-    val startX = floor(left / spacing) * spacing
-    val startY = floor(top / spacing) * spacing
+    val majorSpacing = chooseAdaptiveGridSpacing(64f, safeScale, minScreenSpacing = 72f, maxScreenSpacing = 144f)
+    val minorSpacing = chooseAdaptiveGridSpacing(majorSpacing / 4f, safeScale, minScreenSpacing = 18f, maxScreenSpacing = 36f)
+    val minorStrokeWidth = 0.8f
+    val majorStrokeWidth = 1.4f
+    val axisStrokeWidth = 2.2f
+    val startX = floor(left / minorSpacing) * minorSpacing
+    val startY = floor(top / minorSpacing) * minorSpacing
     val contentTop = topInsetPx.coerceIn(0f, size.height)
     val minorColor = ComposeColor(0xFFDFE4EA)
     val majorColor = ComposeColor(0xFFBAC5D1)
     val axisColor = ComposeColor(0xFF5A6472)
 
     var x = startX
-    while (x <= right + spacing) {
+    while (x <= right + minorSpacing) {
         val screenX = viewportTransform.documentToScreen(Offset(x, 0f)).x
-        val isMajor = abs(x / spacing - kotlin.math.round(x / spacing)) <= 0.01f
+        val isMajor = abs(x / majorSpacing - kotlin.math.round(x / majorSpacing)) <= 0.01f
         drawLine(
-            color = if (isMajor) majorColor else minorColor,
+            color = if (isMajor) majorColor else minorColor.copy(alpha = 0.72f),
             start = Offset(screenX, contentTop),
             end = Offset(screenX, size.height),
-            strokeWidth = if (isMajor) 1.2f * strokeScale else 0.8f * strokeScale
+            strokeWidth = if (isMajor) majorStrokeWidth else minorStrokeWidth
         )
-        x += spacing
+        x += minorSpacing
     }
 
     var y = startY
-    while (y <= bottom + spacing) {
+    while (y <= bottom + minorSpacing) {
         val screenY = viewportTransform.documentToScreen(Offset(0f, y)).y
-        val isMajor = abs(y / spacing - kotlin.math.round(y / spacing)) <= 0.01f
+        val isMajor = abs(y / majorSpacing - kotlin.math.round(y / majorSpacing)) <= 0.01f
         val clampedY = screenY.coerceIn(contentTop, size.height)
         drawLine(
-            color = if (isMajor) majorColor else minorColor,
+            color = if (isMajor) majorColor else minorColor.copy(alpha = 0.72f),
             start = Offset(0f, clampedY),
             end = Offset(size.width, clampedY),
-            strokeWidth = if (isMajor) 1.2f * strokeScale else 0.8f * strokeScale
+            strokeWidth = if (isMajor) majorStrokeWidth else minorStrokeWidth
         )
-        y += spacing
+        y += minorSpacing
     }
 
     val originScreen = viewportTransform.documentToScreen(Offset(0f, 0f))
     // Keep axes visible even when the true origin is outside the current viewport.
     val axisScreenX = originScreen.x.coerceIn(0f, size.width)
     val axisScreenY = originScreen.y.coerceIn(contentTop, size.height)
-    val axisStrokeWidth = max(1.5f, 2f * strokeScale)
     drawLine(
         color = axisColor,
         start = Offset(axisScreenX, contentTop),
@@ -966,8 +981,8 @@ private fun DrawScope.drawMathWorkspaceGrid(
         strokeWidth = axisStrokeWidth
     )
 
-    val majorTickStep = spacing
-    val minorTickStep = (majorTickStep * 0.5f).coerceAtLeast(1f)
+    val majorTickStep = majorSpacing
+    val minorTickStep = (majorSpacing * 0.5f).coerceAtLeast(1f)
     val majorTickLength = 9f
     val minorTickLength = 5f
 

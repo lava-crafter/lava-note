@@ -245,7 +245,8 @@ class MathWidgetRenderer {
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         val majorSpacing = chooseAdaptiveGridSpacing(widget.gridSpacingPx, zoom)
         val subdivisionCount = widget.gridSubdivisions.coerceAtLeast(1)
-        val minorSpacing = majorSpacing / subdivisionCount.toFloat()
+        val minorBaseSpacing = (widget.gridSpacingPx / subdivisionCount.toFloat()).coerceAtLeast(1f)
+        val minorSpacing = chooseAdaptiveGridSpacing(minorBaseSpacing, zoom, minScreenSpacing = 18f, maxScreenSpacing = 36f).coerceAtMost(majorSpacing)
 
         gridPaint.style = Paint.Style.STROKE
         gridPaint.strokeWidth = 0.8f * strokeScale
