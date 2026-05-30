@@ -411,7 +411,7 @@ fun nearestExtremumPoint(
 fun sampleFunctionGraph(graph: GeoObject.FunctionGraph, viewport: RectF, zoom: Float = 1f): List<Offset> {
     val normalized = normalizeMathExpression(graph.expression, graph.variableName)
     val expression = buildExpression(normalized, graph.variableName) ?: return emptyList()
-    val spacing = (graph.sampleSpacingPx / zoom.coerceAtLeast(0.001f)).coerceIn(1f, 24f)
+    val spacing = (graph.sampleSpacingPx / zoom.coerceAtLeast(0.001f)).coerceIn(0.001f, 24f)
     val points = mutableListOf<Offset>()
     when (graph.orientation) {
         GraphOrientation.Y_OF_X -> {

@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathCircleDefinitionMode
@@ -694,7 +695,7 @@ fun MathPageScreen(
                         val currentCentroid = event.centroid()
                         val currentSpan = event.averageSpan().coerceAtLeast(1f)
                         val previousScale = scale.coerceAtLeast(0.001f)
-                        scale = (scale * (currentSpan / lastTransformSpan.coerceAtLeast(1f))).coerceIn(0.25f, 64f)
+                        scale = (scale * (currentSpan / lastTransformSpan.coerceAtLeast(1f))).coerceIn(0.25f, MAX_MATH_WORKSPACE_SCALE)
                         val scaleRatio = scale / previousScale
                         val pan = currentCentroid - lastTransformCentroid
                         val adjustedOffsetX = (offsetX + pan.x - currentCentroid.x) * scaleRatio + currentCentroid.x
@@ -758,11 +759,13 @@ fun MathPageScreen(
                 color = ComposeColor(0xFF262A31),
                 tonalElevation = 4.dp,
                 shadowElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .zIndex(2f)
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -835,7 +838,11 @@ fun MathPageScreen(
                 }
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(0f)
+            ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawMathWorkspaceGrid(
                         viewportTransform = viewportTransformState.value,

@@ -283,7 +283,7 @@ class MathOverlayView @JvmOverloads constructor(
         showWidgetChrome: Boolean,
         showPointCoordinates: Boolean
     ) {
-        if (!RectF.intersects(widget.bounds, viewport)) {
+        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.bounds, viewport)) {
             return
         }
 
@@ -321,4 +321,11 @@ class MathOverlayView @JvmOverloads constructor(
         val projectedMaxSide = max(widget.bounds.width(), widget.bounds.height()) * zoom.coerceAtLeast(0.001f)
         return projectedMaxSide <= BODY_BITMAP_MAX_SIDE_PX
     }
+}
+
+private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
+    return geoObjects.any { it is GeoObject.FunctionGraph } &&
+        backgroundColor == Color.TRANSPARENT &&
+        !gridVisible &&
+        !axisVisible
 }

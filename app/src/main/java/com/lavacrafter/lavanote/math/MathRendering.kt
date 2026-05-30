@@ -34,8 +34,9 @@ import kotlin.math.roundToInt
 
 class MathWidgetRenderer {
     private companion object {
-        const val MAX_GRAPH_SAMPLE_POINTS = 8_000
-        const val RENDER_OVERSCAN_PX = 48f
+        const val MAX_GRAPH_SAMPLE_POINTS = 64_000
+        const val GRAPH_SAMPLE_SPACING_SCREEN_PX = 2f
+        const val RENDER_OVERSCAN_SCREEN_PX = 48f
     }
 
     private val reusablePath = Path()
@@ -66,7 +67,7 @@ class MathWidgetRenderer {
         showWidgetChrome: Boolean = true,
         showPointCoordinates: Boolean = false
     ) {
-        if (!RectF.intersects(widget.bounds, viewport)) {
+        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.bounds, viewport)) {
             return
         }
 
@@ -120,9 +121,20 @@ class MathWidgetRenderer {
     ) {
         val bodySaveCount = canvas.save()
         try {
-            canvas.clipRect(widget.bounds)
+            val renderOutsideBounds = widget.rendersFunctionOutsideBounds()
+            val documentClip = if (renderOutsideBounds && visibleDocumentRect != null) {
+                visibleDocumentRect
+            } else {
+                widget.bounds
+            }
+            canvas.clipRect(documentClip)
             canvas.concat(widget.contentToDocumentMatrix())
-            val renderViewport = resolveRenderViewport(widget, visibleDocumentRect)
+            val renderViewport = resolveRenderViewport(
+                widget = widget,
+                visibleDocumentRect = visibleDocumentRect,
+                zoom = zoom,
+                allowOutsideContentViewport = renderOutsideBounds
+            )
             canvas.clipRect(renderViewport)
             drawBackground(canvas, widget)
             if (widget.gridVisible) {
@@ -136,7 +148,13 @@ class MathWidgetRenderer {
                     is GeoObject.Point -> drawPoint(canvas, geoObject, zoom)
                     is GeoObject.LineSegment -> drawLine(canvas, geoObject, zoom)
                     is GeoObject.Circle -> drawCircle(canvas, geoObject, zoom)
-                    is GeoObject.FunctionGraph -> drawFunctionGraph(canvas, geoObject, zoom, renderViewport)
+                    is GeoObject.FunctionGraph -> drawFunctionGraph(
+                        canvas = canvas,
+                        graph = geoObject,
+                        zoom = zoom,
+                        viewport = renderViewport,
+                        ignoreDomain = renderOutsideBounds
+                    )
                 }
             }
         } finally {
@@ -144,14 +162,24 @@ class MathWidgetRenderer {
         }
     }
 
-    private fun resolveRenderViewport(widget: MathWidget, visibleDocumentRect: RectF?): RectF {
+    private fun resolveRenderViewport(
+        widget: MathWidget,
+        visibleDocumentRect: RectF?,
+        zoom: Float,
+        allowOutsideContentViewport: Boolean
+    ): RectF {
         val contentViewport = widget.contentViewportOrDefault()
         if (visibleDocumentRect == null || visibleDocumentRect.width() <= 0f || visibleDocumentRect.height() <= 0f) {
             return contentViewport
         }
 
         val mappedVisibleRect = mapDocumentRectToContent(widget, visibleDocumentRect) ?: return contentViewport
-        mappedVisibleRect.inset(-RENDER_OVERSCAN_PX, -RENDER_OVERSCAN_PX)
+        val overscan = (RENDER_OVERSCAN_SCREEN_PX / zoom.coerceAtLeast(0.001f)).coerceIn(0.05f, 48f)
+        mappedVisibleRect.inset(-overscan, -overscan)
+
+        if (allowOutsideContentViewport) {
+            return mappedVisibleRect
+        }
 
         val left = max(contentViewport.left, mappedVisibleRect.left)
         val top = max(contentViewport.top, mappedVisibleRect.top)
@@ -313,12 +341,14 @@ class MathWidgetRenderer {
         canvas: Canvas,
         graph: GeoObject.FunctionGraph,
         zoom: Float,
-        viewport: RectF
+        viewport: RectF,
+        ignoreDomain: Boolean = false
     ) {
         val normalized = normalizeMathExpression(graph.expression, graph.variableName)
         val expression = compileExpression(normalized, graph.variableName) ?: return
         val safeZoom = zoom.coerceAtLeast(0.001f)
-        val baseSpacing = (graph.sampleSpacingPx / safeZoom).coerceIn(0.25f, 24f)
+        val targetScreenSpacing = min(graph.sampleSpacingPx, GRAPH_SAMPLE_SPACING_SCREEN_PX)
+        val baseSpacing = (targetScreenSpacing / safeZoom).coerceIn(0.001f, 24f)
 
         reusablePath.rewind()
         var hasPreviousPoint = false
@@ -327,8 +357,8 @@ class MathWidgetRenderer {
             GraphOrientation.Y_OF_X -> {
                 val defaultStart = viewport.left
                 val defaultEnd = viewport.right
-                val domainStart = graph.domainStart ?: defaultStart
-                val domainEnd = graph.domainEnd ?: defaultEnd
+                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart ?: defaultStart
+                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd ?: defaultEnd
                 val start = max(min(domainStart, domainEnd), defaultStart)
                 val end = min(max(domainStart, domainEnd), defaultEnd)
                 if (end <= start) {
@@ -363,8 +393,8 @@ class MathWidgetRenderer {
             GraphOrientation.X_OF_Y -> {
                 val defaultStart = viewport.top
                 val defaultEnd = viewport.bottom
-                val domainStart = graph.domainStart ?: defaultStart
-                val domainEnd = graph.domainEnd ?: defaultEnd
+                val domainStart = if (ignoreDomain) defaultStart else graph.domainStart ?: defaultStart
+                val domainEnd = if (ignoreDomain) defaultEnd else graph.domainEnd ?: defaultEnd
                 val start = max(min(domainStart, domainEnd), defaultStart)
                 val end = min(max(domainStart, domainEnd), defaultEnd)
                 if (end <= start) {
@@ -696,9 +726,16 @@ class MathWidgetRenderer {
         paint.color = color
         paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
         paint.style = style
-        paint.strokeWidth = strokeWidth.coerceAtLeast(0.01f)
+        paint.strokeWidth = strokeWidth.coerceAtLeast(0.001f)
         paint.isAntiAlias = true
     }
+}
+
+private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
+    return geoObjects.any { it is GeoObject.FunctionGraph } &&
+        backgroundColor == android.graphics.Color.TRANSPARENT &&
+        !gridVisible &&
+        !axisVisible
 }
 
 fun Canvas.drawMathWidget(
