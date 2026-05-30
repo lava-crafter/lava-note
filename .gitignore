@@ -77,3 +77,8 @@ fix_coordinator.patch
 fix_pdfium.patch
 update_renderer.patch
 update.patch
+
+.kagent/
+.cursor/hooks.json
+.cursor/hooks/kagent-capture.mjs
+.cursor/hooks/kagent-record.mjs

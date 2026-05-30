@@ -58,7 +58,10 @@ fun defaultMathEditorRequest(
         },
         selectedWidgetIndex = selectedWidgetIndex,
         selectedWidgetIds = selectedWidgetIds,
-        measurementDisplayMode = selectedWidget?.measurementDisplayMode ?: MathMeasurementDisplayMode.OFF
+        measurementDisplayMode = selectedWidget?.measurementDisplayMode ?: when (operation) {
+            MathEditorOperation.POINT -> MathMeasurementDisplayMode.HOVER_TAP_ONLY
+            else -> MathMeasurementDisplayMode.OFF
+        }
     )
 }
 
@@ -229,11 +232,11 @@ fun MathEditorRequest.applyCanvasSelection(
                 selectedWidgetIndex = updatedSelectedWidgetIndex
             )
             MathPointDefinitionMode.INTERSECTION -> copy(
-                guess = targetPoint,
+                guess = documentPoint,
                 pointConstraintWidgetId = null,
                 pointConstraintLineIndex = null,
-                selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
-                selectedWidgetIndex = updatedSelectedWidgetIndex
+                selectedWidgetIds = emptyList(),
+                selectedWidgetIndex = selectedWidgetIndex
             )
             MathPointDefinitionMode.EXTREMUM_MIN,
             MathPointDefinitionMode.EXTREMUM_MAX -> copy(

@@ -139,6 +139,16 @@ class MathOverlayView @JvmOverloads constructor(
             postInvalidate()
         }
 
+    var hiddenWidgetIds: Set<Long> = emptySet()
+        set(value) {
+            val normalized = value.toSet()
+            if (field == normalized) {
+                return
+            }
+            field = normalized
+            postInvalidate()
+        }
+
     var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
         set(value) {
             if (field == value) {
@@ -182,6 +192,9 @@ class MathOverlayView @JvmOverloads constructor(
         canvas.concat(transformMatrix)
         try {
             widgets.forEachIndexed { index, widget ->
+                if (widget.id in hiddenWidgetIds) {
+                    return@forEachIndexed
+                }
                 val isSelected = index == selectedWidgetIndex
                 val isPreview = index == previewWidgetIndex
                 val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(isSelected || isPreview)
@@ -191,7 +204,7 @@ class MathOverlayView @JvmOverloads constructor(
                 }
             }
             preview.forEach { widget ->
-                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(false)
+                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(true)
                 drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, false, false, showWidgetChrome, false)
                 if (showPointCoordinates) {
                     collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)

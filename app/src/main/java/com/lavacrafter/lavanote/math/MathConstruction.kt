@@ -241,7 +241,13 @@ fun buildMathWidgetsFromRequest(
         MathEditorOperation.LINE,
         MathEditorOperation.CIRCLE,
         MathEditorOperation.FUNCTION -> emptyList()
-        MathEditorOperation.POINT -> request.pointConstraintWidgetId?.let { listOf(it) } ?: emptyList()
+        MathEditorOperation.POINT -> when (request.pointMode) {
+            MathPointDefinitionMode.COORDINATE,
+            MathPointDefinitionMode.INTEGER -> request.pointConstraintWidgetId?.let { listOf(it) } ?: emptyList()
+            MathPointDefinitionMode.INTERSECTION -> widgets.map { it.id }
+            MathPointDefinitionMode.EXTREMUM_MIN,
+            MathPointDefinitionMode.EXTREMUM_MAX -> selectedGraphWidgets.map { it.first.id }.ifEmpty { widgets.map { it.id } }
+        }
         MathEditorOperation.INTERSECTION,
         MathEditorOperation.ANGLE_BISECTOR -> widgets.map { it.id }
         MathEditorOperation.ZERO,
@@ -289,7 +295,8 @@ fun buildMathWidgetsFromRequest(
                 MathPointDefinitionMode.COORDINATE -> rawPoint
                 MathPointDefinitionMode.INTEGER -> Offset(rawPoint.x.roundToInt().toFloat(), rawPoint.y.roundToInt().toFloat())
                 MathPointDefinitionMode.INTERSECTION -> {
-                    nearestIntersection(allObjects, rawPoint, searchRadiusPx = request.searchRadius, viewport = combinedViewport(widgets)) ?: return emptyList()
+                    val intersectionObjects = allObjects.filterNot { it is GeoObject.Point }
+                    nearestIntersection(intersectionObjects, rawPoint, searchRadiusPx = request.searchRadius, viewport = combinedViewport(widgets)) ?: return emptyList()
                 }
                 MathPointDefinitionMode.EXTREMUM_MIN -> {
                     val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->

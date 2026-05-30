@@ -116,11 +116,23 @@ fun MathEditorDialog(
     var axisVisible by remember { mutableStateOf(request.axisVisible) }
 
     fun buildRequest(): MathEditorRequest {
+        val effectivePointMode = if (
+            operation == MathEditorOperation.POINT &&
+            pointMode !in setOf(
+                MathPointDefinitionMode.COORDINATE,
+                MathPointDefinitionMode.INTEGER,
+                MathPointDefinitionMode.INTERSECTION
+            )
+        ) {
+            MathPointDefinitionMode.COORDINATE
+        } else {
+            pointMode
+        }
         return MathEditorRequest(
             operation = operation,
             center = request.center,
             dependencyGroupId = dependencyGroupId,
-            pointMode = pointMode,
+            pointMode = effectivePointMode,
             lineMode = lineMode,
             circleMode = circleMode,
             point = pointX.toFloatOrNull()?.let { x -> pointY.toFloatOrNull()?.let { y -> Offset(x, y) } },
@@ -215,13 +227,13 @@ fun MathEditorDialog(
         gridVisible = request.gridVisible
         axisVisible = request.axisVisible
     }
-    val hiddenToolbarOperations = setOf(
-        MathEditorOperation.NEW_PAGE,
+    val pointPlacementOperations = listOf(
         MathEditorOperation.POINT,
-        MathEditorOperation.LINE,
-        MathEditorOperation.CIRCLE,
-        MathEditorOperation.FUNCTION,
-        MathEditorOperation.N_DIVISION
+        MathEditorOperation.INTERSECTION,
+        MathEditorOperation.ZERO,
+        MathEditorOperation.EXTREMUM_MIN,
+        MathEditorOperation.EXTREMUM_MAX,
+        MathEditorOperation.MIDPOINT
     )
     val searchOperations = setOf(
         MathEditorOperation.INTERSECTION,
@@ -229,7 +241,7 @@ fun MathEditorDialog(
         MathEditorOperation.EXTREMUM_MIN,
         MathEditorOperation.EXTREMUM_MAX
     )
-    val menuOperations = MathEditorOperation.entries.filterNot { it in hiddenToolbarOperations }
+    val menuOperations = pointPlacementOperations
     val selectedWidget = currentRequest.selectedWidgetIndex?.let { widgets.getOrNull(it) }
 
     Surface(
@@ -252,8 +264,8 @@ fun MathEditorDialog(
                 current = measurementDisplayMode,
                 labels = listOf(
                     MathMeasurementDisplayMode.ALWAYS_ON to "常驻",
-                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "点击 / 悬浮",
-                    MathMeasurementDisplayMode.OFF to "关闭"
+                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
+                    MathMeasurementDisplayMode.OFF to "隐藏"
                 ),
                 onSelect = {
                     measurementDisplayMode = it
@@ -261,27 +273,21 @@ fun MathEditorDialog(
                 }
             )
             Text(
-                text = "常驻会把坐标贴在点附近；点击 / 悬浮只在选中预览时显示。",
+                text = "常驻显示点坐标括号；悬浮只在笔尖悬浮或点按预览时显示；隐藏永不显示坐标。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(titleFor(operation), style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = selectionHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("关闭")
-                }
+                Text(titleFor(operation), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = selectionHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             HorizontalDivider()
@@ -321,7 +327,7 @@ fun MathEditorDialog(
 
             if (operation == MathEditorOperation.POINT) {
                 Text(
-                    text = "点默认用坐标定义；可切到整数、交点或极值模式。",
+                    text = "点默认按坐标放置；整点会取整数坐标；交点会以笔尖位置为中心寻找最近交点。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -337,9 +343,7 @@ fun MathEditorDialog(
                     labels = listOf(
                         MathPointDefinitionMode.COORDINATE to "坐标",
                         MathPointDefinitionMode.INTEGER to "整点",
-                        MathPointDefinitionMode.INTERSECTION to "交点",
-                        MathPointDefinitionMode.EXTREMUM_MIN to "极小",
-                        MathPointDefinitionMode.EXTREMUM_MAX to "极大"
+                        MathPointDefinitionMode.INTERSECTION to "交点"
                     ),
                     onSelect = {
                         pointMode = it

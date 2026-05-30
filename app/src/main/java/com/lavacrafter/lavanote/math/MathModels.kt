@@ -825,13 +825,14 @@ fun GeoObject.asPreview(alphaScale: Float = 0.55f): GeoObject {
 
 fun MathWidget.asPreview(alphaScale: Float = 0.55f): MathWidget {
     val hasGeometry = geoObjects.isNotEmpty()
+    val hasPoint = geoObjects.any { it is GeoObject.Point }
     return copy(
         geoObjects = geoObjects.map { it.asPreview(alphaScale) },
         backgroundColor = if (hasGeometry) android.graphics.Color.TRANSPARENT else backgroundColor,
         gridVisible = if (hasGeometry) false else gridVisible,
         axisVisible = if (hasGeometry) false else axisVisible,
         interactionMode = if (hasGeometry) MathWidgetInteractionMode.FUNCTION else interactionMode,
-        measurementDisplayMode = MathMeasurementDisplayMode.OFF,
+        measurementDisplayMode = if (hasPoint) measurementDisplayMode else MathMeasurementDisplayMode.OFF,
         showMeasurements = false
     )
 }

@@ -198,7 +198,7 @@ class MathWidgetRenderer {
             drawAnchors(canvas, widget, zoom)
         }
         val measurementBounds = if (widget.measurementDisplayMode.shouldShowMeasurements(selected)) {
-            drawMeasurements(canvas, widget, zoom, showPointCoordinates)
+            drawMeasurements(canvas, widget, zoom, showPointCoordinates, selected)
         } else {
             null
         }
@@ -435,9 +435,18 @@ class MathWidgetRenderer {
         }
     }
 
-    private fun drawMeasurements(canvas: Canvas, widget: MathWidget, zoom: Float, showPointCoordinates: Boolean): RectF? {
+    private fun drawMeasurements(
+        canvas: Canvas,
+        widget: MathWidget,
+        zoom: Float,
+        showPointCoordinates: Boolean,
+        selected: Boolean
+    ): RectF? {
+        val shouldHidePointCoordinateMeasurements =
+            widget.geoObjects.any { it is GeoObject.Point } &&
+                widget.measurementDisplayMode.shouldShowPointCoordinates(selected)
         val measurements = widget.measurements().let { items ->
-            if (showPointCoordinates && widget.geoObjects.any { it is GeoObject.Point }) {
+            if (showPointCoordinates || shouldHidePointCoordinateMeasurements) {
                 items.filterNot { measurement ->
                     measurement.label.endsWith(".x") || measurement.label.endsWith(".y")
                 }
