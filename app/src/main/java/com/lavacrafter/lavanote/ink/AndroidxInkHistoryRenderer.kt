@@ -115,20 +115,27 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
             canvas.concat(documentToScreenMatrix)
 
             if (pageLayout != null) {
+                val expandedVisibleRect = visibleRect?.let { visible ->
+                    RectF(visible).apply {
+                        left -= 500f
+                        top -= 500f
+                        right += 500f
+                        bottom += 500f
+                    }
+                }
+                val pageSpecsToRender = if (expandedVisibleRect != null) {
+                    pageLayout.visiblePageSpecs(expandedVisibleRect)
+                } else {
+                    pageLayout.orderedPageSpecs()
+                }
                 val readLock = drawingData.lock.readLock()
                 readLock.lock()
                 try {
-                    pageLayout.orderedPageSpecs().forEach pageLoop@{ pageSpec ->
+                    pageSpecsToRender.forEach pageLoop@{ pageSpec ->
                         val paperRectDocument = pageLayout.pageRect(pageSpec)
 
                         // viewportRect is already in document space.
-                        if (visibleRect != null) {
-                            val expandedVisibleRect = RectF(visibleRect).apply {
-                                left -= 500f
-                                top -= 500f
-                                right += 500f
-                                bottom += 500f
-                            }
+                        if (expandedVisibleRect != null) {
                             if (!intersects(paperRectDocument, expandedVisibleRect)) {
                                 return@pageLoop
                             }

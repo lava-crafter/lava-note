@@ -150,13 +150,11 @@ internal fun rememberCanvasSession(
             viewportScroller = viewportScroller,
             defaultCanvasConfigProvider = { canvasConfig },
             canvasPageGapPxProvider = { canvasPageGapPx },
-            pageContentsProvider = { documentState.pageContents.toList() },
-            imageObjectsProvider = { documentState.imageObjects.toList() },
-            mathWidgetsProvider = { documentState.mathWidgets.toList() },
+            pageContentsProvider = { documentState.pageContents },
+            imageObjectsProvider = { documentState.imageObjects },
+            mathWidgetsProvider = { documentState.mathWidgets },
             strokePageCountProvider = {
-                synchronized(documentState.drawingData.lock) {
-                    (documentState.drawingData.strokes.maxOfOrNull { it.pageIndex } ?: -1) + 1
-                }
+                documentState.drawingData.maxPageIndex() + 1
             },
             noteDao = noteDao,
             persistChanges = persistenceController::persistChanges,

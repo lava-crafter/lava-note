@@ -66,15 +66,18 @@ internal class CanvasViewportController(
         val canvasConfig = defaultCanvasConfigProvider()
         val pageWidthPx = state.savedCanvasWidth ?: canvasConfig.dimensions?.width?.toFloat() ?: return null
         val pageHeightPx = state.savedCanvasPageHeight ?: canvasConfig.dimensions?.height?.toFloat() ?: return null
+        val pageContents = pageContentsProvider()
+        val imageObjects = imageObjectsProvider()
+        val mathWidgets = mathWidgetsProvider()
         val minimumPageCount = maxOf(
             1,
-            (pageContentsProvider().maxOfOrNull { it.pageIndex } ?: -1) + 1,
-            (imageObjectsProvider().maxOfOrNull { it.pageIndex } ?: -1) + 1,
-            (mathWidgetsProvider().maxOfOrNull { it.pageIndex } ?: -1) + 1,
+            (pageContents.maxOfOrNull { it.pageIndex } ?: -1) + 1,
+            (imageObjects.maxOfOrNull { it.pageIndex } ?: -1) + 1,
+            (mathWidgets.maxOfOrNull { it.pageIndex } ?: -1) + 1,
             strokePageCountProvider()
         )
         return PageLayout.build(
-            pageContents = pageContentsProvider(),
+            pageContents = pageContents,
             defaultPageWidthPx = pageWidthPx,
             defaultPageHeightPx = pageHeightPx,
             pageGapPx = canvasPageGapPxProvider(),

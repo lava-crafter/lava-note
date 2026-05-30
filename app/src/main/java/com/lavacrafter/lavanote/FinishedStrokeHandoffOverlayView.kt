@@ -66,7 +66,7 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
 
     var pageLayout: PageLayout? = null
         set(value) {
-            if (field == value) return
+            if (samePageLayout(field, value)) return
             field = value
             postInvalidateOnAnimation()
         }
@@ -237,6 +237,15 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
 
     private fun intersects(left: RectF, right: RectF): Boolean {
         return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top
+    }
+
+    private fun samePageLayout(left: PageLayout?, right: PageLayout?): Boolean {
+        if (left === right) return true
+        if (left == null || right == null) return false
+        return left.renderSignature == right.renderSignature &&
+            left.pageCount == right.pageCount &&
+            left.documentWidthPx == right.documentWidthPx &&
+            left.documentHeightPx == right.documentHeightPx
     }
 
     private companion object {

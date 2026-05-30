@@ -149,7 +149,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     var pageLayout: PageLayout? = null
         set(value) {
-            if (field == value) {
+            if (samePageLayout(field, value)) {
                 return
             }
             field = value
@@ -541,12 +541,9 @@ class HistoryCanvasView @JvmOverloads constructor(
         val layout = pageLayout ?: return emptySet()
         val currentViewportRect = viewportRect ?: return emptySet()
         val viewportCenterY = currentViewportRect.centerY()
-        return layout.orderedPageSpecs()
+        return layout.visiblePageSpecs(currentViewportRect)
             .mapNotNull { pageSpec ->
                 val pageRect = layout.pageRect(pageSpec)
-                if (!RectF.intersects(pageRect, currentViewportRect)) {
-                    return@mapNotNull null
-                }
                 val overlapHeight = (kotlin.math.min(pageRect.bottom, currentViewportRect.bottom) - kotlin.math.max(pageRect.top, currentViewportRect.top)).coerceAtLeast(0f)
                 val centerDistance = when {
                     viewportCenterY < pageRect.top -> pageRect.top - viewportCenterY
@@ -661,5 +658,18 @@ class HistoryCanvasView @JvmOverloads constructor(
             offsetY = translateY,
             invertYAxis = scaleY < 0f
         )
+    }
+
+    private fun samePageLayout(left: PageLayout?, right: PageLayout?): Boolean {
+        if (left === right) {
+            return true
+        }
+        if (left == null || right == null) {
+            return false
+        }
+        return left.renderSignature == right.renderSignature &&
+            left.pageCount == right.pageCount &&
+            left.documentWidthPx == right.documentWidthPx &&
+            left.documentHeightPx == right.documentHeightPx
     }
 }

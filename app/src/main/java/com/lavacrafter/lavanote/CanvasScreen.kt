@@ -664,7 +664,7 @@ fun CanvasScreen(
         importExportLaunchActions.onPdfExportResult(uri)
     }
 
-    LaunchedEffect(pageLayout) {
+    LaunchedEffect(pageLayout?.renderSignature) {
         clearFinishedStrokeHandoffOverlay()
         viewportController.persistCanvasMetrics()
     }
@@ -897,8 +897,8 @@ fun CanvasScreen(
                     pageLayout = pageLayout,
                     canvasPageGapPx = canvasPageGapPx,
                     noteId = noteId,
-                    pageContents = pageContents.toList(),
-                    imageObjects = imageObjects.toList(),
+                    pageContents = pageContents,
+                    imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
                 ),
                 mathState = CanvasSurfaceMathState.from(
@@ -1263,8 +1263,8 @@ fun CanvasScreen(
                     pageLayout = pageLayout,
                     drawingData = drawingData,
                     canvasConfig = canvasConfig,
-                    pageContents = pageContents.toList(),
-                    imageObjects = imageObjects.toList(),
+                    pageContents = pageContents,
+                    imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
                     mathState = mathState,
                     currentMathPageWidgets = mathController.currentMathPageWidgets(),

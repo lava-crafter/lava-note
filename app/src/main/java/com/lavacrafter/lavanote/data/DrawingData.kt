@@ -128,6 +128,10 @@ class PageIndexedStrokeList(
         }
     }
 
+    fun maxPageIndex(): Int {
+        return strokesByPage.keys.maxOrNull() ?: -1
+    }
+
     private fun addToPageBucket(stroke: Stroke) {
         strokesByPage.getOrPut(stroke.pageIndex) { mutableListOf() }.add(stroke)
     }
@@ -260,7 +264,7 @@ class DrawingData {
         val readLock = lock.readLock()
         readLock.lock()
         try {
-            return strokes.maxOfOrNull { it.pageIndex } ?: -1
+            return strokes.maxPageIndex()
         } finally {
             readLock.unlock()
         }

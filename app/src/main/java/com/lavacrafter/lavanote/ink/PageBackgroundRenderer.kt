@@ -88,7 +88,8 @@ class PageBackgroundRenderer(context: Context) {
         viewportRect: RectF?,
         state: InkHistoryRenderState,
     ) {
-        val pageContent = state.pageContentsByPageIndex[pageIndex]
+        val pageContent = state.pageLayout?.pageSpec(pageIndex)?.content
+            ?: state.pageContentsByPageIndex[pageIndex]
         val coordinator = PdfRenderCoordinator.shared(applicationContext)
 
         drawPaperBackground(canvas, pageRect)
@@ -388,8 +389,9 @@ class PageBackgroundRenderer(context: Context) {
         val noteId = state.noteId ?: return
         val pageLayout = state.pageLayout ?: return
         for (pageIndex in pageIndices) {
-            val pageContent = state.pageContentsByPageIndex[pageIndex]
-            if (pageContent?.type != PageContentType.PDF) {
+            val pageSpec = pageLayout.pageSpec(pageIndex) ?: continue
+            val pageContent = pageSpec.content
+            if (pageContent.type != PageContentType.PDF) {
                 continue
             }
             val sourcePath = pageContent.sourcePath
@@ -400,7 +402,6 @@ class PageBackgroundRenderer(context: Context) {
             if (sourceFile == null || !sourceFile.exists()) {
                 continue
             }
-            val pageSpec = pageLayout.pageSpec(pageIndex) ?: continue
             val pageRect = pageLayout.pageRect(pageSpec)
             coordinator.prefetch(
                 requestBuilder(
@@ -522,17 +523,7 @@ class PageBackgroundRenderer(context: Context) {
         val pageLayout = state.pageLayout ?: return fallbackPageIndex
         val viewportRect = state.viewportRect ?: return fallbackPageIndex
         val centerY = viewportRect.centerY()
-        pageLayout.pageSpecForCanvasY(centerY)?.let { return it.index }
-        return pageLayout.orderedPageSpecs()
-            .minByOrNull { pageSpec ->
-                when {
-                    centerY < pageSpec.topPx -> pageSpec.topPx - centerY
-                    centerY > pageSpec.bottomPx -> centerY - pageSpec.bottomPx
-                    else -> 0f
-                }
-            }
-            ?.index
-            ?: fallbackPageIndex
+        return pageLayout.nearestPageSpecForCanvasY(centerY)?.index ?: fallbackPageIndex
     }
 
     private fun visibleRectForPage(pageRect: RectF, viewportRect: RectF?): RectF? {

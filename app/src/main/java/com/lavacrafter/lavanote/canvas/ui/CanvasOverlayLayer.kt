@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -229,17 +230,24 @@ internal fun BoxScope.CanvasOverlayLayer(
                     transformOrigin = TransformOrigin(0f, 0f)
                 )
         ) {
+            val safeScale = viewportScale.coerceAtLeast(0.001f)
             val textPaint = android.graphics.Paint().apply {
                 isAntiAlias = true
                 color = android.graphics.Color.argb(210, 50, 50, 50)
                 textAlign = android.graphics.Paint.Align.RIGHT
-                textSize = (15f / viewportScale).coerceAtLeast(8f)
+                textSize = (15f / safeScale).coerceAtLeast(8f)
             }
             val totalPages = pageCount.coerceAtLeast(1)
-            pageLayout.pageSpecs.forEach { spec ->
+            val visibleDocumentRect = RectF(
+                -offsetX / safeScale,
+                -offsetY / safeScale,
+                (-offsetX + size.width) / safeScale,
+                (-offsetY + size.height) / safeScale,
+            )
+            pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { spec ->
                 val label = "${spec.index + 1}/$totalPages"
-                val x = pageLayout.pageLeft(spec) + spec.widthPx - (14f / viewportScale)
-                val y = spec.bottomPx - (12f / viewportScale)
+                val x = pageLayout.pageLeft(spec) + spec.widthPx - (14f / safeScale)
+                val y = spec.bottomPx - (12f / safeScale)
                 drawContext.canvas.nativeCanvas.drawText(label, x, y, textPaint)
             }
         }

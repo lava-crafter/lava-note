@@ -47,7 +47,7 @@ class TiledInkHistoryRenderer(
     private data class TileFallbackKey(
         val backgroundRendererType: String,
         val backgroundRevision: Long,
-        val pageContentsHash: Int,
+        val pageContentsSignature: Int,
         val imageObjectsHash: Int,
         val hiddenStrokeIdsHash: Int,
         val canvasWidthBits: Int,
@@ -60,7 +60,7 @@ class TiledInkHistoryRenderer(
         val documentWidthBits: Int,
         val documentHeightBits: Int,
         val pageGapBits: Int,
-        val pageLayoutHash: Int,
+        val pageLayoutSignature: Int,
         val invertYAxis: Boolean
     )
 
@@ -217,11 +217,8 @@ class TiledInkHistoryRenderer(
         try {
             canvas.concat(documentToScreenMatrix)
             if (pageLayout != null) {
-                pageLayout.orderedPageSpecs().forEach { pageSpec ->
+                pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { pageSpec ->
                     val pageRect = pageLayout.pageRect(pageSpec)
-                    if (!intersects(pageRect, visibleDocumentRect)) {
-                        return@forEach
-                    }
                     state.pageBackgroundRenderer.renderPage(
                         canvas = canvas,
                         pageIndex = pageSpec.index,
@@ -259,11 +256,8 @@ class TiledInkHistoryRenderer(
             canvas.concat(documentToScreenMatrix)
             val pageLayout = state.pageLayout
             if (pageLayout != null) {
-                pageLayout.orderedPageSpecs().forEach { pageSpec ->
+                pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { pageSpec ->
                     val pageRect = pageLayout.pageRect(pageSpec)
-                    if (!intersects(pageRect, visibleDocumentRect)) {
-                        return@forEach
-                    }
                     val saveCount = canvas.save()
                     try {
                         canvas.clipRect(pageRect)
@@ -301,7 +295,7 @@ class TiledInkHistoryRenderer(
     }
 
     private fun InkHistoryRenderState.hasPdfBackground(): Boolean {
-        return pageContents.any { it.type == PageContentType.PDF }
+        return pageLayout?.hasPdfContent ?: pageContents.any { it.type == PageContentType.PDF }
     }
 
     private fun intersects(left: RectF, right: RectF): Boolean {
@@ -489,8 +483,8 @@ class TiledInkHistoryRenderer(
             fallbackKey = TileFallbackKey(
             backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
             backgroundRevision = if (state.renderPageBackgrounds) backgroundRenderer.cacheRevision else 0L,
-            pageContentsHash = state.pageContents.hashCode(),
-            imageObjectsHash = if (state.renderImageObjects) state.imageObjects.hashCode() else 0,
+            pageContentsSignature = pageLayout?.renderSignature ?: if (state.renderPageBackgrounds) state.pageContents.hashCode() else 0,
+            imageObjectsHash = if (state.renderImageObjects && state.imageObjects.isNotEmpty()) state.imageObjects.hashCode() else 0,
             hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
             canvasWidthBits = canvasDimensions?.width?.toFloat()?.toBits() ?: 0,
             canvasHeightBits = canvasDimensions?.height?.toFloat()?.toBits() ?: 0,
@@ -502,7 +496,7 @@ class TiledInkHistoryRenderer(
             documentWidthBits = documentWidthPx.toBits(),
             documentHeightBits = documentHeightPx.toBits(),
             pageGapBits = state.pageGapPx.toBits(),
-            pageLayoutHash = pageLayout.hashCode(),
+            pageLayoutSignature = pageLayout?.renderSignature ?: 0,
             invertYAxis = state.viewportTransform.invertYAxis
             )
         )
