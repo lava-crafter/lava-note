@@ -243,6 +243,13 @@ fun MathEditorDialog(
     )
     val menuOperations = pointPlacementOperations
     val selectedWidget = currentRequest.selectedWidgetIndex?.let { widgets.getOrNull(it) }
+    val selectedLinePointWidgets = currentRequest.selectedWidgetIds.take(2).map { widgetId ->
+        widgets.firstOrNull { it.id == widgetId }
+    }
+    val selectedLinePoints = selectedLinePointWidgets.mapNotNull { it.firstPointDocumentOrNull() }
+    val lineLength = selectedLinePoints.takeIf { it.size == 2 }?.let { points ->
+        distance(points[0], points[1])
+    }
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -273,7 +280,11 @@ fun MathEditorDialog(
                 }
             )
             Text(
-                text = "常驻显示点坐标括号；悬浮只在笔尖悬浮或点按预览时显示；隐藏永不显示坐标。",
+                text = if (operation == MathEditorOperation.LINE) {
+                    "常驻显示长度；悬浮只在选中或预览时显示；隐藏永不显示长度。"
+                } else {
+                    "常驻显示点坐标括号；悬浮只在笔尖悬浮或点按预览时显示；隐藏永不显示坐标。"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -292,22 +303,24 @@ fun MathEditorDialog(
 
             HorizontalDivider()
 
-            Text("工具", style = MaterialTheme.typography.labelLarge)
-            BoxedOperationMenu(
-                operation = operation,
-                onOperationChange = {
-                    operation = it
-                    if (it in searchOperations) {
-                        searchSelectionMode = MathSearchSelectionMode.START_BOUNDARY
-                    }
-                    emitRequest()
-                },
-                expanded = isOperationMenuExpanded,
-                onExpandedChange = { isOperationMenuExpanded = it },
-                operations = menuOperations
-            )
+            if (operation != MathEditorOperation.LINE) {
+                Text("工具", style = MaterialTheme.typography.labelLarge)
+                BoxedOperationMenu(
+                    operation = operation,
+                    onOperationChange = {
+                        operation = it
+                        if (it in searchOperations) {
+                            searchSelectionMode = MathSearchSelectionMode.START_BOUNDARY
+                        }
+                        emitRequest()
+                    },
+                    expanded = isOperationMenuExpanded,
+                    onExpandedChange = { isOperationMenuExpanded = it },
+                    operations = menuOperations
+                )
+            }
 
-            if (selectedWidget != null) {
+            if (selectedWidget != null && operation != MathEditorOperation.LINE) {
                 HorizontalDivider()
                 Text("已选对象", style = MaterialTheme.typography.labelLarge)
                 Text(
@@ -374,7 +387,7 @@ fun MathEditorDialog(
 
             if (operation == MathEditorOperation.LINE) {
                 Text(
-                    text = "按顺序确定两个点。",
+                    text = "依次点选两个已经放置的点。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -390,44 +403,29 @@ fun MathEditorDialog(
                         emitRequest()
                     }
                 )
-                OutlinedTextField(
-                    value = lineStartX,
-                    onValueChange = {
-                        lineStartX = it
-                        emitRequest()
-                    },
-                    label = { Text("起点 X") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = "已选对象 1：${pointSelectionSummary(selectedLinePointWidgets.getOrNull(0))}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "已选对象 2：${pointSelectionSummary(selectedLinePointWidgets.getOrNull(1))}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "长度：${lineLength?.let { formatLength(it) } ?: "选择两个点后显示"}",
+                    style = MaterialTheme.typography.bodyMedium
                 )
                 OutlinedTextField(
-                    value = lineStartY,
+                    value = creationLabel,
                     onValueChange = {
-                        lineStartY = it
+                        creationLabel = it
                         emitRequest()
                     },
-                    label = { Text("起点 Y") },
+                    label = { Text("名称") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = lineEndX,
-                    onValueChange = {
-                        lineEndX = it
-                        emitRequest()
-                    },
-                    label = { Text("终点 X") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = lineEndY,
-                    onValueChange = {
-                        lineEndY = it
-                        emitRequest()
-                    },
-                    label = { Text("终点 Y") },
-                    singleLine = true,
+                    enabled = selectedLinePoints.size == 2,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -942,4 +940,23 @@ private fun operationLabel(operation: MathEditorOperation): String {
         MathEditorOperation.MIRROR_CENTER -> "中心对称"
         MathEditorOperation.MIRROR_AXIS -> "轴对称"
     }
+}
+
+private fun pointSelectionSummary(widget: MathWidget?): String {
+    val pointObject = widget?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point
+    val point = widget.firstPointDocumentOrNull() ?: return "未选择"
+    val label = widget?.label?.takeIf { it.isNotBlank() }
+        ?: pointObject?.label?.takeIf { it.isNotBlank() }
+        ?: "点"
+    return "$label (${formatLength(point.x)}, ${formatLength(point.y)})"
+}
+
+private fun MathWidget?.firstPointDocumentOrNull(): Offset? {
+    val point = this?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
+    return contentToDocument(Offset(point.x, point.y))
+}
+
+private fun formatLength(value: Float): String {
+    val normalized = if (kotlin.math.abs(value) < 0.0005f) 0f else value
+    return "%1$.2f".format(normalized).trimEnd('0').trimEnd('.')
 }

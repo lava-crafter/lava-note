@@ -26,17 +26,23 @@ fun defaultMathEditorRequest(
     widgets: List<MathWidget>
 ): MathEditorRequest {
     val selectedWidget = selectedWidgetIndex?.let { widgets.getOrNull(it) }
-    val selectedWidgetIds = selectedWidget
-        ?.id
-        ?.let { listOf(it) }
-        .orEmpty()
+    val selectedWidgetIds = when (operation) {
+        MathEditorOperation.LINE -> emptyList()
+        else -> selectedWidget?.id?.let { listOf(it) }.orEmpty()
+    }
     return MathEditorRequest(
         operation = operation,
         center = workspaceOrigin,
         dependencyGroupId = nextMathDependencyGroupId(),
         point = workspaceOrigin,
-        lineStart = Offset(workspaceOrigin.x - 120f, workspaceOrigin.y),
-        lineEnd = Offset(workspaceOrigin.x + 120f, workspaceOrigin.y),
+        lineStart = when (operation) {
+            MathEditorOperation.LINE -> null
+            else -> Offset(workspaceOrigin.x - 120f, workspaceOrigin.y)
+        },
+        lineEnd = when (operation) {
+            MathEditorOperation.LINE -> null
+            else -> Offset(workspaceOrigin.x + 120f, workspaceOrigin.y)
+        },
         // In radius mode, the first tap should define center. Do not prefill center.
         circleCenter = when (operation) {
             MathEditorOperation.CIRCLE -> null
@@ -94,10 +100,10 @@ fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
                 "已选中函数图像，可以继续调搜索范围。"
             }
         }
-        MathEditorOperation.LINE -> when {
-            lineStart == null -> "第一下点选起点。"
-            lineEnd == null -> "第二下点选终点。"
-            else -> "线已定义完成，可以继续微调。"
+        MathEditorOperation.LINE -> when (selectedWidgetIds.size) {
+            0 -> "先点选第一个已放置的点。"
+            1 -> "再点选第二个已放置的点。"
+            else -> "两个点已选好，可以预览并放入页面。"
         }
         MathEditorOperation.CIRCLE -> when (circleMode) {
             MathCircleDefinitionMode.RADIUS -> when {
@@ -156,13 +162,13 @@ fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
             "已选中参考线，可以直接放入页面。"
         }
         MathEditorOperation.TANGENT -> if (selectedWidgetIds.isEmpty()) {
-            "第 1 步：先点选圆。触屏时可以直接点图元。"
+            "第 1 步：先用笔点选圆。"
         } else {
             "第 2 步：再点切点或通过点。"
         }
         MathEditorOperation.ANGLE_BISECTOR -> "点选三个角点，或直接依赖当前对象集合。"
         MathEditorOperation.ROTATE -> when {
-            selectedWidgetIds.isEmpty() -> "第 1 步：先点要旋转的对象。触屏可直接点图元。"
+            selectedWidgetIds.isEmpty() -> "第 1 步：先用笔点要旋转的对象。"
             guess == null -> "第 2 步：再点旋转中心，空白处或锚点都可以。"
             else -> "中心已定，角度可在气泡里继续输入。"
         }
@@ -248,10 +254,22 @@ fun MathEditorRequest.applyCanvasSelection(
             )
         }
 
-        MathEditorOperation.LINE -> when {
-            lineStart == null -> copy(lineStart = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
-            lineEnd == null -> copy(lineEnd = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
-            else -> copy(lineStart = targetPoint, lineEnd = null, selectedWidgetIndex = updatedSelectedWidgetIndex)
+        MathEditorOperation.LINE -> {
+            val pointWidgetId = targetWidgetId ?: return this
+            val pointWidget = widgets.firstOrNull { it.id == pointWidgetId } ?: return this
+            if (pointWidget.firstPointDocumentOrNull() == null) {
+                return this
+            }
+            val updatedPointIds = withSelectedWidget(pointWidgetId, 2)
+            val selectedPoints = updatedPointIds.mapNotNull { selectedId ->
+                widgets.firstOrNull { it.id == selectedId }?.firstPointDocumentOrNull()
+            }
+            copy(
+                lineStart = selectedPoints.getOrNull(0),
+                lineEnd = selectedPoints.getOrNull(1),
+                selectedWidgetIds = updatedPointIds,
+                selectedWidgetIndex = updatedSelectedWidgetIndex
+            )
         }
 
         MathEditorOperation.CIRCLE -> when (circleMode) {
@@ -447,4 +465,9 @@ private fun MathEditorRequest.primarySearchOrientation(widgets: List<MathWidget>
     }
 
     return widgets.mapNotNull { widget -> widget.functionGraphOrNull()?.orientation }.firstOrNull() ?: GraphOrientation.Y_OF_X
+}
+
+private fun MathWidget.firstPointDocumentOrNull(): Offset? {
+    val point = geoObjects.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
+    return contentToDocument(Offset(point.x, point.y))
 }

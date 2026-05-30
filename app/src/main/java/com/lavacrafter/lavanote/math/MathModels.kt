@@ -49,6 +49,8 @@ enum class GraphOrientation {
     X_OF_Y
 }
 
+private const val EXTENDED_LINE_BOUND_LENGTH = 100_000f
+
 @Serializable
 enum class MathWidgetInteractionMode {
     DIRECT,
@@ -312,11 +314,17 @@ sealed class GeoObject {
 
         override fun boundsOrNull(): RectF {
             val halfStroke = strokeWidth * 0.5f
+            val endpoints = representedLineEndpoints(
+                start = Offset(startX, startY),
+                end = Offset(endX, endY),
+                representation = representation,
+                extension = EXTENDED_LINE_BOUND_LENGTH
+            )
             return RectF(
-                min(startX, endX) - halfStroke,
-                min(startY, endY) - halfStroke,
-                max(startX, endX) + halfStroke,
-                max(startY, endY) + halfStroke
+                min(endpoints.first.x, endpoints.second.x) - halfStroke,
+                min(endpoints.first.y, endpoints.second.y) - halfStroke,
+                max(endpoints.first.x, endpoints.second.x) + halfStroke,
+                max(endpoints.first.y, endpoints.second.y) + halfStroke
             )
         }
 
@@ -595,6 +603,9 @@ data class MathWidget(
             return null
         }
         geoObjects.forEachIndexed { objectIndex, geoObject ->
+            if (geoObject is GeoObject.LineSegment) {
+                return@forEachIndexed
+            }
             geoObject.anchors().forEachIndexed { anchorIndex, anchor ->
                 val documentAnchor = contentToDocument(Offset(anchor.x, anchor.y))
                 if (distance(point, documentAnchor) <= hitRadiusPx) {
@@ -603,6 +614,18 @@ data class MathWidget(
             }
         }
         return null
+    }
+
+    fun hitTestPointObject(point: Offset, hitRadiusPx: Float): Boolean {
+        geoObjects.forEach { geoObject ->
+            if (geoObject is GeoObject.Point) {
+                val documentPoint = contentToDocument(Offset(geoObject.x, geoObject.y))
+                if (distance(point, documentPoint) <= hitRadiusPx) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     fun hitTestGeometry(point: Offset, hitRadiusPx: Float): MathWidgetPickTarget? {
@@ -626,8 +649,13 @@ data class MathWidget(
                 is GeoObject.LineSegment -> {
                     val lineStart = contentToDocument(Offset(geoObject.startX, geoObject.startY))
                     val lineEnd = contentToDocument(Offset(geoObject.endX, geoObject.endY))
-                    val projected = projectPointToSegment(point, lineStart, lineEnd)
-                    if (distance(point, projected) <= hitRadiusPx) {
+                    val projected = projectPointToRepresentedLine(point, lineStart, lineEnd, geoObject.representation)
+                    val lineLength = distance(lineStart, lineEnd)
+                    val endpointGap = min(hitRadiusPx * 1.35f, lineLength * 0.4f)
+                    val awayFromEndpoints =
+                        lineLength <= 1e-4f ||
+                            (distance(projected, lineStart) > endpointGap && distance(projected, lineEnd) > endpointGap)
+                    if (awayFromEndpoints && distance(point, projected) <= hitRadiusPx) {
                         return MathWidgetPickTarget.PointOnLine(widgetId = id, lineIndex = objectIndex, projectedPoint = projected)
                     }
                 }
@@ -826,13 +854,14 @@ fun GeoObject.asPreview(alphaScale: Float = 0.55f): GeoObject {
 fun MathWidget.asPreview(alphaScale: Float = 0.55f): MathWidget {
     val hasGeometry = geoObjects.isNotEmpty()
     val hasPoint = geoObjects.any { it is GeoObject.Point }
+    val hasLine = geoObjects.any { it is GeoObject.LineSegment }
     return copy(
         geoObjects = geoObjects.map { it.asPreview(alphaScale) },
         backgroundColor = if (hasGeometry) android.graphics.Color.TRANSPARENT else backgroundColor,
         gridVisible = if (hasGeometry) false else gridVisible,
         axisVisible = if (hasGeometry) false else axisVisible,
         interactionMode = if (hasGeometry) MathWidgetInteractionMode.FUNCTION else interactionMode,
-        measurementDisplayMode = if (hasPoint) measurementDisplayMode else MathMeasurementDisplayMode.OFF,
+        measurementDisplayMode = if (hasPoint || hasLine) measurementDisplayMode else MathMeasurementDisplayMode.OFF,
         showMeasurements = false
     )
 }
@@ -933,6 +962,15 @@ private fun Float.absoluteValue(): Float {
 }
 
 private fun projectPointToSegment(point: Offset, start: Offset, end: Offset): Offset {
+    return projectPointToRepresentedLine(point, start, end, LineRepresentation.SEGMENT)
+}
+
+private fun projectPointToRepresentedLine(
+    point: Offset,
+    start: Offset,
+    end: Offset,
+    representation: LineRepresentation
+): Offset {
     val lineVector = Offset(end.x - start.x, end.y - start.y)
     val lengthSquared = lineVector.x * lineVector.x + lineVector.y * lineVector.y
     if (lengthSquared <= 1e-4f) {
@@ -941,7 +979,11 @@ private fun projectPointToSegment(point: Offset, start: Offset, end: Offset): Of
 
     val pointVector = Offset(point.x - start.x, point.y - start.y)
     val t = ((pointVector.x * lineVector.x) + (pointVector.y * lineVector.y)) / lengthSquared
-    val clampedT = t.coerceIn(0f, 1f)
+    val clampedT = when (representation) {
+        LineRepresentation.SEGMENT -> t.coerceIn(0f, 1f)
+        LineRepresentation.RAY -> t.coerceAtLeast(0f)
+        LineRepresentation.LINE -> t
+    }
     return Offset(
         x = start.x + lineVector.x * clampedT,
         y = start.y + lineVector.y * clampedT
@@ -951,4 +993,38 @@ private fun projectPointToSegment(point: Offset, start: Offset, end: Offset): Of
 private fun distanceToSegment(point: Offset, start: Offset, end: Offset): Float {
     val projected = projectPointToSegment(point, start, end)
     return distance(point, projected)
+}
+
+private fun representedLineEndpoints(
+    start: Offset,
+    end: Offset,
+    representation: LineRepresentation,
+    extension: Float
+): Pair<Offset, Offset> {
+    if (representation == LineRepresentation.SEGMENT) {
+        return start to end
+    }
+
+    val dx = end.x - start.x
+    val dy = end.y - start.y
+    val length = hypot(dx, dy)
+    if (length <= 1e-4f) {
+        return start to end
+    }
+
+    val direction = Offset(dx / length, dy / length)
+    return when (representation) {
+        LineRepresentation.SEGMENT -> start to end
+        LineRepresentation.RAY -> start to Offset(
+            x = start.x + direction.x * extension,
+            y = start.y + direction.y * extension
+        )
+        LineRepresentation.LINE -> Offset(
+            x = start.x - direction.x * extension,
+            y = start.y - direction.y * extension
+        ) to Offset(
+            x = start.x + direction.x * extension,
+            y = start.y + direction.y * extension
+        )
+    }
 }

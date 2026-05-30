@@ -238,9 +238,9 @@ fun buildMathWidgetsFromRequest(
     }
     val sourceWidgetIds = when (request.operation) {
         MathEditorOperation.NEW_PAGE,
-        MathEditorOperation.LINE,
         MathEditorOperation.CIRCLE,
         MathEditorOperation.FUNCTION -> emptyList()
+        MathEditorOperation.LINE -> request.selectedWidgetIds
         MathEditorOperation.POINT -> when (request.pointMode) {
             MathPointDefinitionMode.COORDINATE,
             MathPointDefinitionMode.INTEGER -> request.pointConstraintWidgetId?.let { listOf(it) } ?: emptyList()
@@ -334,8 +334,12 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.LINE -> {
-            val start = request.lineStart ?: Offset(request.center.x - 120f, request.center.y)
-            val end = request.lineEnd ?: Offset(request.center.x + 120f, request.center.y)
+            val selectedPoints = selectedWidgets.mapNotNull { it.firstPointDocumentOrNull() }
+            if (request.selectedWidgetIds.isNotEmpty() && selectedPoints.size < request.selectedWidgetIds.size) {
+                return emptyList()
+            }
+            val start = selectedPoints.getOrNull(0) ?: request.lineStart ?: return emptyList()
+            val end = selectedPoints.getOrNull(1) ?: request.lineEnd ?: return emptyList()
             listOf(
                 createMathLineWidgetBetween(
                     start = start,
@@ -743,6 +747,11 @@ private fun MathLineDefinitionMode.toLineRepresentation(): LineRepresentation {
 
 fun MathWidget.firstLineSegmentOrNull(): GeoObject.LineSegment? {
     return geoObjects.firstOrNull { it is GeoObject.LineSegment } as? GeoObject.LineSegment
+}
+
+private fun MathWidget.firstPointDocumentOrNull(): Offset? {
+    val point = geoObjects.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
+    return contentToDocument(Offset(point.x, point.y))
 }
 
 private fun MathWidget.firstCircleOrNull(): GeoObject.Circle? {

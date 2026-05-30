@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.Offset
 import net.objecthunter.exp4j.Expression
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -146,7 +147,7 @@ class MathWidgetRenderer {
             widget.geoObjects.forEach { geoObject ->
                 when (geoObject) {
                     is GeoObject.Point -> drawPoint(canvas, geoObject, zoom)
-                    is GeoObject.LineSegment -> drawLine(canvas, geoObject, zoom)
+                    is GeoObject.LineSegment -> drawLine(canvas, geoObject, zoom, renderViewport)
                     is GeoObject.Circle -> drawCircle(canvas, geoObject, zoom)
                     is GeoObject.FunctionGraph -> drawFunctionGraph(
                         canvas = canvas,
@@ -319,12 +320,13 @@ class MathWidgetRenderer {
         canvas.drawCircle(point.x, point.y, point.radius.coerceAtLeast(1f) * strokeScale, pointPaint)
     }
 
-    private fun drawLine(canvas: Canvas, line: GeoObject.LineSegment, zoom: Float) {
+    private fun drawLine(canvas: Canvas, line: GeoObject.LineSegment, zoom: Float, viewport: RectF) {
         val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
         configurePaint(linePaint, line.color, line.alpha, Paint.Style.STROKE, line.strokeWidth * strokeScale)
         linePaint.strokeCap = Paint.Cap.ROUND
         linePaint.strokeJoin = Paint.Join.ROUND
-        canvas.drawLine(line.startX, line.startY, line.endX, line.endY, linePaint)
+        val endpoints = representedLineDrawEndpoints(line, viewport)
+        canvas.drawLine(endpoints.first.x, endpoints.first.y, endpoints.second.x, endpoints.second.y, linePaint)
     }
 
     private fun drawCircle(canvas: Canvas, circle: GeoObject.Circle, zoom: Float) {
@@ -335,6 +337,44 @@ class MathWidgetRenderer {
         }
         configurePaint(linePaint, circle.color, circle.alpha, Paint.Style.STROKE, circle.strokeWidth * strokeScale)
         canvas.drawCircle(circle.centerX, circle.centerY, circle.radius, linePaint)
+    }
+
+    private fun representedLineDrawEndpoints(line: GeoObject.LineSegment, viewport: RectF): Pair<Offset, Offset> {
+        val start = Offset(line.startX, line.startY)
+        val end = Offset(line.endX, line.endY)
+        if (line.representation == LineRepresentation.SEGMENT) {
+            return start to end
+        }
+
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val length = hypot(dx, dy)
+        if (length <= 1e-4f) {
+            return start to end
+        }
+
+        val direction = Offset(dx / length, dy / length)
+        val viewportCenter = Offset(viewport.centerX(), viewport.centerY())
+        val viewportDiagonal = hypot(viewport.width(), viewport.height()).coerceAtLeast(1f)
+        val extension = (
+            max(distance(start, viewportCenter), distance(end, viewportCenter)) +
+                viewportDiagonal * 1.5f
+            ).coerceAtLeast(1024f)
+
+        return when (line.representation) {
+            LineRepresentation.SEGMENT -> start to end
+            LineRepresentation.RAY -> start to Offset(
+                x = start.x + direction.x * extension,
+                y = start.y + direction.y * extension
+            )
+            LineRepresentation.LINE -> Offset(
+                x = start.x - direction.x * extension,
+                y = start.y - direction.y * extension
+            ) to Offset(
+                x = start.x + direction.x * extension,
+                y = start.y + direction.y * extension
+            )
+        }
     }
 
     private fun drawFunctionGraph(
@@ -475,6 +515,10 @@ class MathWidgetRenderer {
         val shouldHidePointCoordinateMeasurements =
             widget.geoObjects.any { it is GeoObject.Point } &&
                 widget.measurementDisplayMode.shouldShowPointCoordinates(selected)
+        val lineSegment = widget.geoObjects.firstOrNull { it is GeoObject.LineSegment } as? GeoObject.LineSegment
+        if (lineSegment != null) {
+            return null
+        }
         val measurements = widget.measurements().let { items ->
             if (showPointCoordinates || shouldHidePointCoordinateMeasurements) {
                 items.filterNot { measurement ->
@@ -732,7 +776,11 @@ class MathWidgetRenderer {
 }
 
 private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
-    return geoObjects.any { it is GeoObject.FunctionGraph } &&
+    val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
+        geoObject is GeoObject.FunctionGraph ||
+            (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
+    }
+    return rendersBeyondStoredBounds &&
         backgroundColor == android.graphics.Color.TRANSPARENT &&
         !gridVisible &&
         !axisVisible

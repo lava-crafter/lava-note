@@ -520,12 +520,39 @@ private fun sampledCurveIntersections(first: GeoObject, second: GeoObject, viewp
 fun sampleGeoObject(geoObject: GeoObject, viewport: RectF? = null, sampleCount: Int = 96): List<Offset> {
     return when (geoObject) {
         is GeoObject.Point -> listOf(Offset(geoObject.x, geoObject.y))
-        is GeoObject.LineSegment -> listOf(Offset(geoObject.startX, geoObject.startY), Offset(geoObject.endX, geoObject.endY))
+        is GeoObject.LineSegment -> sampleRepresentedLine(geoObject, viewport)
         is GeoObject.Circle -> sampleCircle(geoObject, sampleCount)
         is GeoObject.FunctionGraph -> {
             val rect = viewport ?: RectF(-240f, -180f, 240f, 180f)
             sampleFunctionGraph(geoObject, rect)
         }
+    }
+}
+
+private fun sampleRepresentedLine(line: GeoObject.LineSegment, viewport: RectF?): List<Offset> {
+    val start = Offset(line.startX, line.startY)
+    val end = Offset(line.endX, line.endY)
+    if (line.representation == LineRepresentation.SEGMENT) {
+        return listOf(start, end)
+    }
+
+    val direction = normalizeVector(end - start)
+    val extension = viewport?.let { rect ->
+        val center = Offset(rect.centerX(), rect.centerY())
+        val diagonal = hypot(rect.width(), rect.height()).coerceAtLeast(1f)
+        max(distance(start, center), distance(end, center)) + diagonal * 1.5f
+    }?.coerceAtLeast(LARGE_LINE_LENGTH) ?: LARGE_LINE_LENGTH
+
+    return when (line.representation) {
+        LineRepresentation.SEGMENT -> listOf(start, end)
+        LineRepresentation.RAY -> listOf(
+            start,
+            Offset(start.x + direction.x * extension, start.y + direction.y * extension)
+        )
+        LineRepresentation.LINE -> listOf(
+            Offset(start.x - direction.x * extension, start.y - direction.y * extension),
+            Offset(start.x + direction.x * extension, start.y + direction.y * extension)
+        )
     }
 }
 

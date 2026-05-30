@@ -527,6 +527,7 @@ fun MathPageScreen(
             val isFingerTool = toolType == MotionEvent.TOOL_TYPE_FINGER
             val isDirectMathTool = isFingerTool || isStylusTool || isMouseTool
             val isHoverEvent = event.actionMasked == MotionEvent.ACTION_HOVER_ENTER || event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_EXIT
+            val isPlacementSelection = showMathEditor && mathEditorRequest.requiresCanvasSelection()
             if (!showMathEditor && pointSettingsWidgetIndex == null && isHoverEvent && (isStylusTool || isMouseTool)) {
                 if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
                     setMathSelectionPreview(null)
@@ -538,7 +539,7 @@ fun MathPageScreen(
                 setMathSelectionPreview(targetIndex?.takeIf { mathWidgets.getOrNull(it).isPointWidget() })
                 return targetIndex != null
             }
-            if (showMathEditor && mathEditorRequest.requiresCanvasSelection() && (isStylusTool || isMouseTool)) {
+            if (isPlacementSelection && isStylusTool) {
                 val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
                 val documentPoint = viewportTransformState.value.screenToDocument(screenPoint)
                 val shouldSnapIntegerPoint =
@@ -629,7 +630,9 @@ fun MathPageScreen(
                     setMathSelectionPreview(
                         when (event.actionMasked) {
                             MotionEvent.ACTION_HOVER_EXIT -> null
-                            else -> target.widgetIndexOrNull(mathWidgets)
+                            else -> target.widgetIndexOrNull(mathWidgets)?.takeIf { index ->
+                                mathEditorRequest.operation != MathEditorOperation.LINE || mathWidgets.getOrNull(index).isPointWidget()
+                            }
                         }
                     )
                     return true
@@ -662,7 +665,7 @@ fun MathPageScreen(
             }
 
             if (isDirectMathTool && event.pointerCount == 1 && event.actionMasked == MotionEvent.ACTION_DOWN) {
-                if (mathInputHandler.onTouchEvent(event)) {
+                if (!isPlacementSelection && mathInputHandler.onTouchEvent(event)) {
                     gestureMode = MathGestureMode.ROUTER
                     return true
                 }

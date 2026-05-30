@@ -107,6 +107,7 @@ class MathTouchRouter(
     }
 
     fun pickTargetAt(point: Offset): MathWidgetPickTarget? {
+        pickPointTargetAt(point)?.let { return it }
         val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
         for (widgetIndex in widgets.indices.reversed()) {
@@ -119,6 +120,18 @@ class MathTouchRouter(
             val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
             if (geometryTarget != null) {
                 return geometryTarget
+            }
+        }
+        return null
+    }
+
+    fun pickPointTargetAt(point: Offset): MathWidgetPickTarget? {
+        val widgets = widgetsProvider()
+        val effectiveHitRadius = currentHitRadiusPx()
+        for (widgetIndex in widgets.indices.reversed()) {
+            val widget = widgets[widgetIndex]
+            if (widget.hitTestPointObject(point, effectiveHitRadius)) {
+                return MathWidgetPickTarget.Widget(widget.id)
             }
         }
         return null
@@ -213,6 +226,12 @@ class MathTouchRouter(
         val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
         val rotationHandleOffset = currentRotationHandleOffsetPx()
+        for (widgetIndex in widgets.indices.reversed()) {
+            val widget = widgets[widgetIndex]
+            if (widget.hitTestPointObject(documentPoint, effectiveHitRadius)) {
+                return widgetIndex to (MathWidgetFrameHandle.NONE to null)
+            }
+        }
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
             val frameHandle = widget.hitTestFrameHandle(documentPoint, effectiveHitRadius, rotationHandleOffset = rotationHandleOffset)

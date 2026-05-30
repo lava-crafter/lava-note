@@ -197,17 +197,25 @@ class MathOverlayView @JvmOverloads constructor(
                 }
                 val isSelected = index == selectedWidgetIndex
                 val isPreview = index == previewWidgetIndex
+                val showMeasurements = widget.measurementDisplayMode.shouldShowMeasurements(isSelected || isPreview)
                 val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(isSelected || isPreview)
                 drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, isSelected || isPreview, showAnchors || isSelected || isPreview, showWidgetChrome, false)
                 if (showPointCoordinates) {
                     collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
                 }
+                if (showMeasurements) {
+                    collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
+                }
             }
             preview.forEach { widget ->
+                val showMeasurements = widget.measurementDisplayMode.shouldShowMeasurements(true)
                 val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(true)
-                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, false, false, showWidgetChrome, false)
+                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, true, false, showWidgetChrome, false)
                 if (showPointCoordinates) {
                     collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
+                }
+                if (showMeasurements) {
+                    collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
                 }
             }
         } finally {
@@ -244,6 +252,39 @@ class MathOverlayView @JvmOverloads constructor(
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
                 text = "(${formatCoordinate(point.x)}, ${formatCoordinate(point.y)})"
+            )
+        }
+    }
+
+    private fun collectScreenLineLengthLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        outLabels: MutableList<ScreenPointCoordinateLabel>
+    ) {
+        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
+            return
+        }
+
+        widget.geoObjects.forEach { geoObject ->
+            val line = geoObject as? GeoObject.LineSegment ?: return@forEach
+            val lineStart = widget.contentToDocument(Offset(line.startX, line.startY))
+            val lineEnd = widget.contentToDocument(Offset(line.endX, line.endY))
+            if (!lineStart.x.isFinite() || !lineStart.y.isFinite() || !lineEnd.x.isFinite() || !lineEnd.y.isFinite()) {
+                return@forEach
+            }
+
+            val midpoint = Offset((lineStart.x + lineEnd.x) * 0.5f, (lineStart.y + lineEnd.y) * 0.5f)
+            val screenPoint = viewportTransform.documentToScreen(midpoint)
+            if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
+                return@forEach
+            }
+
+            val label = line.label?.takeIf { it.isNotBlank() }
+                ?: widget.label?.takeIf { it.isNotBlank() }
+                ?: "Line"
+            outLabels += ScreenPointCoordinateLabel(
+                screenPoint = screenPoint,
+                text = "($label, ${formatCoordinate(distance(lineStart, lineEnd))})"
             )
         }
     }
@@ -324,7 +365,11 @@ class MathOverlayView @JvmOverloads constructor(
 }
 
 private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
-    return geoObjects.any { it is GeoObject.FunctionGraph } &&
+    val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
+        geoObject is GeoObject.FunctionGraph ||
+            (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
+    }
+    return rendersBeyondStoredBounds &&
         backgroundColor == Color.TRANSPARENT &&
         !gridVisible &&
         !axisVisible
