@@ -205,6 +205,7 @@ class MathOverlayView @JvmOverloads constructor(
                 }
                 if (showMeasurements) {
                     collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
+                    collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
                 }
             }
             preview.forEach { widget ->
@@ -216,6 +217,7 @@ class MathOverlayView @JvmOverloads constructor(
                 }
                 if (showMeasurements) {
                     collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
+                    collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
                 }
             }
         } finally {
@@ -285,6 +287,35 @@ class MathOverlayView @JvmOverloads constructor(
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
                 text = "($label, ${formatCoordinate(distance(lineStart, lineEnd))})"
+            )
+        }
+    }
+
+    private fun collectScreenCircleRadiusLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        outLabels: MutableList<ScreenPointCoordinateLabel>
+    ) {
+        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
+            return
+        }
+
+        widget.geoObjects.forEach { geoObject ->
+            val circle = geoObject as? GeoObject.Circle ?: return@forEach
+            val center = widget.contentToDocument(Offset(circle.centerX, circle.centerY))
+            val radiusPoint = widget.contentToDocument(Offset(circle.centerX + circle.radius, circle.centerY))
+            if (!center.x.isFinite() || !center.y.isFinite() || !radiusPoint.x.isFinite() || !radiusPoint.y.isFinite()) {
+                return@forEach
+            }
+
+            val screenPoint = viewportTransform.documentToScreen(radiusPoint)
+            if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
+                return@forEach
+            }
+
+            outLabels += ScreenPointCoordinateLabel(
+                screenPoint = screenPoint,
+                text = "(r=${formatCoordinate(distance(center, radiusPoint))})"
             )
         }
     }

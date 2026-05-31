@@ -87,7 +87,7 @@ fun MathEditorDialog(
     var lineEndY by remember { mutableStateOf(request.lineEnd?.y?.toString().orEmpty()) }
     var circleCenterX by remember { mutableStateOf(request.circleCenter?.x?.toString().orEmpty()) }
     var circleCenterY by remember { mutableStateOf(request.circleCenter?.y?.toString().orEmpty()) }
-    var circleRadius by remember { mutableStateOf(request.circleRadius?.toString() ?: "90") }
+    var circleRadius by remember { mutableStateOf(request.circleRadius?.toString().orEmpty()) }
     var circleRadiusPointX by remember { mutableStateOf(request.circleRadiusPoint?.x?.toString().orEmpty()) }
     var circleRadiusPointY by remember { mutableStateOf(request.circleRadiusPoint?.y?.toString().orEmpty()) }
     var circlePoint1X by remember { mutableStateOf(request.circlePoint1?.x?.toString().orEmpty()) }
@@ -141,7 +141,7 @@ fun MathEditorDialog(
             lineStart = lineStartX.toFloatOrNull()?.let { x -> lineStartY.toFloatOrNull()?.let { y -> Offset(x, y) } },
             lineEnd = lineEndX.toFloatOrNull()?.let { x -> lineEndY.toFloatOrNull()?.let { y -> Offset(x, y) } },
             circleCenter = circleCenterX.toFloatOrNull()?.let { x -> circleCenterY.toFloatOrNull()?.let { y -> Offset(x, y) } },
-            circleRadius = circleRadius.toFloatOrNull() ?: 90f,
+            circleRadius = circleRadius.toFloatOrNull(),
             circleRadiusPoint = circleRadiusPointX.toFloatOrNull()?.let { x -> circleRadiusPointY.toFloatOrNull()?.let { y -> Offset(x, y) } },
             circlePoint1 = circlePoint1X.toFloatOrNull()?.let { x -> circlePoint1Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
             circlePoint2 = circlePoint2X.toFloatOrNull()?.let { x -> circlePoint2Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
@@ -199,7 +199,7 @@ fun MathEditorDialog(
         lineEndY = request.lineEnd?.y?.toString().orEmpty()
         circleCenterX = request.circleCenter?.x?.toString().orEmpty()
         circleCenterY = request.circleCenter?.y?.toString().orEmpty()
-        circleRadius = request.circleRadius?.toString() ?: "90"
+        circleRadius = request.circleRadius?.toString().orEmpty()
         circleRadiusPointX = request.circleRadiusPoint?.x?.toString().orEmpty()
         circleRadiusPointY = request.circleRadiusPoint?.y?.toString().orEmpty()
         circlePoint1X = request.circlePoint1?.x?.toString().orEmpty()
@@ -280,10 +280,10 @@ fun MathEditorDialog(
                 }
             )
             Text(
-                text = if (operation == MathEditorOperation.LINE) {
-                    "常驻显示长度；悬浮只在选中或预览时显示；隐藏永不显示长度。"
-                } else {
-                    "常驻显示点坐标括号；悬浮只在笔尖悬浮或点按预览时显示；隐藏永不显示坐标。"
+                text = when (operation) {
+                    MathEditorOperation.LINE -> "常驻显示长度；悬浮只在选中或预览时显示；隐藏永不显示长度。"
+                    MathEditorOperation.CIRCLE -> "常驻显示半径；悬浮只在选中或预览时显示；隐藏永不显示半径。"
+                    else -> "常驻显示点坐标括号；悬浮只在笔尖悬浮或点按预览时显示；隐藏永不显示坐标。"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -303,7 +303,7 @@ fun MathEditorDialog(
 
             HorizontalDivider()
 
-            if (operation != MathEditorOperation.LINE) {
+            if (operation != MathEditorOperation.LINE && operation != MathEditorOperation.CIRCLE) {
                 Text("工具", style = MaterialTheme.typography.labelLarge)
                 BoxedOperationMenu(
                     operation = operation,
@@ -320,7 +320,7 @@ fun MathEditorDialog(
                 )
             }
 
-            if (selectedWidget != null && operation != MathEditorOperation.LINE) {
+            if (selectedWidget != null && operation != MathEditorOperation.LINE && operation != MathEditorOperation.CIRCLE) {
                 HorizontalDivider()
                 Text("已选对象", style = MaterialTheme.typography.labelLarge)
                 Text(
@@ -432,7 +432,7 @@ fun MathEditorDialog(
 
             if (operation == MathEditorOperation.CIRCLE) {
                 Text(
-                    text = "半径模式用圆心 + 半径点；三点模式用三个点定圆。",
+                    text = "半径模式先点选已放置点作为圆心，再点空白处或其他点确定半径；三点模式依次点选三个圆上点。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -449,113 +449,14 @@ fun MathEditorDialog(
                 )
                 if (circleMode == MathCircleDefinitionMode.RADIUS) {
                     OutlinedTextField(
-                        value = circleCenterX,
-                        onValueChange = {
-                            circleCenterX = it
-                            emitRequest()
-                        },
-                        label = { Text("圆心 X") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = circleCenterY,
-                        onValueChange = {
-                            circleCenterY = it
-                            emitRequest()
-                        },
-                        label = { Text("圆心 Y") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = circleRadiusPointX,
-                        onValueChange = {
-                            circleRadiusPointX = it
-                            emitRequest()
-                        },
-                        label = { Text("半径点 X") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = circleRadiusPointY,
-                        onValueChange = {
-                            circleRadiusPointY = it
-                            emitRequest()
-                        },
-                        label = { Text("半径点 Y") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
                         value = circleRadius,
                         onValueChange = {
                             circleRadius = it
+                            circleRadiusPointX = ""
+                            circleRadiusPointY = ""
                             emitRequest()
                         },
-                        label = { Text("半径数值") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = circlePoint1X,
-                        onValueChange = {
-                            circlePoint1X = it
-                            emitRequest()
-                        },
-                        label = { Text("点 1 X") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = circlePoint1Y,
-                        onValueChange = {
-                            circlePoint1Y = it
-                            emitRequest()
-                        },
-                        label = { Text("点 1 Y") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = circlePoint2X,
-                        onValueChange = {
-                            circlePoint2X = it
-                            emitRequest()
-                        },
-                        label = { Text("点 2 X") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = circlePoint2Y,
-                        onValueChange = {
-                            circlePoint2Y = it
-                            emitRequest()
-                        },
-                        label = { Text("点 2 Y") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = circlePoint3X,
-                        onValueChange = {
-                            circlePoint3X = it
-                            emitRequest()
-                        },
-                        label = { Text("点 3 X") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = circlePoint3Y,
-                        onValueChange = {
-                            circlePoint3Y = it
-                            emitRequest()
-                        },
-                        label = { Text("点 3 Y") },
+                        label = { Text("半径值") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

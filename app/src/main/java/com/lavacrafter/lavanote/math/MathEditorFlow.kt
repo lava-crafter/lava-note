@@ -27,7 +27,8 @@ fun defaultMathEditorRequest(
 ): MathEditorRequest {
     val selectedWidget = selectedWidgetIndex?.let { widgets.getOrNull(it) }
     val selectedWidgetIds = when (operation) {
-        MathEditorOperation.LINE -> emptyList()
+        MathEditorOperation.LINE,
+        MathEditorOperation.CIRCLE -> emptyList()
         else -> selectedWidget?.id?.let { listOf(it) }.orEmpty()
     }
     return MathEditorRequest(
@@ -64,8 +65,11 @@ fun defaultMathEditorRequest(
         },
         selectedWidgetIndex = selectedWidgetIndex,
         selectedWidgetIds = selectedWidgetIds,
-        measurementDisplayMode = selectedWidget?.measurementDisplayMode ?: when (operation) {
-            MathEditorOperation.POINT -> MathMeasurementDisplayMode.HOVER_TAP_ONLY
+        measurementDisplayMode = selectedWidget
+            ?.takeUnless { operation == MathEditorOperation.LINE || operation == MathEditorOperation.CIRCLE }
+            ?.measurementDisplayMode ?: when (operation) {
+            MathEditorOperation.POINT,
+            MathEditorOperation.CIRCLE -> MathMeasurementDisplayMode.HOVER_TAP_ONLY
             else -> MathMeasurementDisplayMode.OFF
         }
     )
@@ -107,15 +111,15 @@ fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
         }
         MathEditorOperation.CIRCLE -> when (circleMode) {
             MathCircleDefinitionMode.RADIUS -> when {
-                circleCenter == null -> "第一下点选圆心。"
+                circleCenter == null -> "第一下点选一个已放置的点作为圆心。"
                 circleRadiusPoint == null -> "第二下点选半径点，或直接输入半径。"
                 else -> "圆已定义完成，可以继续微调。"
             }
             MathCircleDefinitionMode.THREE_POINT -> when {
                 circlePoint1 == null -> "依次点选三个圆上点。先选第一个点。"
                 circlePoint2 == null -> "再选第二个点。"
-                circlePoint3 == null -> "再选第三个点。"
-                else -> "三点定圆已完成。"
+                circlePoint3 == null -> "第三个点会跟随笔尖悬浮预览，落笔确认。"
+                else -> "三点定圆已完成，可以放入页面。"
             }
         }
         MathEditorOperation.FUNCTION -> "输入表达式后会实时预览，非法表达式会被忽略。"
@@ -274,7 +278,17 @@ fun MathEditorRequest.applyCanvasSelection(
 
         MathEditorOperation.CIRCLE -> when (circleMode) {
             MathCircleDefinitionMode.RADIUS -> when {
-                circleCenter == null -> copy(circleCenter = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
+                circleCenter == null -> {
+                    val pointWidgetId = targetWidgetId ?: return this
+                    val pointWidget = widgets.firstOrNull { it.id == pointWidgetId } ?: return this
+                    val centerPoint = pointWidget.firstPointDocumentOrNull() ?: return this
+                    copy(
+                        circleCenter = centerPoint,
+                        circleRadiusPoint = null,
+                        selectedWidgetIds = withSelectedWidget(pointWidgetId, 1),
+                        selectedWidgetIndex = updatedSelectedWidgetIndex
+                    )
+                }
                 circleRadiusPoint == null -> copy(
                     circleRadiusPoint = targetPoint,
                     circleRadius = distance(circleCenter, targetPoint),
@@ -289,8 +303,7 @@ fun MathEditorRequest.applyCanvasSelection(
             MathCircleDefinitionMode.THREE_POINT -> when {
                 circlePoint1 == null -> copy(circlePoint1 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
                 circlePoint2 == null -> copy(circlePoint2 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
-                circlePoint3 == null -> copy(circlePoint3 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
-                else -> copy(circlePoint1 = targetPoint, circlePoint2 = null, circlePoint3 = null, selectedWidgetIndex = updatedSelectedWidgetIndex)
+                else -> copy(circlePoint3 = targetPoint, selectedWidgetIndex = updatedSelectedWidgetIndex)
             }
         }
 
@@ -408,7 +421,7 @@ private fun MathWidgetPickTarget.widgetIdOrNull(): Long? {
 private fun MathWidgetPickTarget.selectionPoint(widgets: List<MathWidget>, fallback: Offset): Offset {
     return when (this) {
         is MathWidgetPickTarget.Widget -> {
-            fallback
+            widgets.firstOrNull { it.id == widgetId }?.firstPointDocumentOrNull() ?: fallback
         }
         is MathWidgetPickTarget.Anchor -> {
             widgets.firstOrNull { it.id == anchorHit.widgetId }?.contentToDocument(Offset(anchorHit.anchor.x, anchorHit.anchor.y)) ?: Offset(anchorHit.anchor.x, anchorHit.anchor.y)

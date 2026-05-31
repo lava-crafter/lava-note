@@ -238,8 +238,8 @@ fun buildMathWidgetsFromRequest(
     }
     val sourceWidgetIds = when (request.operation) {
         MathEditorOperation.NEW_PAGE,
-        MathEditorOperation.CIRCLE,
         MathEditorOperation.FUNCTION -> emptyList()
+        MathEditorOperation.CIRCLE -> request.selectedWidgetIds
         MathEditorOperation.LINE -> request.selectedWidgetIds
         MathEditorOperation.POINT -> when (request.pointMode) {
             MathPointDefinitionMode.COORDINATE,
@@ -356,8 +356,14 @@ fun buildMathWidgetsFromRequest(
         MathEditorOperation.CIRCLE -> {
             val circle = when (request.circleMode) {
                 MathCircleDefinitionMode.RADIUS -> {
-                    val circleCenter = request.circleCenter ?: request.center
-                    val radius = request.circleRadiusPoint?.let { radiusPoint -> distance(circleCenter, radiusPoint) } ?: request.circleRadius ?: 90f
+                    val selectedCenter = request.selectedWidgetIds.firstOrNull()?.let { selectedId ->
+                        widgets.firstOrNull { it.id == selectedId }?.firstPointDocumentOrNull()
+                    }
+                    if (request.selectedWidgetIds.isNotEmpty() && selectedCenter == null) {
+                        return emptyList()
+                    }
+                    val circleCenter = selectedCenter ?: request.circleCenter ?: return emptyList()
+                    val radius = request.circleRadius ?: request.circleRadiusPoint?.let { radiusPoint -> distance(circleCenter, radiusPoint) } ?: return emptyList()
                     GeoObject.Circle(
                         centerX = circleCenter.x,
                         centerY = circleCenter.y,

@@ -515,8 +515,10 @@ class MathWidgetRenderer {
         val shouldHidePointCoordinateMeasurements =
             widget.geoObjects.any { it is GeoObject.Point } &&
                 widget.measurementDisplayMode.shouldShowPointCoordinates(selected)
-        val lineSegment = widget.geoObjects.firstOrNull { it is GeoObject.LineSegment } as? GeoObject.LineSegment
-        if (lineSegment != null) {
+        val hasScreenOverlayMeasurement = widget.geoObjects.any {
+            it is GeoObject.LineSegment || it is GeoObject.Circle
+        }
+        if (hasScreenOverlayMeasurement) {
             return null
         }
         val measurements = widget.measurements().let { items ->

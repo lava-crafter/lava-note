@@ -255,6 +255,8 @@ fun MathPageScreen(
     var axisMenuExpanded by remember(noteId) { mutableStateOf(false) }
     var moreMenuExpanded by remember(noteId) { mutableStateOf(false) }
     var stylusPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
+    var circleRadiusPreviewPinned by remember(noteId) { mutableStateOf(false) }
+    var circleThirdPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
     var mathEditorRequest by remember(noteId) {
         mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList()))
     }
@@ -354,6 +356,8 @@ fun MathPageScreen(
         mathEditorOperation = operation
         mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedWidgetIndex, mathWidgets.toList())
         stylusPointPreviewPinned = false
+        circleRadiusPreviewPinned = false
+        circleThirdPointPreviewPinned = false
         setMathSelectionPreview(null)
         pointSettingsWidgetIndex = null
         pointSettingsPreviewWidget = null
@@ -366,6 +370,8 @@ fun MathPageScreen(
         }
         showMathEditor = false
         stylusPointPreviewPinned = false
+        circleRadiusPreviewPinned = false
+        circleThirdPointPreviewPinned = false
         setMathSelectionPreview(null)
         selectedWidgetIndex = widgetIndex
         pointSettingsWidgetIndex = widgetIndex
@@ -394,6 +400,8 @@ fun MathPageScreen(
         mathEditorRequest = request
         selectedWidgetIndex = widgetIndex
         stylusPointPreviewPinned = false
+        circleRadiusPreviewPinned = false
+        circleThirdPointPreviewPinned = false
         setMathSelectionPreview(null)
         showMathEditor = true
     }
@@ -453,6 +461,26 @@ fun MathPageScreen(
                 mathEditorRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
         if (!showMathEditor || !supportsPinnedPointHover) {
             stylusPointPreviewPinned = false
+        }
+    }
+
+    LaunchedEffect(showMathEditor, mathEditorRequest.operation, mathEditorRequest.circleMode, mathEditorRequest.circlePoint2) {
+        val supportsCircleThirdPointHover =
+            mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
+                mathEditorRequest.circleMode == MathCircleDefinitionMode.THREE_POINT &&
+                mathEditorRequest.circlePoint2 != null
+        if (!showMathEditor || !supportsCircleThirdPointHover) {
+            circleThirdPointPreviewPinned = false
+        }
+    }
+
+    LaunchedEffect(showMathEditor, mathEditorRequest.operation, mathEditorRequest.circleMode, mathEditorRequest.circleCenter) {
+        val supportsCircleRadiusHover =
+            mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
+                mathEditorRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
+                mathEditorRequest.circleCenter != null
+        if (!showMathEditor || !supportsCircleRadiusHover) {
+            circleRadiusPreviewPinned = false
         }
     }
 
@@ -613,12 +641,22 @@ fun MathPageScreen(
 
                         mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
                             mathEditorRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
-                            mathEditorRequest.circleCenter != null -> {
+                            mathEditorRequest.circleCenter != null &&
+                            !circleRadiusPreviewPinned &&
+                            (mathEditorRequest.circleRadius == null || mathEditorRequest.circleRadiusPoint != null) -> {
                             val circleCenter = mathEditorRequest.circleCenter!!
                             mathEditorRequest.copy(
                                 circleRadiusPoint = selectionPoint,
                                 circleRadius = distance(circleCenter, selectionPoint)
                             )
+                        }
+
+                        mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
+                            mathEditorRequest.circleMode == MathCircleDefinitionMode.THREE_POINT &&
+                            mathEditorRequest.circlePoint1 != null &&
+                            mathEditorRequest.circlePoint2 != null &&
+                            !circleThirdPointPreviewPinned -> {
+                            mathEditorRequest.copy(circlePoint3 = selectionPoint)
                         }
 
                         else -> null
@@ -631,7 +669,13 @@ fun MathPageScreen(
                         when (event.actionMasked) {
                             MotionEvent.ACTION_HOVER_EXIT -> null
                             else -> target.widgetIndexOrNull(mathWidgets)?.takeIf { index ->
-                                mathEditorRequest.operation != MathEditorOperation.LINE || mathWidgets.getOrNull(index).isPointWidget()
+                                when {
+                                    mathEditorRequest.operation == MathEditorOperation.LINE -> mathWidgets.getOrNull(index).isPointWidget()
+                                    mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
+                                        mathEditorRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
+                                        mathEditorRequest.circleCenter == null -> mathWidgets.getOrNull(index).isPointWidget()
+                                    else -> true
+                                }
                             }
                         }
                     )
@@ -645,6 +689,23 @@ fun MathPageScreen(
                     )
                     if (supportsPinnedPointHover) {
                         stylusPointPreviewPinned = true
+                    }
+                    if (
+                        mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
+                        mathEditorRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
+                        mathEditorRequest.circleCenter != null &&
+                        updatedRequest.circleRadiusPoint != null
+                    ) {
+                        circleRadiusPreviewPinned = true
+                    }
+                    if (
+                        mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
+                        mathEditorRequest.circleMode == MathCircleDefinitionMode.THREE_POINT &&
+                        mathEditorRequest.circlePoint1 != null &&
+                        mathEditorRequest.circlePoint2 != null &&
+                        updatedRequest.circlePoint3 != null
+                    ) {
+                        circleThirdPointPreviewPinned = true
                     }
                     if (updatedRequest != mathEditorRequest) {
                         commitMathSelection(updatedRequest)
@@ -925,6 +986,8 @@ fun MathPageScreen(
                 onDismiss = {
                     showMathEditor = false
                     stylusPointPreviewPinned = false
+                    circleRadiusPreviewPinned = false
+                    circleThirdPointPreviewPinned = false
                     setMathSelectionPreview(null)
                 },
                 onRequestChange = { newRequest ->
@@ -936,7 +999,26 @@ fun MathPageScreen(
                     if (!supportsPinnedPointHover) {
                         stylusPointPreviewPinned = false
                     }
-                    if (newRequest.measurementDisplayMode != mathEditorRequest.measurementDisplayMode && updatedSelectedWidgetIndex != null && updatedSelectedWidgetIndex in mathWidgets.indices) {
+                    val supportsCircleRadiusHover =
+                        newRequest.operation == MathEditorOperation.CIRCLE &&
+                            newRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
+                            newRequest.circleCenter != null
+                    if (!supportsCircleRadiusHover || newRequest.circleRadiusPoint == null) {
+                        circleRadiusPreviewPinned = false
+                    }
+                    val supportsCircleThirdPointHover =
+                        newRequest.operation == MathEditorOperation.CIRCLE &&
+                            newRequest.circleMode == MathCircleDefinitionMode.THREE_POINT &&
+                            newRequest.circlePoint2 != null
+                    if (!supportsCircleThirdPointHover || newRequest.circlePoint3 == null) {
+                        circleThirdPointPreviewPinned = false
+                    }
+                    if (
+                        newRequest.measurementDisplayMode != mathEditorRequest.measurementDisplayMode &&
+                        updatedSelectedWidgetIndex != null &&
+                        updatedSelectedWidgetIndex in mathWidgets.indices &&
+                        mathWidgets[updatedSelectedWidgetIndex].matchesEditorOperation(newRequest.operation)
+                    ) {
                         updateMathWidget(updatedSelectedWidgetIndex) { widget ->
                             widget.copy(measurementDisplayMode = newRequest.measurementDisplayMode)
                         }
@@ -1144,6 +1226,18 @@ private enum class MathGestureMode {
     ROUTER,
     PAN,
     TRANSFORM
+}
+
+private fun MathWidget.matchesEditorOperation(operation: MathEditorOperation): Boolean {
+    return geoObjects.any { geoObject ->
+        when (operation) {
+            MathEditorOperation.POINT -> geoObject is GeoObject.Point
+            MathEditorOperation.LINE -> geoObject is GeoObject.LineSegment
+            MathEditorOperation.CIRCLE -> geoObject is GeoObject.Circle
+            MathEditorOperation.FUNCTION -> geoObject is GeoObject.FunctionGraph
+            else -> false
+        }
+    }
 }
 
 private fun MotionEvent.centroid(): Offset {
