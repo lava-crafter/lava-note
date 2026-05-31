@@ -19,6 +19,7 @@ limitations under the License.
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,12 @@ internal class CanvasDocumentState {
     val imageObjects = mutableStateListOf<ImageObjectData>()
     val inkBranches = mutableStateListOf<InkBranchMeta>()
     var activeInkBranchId by mutableStateOf(DEFAULT_INK_BRANCH_ID)
+    var layoutRevision by mutableIntStateOf(0)
+        private set
+
+    fun bumpLayoutRevision() {
+        layoutRevision += 1
+    }
 
     fun clearForReload() {
         synchronized(drawingData.lock) {
@@ -56,6 +63,7 @@ internal class CanvasDocumentState {
         imageObjects.clear()
         inkBranches.clear()
         activeInkBranchId = DEFAULT_INK_BRANCH_ID
+        bumpLayoutRevision()
     }
 
     fun applyLoadResult(result: NoteLoadResult) {
@@ -73,6 +81,7 @@ internal class CanvasDocumentState {
         inkBranches.clear()
         inkBranches.addAll(result.inkBranches)
         activeInkBranchId = result.activeInkBranchId
+        bumpLayoutRevision()
     }
 
     fun applyInkBranchContent(
@@ -89,6 +98,7 @@ internal class CanvasDocumentState {
         inkBranches.clear()
         inkBranches.addAll(branches)
         activeInkBranchId = content.branchId
+        bumpLayoutRevision()
     }
 
     fun applyInkBranches(branches: List<InkBranchMeta>) {
@@ -108,11 +118,16 @@ internal class CanvasDocumentState {
     fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
         if (index in mathWidgets.indices) {
             mathWidgets[index] = updater(mathWidgets[index])
+            bumpLayoutRevision()
         }
     }
 
     fun addMathWidgets(newWidgets: List<MathWidget>) {
+        if (newWidgets.isEmpty()) {
+            return
+        }
         mathWidgets.addAll(newWidgets)
+        bumpLayoutRevision()
     }
 
     fun snapshotForExport(

@@ -64,7 +64,7 @@ internal class PdfRenderCoordinator private constructor(
         private const val MAX_ACTIVE_RENDERS: Int = 2
         private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_PER_PAGE: Int = 4
         private const val MAX_IN_FLIGHT_VIEWPORT_REQUESTS_TOTAL: Int = 12
-        private const val ENABLE_DEBUG_RENDER_LOGS: Boolean = true
+        private const val ENABLE_DEBUG_RENDER_LOGS: Boolean = false
 
         @Volatile
         private var instance: PdfRenderCoordinator? = null

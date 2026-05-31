@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class CanvasPdfImportController(
     private val noteId: Long,
@@ -31,6 +32,8 @@ internal class CanvasPdfImportController(
     private val flushPersistence: suspend () -> Unit,
     private val scope: CoroutineScope,
 ) {
+    private val importInFlight = AtomicBoolean(false)
+
     fun importPdf(
         sourceUri: Uri,
         insertionPoint: PdfImportInsertionPoint,
@@ -47,6 +50,11 @@ internal class CanvasPdfImportController(
             currentPageIndex,
             pageCount,
         )
+        if (!importInFlight.compareAndSet(false, true)) {
+            return scope.launch {
+                onError("PDF import is already in progress.")
+            }
+        }
         return scope.launch {
             onStarted()
             try {
@@ -70,6 +78,7 @@ internal class CanvasPdfImportController(
                 }
                 onError(throwable.message?.takeIf { it.isNotBlank() } ?: "Unable to import PDF.")
             } finally {
+                importInFlight.set(false)
                 onFinished()
             }
         }

@@ -343,7 +343,7 @@ class NoteContentRepository(
                 "imported_pdf_${UUID.randomUUID()}"
             }
             val safeFileName = if (sourceFileName.endsWith(".pdf", ignoreCase = true)) sourceFileName else "$sourceFileName.pdf"
-            val targetFileName = safeFileName.sanitizeFileName()
+            val targetFileName = pdfAssetsDir.uniqueFileName(safeFileName.sanitizeFileName().ifBlank { "imported.pdf" })
             val targetFile = File(pdfAssetsDir, targetFileName)
 
             try {
@@ -687,6 +687,20 @@ class NoteContentRepository(
 
 private fun String.sanitizeFileName(): String {
     return replace(Regex("[^A-Za-z0-9._-]"), "_")
+}
+
+private fun File.uniqueFileName(preferredName: String): String {
+    val safeName = preferredName.ifBlank { "imported.pdf" }
+    val dotIndex = safeName.lastIndexOf('.').takeIf { it > 0 }
+    val baseName = dotIndex?.let { safeName.substring(0, it) } ?: safeName
+    val extension = dotIndex?.let { safeName.substring(it) }.orEmpty()
+    var candidate = safeName
+    var suffix = 1
+    while (File(this, candidate).exists()) {
+        candidate = "$baseName-$suffix$extension"
+        suffix += 1
+    }
+    return candidate
 }
 
 internal fun normalizedSupportedImageExtension(extension: String?): String? {

@@ -34,7 +34,7 @@ import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.model.ToolType
 
-private const val ENABLE_STROKE_HANDOFF_DIAGNOSTICS = true
+private const val ENABLE_STROKE_HANDOFF_DIAGNOSTICS = false
 
 internal class InkStrokeInputHandler(
     private val state: CanvasUiState,

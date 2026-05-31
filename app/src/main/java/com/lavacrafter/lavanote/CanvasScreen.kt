@@ -227,7 +227,15 @@ fun CanvasScreen(
     val pdfImport = dialogState.pdfImport
     val imageImport = dialogState.imageImport
     val pdfExport = dialogState.pdfExport
+    var noteLoading by remember(noteId) { mutableStateOf(true) }
+    val documentMutationBlocked = noteLoading || pdfImport.inFlight
+    val documentMutationBlockedMessage = when {
+        noteLoading -> "笔记还没加载好，请稍候。"
+        pdfImport.inFlight -> "PDF 正在导入，请稍候。"
+        else -> "当前操作尚未完成，请稍候。"
+    }
     val modalUiVisible =
+        documentMutationBlocked ||
         pdfExport.showExportScreen ||
             pdfImport.showDialog ||
             pdfImport.errorMessage != null ||
@@ -290,6 +298,14 @@ fun CanvasScreen(
 
     fun markRealtimeInputActive() {
         historyCanvasViewRef.value?.markRealtimeInputActive()
+    }
+
+    fun notifyIfDocumentMutationBlocked(): Boolean {
+        if (!documentMutationBlocked) {
+            return false
+        }
+        Toast.makeText(context, documentMutationBlockedMessage, Toast.LENGTH_SHORT).show()
+        return true
     }
 
     fun replaceImageObject(updated: ImageObjectData) {
@@ -430,12 +446,17 @@ fun CanvasScreen(
         }
     }
     LaunchedEffect(noteId, pdfImport.refreshToken) {
-        val loadResult = loadController.loadNote()
-        clearFinishedStrokeHandoffOverlay()
-        loadUiResetController.resetAfterLoad(
-            loadResult = loadResult,
-            defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
-        )
+        noteLoading = true
+        try {
+            val loadResult = loadController.loadNote()
+            clearFinishedStrokeHandoffOverlay()
+            loadUiResetController.resetAfterLoad(
+                loadResult = loadResult,
+                defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
+            )
+        } finally {
+            noteLoading = false
+        }
     }
     
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
@@ -718,6 +739,9 @@ fun CanvasScreen(
         }
 
         fun addNextPage() {
+            if (notifyIfDocumentMutationBlocked()) {
+                return
+            }
             pageController.addNextPageAndScrollToIt(
                 currentOffsetX = offsetX,
                 viewportWidth = maxWidth,
@@ -779,7 +803,7 @@ fun CanvasScreen(
             viewportTransformProvider = { viewportTransformState.value },
             currentCanvasScaleProvider = ::currentCanvasScale,
             currentPageLayoutProvider = { pageLayout },
-            currentDocumentHeightPxProvider = { viewportController.currentDocumentHeightPx() },
+            currentDocumentHeightPxProvider = { pageLayout?.documentHeightPx ?: viewportController.currentDocumentHeightPx() },
             currentViewportWidthPxProvider = { maxWidth },
             currentViewportHeightPxProvider = { maxHeight },
             canvasConfigProvider = { canvasConfig },
@@ -788,7 +812,7 @@ fun CanvasScreen(
                     pageLayout = pageLayout,
                     documentPoint = point,
                     fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
-                    fallbackPageHeightPx = viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat()
+                    fallbackPageHeightPx = pageLayout?.documentHeightPx ?: viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat()
                 )
             },
             displayRefreshRateProvider = { displayRefreshRate },
@@ -928,6 +952,9 @@ fun CanvasScreen(
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inProgressViewRef.value = it },
                     onLowLatencyTouchEvent = { inkView, rawEvent ->
+                        if (documentMutationBlocked) {
+                            true
+                        } else {
                         val position = Offset(rawEvent.x, rawEvent.y)
                         val fastScrollHit = isFastScrollGutterHit(
                             position = position,
@@ -941,6 +968,7 @@ fun CanvasScreen(
                         } else {
                             markRealtimeInputActive()
                             lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                        }
                         }
                     },
                     onFinishedInkStrokes = { inkView, strokes ->
@@ -1069,7 +1097,7 @@ fun CanvasScreen(
                     )
                 },
                 onSwitchInkBranch = { branchId ->
-                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
@@ -1088,7 +1116,7 @@ fun CanvasScreen(
                     }
                 },
                 onRenameInkBranch = { branchId, name ->
-                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
@@ -1101,7 +1129,7 @@ fun CanvasScreen(
                     }
                 },
                 onDuplicateInkBranch = { branchId, name ->
-                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
@@ -1118,7 +1146,7 @@ fun CanvasScreen(
                     }
                 },
                 onDeleteInkBranch = { branchId ->
-                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
@@ -1142,7 +1170,7 @@ fun CanvasScreen(
                     }
                 },
                 onCreateInkBranchFromCurrent = { name ->
-                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
@@ -1159,7 +1187,7 @@ fun CanvasScreen(
                     }
                 },
                 onCreateEmptyInkBranch = { name ->
-                    if (branchActionInFlight) return@CanvasOverlayLayer
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
@@ -1188,6 +1216,9 @@ fun CanvasScreen(
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
                 onAddPage = ::addNextPage,
+                documentMutationBlocked = documentMutationBlocked,
+                documentMutationBlockedMessage = documentMutationBlockedMessage,
+                showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
             )
             val importExportActions = rememberCanvasImportExportActions(
                 uiState = CanvasImportExportUiState.from(
@@ -1202,6 +1233,9 @@ fun CanvasScreen(
                     pdfExportController = pdfExportController,
                     setPendingPdfExportOptions = { pendingPdfExportOptions = it },
                     launchPdfExport = { exportFileName -> pdfExportLauncher.launch(exportFileName) },
+                    documentMutationBlocked = documentMutationBlocked,
+                    documentMutationBlockedMessage = documentMutationBlockedMessage,
+                    showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
                 ),
             )
             val mathActions = rememberCanvasMathActions(
@@ -1235,7 +1269,7 @@ fun CanvasScreen(
             )
             val dialogActions = rememberCanvasDialogActions(
                 onPdfImportInsertionPointChange = { pdfImport.insertionPoint = it },
-                onDismissPdfImportDialog = { pdfImport.showDialog = false },
+                onDismissPdfImportDialog = { if (!pdfImport.inFlight) pdfImport.showDialog = false },
                 onDismissPdfExportScreen = { if (!pdfExport.inFlight) pdfExport.showExportScreen = false },
                 onDismissPdfImportError = { pdfImport.errorMessage = null },
                 onDismissImageImportError = { imageImport.errorMessage = null },
@@ -1270,7 +1304,36 @@ fun CanvasScreen(
                     currentMathPageWidgets = mathController.currentMathPageWidgets(),
                 ),
             )
+            when {
+                noteLoading -> CanvasBlockingStatusOverlay("正在加载笔记...")
+                pdfImport.inFlight -> CanvasBlockingStatusOverlay("正在导入 PDF...")
+            }
         },
     )
 }
+}
+
+@Composable
+private fun BoxScope.CanvasBlockingStatusOverlay(message: String) {
+    Box(
+        modifier = Modifier
+            .matchParentSize()
+            .background(ComposeColor.Black.copy(alpha = 0.18f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 6.dp,
+            shape = MaterialTheme.shapes.large,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator()
+                Text(text = message, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
 }

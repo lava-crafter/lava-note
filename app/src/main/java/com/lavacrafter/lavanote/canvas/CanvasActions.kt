@@ -125,6 +125,10 @@ internal fun rememberCanvasImportExportLaunchActions(
         CanvasImportExportLaunchActions(
             onPdfImportResult = { uri ->
                 val selectedUri = uri ?: return@CanvasImportExportLaunchActions
+                if (pdfImport.inFlight) {
+                    showToast("PDF import is already in progress.")
+                    return@CanvasImportExportLaunchActions
+                }
                 pdfImportController.importPdf(
                     sourceUri = selectedUri,
                     insertionPoint = pdfImport.insertionPoint,
@@ -149,6 +153,10 @@ internal fun rememberCanvasImportExportLaunchActions(
             },
             onImageImportResult = { uri ->
                 val selectedUri = uri ?: return@CanvasImportExportLaunchActions
+                if (pdfImport.inFlight) {
+                    showToast("PDF import is still in progress.")
+                    return@CanvasImportExportLaunchActions
+                }
                 imageImportController.importImage(
                     sourceUri = selectedUri,
                     pageIndex = imageImport.anchorPageIndex,
@@ -172,6 +180,10 @@ internal fun rememberCanvasImportExportLaunchActions(
             },
             onPdfExportResult = { uri ->
                 val targetUri = uri ?: return@CanvasImportExportLaunchActions
+                if (pdfImport.inFlight) {
+                    showToast("PDF import is still in progress.")
+                    return@CanvasImportExportLaunchActions
+                }
                 pdfExportController.exportToUri(
                     targetUri = targetUri,
                     options = pendingPdfExportOptionsProvider(),
@@ -208,6 +220,9 @@ internal data class CanvasImportExportUiState(
     val pdfExportController: CanvasPdfExportController,
     val setPendingPdfExportOptions: (NotePdfExportOptions?) -> Unit,
     val launchPdfExport: (String) -> Unit,
+    val documentMutationBlocked: Boolean,
+    val documentMutationBlockedMessage: String,
+    val showToast: (String) -> Unit,
 ) {
     companion object {
         fun from(
@@ -222,6 +237,9 @@ internal data class CanvasImportExportUiState(
             pdfExportController: CanvasPdfExportController,
             setPendingPdfExportOptions: (NotePdfExportOptions?) -> Unit,
             launchPdfExport: (String) -> Unit,
+            documentMutationBlocked: Boolean,
+            documentMutationBlockedMessage: String,
+            showToast: (String) -> Unit,
         ): CanvasImportExportUiState {
             return CanvasImportExportUiState(
                 currentPageIndex = currentPageIndex,
@@ -235,6 +253,9 @@ internal data class CanvasImportExportUiState(
                 pdfExportController = pdfExportController,
                 setPendingPdfExportOptions = setPendingPdfExportOptions,
                 launchPdfExport = launchPdfExport,
+                documentMutationBlocked = documentMutationBlocked,
+                documentMutationBlockedMessage = documentMutationBlockedMessage,
+                showToast = showToast,
             )
         }
     }
@@ -292,7 +313,18 @@ internal fun rememberCanvasToolbarActions(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
+    documentMutationBlocked: Boolean = false,
+    documentMutationBlockedMessage: String = "Please wait for the current operation to finish.",
+    showToast: (String) -> Unit = {},
 ): CanvasToolbarActions {
+    fun runIfUnblocked(action: () -> Unit) {
+        if (documentMutationBlocked) {
+            showToast(documentMutationBlockedMessage)
+            return
+        }
+        action()
+    }
+
     return CanvasToolbarActions(
         onToolbarPositionChanged = { newPos -> onToolbarConfigChange(toolbarConfig.copy(position = newPos)) },
         onToolbarBoundsChanged = onToolbarBoundsChange,
@@ -302,28 +334,39 @@ internal fun rememberCanvasToolbarActions(
         onSelectedPenPresetIdChange = { routeBindings.selectedPenPresetId = it },
         onSelectedHighlighterPresetIdChange = { routeBindings.selectedHighlighterPresetId = it },
         onEraserSizeChange = { routeBindings.eraserSize = it },
-        onUndo = onUndo,
-        onRedo = onRedo,
-        onAddPage = onAddPage,
+        onUndo = { runIfUnblocked(onUndo) },
+        onRedo = { runIfUnblocked(onRedo) },
+        onAddPage = { runIfUnblocked(onAddPage) },
     )
 }
 
 internal fun rememberCanvasImportExportActions(
     uiState: CanvasImportExportUiState,
 ): CanvasImportExportActions {
+    fun blockIfNeeded(): Boolean {
+        if (!uiState.documentMutationBlocked) {
+            return false
+        }
+        uiState.showToast(uiState.documentMutationBlockedMessage)
+        return true
+    }
+
     return CanvasImportExportActions(
         onOpenPdfImport = {
+            if (blockIfNeeded()) return@CanvasImportExportActions
             uiState.pdfImport.insertionPoint = PdfImportInsertionPoint.AFTER_CURRENT_PAGE
             uiState.pdfImport.anchorPageIndex = uiState.currentPageIndex
             uiState.pdfImport.anchorPageCount = uiState.pageCount
             uiState.pdfImport.showDialog = true
         },
         onChoosePdfImport = {
+            if (blockIfNeeded()) return@CanvasImportExportActions
             uiState.pdfImport.showDialog = false
             uiState.pdfImport.errorMessage = null
             uiState.pdfImportLauncher(arrayOf("application/pdf"))
         },
         onImportImage = {
+            if (blockIfNeeded()) return@CanvasImportExportActions
             val targetPageSpec = uiState.pageLayoutProvider()?.pageSpec(uiState.currentPageIndex)
             if (targetPageSpec == null) {
                 uiState.imageImport.errorMessage = "Unable to resolve current page."
@@ -336,6 +379,7 @@ internal fun rememberCanvasImportExportActions(
         },
         onImportImageError = { uiState.imageImport.errorMessage = it },
         onOpenPdfExport = {
+            if (blockIfNeeded()) return@CanvasImportExportActions
             uiState.pdfExportController.openExportScreen(
                 isExportInFlight = uiState.pdfExport.inFlight,
                 onReady = { fileName ->
@@ -345,6 +389,7 @@ internal fun rememberCanvasImportExportActions(
             )
         },
         onConfirmPdfExport = { fileName, options ->
+            if (blockIfNeeded()) return@CanvasImportExportActions
             uiState.pdfExportController.requestExportWithFilePicker(
                 isExportInFlight = uiState.pdfExport.inFlight,
                 fileName = fileName,

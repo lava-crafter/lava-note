@@ -67,6 +67,7 @@ internal class CanvasImageImportController(
 
                 if (documentState.activeInkBranchId == branchId) {
                     documentState.imageObjects.add(result.imageObject)
+                    documentState.bumpLayoutRevision()
                     synchronized(documentState.drawingData.lock) {
                         historyController.addUndoAction(com.lavacrafter.notes.data.HistoryAction.AddImageObject(result.imageObject))
                         historyController.clearRedo()

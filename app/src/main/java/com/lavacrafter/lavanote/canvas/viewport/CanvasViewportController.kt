@@ -45,6 +45,7 @@ internal class CanvasViewportController(
     private val pageContentsProvider: () -> List<PageContentData>,
     private val imageObjectsProvider: () -> List<ImageObjectData>,
     private val mathWidgetsProvider: () -> List<MathWidget>,
+    private val layoutRevisionProvider: () -> Int,
     private val strokePageCountProvider: () -> Int,
     private val noteDao: NoteDao,
     private val persistChanges: (String, suspend () -> Unit) -> Job,
@@ -52,6 +53,20 @@ internal class CanvasViewportController(
     private val historyRedrawBridge: CanvasHistoryRedrawBridge,
     private val onViewportFlingFinished: () -> Unit,
 ) {
+    private data class PageLayoutCacheKey(
+        val pageWidthPx: Float,
+        val pageHeightPx: Float,
+        val pageGapPx: Float,
+        val minimumPageCount: Int,
+        val strokePageCount: Int,
+        val legacyDocumentHeightPx: Float?,
+        val legacyPageHeightPx: Float?,
+        val layoutRevision: Int,
+    )
+
+    private var cachedPageLayoutKey: PageLayoutCacheKey? = null
+    private var cachedPageLayout: PageLayout? = null
+
     fun canvasTopInsetPx(toolbarHeightPx: Float, canvasTopGapPx: Float): Float {
         val bounds = state.toolbarBoundsPx ?: return state.statusBarHeightPx + toolbarHeightPx + canvasTopGapPx
         val toolbarTouchesTop = bounds.top <= (state.statusBarHeightPx + canvasTopGapPx * 2f)
@@ -66,6 +81,22 @@ internal class CanvasViewportController(
         val canvasConfig = defaultCanvasConfigProvider()
         val pageWidthPx = state.savedCanvasWidth ?: canvasConfig.dimensions?.width?.toFloat() ?: return null
         val pageHeightPx = state.savedCanvasPageHeight ?: canvasConfig.dimensions?.height?.toFloat() ?: return null
+        val pageGapPx = canvasPageGapPxProvider()
+        val layoutRevision = layoutRevisionProvider()
+        val strokePageCount = strokePageCountProvider()
+        cachedPageLayoutKey?.let { key ->
+            if (
+                key.pageWidthPx == pageWidthPx &&
+                key.pageHeightPx == pageHeightPx &&
+                key.pageGapPx == pageGapPx &&
+                key.legacyDocumentHeightPx == state.savedCanvasHeight &&
+                key.legacyPageHeightPx == state.savedCanvasPageHeight &&
+                key.layoutRevision == layoutRevision &&
+                key.strokePageCount == strokePageCount
+            ) {
+                cachedPageLayout?.let { return it }
+            }
+        }
         val pageContents = pageContentsProvider()
         val imageObjects = imageObjectsProvider()
         val mathWidgets = mathWidgetsProvider()
@@ -74,17 +105,33 @@ internal class CanvasViewportController(
             (pageContents.maxOfOrNull { it.pageIndex } ?: -1) + 1,
             (imageObjects.maxOfOrNull { it.pageIndex } ?: -1) + 1,
             (mathWidgets.maxOfOrNull { it.pageIndex } ?: -1) + 1,
-            strokePageCountProvider()
+            strokePageCount
         )
+        val cacheKey = PageLayoutCacheKey(
+            pageWidthPx = pageWidthPx,
+            pageHeightPx = pageHeightPx,
+            pageGapPx = pageGapPx,
+            minimumPageCount = minimumPageCount,
+            strokePageCount = strokePageCount,
+            legacyDocumentHeightPx = state.savedCanvasHeight,
+            legacyPageHeightPx = state.savedCanvasPageHeight,
+            layoutRevision = layoutRevision,
+        )
+        if (cacheKey == cachedPageLayoutKey) {
+            cachedPageLayout?.let { return it }
+        }
         return PageLayout.build(
             pageContents = pageContents,
             defaultPageWidthPx = pageWidthPx,
             defaultPageHeightPx = pageHeightPx,
-            pageGapPx = canvasPageGapPxProvider(),
+            pageGapPx = pageGapPx,
             minimumPageCount = minimumPageCount,
             legacyDocumentHeightPx = state.savedCanvasHeight,
             legacyPageHeightPx = state.savedCanvasPageHeight
-        )
+        ).also { layout ->
+            cachedPageLayoutKey = cacheKey
+            cachedPageLayout = layout
+        }
     }
 
     fun persistCanvasMetrics() {

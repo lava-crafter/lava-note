@@ -153,6 +153,7 @@ internal fun rememberCanvasSession(
             pageContentsProvider = { documentState.pageContents },
             imageObjectsProvider = { documentState.imageObjects },
             mathWidgetsProvider = { documentState.mathWidgets },
+            layoutRevisionProvider = { documentState.layoutRevision },
             strokePageCountProvider = {
                 documentState.drawingData.maxPageIndex() + 1
             },
