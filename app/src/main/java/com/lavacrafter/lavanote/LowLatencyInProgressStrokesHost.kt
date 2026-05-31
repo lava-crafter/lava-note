@@ -7,6 +7,7 @@ import androidx.ink.authoring.InProgressStrokesView
 
 internal class LowLatencyInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context) {
     private var lastClipRect: Rect? = null
+    var lastClipStateInvalid: Boolean = false
 
     val inProgressView: InProgressStrokesView = InProgressStrokesView(context).apply {
         setBackgroundColor(Color.TRANSPARENT)

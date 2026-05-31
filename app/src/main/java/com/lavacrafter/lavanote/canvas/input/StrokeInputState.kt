@@ -54,6 +54,10 @@ internal class StrokeInputState(private val uiState: CanvasUiState) {
         get() = uiState.activeStrokePageBounds
         set(value) { uiState.activeStrokePageBounds = value }
 
+    var activeStrokeInputBounds: RectF?
+        get() = uiState.activeStrokeInputBounds
+        set(value) { uiState.activeStrokeInputBounds = value }
+
     var inProgressStrokeClipBounds: RectF?
         get() = uiState.inProgressStrokeClipBounds
         set(value) { uiState.inProgressStrokeClipBounds = value }

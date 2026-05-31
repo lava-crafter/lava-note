@@ -33,6 +33,7 @@ import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
 import com.lavacrafter.notes.SelectionOverlayView
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -48,8 +49,6 @@ import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskPath
-
-private const val LONG_NOTE_INK_EXPERIMENT_TAG = "LongNoteInkExperiment"
 
 internal data class CanvasSurfaceContentState(
     val drawingData: DrawingData,
@@ -335,24 +334,29 @@ internal fun BoxScope.CanvasSurfaceLayer(
             },
             update = { host ->
                 val inkView = host.inProgressView
-                val screenClipRect = renderState.inProgressStrokeClipBounds
+                val requestedClipRect = renderState.inProgressStrokeClipBounds
+                val shouldBeVisible = renderState.inProgressOverlayVisible
                 val previousClipRect = inkView.clipBounds?.let(::AndroidRect)
-                if (!sameRect(previousClipRect, screenClipRect)) {
-                    val outsideHost = screenClipRect != null && (
-                        screenClipRect.right <= 0 ||
-                            screenClipRect.bottom <= 0 ||
-                            screenClipRect.left >= host.width ||
-                            screenClipRect.top >= host.height
-                        )
-                    Log.d(
+                val outsideHost = requestedClipRect != null && (
+                    requestedClipRect.right <= 0 ||
+                        requestedClipRect.bottom <= 0 ||
+                        requestedClipRect.left >= host.width ||
+                        requestedClipRect.top >= host.height
+                    )
+                val invalidClip = shouldBeVisible && requestedClipRect != null && (requestedClipRect.isEmpty || outsideHost)
+                if (invalidClip && !host.lastClipStateInvalid) {
+                    Log.w(
                         LONG_NOTE_INK_EXPERIMENT_TAG,
-                        "clipUpdate: clip=$screenClipRect host=${host.width}x${host.height} empty=${screenClipRect?.isEmpty ?: true} outsideHost=$outsideHost"
+                        "clipUpdate invalid: clip=$requestedClipRect host=${host.width}x${host.height} empty=${requestedClipRect.isEmpty} outsideHost=$outsideHost"
                     )
                 }
-                host.setClipRect(screenClipRect)
-                inkView.clipBounds = screenClipRect
-                inkView.maskPath = screenClipRect.toInProgressStrokeMaskPath(host.width, host.height)
-                val shouldBeVisible = renderState.inProgressOverlayVisible
+                host.lastClipStateInvalid = invalidClip
+                val appliedClipRect = if (shouldBeVisible && !invalidClip) requestedClipRect else null
+                if (!sameRect(previousClipRect, appliedClipRect)) {
+                    host.setClipRect(appliedClipRect)
+                }
+                inkView.clipBounds = appliedClipRect
+                inkView.maskPath = appliedClipRect.toInProgressStrokeMaskPath(host.width, host.height)
                 host.visibility = android.view.View.VISIBLE
                 host.alpha = if (shouldBeVisible) 1f else 0f
                 inkView.visibility = android.view.View.VISIBLE

@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.canvas.input
 
+import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasConfig
@@ -22,4 +23,15 @@ internal data class CanvasInputEnvironment(
     val currentStrokeUnitLengthCm: () -> Float,
     val selectedToolType: () -> ToolType,
     val palmRejectionEnabled: () -> Boolean,
-)
+) {
+    fun resolvePageRect(pageSpec: PageSpec): RectF {
+        return currentPageLayout()?.pageRect(pageSpec)
+            ?: RectF(0f, pageSpec.topPx, pageSpec.widthPx, pageSpec.bottomPx)
+    }
+
+    fun resolveInputAcceptRect(pageRect: RectF): RectF {
+        val currentScale = currentCanvasScale().coerceAtLeast(0.001f)
+        val margin = maxOf(currentBrush().size * 2f, 24f / currentScale)
+        return RectF(pageRect).apply { inset(-margin, -margin) }
+    }
+}

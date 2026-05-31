@@ -87,6 +87,7 @@ internal class CanvasInputState(private val state: CanvasUiState) {
     var activePointerId by state::activePointerId
     var activeStrokePageIndex by state::activeStrokePageIndex
     var activeStrokePageBounds by state::activeStrokePageBounds
+    var activeStrokeInputBounds by state::activeStrokeInputBounds
     var inProgressStrokeClipBounds by state::inProgressStrokeClipBounds
     var activeStrokeEventToDocumentMatrix by state::activeStrokeEventToDocumentMatrix
     var touchNavigationActive by state::touchNavigationActive
@@ -130,6 +131,7 @@ internal class CanvasUiState(
     var activePointerId by mutableStateOf(-1)
     var activeStrokePageIndex by mutableStateOf<Int?>(null)
     var activeStrokePageBounds by mutableStateOf<RectF?>(null)
+    var activeStrokeInputBounds by mutableStateOf<RectF?>(null)
     var inProgressStrokeClipBounds by mutableStateOf<RectF?>(null)
     var activeStrokeEventToDocumentMatrix by mutableStateOf<Matrix?>(null)
     var touchNavigationActive by mutableStateOf(false)

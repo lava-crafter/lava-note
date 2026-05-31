@@ -22,6 +22,8 @@ import android.os.Looper
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
@@ -35,8 +37,6 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private const val ENABLE_FINISHED_STROKE_HANDOFF_OVERLAY = false
 private const val ENABLE_STROKE_HANDOFF_OVERLAY_DIAGNOSTICS = false
-private const val LONG_NOTE_INK_EXPERIMENT_TAG = "LongNoteInkExperiment"
-private const val ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS = true
 private const val FINISHED_INK_FORCE_REMOVE_DELAY_MS = 150L
 
 internal class CanvasStrokeController(
@@ -128,6 +128,10 @@ internal class CanvasStrokeController(
         state.inProgressStrokeId = null
         state.inProgressInkId = null
         state.activePointerId = -1
+        state.activeStrokePageIndex = null
+        state.activeStrokePageBounds = null
+        state.activeStrokeInputBounds = null
+        state.inProgressStrokeClipBounds = null
         state.activeStrokeEventToDocumentMatrix = null
         state.inProgressOverlayVisible = false
         onRefreshInProgressOverlayVisibility()
@@ -157,114 +161,115 @@ internal class CanvasStrokeController(
             return 0
         }
         val finishedEntries = finished.entries.toList()
+        if (finishedEntries.isEmpty()) {
+            return 0
+        }
         logHandoffState("commitAndDrainFinishedSdkStrokes:enter", inkView, finishedEntries.size)
         logDiagnostics(
             "commitAndDrainFinishedSdkStrokes: enter finishedCount=${finishedEntries.size} activePointerId=${state.activePointerId} inProgressInkId=${state.inProgressInkId} inProgressStrokeId=${state.inProgressStrokeId} overlayVisible=${state.inProgressOverlayVisible}"
         )
-        if (finishedEntries.isNotEmpty()) {
-            for ((inkId, inkStroke) in finishedEntries) {
-                val pendingStroke = pendingStrokesByInkId[inkId]
-                val shouldCommit = markCommittedOnce(inkId)
-                var removedStrokeId: Int? = pendingStroke?.id
-                var committedStrokeId: Int? = null
-                var handoffOverlayOwnsStroke = false
-                try {
-                    if (shouldCommit) {
-                        val fallbackBrush = pendingStroke?.brush ?: inProgressInkBrushes[inkId] ?: currentBrushProvider()
-                        val fallbackPageIndex = pendingStroke?.pageIndex ?: state.activeStrokePageIndex ?: 0
-                        val fallbackStrokeId = pendingStroke?.id ?: inkBackend.allocateStrokeId()
-                        val renderReadyStroke = inkBackend.buildStrokeFromInkStroke(
-                            fallbackStrokeId,
-                            fallbackBrush,
-                            inkStroke,
-                            fallbackPageIndex,
-                            pendingStroke?.points ?: emptyList(),
-                            pendingStroke?.strokeUnitLengthCm ?: currentStrokeUnitLengthCmProvider()
-                        )
-                        val pendingBounds = pendingStroke?.bounds
-                        val sdkBounds = renderReadyStroke.bounds
-                        val resolvedBounds = pendingBounds ?: sdkBounds
-                        val mergedStroke = if (resolvedBounds != renderReadyStroke.bounds) {
-                            renderReadyStroke.copy(bounds = resolvedBounds)
-                        } else {
-                            renderReadyStroke
-                        }
-                        removedStrokeId = mergedStroke.id
-                        handoffOverlayOwnsStroke = addStrokeToHandoffOverlay(mergedStroke, inkId)
-
-                        if (pendingStroke != null) {
-                            if (ENABLE_STROKE_HANDOFF_OVERLAY_DIAGNOSTICS && pendingBounds == null && sdkBounds != null) {
-                                Log.w(
-                                    "CanvasScreen",
-                                    "commitAndDrainFinishedSdkStrokes: pending bounds missing, sdkBounds=$sdkBounds strokeId=${pendingStroke.id}"
-                                )
-                            } else if (ENABLE_STROKE_HANDOFF_OVERLAY_DIAGNOSTICS && sdkBounds != null && pendingBounds != null) {
-                                val pendingArea = pendingBounds.width().coerceAtLeast(1f) * pendingBounds.height().coerceAtLeast(1f)
-                                val sdkArea = sdkBounds.width().coerceAtLeast(1f) * sdkBounds.height().coerceAtLeast(1f)
-                                val areaRatio = if (pendingArea > sdkArea) pendingArea / sdkArea else sdkArea / pendingArea
-                                if (areaRatio > 6f) {
-                                    Log.w(
-                                        "CanvasScreen",
-                                        "commitAndDrainFinishedSdkStrokes: SDK/pending bounds diverge strokeId=${pendingStroke.id} areaRatio=$areaRatio pending=$pendingBounds sdk=$sdkBounds"
-                                    )
-                                }
-                            }
-
-                            onCommitFinishedStroke(mergedStroke)
-                            committedCount += 1
-                            committedStrokeId = mergedStroke.id
-                            logCommit(inkId, mergedStroke.id, StrokeCommitSource.SdkFinished)
-                        } else {
-                            onCommitFinishedStroke(mergedStroke)
-                            committedCount += 1
-                            committedStrokeId = mergedStroke.id
-                            Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
-                        }
+        for ((inkId, inkStroke) in finishedEntries) {
+            val pendingStroke = pendingStrokesByInkId[inkId]
+            val shouldCommit = markCommittedOnce(inkId)
+            var removedStrokeId: Int? = pendingStroke?.id
+            var committedStrokeId: Int? = null
+            var handoffOverlayOwnsStroke = false
+            try {
+                if (shouldCommit) {
+                    val fallbackBrush = pendingStroke?.brush ?: inProgressInkBrushes[inkId] ?: currentBrushProvider()
+                    val fallbackPageIndex = pendingStroke?.pageIndex ?: state.activeStrokePageIndex ?: 0
+                    val fallbackStrokeId = pendingStroke?.id ?: inkBackend.allocateStrokeId()
+                    val renderReadyStroke = inkBackend.buildStrokeFromInkStroke(
+                        fallbackStrokeId,
+                        fallbackBrush,
+                        inkStroke,
+                        fallbackPageIndex,
+                        pendingStroke?.points ?: emptyList(),
+                        pendingStroke?.strokeUnitLengthCm ?: currentStrokeUnitLengthCmProvider()
+                    )
+                    val pendingBounds = pendingStroke?.bounds
+                    val sdkBounds = renderReadyStroke.bounds
+                    val resolvedBounds = pendingBounds ?: sdkBounds
+                    val mergedStroke = if (resolvedBounds != renderReadyStroke.bounds) {
+                        renderReadyStroke.copy(bounds = resolvedBounds)
+                    } else {
+                        renderReadyStroke
                     }
-                } catch (t: Throwable) {
-                    Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: commit failed inkId=$inkId", t)
-                    if (shouldCommit && pendingStroke != null) {
-                        runCatching {
-                            handoffOverlayOwnsStroke = addStrokeToHandoffOverlay(pendingStroke, inkId)
-                            onCommitFinishedStroke(pendingStroke)
-                            committedCount += 1
-                            removedStrokeId = pendingStroke.id
-                            committedStrokeId = pendingStroke.id
-                            Log.w("CanvasScreen", commitLogMessage(inkId, pendingStroke.id, StrokeCommitSource.PendingFallback))
-                        }.onFailure { fallbackError ->
+                    removedStrokeId = mergedStroke.id
+                    handoffOverlayOwnsStroke = addStrokeToHandoffOverlay(mergedStroke, inkId)
+
+                    if (pendingStroke != null) {
+                        if (ENABLE_STROKE_HANDOFF_OVERLAY_DIAGNOSTICS && pendingBounds == null && sdkBounds != null) {
                             Log.w(
                                 "CanvasScreen",
-                                "commitAndDrainFinishedSdkStrokes: fallback commit failed inkId=$inkId",
-                                fallbackError
+                                "commitAndDrainFinishedSdkStrokes: pending bounds missing, sdkBounds=$sdkBounds strokeId=${pendingStroke.id}"
                             )
+                        } else if (ENABLE_STROKE_HANDOFF_OVERLAY_DIAGNOSTICS && sdkBounds != null && pendingBounds != null) {
+                            val pendingArea = pendingBounds.width().coerceAtLeast(1f) * pendingBounds.height().coerceAtLeast(1f)
+                            val sdkArea = sdkBounds.width().coerceAtLeast(1f) * sdkBounds.height().coerceAtLeast(1f)
+                            val areaRatio = if (pendingArea > sdkArea) pendingArea / sdkArea else sdkArea / pendingArea
+                            if (areaRatio > 6f) {
+                                Log.w(
+                                    "CanvasScreen",
+                                    "commitAndDrainFinishedSdkStrokes: SDK/pending bounds diverge strokeId=${pendingStroke.id} areaRatio=$areaRatio pending=$pendingBounds sdk=$sdkBounds"
+                                )
+                            }
                         }
-                    }
-                } finally {
-                    if (committedStrokeId != null) {
-                        if (handoffOverlayOwnsStroke) {
-                            queueHandoff(committedStrokeId, inkId)
-                            queueRealtimeCleanupAfterOverlayDraw(inkView, committedStrokeId, inkId)
-                        } else {
-                            queueFinishedInkRemovalAfterHistoryRender(committedStrokeId, inkId)
-                        }
-                        scheduleForceRemoveFinishedInk(inkView, committedStrokeId, inkId)
-                    } else if (pendingRealtimeRemovalInkIds.contains(inkId) || hasPendingOverlayRealtimeCleanup(inkId)) {
-                        logDiagnostics("commitAndDrainFinishedSdkStrokes: remove already queued inkId=$inkId strokeId=$removedStrokeId")
+
+                        onCommitFinishedStroke(mergedStroke)
+                        committedCount += 1
+                        committedStrokeId = mergedStroke.id
+                        logCommit(inkId, mergedStroke.id, StrokeCommitSource.SdkFinished)
                     } else {
-                        if (handoffOverlayOwnsStroke && removedStrokeId != null) {
-                            onHandoffStrokeRemoveRequested(setOf(removedStrokeId))
-                        }
-                        removeFinishedInkStrokeNow(inkView, inkId, removedStrokeId, "no-commit")
+                        onCommitFinishedStroke(mergedStroke)
+                        committedCount += 1
+                        committedStrokeId = mergedStroke.id
+                        Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
                     }
                 }
+            } catch (t: Throwable) {
+                Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: commit failed inkId=$inkId", t)
+                if (shouldCommit && pendingStroke != null) {
+                    runCatching {
+                        handoffOverlayOwnsStroke = addStrokeToHandoffOverlay(pendingStroke, inkId)
+                        onCommitFinishedStroke(pendingStroke)
+                        committedCount += 1
+                        removedStrokeId = pendingStroke.id
+                        committedStrokeId = pendingStroke.id
+                        Log.w("CanvasScreen", commitLogMessage(inkId, pendingStroke.id, StrokeCommitSource.PendingFallback))
+                    }.onFailure { fallbackError ->
+                        Log.w(
+                            "CanvasScreen",
+                            "commitAndDrainFinishedSdkStrokes: fallback commit failed inkId=$inkId",
+                            fallbackError
+                        )
+                    }
+                }
+            } finally {
+                if (committedStrokeId != null) {
+                    if (handoffOverlayOwnsStroke) {
+                        queueHandoff(committedStrokeId, inkId)
+                        queueRealtimeCleanupAfterOverlayDraw(inkView, committedStrokeId, inkId)
+                    } else {
+                        queueFinishedInkRemovalAfterHistoryRender(committedStrokeId, inkId)
+                    }
+                    scheduleForceRemoveFinishedInk(inkView, committedStrokeId, inkId)
+                } else if (pendingRealtimeRemovalInkIds.contains(inkId) || hasPendingOverlayRealtimeCleanup(inkId)) {
+                    logDiagnostics("commitAndDrainFinishedSdkStrokes: remove already queued inkId=$inkId strokeId=$removedStrokeId")
+                } else {
+                    if (handoffOverlayOwnsStroke && removedStrokeId != null) {
+                        onHandoffStrokeRemoveRequested(setOf(removedStrokeId))
+                    }
+                    removeFinishedInkStrokeNow(inkView, inkId, removedStrokeId, "no-commit")
+                }
             }
-            onLowLatencyHostRender()
-            scheduleHideOverlayAfterHandoff()
-            logDiagnostics(
-                "commitAndDrainFinishedSdkStrokes: handled=${finishedEntries.size} pending=${pendingStrokesByInkId.size} committed=${committedInkIds.size} overlayVisible=${state.inProgressOverlayVisible}"
-            )
-            logHandoffState("commitAndDrainFinishedSdkStrokes:exit", inkView)
         }
+        onLowLatencyHostRender()
+        scheduleHideOverlayAfterHandoff()
+        logDiagnostics(
+            "commitAndDrainFinishedSdkStrokes: handled=${finishedEntries.size} pending=${pendingStrokesByInkId.size} committed=${committedInkIds.size} overlayVisible=${state.inProgressOverlayVisible}"
+        )
+        logHandoffState("commitAndDrainFinishedSdkStrokes:exit", inkView)
         return committedCount
     }
 
@@ -526,9 +531,13 @@ internal class CanvasStrokeController(
 
             clearPendingRealtimeTracking(strokeId, inkId)
             clearFinishedInkTrackingAfterRemove(inkId)
-            val finishedCountAfter = runCatching {
-                inkBackend.getFinishedInkStrokes(inkView).size
-            }.getOrElse { -1 }
+            val finishedCountAfter = if (ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+                runCatching {
+                    inkBackend.getFinishedInkStrokes(inkView).size
+                }.getOrElse { -1 }
+            } else {
+                -1
+            }
             logExperiment(
                 "forceRemoveFinishedInk: inkId=$inkId strokeId=$strokeId reason=timeout pendingOverlay=$pendingOverlayCount pendingHistoryRemoval=$pendingHistoryRemovalCount finishedCountBefore=${finishedBefore.size} finishedCountAfter=$finishedCountAfter"
             )

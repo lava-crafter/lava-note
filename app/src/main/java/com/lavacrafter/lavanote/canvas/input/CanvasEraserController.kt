@@ -68,13 +68,15 @@ internal class CanvasEraserController(
         eventToDocumentMatrix: Matrix,
         currentScale: Float,
         pageSpecIndex: Int,
-        pageBounds: RectF,
+        visualPageBounds: RectF,
+        inputAcceptBounds: RectF,
         documentEvent: MotionEvent,
     ): Boolean {
         state.activePointerId = pointerId
         state.activeStrokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
         state.activeStrokePageIndex = pageSpecIndex
-        state.activeStrokePageBounds = pageBounds
+        state.activeStrokePageBounds = RectF(visualPageBounds)
+        state.activeStrokeInputBounds = RectF(inputAcceptBounds)
         val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, pageSpecIndex)
         handleRemovedStrokes(removedStrokes)
         return true
@@ -104,6 +106,7 @@ internal class CanvasEraserController(
         state.activePointerId = -1
         state.activeStrokePageIndex = null
         state.activeStrokePageBounds = null
+        state.activeStrokeInputBounds = null
         state.activeStrokeEventToDocumentMatrix = null
         state.activePredictionSession = null
 

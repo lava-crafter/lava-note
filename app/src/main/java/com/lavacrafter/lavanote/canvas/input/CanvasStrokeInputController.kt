@@ -89,6 +89,8 @@ internal class CanvasStrokeInputController(
         pointerId: Int,
         documentEvent: MotionEvent,
         pageSpec: PageSpec?,
+        visualPageRect: RectF? = null,
+        inputAcceptRect: RectF? = null,
         eventToDocumentMatrix: Matrix,
         isStylusLikeTool: Boolean,
     ): Boolean {
@@ -101,6 +103,8 @@ internal class CanvasStrokeInputController(
             pointerId = pointerId,
             documentEvent = documentEvent,
             pageSpec = pageSpec,
+            visualPageRect = visualPageRect,
+            inputAcceptRect = inputAcceptRect,
             eventToDocumentMatrix = eventToDocumentMatrix,
             isStylusLikeTool = isStylusLikeTool,
         )
