@@ -16,8 +16,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import android.graphics.Color
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Rect as AndroidRect
+import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
 import androidx.compose.foundation.layout.BoxScope
@@ -45,6 +47,9 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.math.CanvasMathState
+import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskPath
+
+private const val LONG_NOTE_INK_EXPERIMENT_TAG = "LongNoteInkExperiment"
 
 internal data class CanvasSurfaceContentState(
     val drawingData: DrawingData,
@@ -331,15 +336,22 @@ internal fun BoxScope.CanvasSurfaceLayer(
             update = { host ->
                 val inkView = host.inProgressView
                 val screenClipRect = renderState.inProgressStrokeClipBounds
+                val previousClipRect = inkView.clipBounds?.let(::AndroidRect)
+                if (!sameRect(previousClipRect, screenClipRect)) {
+                    val outsideHost = screenClipRect != null && (
+                        screenClipRect.right <= 0 ||
+                            screenClipRect.bottom <= 0 ||
+                            screenClipRect.left >= host.width ||
+                            screenClipRect.top >= host.height
+                        )
+                    Log.d(
+                        LONG_NOTE_INK_EXPERIMENT_TAG,
+                        "clipUpdate: clip=$screenClipRect host=${host.width}x${host.height} empty=${screenClipRect?.isEmpty ?: true} outsideHost=$outsideHost"
+                    )
+                }
                 host.setClipRect(screenClipRect)
                 inkView.clipBounds = screenClipRect
-                inkView.maskPath = screenClipRect?.let {
-                    android.graphics.Path().apply {
-                        fillType = android.graphics.Path.FillType.EVEN_ODD
-                        addRect(0f, 0f, host.width.toFloat(), host.height.toFloat(), android.graphics.Path.Direction.CW)
-                        addRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat(), android.graphics.Path.Direction.CW)
-                    }
-                }
+                inkView.maskPath = screenClipRect.toInProgressStrokeMaskPath(host.width, host.height)
                 val shouldBeVisible = renderState.inProgressOverlayVisible
                 host.visibility = android.view.View.VISIBLE
                 host.alpha = if (shouldBeVisible) 1f else 0f
@@ -384,4 +396,14 @@ internal fun BoxScope.CanvasSurfaceLayer(
             callbacks.onSelectionOverlayViewCreated(overlayView)
         }
     )
+}
+
+private fun sameRect(left: AndroidRect?, right: AndroidRect?): Boolean {
+    if (left == null || right == null) {
+        return left == null && right == null
+    }
+    return left.left == right.left &&
+        left.top == right.top &&
+        left.right == right.right &&
+        left.bottom == right.bottom
 }

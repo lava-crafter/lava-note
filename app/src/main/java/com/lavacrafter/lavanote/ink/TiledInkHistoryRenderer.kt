@@ -549,7 +549,8 @@ class TiledInkHistoryRenderer(
             val pageLayout = state.pageLayout
             if (pageLayout != null) {
                 val strokes = ArrayList<Stroke>()
-                pageLayout.orderedPageSpecs().forEach { pageSpec ->
+                // Long notes should avoid scanning every page for each visible tile.
+                pageLayout.visiblePageSpecs(renderDocumentRect).forEach { pageSpec ->
                     val pageRect = pageLayout.pageRect(pageSpec)
                     if (!intersects(pageRect, renderDocumentRect)) {
                         return@forEach

@@ -17,11 +17,16 @@ limitations under the License.
 */
 
 import android.graphics.RectF
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokesView
+import com.lavacrafter.notes.canvas.viewport.toScreenClipBounds
+import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.model.ToolType
+
+private const val LONG_NOTE_INK_EXPERIMENT_TAG = "LongNoteInkExperiment"
 
 internal class LowLatencyTouchDispatcher(
     private val state: StrokeInputState,
@@ -121,6 +126,7 @@ internal class LowLatencyTouchDispatcher(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (state.inProgressInkId == null) {
+                    logInputDown(rawEvent, actionIndex, documentPoint, pageSpec, viewport)
                     if (effectivelyEraser) {
                         val spec = pageSpec ?: return false
                         eraserController.handleDown(actionIndex, pointerId, eventToDocumentMatrix, currentScale, spec.index, RectF(0f, spec.topPx, spec.widthPx, spec.bottomPx), documentEvent)
@@ -132,7 +138,49 @@ internal class LowLatencyTouchDispatcher(
             MotionEvent.ACTION_MOVE -> {
                 if (activePointerId != -1) {
                     val pointerIndex = event.findPointerIndex(activePointerId)
-                    if (pointerIndex != -1) {
+                    if (pointerIndex == -1) {
+                        logInputMoveDropped(
+                            reason = "invalidPointerIndex",
+                            strokeId = state.inProgressStrokeId,
+                            pageIndex = state.activeStrokePageIndex,
+                            sampleX = null,
+                            sampleY = null,
+                            bounds = state.activeStrokePageBounds,
+                        )
+                    } else {
+                        val activeSampleX = documentEvent.getX(pointerIndex)
+                        val activeSampleY = documentEvent.getY(pointerIndex)
+                        if (pageSpec == null) {
+                            logInputMoveDropped(
+                                reason = "pageSpecNull",
+                                strokeId = state.inProgressStrokeId,
+                                pageIndex = state.activeStrokePageIndex,
+                                sampleX = activeSampleX,
+                                sampleY = activeSampleY,
+                                bounds = state.activeStrokePageBounds,
+                            )
+                        }
+                        if (state.inProgressStrokeId == null) {
+                            logInputMoveDropped(
+                                reason = "activeStrokeIdNull",
+                                strokeId = null,
+                                pageIndex = state.activeStrokePageIndex,
+                                sampleX = activeSampleX,
+                                sampleY = activeSampleY,
+                                bounds = state.activeStrokePageBounds,
+                            )
+                        }
+                        val activePageBounds = state.activeStrokePageBounds
+                        if (activePageBounds != null && !activePageBounds.contains(activeSampleX, activeSampleY)) {
+                            logInputMoveDropped(
+                                reason = "outsidePageBounds",
+                                strokeId = state.inProgressStrokeId,
+                                pageIndex = state.activeStrokePageIndex,
+                                sampleX = activeSampleX,
+                                sampleY = activeSampleY,
+                                bounds = activePageBounds,
+                            )
+                        }
                         if (effectivelyEraser) {
                             val eraserPageIndex = state.activeStrokePageIndex ?: return false
                             eraserController.handleMove(pointerIndex, eraserPageIndex, currentScale, documentEvent)
@@ -162,5 +210,39 @@ internal class LowLatencyTouchDispatcher(
         }
 
         documentEvent.recycle(); return handled
+    }
+
+    private fun logInputDown(
+        rawEvent: MotionEvent,
+        actionIndex: Int,
+        documentPoint: Offset,
+        pageSpec: PageSpec?,
+        viewport: com.lavacrafter.notes.model.CanvasViewportTransform,
+    ) {
+        val activePageBounds = pageSpec?.let { RectF(0f, it.topPx, it.widthPx, it.bottomPx) }
+        val screenClipRect = activePageBounds?.toScreenClipBounds(viewport)
+        Log.d(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "inputDown: raw=(${rawEvent.getX(actionIndex)},${rawEvent.getY(actionIndex)}) doc=(${documentPoint.x},${documentPoint.y}) pageIndex=${pageSpec?.index} pageTop=${pageSpec?.topPx} pageBottom=${pageSpec?.bottomPx} pageWidth=${pageSpec?.widthPx} pageHeight=${pageSpec?.heightPx} activePageBounds=$activePageBounds clip=$screenClipRect scale=${viewport.safeScale} offset=(${viewport.offsetX},${viewport.offsetY})"
+        )
+    }
+
+    private fun logInputMoveDropped(
+        reason: String,
+        strokeId: Int?,
+        pageIndex: Int?,
+        sampleX: Float?,
+        sampleY: Float?,
+        bounds: RectF?,
+    ) {
+        val sample = if (sampleX != null && sampleY != null) {
+            "($sampleX,$sampleY)"
+        } else {
+            "null"
+        }
+        Log.w(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "inputMoveDropped: reason=$reason strokeId=$strokeId pageIndex=$pageIndex sample=$sample bounds=$bounds"
+        )
     }
 }
