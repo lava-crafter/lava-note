@@ -38,7 +38,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FiberManualRecord
@@ -82,11 +81,14 @@ import androidx.compose.ui.zIndex
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathCircleDefinitionMode
+import com.lavacrafter.notes.math.MathCircleSettingsDialog
 import com.lavacrafter.notes.math.GraphOrientation
 import com.lavacrafter.notes.math.MathEditorDialog
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.canvas.input.MathInputHandler
+import com.lavacrafter.notes.math.MathFunctionSettingsDialog
+import com.lavacrafter.notes.math.MathLineSettingsDialog
 import com.lavacrafter.notes.math.MathOverlayView
 import com.lavacrafter.notes.math.MathPointSettingsDialog
 import com.lavacrafter.notes.math.MathTouchRouter
@@ -102,6 +104,7 @@ import com.lavacrafter.notes.math.createMathCircleWidget
 import com.lavacrafter.notes.math.createMathLineWidget
 import com.lavacrafter.notes.math.createMathPageWidget
 import com.lavacrafter.notes.math.createMathPointWidget
+import com.lavacrafter.notes.math.createMathPointWidgetAt
 import com.lavacrafter.notes.math.createMathFunctionWidget
 import com.lavacrafter.notes.math.requiresCanvasSelection
 import com.lavacrafter.notes.math.selectionChangedComparedTo
@@ -252,6 +255,12 @@ fun MathPageScreen(
     var showMathEditor by remember(noteId) { mutableStateOf(false) }
     var pointSettingsWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var pointSettingsPreviewWidget by remember(noteId) { mutableStateOf<MathWidget?>(null) }
+    var lineSettingsWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var lineSettingsPreviewWidget by remember(noteId) { mutableStateOf<MathWidget?>(null) }
+    var circleSettingsWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var circleSettingsPreviewWidget by remember(noteId) { mutableStateOf<MathWidget?>(null) }
+    var functionSettingsWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
+    var functionSettingsPreviewWidget by remember(noteId) { mutableStateOf<MathWidget?>(null) }
     var axisMenuExpanded by remember(noteId) { mutableStateOf(false) }
     var moreMenuExpanded by remember(noteId) { mutableStateOf(false) }
     var stylusPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
@@ -302,17 +311,56 @@ fun MathPageScreen(
         }
     }
 
+    fun mathIntersectionGuessPreviewWidget(): MathWidget? {
+        if (
+            !showMathEditor ||
+            mathEditorRequest.operation != MathEditorOperation.POINT ||
+            mathEditorRequest.pointMode != MathPointDefinitionMode.INTERSECTION
+        ) {
+            return null
+        }
+        val guessPoint = mathEditorRequest.point ?: return null
+        return createMathPointWidgetAt(
+            point = guessPoint,
+            pageIndex = mathPageIndex
+        ).copy(
+            geoObjects = listOf(
+                GeoObject.Point(
+                    x = guessPoint.x,
+                    y = guessPoint.y,
+                    radius = 12f,
+                    color = Color.rgb(245, 124, 0)
+                )
+            )
+        ).asPreview(alphaScale = 0.45f)
+    }
+
     fun refreshOverlay() {
         mathOverlayViewRef.value?.mathWidgets = mathWidgets.toList()
         mathOverlayViewRef.value?.previewWidgets = buildList {
             if (showMathEditor) {
+                mathIntersectionGuessPreviewWidget()?.let { add(it) }
                 addAll(buildMathWidgetsFromRequest(mathEditorRequest, mathWidgets.toList()).map { it.asPreview() })
             }
             pointSettingsPreviewWidget?.let { add(it) }
+            lineSettingsPreviewWidget?.let { add(it) }
+            circleSettingsPreviewWidget?.let { add(it) }
+            functionSettingsPreviewWidget?.let { add(it) }
         }
-        mathOverlayViewRef.value?.hiddenWidgetIds = pointSettingsPreviewWidget?.let { preview ->
-            pointSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { setOf(it) }
-        } ?: emptySet()
+        val hiddenIds = mutableSetOf<Long>()
+        pointSettingsPreviewWidget?.let {
+            pointSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }
+        }
+        lineSettingsPreviewWidget?.let {
+            lineSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }
+        }
+        circleSettingsPreviewWidget?.let {
+            circleSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }
+        }
+        functionSettingsPreviewWidget?.let {
+            functionSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }
+        }
+        mathOverlayViewRef.value?.hiddenWidgetIds = hiddenIds
         mathOverlayViewRef.value?.selectedWidgetIndex = selectedWidgetIndex
         mathOverlayViewRef.value?.previewWidgetIndex = mathSelectionPreviewWidgetIndex
         mathOverlayViewRef.value?.showWidgetChrome = false
@@ -361,6 +409,12 @@ fun MathPageScreen(
         setMathSelectionPreview(null)
         pointSettingsWidgetIndex = null
         pointSettingsPreviewWidget = null
+        lineSettingsWidgetIndex = null
+        lineSettingsPreviewWidget = null
+        circleSettingsWidgetIndex = null
+        circleSettingsPreviewWidget = null
+        functionSettingsWidgetIndex = null
+        functionSettingsPreviewWidget = null
         showMathEditor = true
     }
 
@@ -376,6 +430,75 @@ fun MathPageScreen(
         selectedWidgetIndex = widgetIndex
         pointSettingsWidgetIndex = widgetIndex
         pointSettingsPreviewWidget = null
+        lineSettingsWidgetIndex = null
+        lineSettingsPreviewWidget = null
+        circleSettingsWidgetIndex = null
+        circleSettingsPreviewWidget = null
+        functionSettingsWidgetIndex = null
+        functionSettingsPreviewWidget = null
+        refreshOverlay()
+    }
+
+    fun openLineSettings(widgetIndex: Int) {
+        if (!mathWidgets.getOrNull(widgetIndex).isLineWidget()) {
+            return
+        }
+        showMathEditor = false
+        stylusPointPreviewPinned = false
+        circleRadiusPreviewPinned = false
+        circleThirdPointPreviewPinned = false
+        setMathSelectionPreview(null)
+        selectedWidgetIndex = widgetIndex
+        pointSettingsWidgetIndex = null
+        pointSettingsPreviewWidget = null
+        lineSettingsWidgetIndex = widgetIndex
+        lineSettingsPreviewWidget = null
+        circleSettingsWidgetIndex = null
+        circleSettingsPreviewWidget = null
+        functionSettingsWidgetIndex = null
+        functionSettingsPreviewWidget = null
+        refreshOverlay()
+    }
+
+    fun openCircleSettings(widgetIndex: Int) {
+        if (!mathWidgets.getOrNull(widgetIndex).isCircleWidget()) {
+            return
+        }
+        showMathEditor = false
+        stylusPointPreviewPinned = false
+        circleRadiusPreviewPinned = false
+        circleThirdPointPreviewPinned = false
+        setMathSelectionPreview(null)
+        selectedWidgetIndex = widgetIndex
+        pointSettingsWidgetIndex = null
+        pointSettingsPreviewWidget = null
+        lineSettingsWidgetIndex = null
+        lineSettingsPreviewWidget = null
+        circleSettingsWidgetIndex = widgetIndex
+        circleSettingsPreviewWidget = null
+        functionSettingsWidgetIndex = null
+        functionSettingsPreviewWidget = null
+        refreshOverlay()
+    }
+
+    fun openFunctionSettings(widgetIndex: Int) {
+        if (!mathWidgets.getOrNull(widgetIndex).isFunctionWidget()) {
+            return
+        }
+        showMathEditor = false
+        stylusPointPreviewPinned = false
+        circleRadiusPreviewPinned = false
+        circleThirdPointPreviewPinned = false
+        setMathSelectionPreview(null)
+        selectedWidgetIndex = widgetIndex
+        pointSettingsWidgetIndex = null
+        pointSettingsPreviewWidget = null
+        lineSettingsWidgetIndex = null
+        lineSettingsPreviewWidget = null
+        circleSettingsWidgetIndex = null
+        circleSettingsPreviewWidget = null
+        functionSettingsWidgetIndex = widgetIndex
+        functionSettingsPreviewWidget = null
         refreshOverlay()
     }
 
@@ -385,6 +508,51 @@ fun MathPageScreen(
         selectedWidgetIndex = null
         pointSettingsWidgetIndex = null
         pointSettingsPreviewWidget = null
+        lineSettingsWidgetIndex = null
+        lineSettingsPreviewWidget = null
+        circleSettingsWidgetIndex = null
+        circleSettingsPreviewWidget = null
+        functionSettingsWidgetIndex = null
+        functionSettingsPreviewWidget = null
+        rebuildDependentMathWidgets(mathWidgets, setOf(removed.id))
+        refreshOverlay()
+        persistMathWidgets()
+    }
+
+    fun deleteLineWidget(widgetIndex: Int) {
+        val removed = mathWidgets.getOrNull(widgetIndex) ?: return
+        mathWidgets.removeAt(widgetIndex)
+        selectedWidgetIndex = null
+        lineSettingsWidgetIndex = null
+        lineSettingsPreviewWidget = null
+        circleSettingsWidgetIndex = null
+        circleSettingsPreviewWidget = null
+        functionSettingsWidgetIndex = null
+        functionSettingsPreviewWidget = null
+        rebuildDependentMathWidgets(mathWidgets, setOf(removed.id))
+        refreshOverlay()
+        persistMathWidgets()
+    }
+
+    fun deleteCircleWidget(widgetIndex: Int) {
+        val removed = mathWidgets.getOrNull(widgetIndex) ?: return
+        mathWidgets.removeAt(widgetIndex)
+        selectedWidgetIndex = null
+        circleSettingsWidgetIndex = null
+        circleSettingsPreviewWidget = null
+        functionSettingsWidgetIndex = null
+        functionSettingsPreviewWidget = null
+        rebuildDependentMathWidgets(mathWidgets, setOf(removed.id))
+        refreshOverlay()
+        persistMathWidgets()
+    }
+
+    fun deleteFunctionWidget(widgetIndex: Int) {
+        val removed = mathWidgets.getOrNull(widgetIndex) ?: return
+        mathWidgets.removeAt(widgetIndex)
+        selectedWidgetIndex = null
+        functionSettingsWidgetIndex = null
+        functionSettingsPreviewWidget = null
         rebuildDependentMathWidgets(mathWidgets, setOf(removed.id))
         refreshOverlay()
         persistMathWidgets()
@@ -403,6 +571,14 @@ fun MathPageScreen(
         circleRadiusPreviewPinned = false
         circleThirdPointPreviewPinned = false
         setMathSelectionPreview(null)
+        pointSettingsWidgetIndex = null
+        pointSettingsPreviewWidget = null
+        lineSettingsWidgetIndex = null
+        lineSettingsPreviewWidget = null
+        circleSettingsWidgetIndex = null
+        circleSettingsPreviewWidget = null
+        functionSettingsWidgetIndex = null
+        functionSettingsPreviewWidget = null
         showMathEditor = true
     }
 
@@ -439,6 +615,12 @@ fun MathPageScreen(
                     val tappedWidget = mathWidgets.getOrNull(widgetIndex)
                     if (tappedWidget.isPointWidget()) {
                         openPointSettings(widgetIndex)
+                    } else if (tappedWidget.isLineWidget()) {
+                        openLineSettings(widgetIndex)
+                    } else if (tappedWidget.isCircleWidget()) {
+                        openCircleSettings(widgetIndex)
+                    } else if (tappedWidget.isFunctionWidget()) {
+                        openFunctionSettings(widgetIndex)
                     } else if (!showMathEditor || !mathEditorRequest.requiresCanvasSelection()) {
                         openMathEditorForWidget(widgetIndex)
                     }
@@ -458,7 +640,11 @@ fun MathPageScreen(
     LaunchedEffect(showMathEditor, mathEditorRequest.operation, mathEditorRequest.pointMode) {
         val supportsPinnedPointHover =
             mathEditorRequest.operation == MathEditorOperation.POINT &&
-                mathEditorRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+                mathEditorRequest.pointMode in setOf(
+                    MathPointDefinitionMode.COORDINATE,
+                    MathPointDefinitionMode.INTEGER,
+                    MathPointDefinitionMode.INTERSECTION
+                )
         if (!showMathEditor || !supportsPinnedPointHover) {
             stylusPointPreviewPinned = false
         }
@@ -556,7 +742,15 @@ fun MathPageScreen(
             val isDirectMathTool = isFingerTool || isStylusTool || isMouseTool
             val isHoverEvent = event.actionMasked == MotionEvent.ACTION_HOVER_ENTER || event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_EXIT
             val isPlacementSelection = showMathEditor && mathEditorRequest.requiresCanvasSelection()
-            if (!showMathEditor && pointSettingsWidgetIndex == null && isHoverEvent && (isStylusTool || isMouseTool)) {
+            if (
+                !showMathEditor &&
+                pointSettingsWidgetIndex == null &&
+                lineSettingsWidgetIndex == null &&
+                circleSettingsWidgetIndex == null &&
+                functionSettingsWidgetIndex == null &&
+                isHoverEvent &&
+                (isStylusTool || isMouseTool)
+            ) {
                 if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
                     setMathSelectionPreview(null)
                     return true
@@ -564,7 +758,12 @@ fun MathPageScreen(
                 val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
                 val documentPoint = viewportTransformState.value.screenToDocument(screenPoint)
                 val targetIndex = mathInputHandler.pickTargetAt(documentPoint).widgetIndexOrNull(mathWidgets)
-                setMathSelectionPreview(targetIndex?.takeIf { mathWidgets.getOrNull(it).isPointWidget() })
+                setMathSelectionPreview(targetIndex?.takeIf {
+                        mathWidgets.getOrNull(it).isPointWidget() ||
+                        mathWidgets.getOrNull(it).isLineWidget() ||
+                        mathWidgets.getOrNull(it).isCircleWidget() ||
+                        mathWidgets.getOrNull(it).isFunctionWidget()
+                })
                 return targetIndex != null
             }
             if (isPlacementSelection && isStylusTool) {
@@ -616,7 +815,7 @@ fun MathPageScreen(
                             )
                         }
 
-                        supportsPointIntersectionHover -> {
+                        supportsPointIntersectionHover && !stylusPointPreviewPinned -> {
                             mathEditorRequest.copy(
                                 point = null,
                                 guess = selectionPoint,
@@ -687,7 +886,7 @@ fun MathPageScreen(
                         documentPoint = selectionPoint,
                         widgets = mathWidgets.toList()
                     )
-                    if (supportsPinnedPointHover) {
+                    if (supportsPinnedPointHover || supportsPointIntersectionHover) {
                         stylusPointPreviewPinned = true
                     }
                     if (
@@ -847,7 +1046,6 @@ fun MathPageScreen(
                     mathToolbarAction("线段", Icons.Default.HorizontalRule) { openMathEditor(MathEditorOperation.LINE) }
                     mathToolbarAction("圆", Icons.Default.Circle) { openMathEditor(MathEditorOperation.CIRCLE) }
                     mathToolbarAction("函数", Icons.Default.Functions) { openMathEditor(MathEditorOperation.FUNCTION) }
-                    mathToolbarAction("几何", Icons.Default.Calculate) { openMathEditor(MathEditorOperation.INTERSECTION) }
                     Box {
                         FilledTonalButton(
                             onClick = { axisMenuExpanded = true },
@@ -937,13 +1135,28 @@ fun MathPageScreen(
                         view.mathWidgets = mathWidgets.toList()
                         view.previewWidgets = buildList {
                             if (showMathEditor) {
+                                mathIntersectionGuessPreviewWidget()?.let { add(it) }
                                 addAll(buildMathWidgetsFromRequest(mathEditorRequest, mathWidgets.toList()).map { it.asPreview() })
                             }
                             pointSettingsPreviewWidget?.let { add(it) }
+                            lineSettingsPreviewWidget?.let { add(it) }
+                            circleSettingsPreviewWidget?.let { add(it) }
+                            functionSettingsPreviewWidget?.let { add(it) }
                         }
-                        view.hiddenWidgetIds = pointSettingsPreviewWidget?.let {
-                            pointSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { setOf(it) }
-                        } ?: emptySet()
+                        val hiddenIds = mutableSetOf<Long>()
+                        pointSettingsPreviewWidget?.let {
+                            pointSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }
+                        }
+                        lineSettingsPreviewWidget?.let {
+                            lineSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }
+                        }
+                        circleSettingsPreviewWidget?.let {
+                            circleSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }
+                        }
+                        functionSettingsPreviewWidget?.let {
+                            functionSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }
+                        }
+                        view.hiddenWidgetIds = hiddenIds
                         view.selectedWidgetIndex = selectedWidgetIndex
                         view.previewWidgetIndex = mathSelectionPreviewWidgetIndex
                         view.showAnchors = false
@@ -995,7 +1208,11 @@ fun MathPageScreen(
                     val updatedSelectedWidgetIndex = newRequest.selectedWidgetIndex
                     val supportsPinnedPointHover =
                         newRequest.operation == MathEditorOperation.POINT &&
-                            newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
+                            newRequest.pointMode in setOf(
+                                MathPointDefinitionMode.COORDINATE,
+                                MathPointDefinitionMode.INTEGER,
+                                MathPointDefinitionMode.INTERSECTION
+                            )
                     if (!supportsPinnedPointHover) {
                         stylusPointPreviewPinned = false
                     }
@@ -1076,6 +1293,94 @@ fun MathPageScreen(
                     selectedWidgetIndex = index
                     pointSettingsWidgetIndex = null
                     pointSettingsPreviewWidget = null
+                    rebuildDependentMathWidgets(mathWidgets, setOf(updatedWidget.id))
+                    refreshOverlay()
+                    persistMathWidgets()
+                }
+            },
+            modifier = Modifier.align(Alignment.TopStart)
+        )
+
+        MathLineSettingsDialog(
+            visible = lineSettingsWidgetIndex != null,
+            widget = lineSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
+            onPreviewChange = { preview ->
+                lineSettingsPreviewWidget = preview
+                refreshOverlay()
+            },
+            onDismiss = {
+                lineSettingsWidgetIndex = null
+                lineSettingsPreviewWidget = null
+                refreshOverlay()
+            },
+            onDelete = {
+                lineSettingsWidgetIndex?.let { deleteLineWidget(it) }
+            },
+            onConfirm = { updatedWidget ->
+                val index = lineSettingsWidgetIndex ?: return@MathLineSettingsDialog
+                if (index in mathWidgets.indices) {
+                    mathWidgets[index] = updatedWidget
+                    selectedWidgetIndex = index
+                    lineSettingsWidgetIndex = null
+                    lineSettingsPreviewWidget = null
+                    refreshOverlay()
+                    persistMathWidgets()
+                }
+            },
+            modifier = Modifier.align(Alignment.TopStart)
+        )
+
+        MathCircleSettingsDialog(
+            visible = circleSettingsWidgetIndex != null,
+            widget = circleSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
+            onPreviewChange = { preview ->
+                circleSettingsPreviewWidget = preview
+                refreshOverlay()
+            },
+            onDismiss = {
+                circleSettingsWidgetIndex = null
+                circleSettingsPreviewWidget = null
+                refreshOverlay()
+            },
+            onDelete = {
+                circleSettingsWidgetIndex?.let { deleteCircleWidget(it) }
+            },
+            onConfirm = { updatedWidget ->
+                val index = circleSettingsWidgetIndex ?: return@MathCircleSettingsDialog
+                if (index in mathWidgets.indices) {
+                    mathWidgets[index] = updatedWidget
+                    selectedWidgetIndex = index
+                    circleSettingsWidgetIndex = null
+                    circleSettingsPreviewWidget = null
+                    refreshOverlay()
+                    persistMathWidgets()
+                }
+            },
+            modifier = Modifier.align(Alignment.TopStart)
+        )
+
+        MathFunctionSettingsDialog(
+            visible = functionSettingsWidgetIndex != null,
+            widget = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
+            onPreviewChange = { preview ->
+                functionSettingsPreviewWidget = preview
+                refreshOverlay()
+            },
+            onDismiss = {
+                functionSettingsWidgetIndex = null
+                functionSettingsPreviewWidget = null
+                refreshOverlay()
+            },
+            onDelete = {
+                functionSettingsWidgetIndex?.let { deleteFunctionWidget(it) }
+            },
+            onConfirm = { updatedWidget ->
+                val index = functionSettingsWidgetIndex ?: return@MathFunctionSettingsDialog
+                if (index in mathWidgets.indices) {
+                    mathWidgets[index] = updatedWidget
+                    selectedWidgetIndex = index
+                    functionSettingsWidgetIndex = null
+                    functionSettingsPreviewWidget = null
                     rebuildDependentMathWidgets(mathWidgets, setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
@@ -1390,4 +1695,16 @@ private fun primarySearchOrientation(request: MathEditorRequest, widgets: List<M
 
 private fun MathWidget?.isPointWidget(): Boolean {
     return this?.geoObjects?.any { it is GeoObject.Point } == true
+}
+
+private fun MathWidget?.isLineWidget(): Boolean {
+    return this?.geoObjects?.any { it is GeoObject.LineSegment } == true
+}
+
+private fun MathWidget?.isCircleWidget(): Boolean {
+    return this?.geoObjects?.any { it is GeoObject.Circle } == true
+}
+
+private fun MathWidget?.isFunctionWidget(): Boolean {
+    return this?.geoObjects?.any { it is GeoObject.FunctionGraph } == true
 }

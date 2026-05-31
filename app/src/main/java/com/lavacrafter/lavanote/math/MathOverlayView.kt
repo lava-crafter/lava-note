@@ -206,6 +206,7 @@ class MathOverlayView @JvmOverloads constructor(
                 if (showMeasurements) {
                     collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
                     collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
+                    collectScreenFunctionEquationLabels(widget, visibleRect, screenPointLabels)
                 }
             }
             preview.forEach { widget ->
@@ -218,6 +219,7 @@ class MathOverlayView @JvmOverloads constructor(
                 if (showMeasurements) {
                     collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
                     collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
+                    collectScreenFunctionEquationLabels(widget, visibleRect, screenPointLabels)
                 }
             }
         } finally {
@@ -320,6 +322,26 @@ class MathOverlayView @JvmOverloads constructor(
         }
     }
 
+    private fun collectScreenFunctionEquationLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        outLabels: MutableList<ScreenPointCoordinateLabel>
+    ) {
+        val visibleContentRect = widget.visibleContentRect(visibleDocumentRect) ?: return
+        widget.geoObjects.forEach { geoObject ->
+            val graph = geoObject as? GeoObject.FunctionGraph ?: return@forEach
+            val documentPoint = widget.functionLabelDocumentPoint(graph, visibleContentRect) ?: return@forEach
+            val screenPoint = viewportTransform.documentToScreen(documentPoint)
+            if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
+                return@forEach
+            }
+            outLabels += ScreenPointCoordinateLabel(
+                screenPoint = screenPoint,
+                text = widget.equationLabel(graph)
+            )
+        }
+    }
+
     private fun drawScreenPointCoordinateLabels(canvas: Canvas, labels: List<ScreenPointCoordinateLabel>) {
         if (labels.isEmpty()) {
             return
@@ -374,6 +396,100 @@ class MathOverlayView @JvmOverloads constructor(
             showWidgetChrome = showWidgetChrome,
             showPointCoordinates = showPointCoordinates
         )
+    }
+
+    private fun MathWidget.equationLabel(graph: GeoObject.FunctionGraph): String {
+        val expressionText = dependency
+            ?.takeIf { it.operation == MathEditorOperation.FUNCTION }
+            ?.expression
+            ?.takeIf { it.isNotBlank() }
+            ?: graph.expression
+        if ('=' in expressionText) {
+            return expressionText
+        }
+        val left = when (graph.orientation) {
+            GraphOrientation.Y_OF_X -> "y"
+            GraphOrientation.X_OF_Y -> "x"
+        }
+        return "$left=$expressionText"
+    }
+
+    private fun MathWidget.visibleContentRect(visibleDocumentRect: RectF): RectF? {
+        val mappedPoints = listOf(
+            Offset(visibleDocumentRect.left, visibleDocumentRect.top),
+            Offset(visibleDocumentRect.right, visibleDocumentRect.top),
+            Offset(visibleDocumentRect.left, visibleDocumentRect.bottom),
+            Offset(visibleDocumentRect.right, visibleDocumentRect.bottom)
+        ).mapNotNull { point -> documentToContent(point) }
+        if (mappedPoints.isEmpty()) {
+            return null
+        }
+        return RectF(
+            mappedPoints.minOf { it.x },
+            mappedPoints.minOf { it.y },
+            mappedPoints.maxOf { it.x },
+            mappedPoints.maxOf { it.y }
+        )
+    }
+
+    private fun MathWidget.functionLabelDocumentPoint(
+        graph: GeoObject.FunctionGraph,
+        visibleContentRect: RectF
+    ): Offset? {
+        if (visibleContentRect.width() <= 0f || visibleContentRect.height() <= 0f) {
+            return null
+        }
+        val normalized = normalizeMathExpression(graph.expression, graph.variableName)
+        val expression = buildExpression(normalized, graph.variableName) ?: return null
+        val contentPoint = when (graph.orientation) {
+            GraphOrientation.Y_OF_X -> findVisibleFunctionPoint(
+                start = visibleContentRect.left,
+                end = visibleContentRect.right,
+                dependentMin = visibleContentRect.top,
+                dependentMax = visibleContentRect.bottom
+            ) { axisValue ->
+                evaluateExpression(expression, graph.variableName, axisValue)
+            }?.let { (x, y) -> Offset(x, y) }
+            GraphOrientation.X_OF_Y -> findVisibleFunctionPoint(
+                start = visibleContentRect.top,
+                end = visibleContentRect.bottom,
+                dependentMin = visibleContentRect.left,
+                dependentMax = visibleContentRect.right
+            ) { axisValue ->
+                evaluateExpression(expression, graph.variableName, axisValue)
+            }?.let { (y, x) -> Offset(x, y) }
+        } ?: return null
+        return contentToDocument(contentPoint)
+    }
+
+    private fun findVisibleFunctionPoint(
+        start: Float,
+        end: Float,
+        dependentMin: Float,
+        dependentMax: Float,
+        evaluate: (Float) -> Float?
+    ): Pair<Float, Float>? {
+        if (!start.isFinite() || !end.isFinite() || end <= start) {
+            return null
+        }
+        val sampleCount = 81
+        val midpoint = (start + end) * 0.5f
+        var bestPoint: Pair<Float, Float>? = null
+        var bestScore = Float.POSITIVE_INFINITY
+        for (index in 0 until sampleCount) {
+            val ratio = index.toFloat() / (sampleCount - 1).toFloat()
+            val axisValue = start + (end - start) * ratio
+            val dependentValue = evaluate(axisValue) ?: continue
+            if (!dependentValue.isFinite() || dependentValue !in dependentMin..dependentMax) {
+                continue
+            }
+            val score = abs(axisValue - midpoint)
+            if (score < bestScore) {
+                bestScore = score
+                bestPoint = axisValue to dependentValue
+            }
+        }
+        return bestPoint
     }
 
     private fun resolveBodyRenderScale(widget: MathWidget, zoom: Float): Float {

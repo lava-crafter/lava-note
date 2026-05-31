@@ -66,10 +66,11 @@ fun defaultMathEditorRequest(
         selectedWidgetIndex = selectedWidgetIndex,
         selectedWidgetIds = selectedWidgetIds,
         measurementDisplayMode = selectedWidget
-            ?.takeUnless { operation == MathEditorOperation.LINE || operation == MathEditorOperation.CIRCLE }
+            ?.takeUnless { operation == MathEditorOperation.LINE || operation == MathEditorOperation.CIRCLE || operation == MathEditorOperation.FUNCTION }
             ?.measurementDisplayMode ?: when (operation) {
             MathEditorOperation.POINT,
-            MathEditorOperation.CIRCLE -> MathMeasurementDisplayMode.HOVER_TAP_ONLY
+            MathEditorOperation.CIRCLE,
+            MathEditorOperation.FUNCTION -> MathMeasurementDisplayMode.HOVER_TAP_ONLY
             else -> MathMeasurementDisplayMode.OFF
         }
     )
@@ -88,10 +89,10 @@ fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
         MathEditorOperation.POINT -> when (pointMode) {
             MathPointDefinitionMode.COORDINATE -> "点选画布坐标，或直接输入坐标。"
             MathPointDefinitionMode.INTEGER -> "点选画布位置，坐标会自动取整。"
-            MathPointDefinitionMode.INTERSECTION -> if (selectedWidgetIds.size < 2) {
-                "先点选两个图元，再提取交点。"
+            MathPointDefinitionMode.INTERSECTION -> if (point == null) {
+                "先用笔放置橙色猜测点，再根据猜测点寻找最近的线、函数、圆交点。"
             } else {
-                "已选中交点来源，继续微调猜测点即可。"
+                "已放置猜测点，系统会预览最近交点；放入页面或取消会移除猜测点。"
             }
             MathPointDefinitionMode.EXTREMUM_MIN -> if (selectedGraphWidgets(widgets).isEmpty()) {
                 "先点选函数图像，再给出搜索范围。"
@@ -243,6 +244,7 @@ fun MathEditorRequest.applyCanvasSelection(
             )
             MathPointDefinitionMode.INTERSECTION -> copy(
                 guess = documentPoint,
+                point = documentPoint,
                 pointConstraintWidgetId = null,
                 pointConstraintLineIndex = null,
                 selectedWidgetIds = emptyList(),

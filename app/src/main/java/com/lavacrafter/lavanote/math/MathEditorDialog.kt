@@ -16,12 +16,18 @@ limitations under the License.
 */
 
 
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -48,6 +54,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -177,6 +188,11 @@ fun MathEditorDialog(
     val selectionHint = remember(currentRequest, widgets) { currentRequest.selectionHint(widgets) }
     val previewWidgets = remember(currentRequest, widgets, pageIndex) { buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex) }
     val canPreview = previewWidgets.isNotEmpty()
+    val canCreate = canPreview && !(
+        currentRequest.operation == MathEditorOperation.POINT &&
+            currentRequest.pointMode == MathPointDefinitionMode.INTERSECTION &&
+            currentRequest.point == null
+    )
 
     LaunchedEffect(request) {
         if (request == currentRequest) {
@@ -229,7 +245,6 @@ fun MathEditorDialog(
     }
     val pointPlacementOperations = listOf(
         MathEditorOperation.POINT,
-        MathEditorOperation.INTERSECTION,
         MathEditorOperation.ZERO,
         MathEditorOperation.EXTREMUM_MIN,
         MathEditorOperation.EXTREMUM_MAX,
@@ -283,6 +298,7 @@ fun MathEditorDialog(
                 text = when (operation) {
                     MathEditorOperation.LINE -> "常驻显示长度；悬浮只在选中或预览时显示；隐藏永不显示长度。"
                     MathEditorOperation.CIRCLE -> "常驻显示半径；悬浮只在选中或预览时显示；隐藏永不显示半径。"
+                    MathEditorOperation.FUNCTION -> "常驻显示函数方程；悬浮只在选中或预览时显示；隐藏永不显示方程。"
                     else -> "常驻显示点坐标括号；悬浮只在笔尖悬浮或点按预览时显示；隐藏永不显示坐标。"
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -303,7 +319,7 @@ fun MathEditorDialog(
 
             HorizontalDivider()
 
-            if (operation != MathEditorOperation.LINE && operation != MathEditorOperation.CIRCLE) {
+            if (operation != MathEditorOperation.LINE && operation != MathEditorOperation.CIRCLE && operation != MathEditorOperation.FUNCTION) {
                 Text("工具", style = MaterialTheme.typography.labelLarge)
                 BoxedOperationMenu(
                     operation = operation,
@@ -320,7 +336,7 @@ fun MathEditorDialog(
                 )
             }
 
-            if (selectedWidget != null && operation != MathEditorOperation.LINE && operation != MathEditorOperation.CIRCLE) {
+            if (selectedWidget != null && operation != MathEditorOperation.LINE && operation != MathEditorOperation.CIRCLE && operation != MathEditorOperation.FUNCTION) {
                 HorizontalDivider()
                 Text("已选对象", style = MaterialTheme.typography.labelLarge)
                 Text(
@@ -360,6 +376,14 @@ fun MathEditorDialog(
                     ),
                     onSelect = {
                         pointMode = it
+                        if (it == MathPointDefinitionMode.INTERSECTION) {
+                            pointX = ""
+                            pointY = ""
+                            guessX = ""
+                            guessY = ""
+                            pointConstraintWidgetId = null
+                            pointConstraintLineIndex = null
+                        }
                         emitRequest()
                     }
                 )
@@ -505,6 +529,7 @@ fun MathEditorDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                LatexFormulaPreview(expression)
                 OutlinedTextField(
                     value = expression,
                     onValueChange = {
@@ -664,7 +689,7 @@ fun MathEditorDialog(
                 )
             }
 
-            if (!canPreview) {
+            if (!canCreate) {
                 Text(
                     text = "当前配置还不能生成图元。",
                     color = MaterialTheme.colorScheme.error,
@@ -681,18 +706,483 @@ fun MathEditorDialog(
                 }
                 Button(
                     onClick = {
-                        if (previewWidgets.isNotEmpty()) {
+                        if (canCreate) {
                             onCreateWidgets(previewWidgets)
                         }
                         onDismiss()
                     },
-                    enabled = canPreview
+                    enabled = canCreate
                 ) {
                     Text("放入页面")
                 }
             }
         }
     }
+}
+
+@Composable
+fun MathFunctionSettingsDialog(
+    visible: Boolean,
+    widget: MathWidget?,
+    onPreviewChange: (MathWidget?) -> Unit,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
+    onConfirm: (MathWidget) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (!visible || widget == null) {
+        LaunchedEffect(visible, widget) {
+            onPreviewChange(null)
+        }
+        return
+    }
+
+    val graph = widget.firstFunctionGraphOrNull() ?: return
+    var displayMode by remember(widget.id) { mutableStateOf(widget.measurementDisplayMode) }
+    var expressionText by remember(widget.id) { mutableStateOf(widget.dependency?.expression ?: graph.expression) }
+    var variableText by remember(widget.id) { mutableStateOf((widget.dependency?.variableName ?: graph.variableName).ifBlank { "x" }) }
+
+    val parsedGraph = parseGraphInput(expressionText, variableText.ifBlank { "x" })
+    val normalizedExpression = normalizeMathExpression(parsedGraph.expression, parsedGraph.variableName)
+    val hasValidFunction = buildExpression(normalizedExpression, parsedGraph.variableName) != null
+    val updatedGraph = graph.copy(
+        expression = parsedGraph.expression,
+        variableName = parsedGraph.variableName,
+        orientation = parsedGraph.orientation
+    )
+    val updatedWidget = widget
+        .withFunctionGraph(updatedGraph)
+        .copy(
+            measurementDisplayMode = displayMode,
+            dependency = widget.dependency?.copy(
+                expression = expressionText,
+                variableName = variableText.ifBlank { "x" },
+                measurementDisplayMode = displayMode
+            )
+        )
+    val isDirty = hasValidFunction && updatedWidget != widget
+
+    LaunchedEffect(updatedWidget, isDirty) {
+        onPreviewChange(if (isDirty) updatedWidget.asPreview() else null)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        tonalElevation = 8.dp,
+        shadowElevation = 14.dp,
+        modifier = modifier
+            .padding(12.dp)
+            .widthIn(min = 260.dp, max = 380.dp)
+            .heightIn(max = 520.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(14.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("函数设置", style = MaterialTheme.typography.titleMedium)
+
+            Text("显示标签", style = MaterialTheme.typography.labelLarge)
+            ModeRow(
+                current = displayMode,
+                labels = listOf(
+                    MathMeasurementDisplayMode.ALWAYS_ON to "常驻",
+                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
+                    MathMeasurementDisplayMode.OFF to "隐藏"
+                ),
+                onSelect = { displayMode = it }
+            )
+
+            LatexFormulaPreview(expressionText)
+            OutlinedTextField(
+                value = expressionText,
+                onValueChange = { expressionText = it },
+                label = { Text("LaTeX / 方程") },
+                singleLine = false,
+                isError = !hasValidFunction,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = variableText,
+                onValueChange = { variableText = it.ifBlank { "x" } },
+                label = { Text("变量名") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                TextButton(onClick = {
+                    onPreviewChange(null)
+                    onDelete()
+                }) {
+                    Text("删除")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        onPreviewChange(null)
+                        onDismiss()
+                    }) {
+                        Text("取消")
+                    }
+                    Button(
+                        enabled = isDirty,
+                        onClick = {
+                            onPreviewChange(null)
+                            onConfirm(updatedWidget)
+                        }
+                    ) {
+                        Text("确认修改")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LatexFormulaPreview(rawInput: String) {
+    val density = LocalDensity.current
+    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    val borderColor = MaterialTheme.colorScheme.outlineVariant
+    val backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f)
+    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val typeface = remember { Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
+    val formula = remember(rawInput) {
+        LatexParser(stripPreviewDelimiters(rawInput.ifBlank { "0" })).parse()
+    }
+    val layout = remember(formula, textColor, density.density) {
+        buildFormulaLayout(
+            part = formula,
+            textSizePx = 22f * density.density,
+            color = textColor,
+            typeface = typeface
+        )
+    }
+    val previewWidth = with(density) { (layout.width + 32f).toDp() }.coerceIn(150.dp, 340.dp)
+    val previewHeight = with(density) { (layout.height + 26f).toDp() }.coerceIn(56.dp, 150.dp)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("LaTeX 预览", style = MaterialTheme.typography.labelLarge)
+        Canvas(
+            modifier = Modifier
+                .width(previewWidth)
+                .height(previewHeight)
+                .background(backgroundColor, RoundedCornerShape(8.dp))
+                .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                .padding(12.dp)
+        ) {
+            val x = ((size.width - layout.width) * 0.5f).coerceAtLeast(0f)
+            val baseline = (size.height - layout.height) * 0.5f + layout.ascent
+            drawIntoCanvas { canvas ->
+                layout.draw(canvas.nativeCanvas, x, baseline, paint)
+            }
+        }
+    }
+}
+
+private sealed class LatexPart {
+    data class Row(val parts: List<LatexPart>) : LatexPart()
+    data class TextValue(val value: String) : LatexPart()
+    data class Fraction(val numerator: LatexPart, val denominator: LatexPart) : LatexPart()
+    data class SquareRoot(val body: LatexPart) : LatexPart()
+    data class Script(val base: LatexPart, val superscript: LatexPart?, val subscript: LatexPart?) : LatexPart()
+}
+
+private class LatexParser(private val input: String) {
+    private var index = 0
+
+    fun parse(): LatexPart {
+        return parseRow(stopAtBrace = false)
+    }
+
+    private fun parseRow(stopAtBrace: Boolean): LatexPart {
+        val parts = mutableListOf<LatexPart>()
+        while (index < input.length) {
+            if (stopAtBrace && input[index] == '}') {
+                index++
+                break
+            }
+            parts += parseAtomWithScripts()
+        }
+        return LatexPart.Row(parts.ifEmpty { listOf(LatexPart.TextValue("0")) })
+    }
+
+    private fun parseAtomWithScripts(): LatexPart {
+        var base = parseAtom()
+        var superscript: LatexPart? = null
+        var subscript: LatexPart? = null
+        while (index < input.length && (input[index] == '^' || input[index] == '_')) {
+            val scriptKind = input[index++]
+            val scriptPart = parseScriptPart()
+            if (scriptKind == '^') {
+                superscript = scriptPart
+            } else {
+                subscript = scriptPart
+            }
+        }
+        if (superscript != null || subscript != null) {
+            base = LatexPart.Script(base, superscript, subscript)
+        }
+        return base
+    }
+
+    private fun parseAtom(): LatexPart {
+        if (index >= input.length) {
+            return LatexPart.TextValue("")
+        }
+        return when (val current = input[index]) {
+            '{' -> {
+                index++
+                parseRow(stopAtBrace = true)
+            }
+            '}' -> {
+                index++
+                LatexPart.TextValue("")
+            }
+            '\\' -> parseCommand()
+            else -> parseText(current)
+        }
+    }
+
+    private fun parseScriptPart(): LatexPart {
+        return if (index < input.length && input[index] == '{') {
+            index++
+            parseRow(stopAtBrace = true)
+        } else {
+            parseAtom()
+        }
+    }
+
+    private fun parseCommand(): LatexPart {
+        index++
+        val start = index
+        while (index < input.length && input[index].isLetter()) {
+            index++
+        }
+        val command = input.substring(start, index)
+        return when (command) {
+            "frac" -> LatexPart.Fraction(parseRequiredGroup(), parseRequiredGroup())
+            "sqrt" -> LatexPart.SquareRoot(parseRequiredGroup())
+            "left", "right" -> LatexPart.TextValue("")
+            else -> LatexPart.TextValue(commandPreviewText(command))
+        }
+    }
+
+    private fun parseRequiredGroup(): LatexPart {
+        while (index < input.length && input[index].isWhitespace()) {
+            index++
+        }
+        return if (index < input.length && input[index] == '{') {
+            index++
+            parseRow(stopAtBrace = true)
+        } else {
+            parseAtom()
+        }
+    }
+
+    private fun parseText(first: Char): LatexPart {
+        val builder = StringBuilder()
+        builder.append(first)
+        index++
+        while (index < input.length && input[index] !in setOf('\\', '{', '}', '^', '_')) {
+            builder.append(input[index])
+            index++
+        }
+        return LatexPart.TextValue(previewPlainText(builder.toString()))
+    }
+}
+
+private data class FormulaLayout(
+    val width: Float,
+    val ascent: Float,
+    val descent: Float,
+    val draw: (android.graphics.Canvas, Float, Float, Paint) -> Unit
+) {
+    val height: Float get() = ascent + descent
+}
+
+private fun buildFormulaLayout(
+    part: LatexPart,
+    textSizePx: Float,
+    color: Int,
+    typeface: Typeface
+): FormulaLayout {
+    return when (part) {
+        is LatexPart.Row -> buildRowLayout(part.parts, textSizePx, color, typeface)
+        is LatexPart.TextValue -> buildTextLayout(part.value, textSizePx, color, typeface)
+        is LatexPart.Fraction -> buildFractionLayout(part, textSizePx, color, typeface)
+        is LatexPart.SquareRoot -> buildSquareRootLayout(part, textSizePx, color, typeface)
+        is LatexPart.Script -> buildScriptLayout(part, textSizePx, color, typeface)
+    }
+}
+
+private fun buildRowLayout(
+    parts: List<LatexPart>,
+    textSizePx: Float,
+    color: Int,
+    typeface: Typeface
+): FormulaLayout {
+    val children = parts.map { buildFormulaLayout(it, textSizePx, color, typeface) }
+    val width = children.sumOf { it.width.toDouble() }.toFloat()
+    val ascent = children.maxOfOrNull { it.ascent } ?: textSizePx
+    val descent = children.maxOfOrNull { it.descent } ?: textSizePx * 0.24f
+    return FormulaLayout(width, ascent, descent) { canvas, x, baseline, paint ->
+        var cursor = x
+        children.forEach { child ->
+            child.draw(canvas, cursor, baseline, paint)
+            cursor += child.width
+        }
+    }
+}
+
+private fun buildTextLayout(
+    text: String,
+    textSizePx: Float,
+    color: Int,
+    typeface: Typeface
+): FormulaLayout {
+    val displayText = text.ifEmpty { " " }
+    val metricsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.textSize = textSizePx
+        this.color = color
+        this.typeface = typeface
+    }
+    val fontMetrics = metricsPaint.fontMetrics
+    val width = metricsPaint.measureText(displayText)
+    val ascent = -fontMetrics.ascent
+    val descent = fontMetrics.descent
+    return FormulaLayout(width, ascent, descent) { canvas, x, baseline, paint ->
+        configureFormulaPaint(paint, textSizePx, color, typeface, Paint.Style.FILL)
+        canvas.drawText(displayText, x, baseline, paint)
+    }
+}
+
+private fun buildFractionLayout(
+    part: LatexPart.Fraction,
+    textSizePx: Float,
+    color: Int,
+    typeface: Typeface
+): FormulaLayout {
+    val childSize = textSizePx * 0.86f
+    val numerator = buildFormulaLayout(part.numerator, childSize, color, typeface)
+    val denominator = buildFormulaLayout(part.denominator, childSize, color, typeface)
+    val padding = textSizePx * 0.18f
+    val gap = textSizePx * 0.12f
+    val width = kotlin.math.max(numerator.width, denominator.width) + padding * 2f
+    val ascent = numerator.height + gap * 2f
+    val descent = denominator.height + gap * 2f
+    return FormulaLayout(width, ascent, descent) { canvas, x, baseline, paint ->
+        val numeratorX = x + (width - numerator.width) * 0.5f
+        val denominatorX = x + (width - denominator.width) * 0.5f
+        numerator.draw(canvas, numeratorX, baseline - gap - numerator.descent, paint)
+        denominator.draw(canvas, denominatorX, baseline + gap + denominator.ascent, paint)
+        configureFormulaPaint(paint, textSizePx, color, typeface, Paint.Style.STROKE)
+        paint.strokeWidth = (textSizePx * 0.055f).coerceAtLeast(1f)
+        canvas.drawLine(x + padding * 0.5f, baseline, x + width - padding * 0.5f, baseline, paint)
+    }
+}
+
+private fun buildSquareRootLayout(
+    part: LatexPart.SquareRoot,
+    textSizePx: Float,
+    color: Int,
+    typeface: Typeface
+): FormulaLayout {
+    val root = buildTextLayout("√", textSizePx * 1.12f, color, typeface)
+    val body = buildFormulaLayout(part.body, textSizePx, color, typeface)
+    val gap = textSizePx * 0.08f
+    val width = root.width + body.width + gap
+    val ascent = kotlin.math.max(root.ascent, body.ascent + gap * 1.8f)
+    val descent = kotlin.math.max(root.descent, body.descent)
+    return FormulaLayout(width, ascent, descent) { canvas, x, baseline, paint ->
+        root.draw(canvas, x, baseline, paint)
+        val bodyX = x + root.width + gap
+        body.draw(canvas, bodyX, baseline, paint)
+        configureFormulaPaint(paint, textSizePx, color, typeface, Paint.Style.STROKE)
+        paint.strokeWidth = (textSizePx * 0.05f).coerceAtLeast(1f)
+        val barY = baseline - body.ascent - gap
+        canvas.drawLine(bodyX, barY, bodyX + body.width, barY, paint)
+    }
+}
+
+private fun buildScriptLayout(
+    part: LatexPart.Script,
+    textSizePx: Float,
+    color: Int,
+    typeface: Typeface
+): FormulaLayout {
+    val base = buildFormulaLayout(part.base, textSizePx, color, typeface)
+    val scriptSize = textSizePx * 0.66f
+    val superscript = part.superscript?.let { buildFormulaLayout(it, scriptSize, color, typeface) }
+    val subscript = part.subscript?.let { buildFormulaLayout(it, scriptSize, color, typeface) }
+    val scriptWidth = kotlin.math.max(superscript?.width ?: 0f, subscript?.width ?: 0f)
+    val ascent = kotlin.math.max(base.ascent, base.ascent * 0.72f + (superscript?.height ?: 0f))
+    val descent = kotlin.math.max(base.descent, base.descent + (subscript?.height ?: 0f) * 0.72f)
+    return FormulaLayout(base.width + scriptWidth, ascent, descent) { canvas, x, baseline, paint ->
+        base.draw(canvas, x, baseline, paint)
+        val scriptX = x + base.width
+        superscript?.draw(canvas, scriptX, baseline - base.ascent * 0.52f, paint)
+        subscript?.draw(canvas, scriptX, baseline + base.descent + subscript.ascent * 0.55f, paint)
+    }
+}
+
+private fun configureFormulaPaint(
+    paint: Paint,
+    textSizePx: Float,
+    color: Int,
+    typeface: Typeface,
+    style: Paint.Style
+) {
+    paint.isAntiAlias = true
+    paint.textSize = textSizePx
+    paint.color = color
+    paint.typeface = typeface
+    paint.style = style
+}
+
+private fun stripPreviewDelimiters(input: String): String {
+    var result = input.trim()
+    if (result.startsWith("$") && result.endsWith("$") && result.length > 1) {
+        result = result.substring(1, result.lastIndex)
+    }
+    if (result.startsWith("\\(") && result.endsWith("\\)")) {
+        result = result.substring(2, result.length - 2)
+    }
+    if (result.startsWith("\\[") && result.endsWith("\\]")) {
+        result = result.substring(2, result.length - 2)
+    }
+    return result.trim()
+}
+
+private fun commandPreviewText(command: String): String {
+    return when (command) {
+        "pi" -> "π"
+        "theta" -> "θ"
+        "alpha" -> "α"
+        "beta" -> "β"
+        "gamma" -> "γ"
+        "delta" -> "δ"
+        "lambda" -> "λ"
+        "mu" -> "μ"
+        "sigma" -> "σ"
+        "omega" -> "ω"
+        "cdot" -> "·"
+        "times" -> "×"
+        "div" -> "÷"
+        "sin", "cos", "tan", "cot", "sec", "csc", "asin", "acos", "atan", "ln", "log", "exp", "abs" -> command
+        else -> command
+    }
+}
+
+private fun previewPlainText(text: String): String {
+    return text
+        .replace("\\cdot", "·")
+        .replace("\\times", "×")
+        .replace("\\div", "÷")
 }
 
 @Composable
@@ -855,6 +1345,20 @@ private fun pointSelectionSummary(widget: MathWidget?): String {
 private fun MathWidget?.firstPointDocumentOrNull(): Offset? {
     val point = this?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
     return contentToDocument(Offset(point.x, point.y))
+}
+
+private fun MathWidget.firstFunctionGraphOrNull(): GeoObject.FunctionGraph? {
+    return geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
+}
+
+private fun MathWidget.withFunctionGraph(graph: GeoObject.FunctionGraph): MathWidget {
+    val graphIndex = geoObjects.indexOfFirst { it is GeoObject.FunctionGraph }
+    if (graphIndex < 0) {
+        return this
+    }
+    val updatedObjects = geoObjects.toMutableList()
+    updatedObjects[graphIndex] = graph
+    return copy(geoObjects = updatedObjects)
 }
 
 private fun formatLength(value: Float): String {

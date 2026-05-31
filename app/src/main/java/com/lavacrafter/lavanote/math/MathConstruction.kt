@@ -16,6 +16,7 @@ limitations under the License.
 */
 
 
+import android.graphics.Color
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
 import kotlinx.serialization.Serializable
@@ -24,6 +25,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val mathDependencyGroupIdGenerator = AtomicLong(1L)
+private val INTERSECTION_POINT_COLOR = Color.rgb(245, 124, 0)
 
 fun nextMathDependencyGroupId(): Long {
     return mathDependencyGroupIdGenerator.getAndIncrement()
@@ -244,7 +246,7 @@ fun buildMathWidgetsFromRequest(
         MathEditorOperation.POINT -> when (request.pointMode) {
             MathPointDefinitionMode.COORDINATE,
             MathPointDefinitionMode.INTEGER -> request.pointConstraintWidgetId?.let { listOf(it) } ?: emptyList()
-            MathPointDefinitionMode.INTERSECTION -> widgets.map { it.id }
+            MathPointDefinitionMode.INTERSECTION -> widgets.filter { widget -> widget.hasIntersectionSourceObject() }.map { it.id }
             MathPointDefinitionMode.EXTREMUM_MIN,
             MathPointDefinitionMode.EXTREMUM_MAX -> selectedGraphWidgets.map { it.first.id }.ifEmpty { widgets.map { it.id } }
         }
@@ -285,6 +287,17 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.POINT -> {
+            if (request.pointMode == MathPointDefinitionMode.INTERSECTION && request.point == null) {
+                val guessPoint = request.guess ?: return emptyList()
+                return listOf(
+                    createMathPointWidgetAt(
+                        point = guessPoint,
+                        pageIndex = pageIndex,
+                        interactionMode = MathWidgetInteractionMode.LOCKED,
+                        dependency = null
+                    ).withPointColor(INTERSECTION_POINT_COLOR)
+                )
+            }
             val rawPoint = request.point ?: request.guess ?: request.center
             val constraintLine = request.pointConstraintWidgetId?.let { widgetId ->
                 val constraintWidget = widgets.firstOrNull { it.id == widgetId }
@@ -295,8 +308,8 @@ fun buildMathWidgetsFromRequest(
                 MathPointDefinitionMode.COORDINATE -> rawPoint
                 MathPointDefinitionMode.INTEGER -> Offset(rawPoint.x.roundToInt().toFloat(), rawPoint.y.roundToInt().toFloat())
                 MathPointDefinitionMode.INTERSECTION -> {
-                    val intersectionObjects = allObjects.filterNot { it is GeoObject.Point }
-                    nearestIntersection(intersectionObjects, rawPoint, searchRadiusPx = request.searchRadius, viewport = combinedViewport(widgets)) ?: return emptyList()
+                    val intersectionObjects = allObjects.filter { it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph }
+                    nearestIntersection(intersectionObjects, rawPoint, viewport = combinedViewport(widgets)) ?: return emptyList()
                 }
                 MathPointDefinitionMode.EXTREMUM_MIN -> {
                     val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
@@ -321,7 +334,7 @@ fun buildMathWidgetsFromRequest(
             listOf(
                 createMathPointWidgetAt(
                     point = constrainedPoint,
-                    label = request.label,
+                    label = request.label ?: if (request.pointMode == MathPointDefinitionMode.INTERSECTION) "交点" else null,
                     pageIndex = pageIndex,
                     interactionMode = mode,
                     dependency = dependencySpec,
@@ -415,6 +428,7 @@ fun buildMathWidgetsFromRequest(
                 ).copy(
                     gridVisible = request.gridVisible,
                     axisVisible = request.axisVisible,
+                    measurementDisplayMode = request.measurementDisplayMode,
                     showMeasurements = false,
                     backgroundColor = android.graphics.Color.TRANSPARENT
                 )
@@ -431,7 +445,14 @@ fun buildMathWidgetsFromRequest(
                 searchEndValue = request.searchEndValue,
                 searchOrientation = searchOrientation
             ) ?: return emptyList()
-            listOf(createMathPointWidgetAt(intersection, label = request.label ?: "交点", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
+            listOf(
+                createMathPointWidgetAt(
+                    intersection,
+                    label = request.label ?: "交点",
+                    interactionMode = MathWidgetInteractionMode.LOCKED,
+                    dependency = dependencySpec
+                )
+            )
         }
 
         MathEditorOperation.ZERO -> {
@@ -762,6 +783,23 @@ private fun MathWidget.firstPointDocumentOrNull(): Offset? {
 
 private fun MathWidget.firstCircleOrNull(): GeoObject.Circle? {
     return geoObjects.firstOrNull { it is GeoObject.Circle } as? GeoObject.Circle
+}
+
+private fun MathWidget.withPointColor(color: Int): MathWidget {
+    val pointIndex = geoObjects.indexOfFirst { it is GeoObject.Point }
+    if (pointIndex < 0) {
+        return this
+    }
+    val updatedObjects = geoObjects.toMutableList()
+    val point = updatedObjects[pointIndex] as? GeoObject.Point ?: return this
+    updatedObjects[pointIndex] = point.copy(color = color)
+    return copy(geoObjects = updatedObjects)
+}
+
+private fun MathWidget.hasIntersectionSourceObject(): Boolean {
+    return geoObjects.any {
+        it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph
+    }
 }
 
 private fun MathWidget.firstFunctionGraphOrNull(): GeoObject.FunctionGraph? {
