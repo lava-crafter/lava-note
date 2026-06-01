@@ -96,6 +96,8 @@ fun MathEditorDialog(
     var lineStartY by remember { mutableStateOf(request.lineStart?.y?.toString().orEmpty()) }
     var lineEndX by remember { mutableStateOf(request.lineEnd?.x?.toString().orEmpty()) }
     var lineEndY by remember { mutableStateOf(request.lineEnd?.y?.toString().orEmpty()) }
+    var lineAngleDegrees by remember { mutableStateOf(request.lineAngleDegrees?.toString().orEmpty()) }
+    var lineLengthInput by remember { mutableStateOf(request.lineLength?.toString().orEmpty()) }
     var circleCenterX by remember { mutableStateOf(request.circleCenter?.x?.toString().orEmpty()) }
     var circleCenterY by remember { mutableStateOf(request.circleCenter?.y?.toString().orEmpty()) }
     var circleRadius by remember { mutableStateOf(request.circleRadius?.toString().orEmpty()) }
@@ -151,6 +153,8 @@ fun MathEditorDialog(
             pointConstraintLineIndex = pointConstraintLineIndex,
             lineStart = lineStartX.toFloatOrNull()?.let { x -> lineStartY.toFloatOrNull()?.let { y -> Offset(x, y) } },
             lineEnd = lineEndX.toFloatOrNull()?.let { x -> lineEndY.toFloatOrNull()?.let { y -> Offset(x, y) } },
+            lineAngleDegrees = lineAngleDegrees.toFloatOrNull(),
+            lineLength = lineLengthInput.toFloatOrNull()?.takeIf { it > 0f },
             circleCenter = circleCenterX.toFloatOrNull()?.let { x -> circleCenterY.toFloatOrNull()?.let { y -> Offset(x, y) } },
             circleRadius = circleRadius.toFloatOrNull(),
             circleRadiusPoint = circleRadiusPointX.toFloatOrNull()?.let { x -> circleRadiusPointY.toFloatOrNull()?.let { y -> Offset(x, y) } },
@@ -213,6 +217,8 @@ fun MathEditorDialog(
         lineStartY = request.lineStart?.y?.toString().orEmpty()
         lineEndX = request.lineEnd?.x?.toString().orEmpty()
         lineEndY = request.lineEnd?.y?.toString().orEmpty()
+        lineAngleDegrees = request.lineAngleDegrees?.toString().orEmpty()
+        lineLengthInput = request.lineLength?.toString().orEmpty()
         circleCenterX = request.circleCenter?.x?.toString().orEmpty()
         circleCenterY = request.circleCenter?.y?.toString().orEmpty()
         circleRadius = request.circleRadius?.toString().orEmpty()
@@ -262,8 +268,12 @@ fun MathEditorDialog(
         widgets.firstOrNull { it.id == widgetId }
     }
     val selectedLinePoints = selectedLinePointWidgets.mapNotNull { it.firstPointDocumentOrNull() }
-    val lineLength = selectedLinePoints.takeIf { it.size == 2 }?.let { points ->
-        distance(points[0], points[1])
+    val selectedLineLength = if (currentRequest.lineMode == MathLineDefinitionMode.ANGLE) {
+        currentRequest.lineStart?.let { start -> currentRequest.lineEnd?.let { end -> distance(start, end) } }
+    } else {
+        selectedLinePoints.takeIf { it.size == 2 }?.let { points ->
+            distance(points[0], points[1])
+        }
     }
 
     Surface(
@@ -420,10 +430,15 @@ fun MathEditorDialog(
                     labels = listOf(
                         MathLineDefinitionMode.SEGMENT to "线段",
                         MathLineDefinitionMode.RAY to "射线",
-                        MathLineDefinitionMode.LINE to "直线"
+                        MathLineDefinitionMode.LINE to "直线",
+                        MathLineDefinitionMode.ANGLE to "角度"
                     ),
                     onSelect = {
                         lineMode = it
+                        if (it != MathLineDefinitionMode.ANGLE) {
+                            lineAngleDegrees = ""
+                            lineLengthInput = ""
+                        }
                         emitRequest()
                     }
                 )
@@ -438,9 +453,31 @@ fun MathEditorDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "长度：${lineLength?.let { formatLength(it) } ?: "选择两个点后显示"}",
+                    text = "长度：${selectedLineLength?.let { formatLength(it) } ?: "选择两个点后显示"}",
                     style = MaterialTheme.typography.bodyMedium
                 )
+                if (lineMode == MathLineDefinitionMode.ANGLE) {
+                    OutlinedTextField(
+                        value = lineAngleDegrees,
+                        onValueChange = {
+                            lineAngleDegrees = it
+                            emitRequest()
+                        },
+                        label = { Text("角度") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = lineLengthInput,
+                        onValueChange = {
+                            lineLengthInput = it
+                            emitRequest()
+                        },
+                        label = { Text("长度") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 OutlinedTextField(
                     value = creationLabel,
                     onValueChange = {
@@ -449,7 +486,7 @@ fun MathEditorDialog(
                     },
                     label = { Text("名称") },
                     singleLine = true,
-                    enabled = selectedLinePoints.size == 2,
+                    enabled = selectedLinePoints.size == 2 || (lineMode == MathLineDefinitionMode.ANGLE && lineEndX.isNotBlank() && lineEndY.isNotBlank()),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -1266,6 +1303,7 @@ private fun definitionSummary(widget: MathWidget): String {
                 MathLineDefinitionMode.SEGMENT -> "线段"
                 MathLineDefinitionMode.RAY -> "射线"
                 MathLineDefinitionMode.LINE -> "直线"
+                MathLineDefinitionMode.ANGLE -> "角度线段"
             }
             "$kind: (${dependency.lineStartX ?: 0f}, ${dependency.lineStartY ?: 0f}) -> (${dependency.lineEndX ?: 0f}, ${dependency.lineEndY ?: 0f})"
         }

@@ -78,7 +78,8 @@ enum class MathPointDefinitionMode {
 enum class MathLineDefinitionMode {
     SEGMENT,
     RAY,
-    LINE
+    LINE,
+    ANGLE
 }
 
 @Serializable
@@ -104,6 +105,8 @@ data class MathWidgetDependencySpec(
     val lineStartY: Float? = null,
     val lineEndX: Float? = null,
     val lineEndY: Float? = null,
+    val lineAngleDegrees: Float? = null,
+    val lineLength: Float? = null,
     val circleCenterX: Float? = null,
     val circleCenterY: Float? = null,
     val circleRadius: Float? = null,

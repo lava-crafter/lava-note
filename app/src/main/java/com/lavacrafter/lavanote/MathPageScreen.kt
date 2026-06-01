@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -70,8 +71,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -89,6 +94,7 @@ import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.canvas.input.MathInputHandler
 import com.lavacrafter.notes.math.MathFunctionSettingsDialog
 import com.lavacrafter.notes.math.MathLineSettingsDialog
+import com.lavacrafter.notes.math.MathLineDefinitionMode
 import com.lavacrafter.notes.math.MathOverlayView
 import com.lavacrafter.notes.math.MathPointSettingsDialog
 import com.lavacrafter.notes.math.MathTouchRouter
@@ -110,6 +116,9 @@ import com.lavacrafter.notes.math.requiresCanvasSelection
 import com.lavacrafter.notes.math.selectionChangedComparedTo
 import com.lavacrafter.notes.math.chooseAdaptiveGridSpacing
 import com.lavacrafter.notes.math.distance
+import com.lavacrafter.notes.math.northSouthAngleDegrees
+import com.lavacrafter.notes.math.resolveAngleLengthLineEnd
+import com.lavacrafter.notes.math.shortestAngleDelta
 import com.lavacrafter.notes.math.snapIntegerPointForStylus
 import com.lavacrafter.notes.math.widgetIndexOrNull
 import com.lavacrafter.notes.math.toMathEditorRequest
@@ -118,7 +127,9 @@ import com.lavacrafter.notes.ui.system.WindowExperienceController
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -790,6 +801,10 @@ fun MathPageScreen(
                 val supportsPointIntersectionHover =
                     mathEditorRequest.operation == MathEditorOperation.POINT &&
                         mathEditorRequest.pointMode == MathPointDefinitionMode.INTERSECTION
+                val supportsAngleLineHover =
+                    mathEditorRequest.operation == MathEditorOperation.LINE &&
+                        mathEditorRequest.lineMode == MathLineDefinitionMode.ANGLE &&
+                        mathEditorRequest.selectedWidgetIds.size == 1
                 val isSearchOperation = mathEditorRequest.operation in setOf(
                     MathEditorOperation.INTERSECTION,
                     MathEditorOperation.ZERO,
@@ -827,6 +842,23 @@ fun MathPageScreen(
                                 pointConstraintLineIndex = null,
                                 selectedWidgetIds = emptyList()
                             )
+                        }
+
+                        supportsAngleLineHover -> {
+                            val startPoint = mathWidgets
+                                .firstOrNull { it.id == mathEditorRequest.selectedWidgetIds.firstOrNull() }
+                                .firstPointDocumentOrNull()
+                            startPoint?.let { start ->
+                                mathEditorRequest.copy(
+                                    lineStart = start,
+                                    lineEnd = resolveAngleLengthLineEnd(
+                                        start = start,
+                                        candidate = selectionPoint,
+                                        lockedAngleDegrees = mathEditorRequest.lineAngleDegrees,
+                                        lockedLength = mathEditorRequest.lineLength
+                                    )
+                                )
+                            }
                         }
 
                         isSearchOperation -> {
@@ -1193,6 +1225,20 @@ fun MathPageScreen(
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawSearchBoundaryPreview(
+                            viewportTransform = viewportTransformState.value,
+                            request = mathEditorRequest,
+                            widgets = mathWidgets.toList()
+                        )
+                    }
+                }
+
+                if (
+                    showMathEditor &&
+                    mathEditorRequest.operation == MathEditorOperation.LINE &&
+                    mathEditorRequest.lineMode == MathLineDefinitionMode.ANGLE
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawAngleLengthLinePreview(
                             viewportTransform = viewportTransformState.value,
                             request = mathEditorRequest,
                             widgets = mathWidgets.toList()
@@ -1682,6 +1728,64 @@ private fun DrawScope.drawSearchBoundaryPreview(
             center = screenGuess
         )
     }
+}
+
+private fun DrawScope.drawAngleLengthLinePreview(
+    viewportTransform: CanvasViewportTransform,
+    request: MathEditorRequest,
+    widgets: List<MathWidget>
+) {
+    val start = request.lineStart ?: request.selectedWidgetIds.firstOrNull()?.let { widgetId ->
+        widgets.firstOrNull { it.id == widgetId }.firstPointDocumentOrNull()
+    } ?: return
+    val end = request.lineEnd ?: return
+    val screenStart = viewportTransform.documentToScreen(start)
+    val screenEnd = viewportTransform.documentToScreen(end)
+    val dx = screenEnd.x - screenStart.x
+    val dy = screenEnd.y - screenStart.y
+    val screenLength = hypot(dx, dy)
+    if (screenLength <= 1f) {
+        return
+    }
+
+    val arcRadius = min(56f, max(24f, screenLength * 0.28f))
+    val vectorAngle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    val northDelta = shortestAngleDelta(-90f, vectorAngle)
+    val southDelta = shortestAngleDelta(90f, vectorAngle)
+    val baseAngle = if (abs(northDelta) <= abs(southDelta)) -90f else 90f
+    val sweep = shortestAngleDelta(baseAngle, vectorAngle)
+    val angle = northSouthAngleDegrees(start, end)
+    val color = ComposeColor(0xFF00897B)
+
+    drawArc(
+        color = color,
+        startAngle = baseAngle,
+        sweepAngle = sweep,
+        useCenter = false,
+        topLeft = Offset(screenStart.x - arcRadius, screenStart.y - arcRadius),
+        size = Size(arcRadius * 2f, arcRadius * 2f),
+        style = Stroke(width = 3f)
+    )
+
+    val midAngle = Math.toRadians((baseAngle + sweep * 0.5f).toDouble())
+    val labelPoint = Offset(
+        x = screenStart.x + kotlin.math.cos(midAngle).toFloat() * (arcRadius + 18f),
+        y = screenStart.y + kotlin.math.sin(midAngle).toFloat() * (arcRadius + 18f)
+    )
+    val label = "${"%.1f".format(angle)}°"
+    drawIntoCanvas { canvas ->
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = android.graphics.Color.rgb(0, 137, 123)
+            textSize = 34f
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        }
+        canvas.nativeCanvas.drawText(label, labelPoint.x, labelPoint.y, paint)
+    }
+}
+
+private fun MathWidget?.firstPointDocumentOrNull(): Offset? {
+    val point = this?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
+    return contentToDocument(Offset(point.x, point.y))
 }
 
 private fun primarySearchOrientation(request: MathEditorRequest, widgets: List<MathWidget>): GraphOrientation {

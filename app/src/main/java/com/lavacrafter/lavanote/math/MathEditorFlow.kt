@@ -255,12 +255,24 @@ fun MathEditorRequest.applyCanvasSelection(
         }
 
         MathEditorOperation.LINE -> {
+            if (lineMode == MathLineDefinitionMode.ANGLE && selectedWidgetIds.size >= 1) {
+                val start = selectedWidgets.firstOrNull()?.firstPointDocumentOrNull() ?: lineStart ?: return this
+                return copy(
+                    lineEnd = resolveAngleLengthLineEnd(
+                        start = start,
+                        candidate = targetPoint,
+                        lockedAngleDegrees = lineAngleDegrees,
+                        lockedLength = lineLength
+                    ),
+                    selectedWidgetIndex = updatedSelectedWidgetIndex
+                )
+            }
             val pointWidgetId = targetWidgetId ?: return this
             val pointWidget = widgets.firstOrNull { it.id == pointWidgetId } ?: return this
             if (pointWidget.firstPointDocumentOrNull() == null) {
                 return this
             }
-            val updatedPointIds = withSelectedWidget(pointWidgetId, 2)
+            val updatedPointIds = withSelectedWidget(pointWidgetId, if (lineMode == MathLineDefinitionMode.ANGLE) 1 else 2)
             val selectedPoints = updatedPointIds.mapNotNull { selectedId ->
                 widgets.firstOrNull { it.id == selectedId }?.firstPointDocumentOrNull()
             }

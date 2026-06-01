@@ -22,7 +22,11 @@ import androidx.compose.ui.geometry.Offset
 import kotlinx.serialization.Serializable
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val mathDependencyGroupIdGenerator = AtomicLong(1L)
 private val INTERSECTION_POINT_COLOR = Color.rgb(245, 124, 0)
@@ -89,6 +93,8 @@ data class MathEditorRequest(
     val pointConstraintLineIndex: Int? = null,
     val lineStart: Offset? = null,
     val lineEnd: Offset? = null,
+    val lineAngleDegrees: Float? = null,
+    val lineLength: Float? = null,
     val circleCenter: Offset? = null,
     val circleRadius: Float? = null,
     val circleRadiusPoint: Offset? = null,
@@ -137,6 +143,8 @@ fun MathEditorRequest.toDependencySpec(
         lineStartY = lineStart?.y,
         lineEndX = lineEnd?.x,
         lineEndY = lineEnd?.y,
+        lineAngleDegrees = lineAngleDegrees,
+        lineLength = lineLength,
         circleCenterX = circleCenter?.x,
         circleCenterY = circleCenter?.y,
         circleRadius = circleRadius,
@@ -184,6 +192,8 @@ fun MathWidgetDependencySpec.toRequest(selectedWidgetIndex: Int?): MathEditorReq
         pointConstraintLineIndex = pointConstraintLineIndex,
         lineStart = lineStartX?.let { x -> lineStartY?.let { y -> Offset(x, y) } },
         lineEnd = lineEndX?.let { x -> lineEndY?.let { y -> Offset(x, y) } },
+        lineAngleDegrees = lineAngleDegrees,
+        lineLength = lineLength,
         circleCenter = circleCenterX?.let { x -> circleCenterY?.let { y -> Offset(x, y) } },
         circleRadius = circleRadius,
         circleRadiusPoint = circleRadiusPointX?.let { x -> circleRadiusPointY?.let { y -> Offset(x, y) } },
@@ -350,22 +360,47 @@ fun buildMathWidgetsFromRequest(
 
         MathEditorOperation.LINE -> {
             val selectedPoints = selectedWidgets.mapNotNull { it.firstPointDocumentOrNull() }
-            if (request.selectedWidgetIds.isNotEmpty() && selectedPoints.size < request.selectedWidgetIds.size) {
+            val requiredSelectedPointCount = if (request.lineMode == MathLineDefinitionMode.ANGLE) 1 else request.selectedWidgetIds.size
+            if (request.selectedWidgetIds.isNotEmpty() && selectedPoints.size < requiredSelectedPointCount) {
                 return emptyList()
             }
             val start = selectedPoints.getOrNull(0) ?: request.lineStart ?: return emptyList()
-            val end = selectedPoints.getOrNull(1) ?: request.lineEnd ?: return emptyList()
-            listOf(
-                createMathLineWidgetBetween(
-                    start = start,
-                    end = end,
-                    label = request.label,
-                    representation = request.lineMode.toLineRepresentation(),
-                    pageIndex = pageIndex,
-                    interactionMode = MathWidgetInteractionMode.DIRECT,
-                    dependency = dependencySpec
-                )
+            val end = if (request.lineMode == MathLineDefinitionMode.ANGLE) {
+                request.lineEnd?.let { candidate ->
+                    resolveAngleLengthLineEnd(
+                        start = start,
+                        candidate = candidate,
+                        lockedAngleDegrees = request.lineAngleDegrees,
+                        lockedLength = request.lineLength
+                    )
+                }
+            } else {
+                selectedPoints.getOrNull(1) ?: request.lineEnd
+            } ?: return emptyList()
+            val lineWidget = createMathLineWidgetBetween(
+                start = start,
+                end = end,
+                label = request.label,
+                representation = request.lineMode.toLineRepresentation(),
+                pageIndex = pageIndex,
+                interactionMode = MathWidgetInteractionMode.DIRECT,
+                dependency = dependencySpec
             )
+            if (request.lineMode == MathLineDefinitionMode.ANGLE) {
+                listOf(
+                    createMathPointWidgetAt(
+                        point = end,
+                        pageIndex = pageIndex,
+                        interactionMode = MathWidgetInteractionMode.DIRECT,
+                        dependency = dependencySpec
+                    ),
+                    lineWidget
+                )
+            } else {
+                listOf(
+                    lineWidget
+                )
+            }
         }
 
         MathEditorOperation.CIRCLE -> {
@@ -765,7 +800,66 @@ private fun MathLineDefinitionMode.toLineRepresentation(): LineRepresentation {
         MathLineDefinitionMode.SEGMENT -> LineRepresentation.SEGMENT
         MathLineDefinitionMode.RAY -> LineRepresentation.RAY
         MathLineDefinitionMode.LINE -> LineRepresentation.LINE
+        MathLineDefinitionMode.ANGLE -> LineRepresentation.SEGMENT
     }
+}
+
+fun resolveAngleLengthLineEnd(
+    start: Offset,
+    candidate: Offset,
+    lockedAngleDegrees: Float?,
+    lockedLength: Float?
+): Offset {
+    val dx = candidate.x - start.x
+    val dy = candidate.y - start.y
+    val candidateLength = hypot(dx, dy)
+    val length = lockedLength?.takeIf { it > 0f } ?: candidateLength.takeIf { it > 1e-4f } ?: 120f
+    if (lockedAngleDegrees == null) {
+        return if (lockedLength != null && candidateLength > 1e-4f) {
+            val directionX = dx / candidateLength
+            val directionY = dy / candidateLength
+            Offset(start.x + directionX * length, start.y + directionY * length)
+        } else {
+            candidate
+        }
+    }
+
+    val candidateAngle = if (candidateLength > 1e-4f) {
+        Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    } else {
+        -90f
+    }
+    val northDelta = shortestAngleDelta(-90f, candidateAngle)
+    val southDelta = shortestAngleDelta(90f, candidateAngle)
+    val baseAngle = if (abs(northDelta) <= abs(southDelta)) -90f else 90f
+    val signedAngle = lockedAngleDegrees.coerceIn(0f, 90f) * if (shortestAngleDelta(baseAngle, candidateAngle) < 0f) -1f else 1f
+    val finalAngleRadians = Math.toRadians((baseAngle + signedAngle).toDouble())
+    return Offset(
+        x = start.x + cos(finalAngleRadians).toFloat() * length,
+        y = start.y + sin(finalAngleRadians).toFloat() * length
+    )
+}
+
+fun northSouthAngleDegrees(start: Offset, end: Offset): Float {
+    val dx = end.x - start.x
+    val dy = end.y - start.y
+    val length = hypot(dx, dy)
+    if (length <= 1e-4f) {
+        return 0f
+    }
+    val vectorAngle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    return minOf(abs(shortestAngleDelta(-90f, vectorAngle)), abs(shortestAngleDelta(90f, vectorAngle)))
+}
+
+fun shortestAngleDelta(fromDegrees: Float, toDegrees: Float): Float {
+    var delta = (toDegrees - fromDegrees) % 360f
+    if (delta > 180f) {
+        delta -= 360f
+    }
+    if (delta < -180f) {
+        delta += 360f
+    }
+    return delta
 }
 
 fun MathWidget.firstLineSegmentOrNull(): GeoObject.LineSegment? {
