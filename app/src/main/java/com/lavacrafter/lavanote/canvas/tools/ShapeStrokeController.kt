@@ -65,7 +65,8 @@ internal class ShapeStrokeController(
             brush = firstStroke.brush.copy(type = ToolType.PEN),
             points = result.points,
             pageIndex = firstStroke.pageIndex,
-            strokeUnitLengthCm = firstStroke.strokeUnitLengthCm
+            strokeUnitLengthCm = firstStroke.strokeUnitLengthCm,
+            coordinateSpace = firstStroke.coordinateSpace,
         ) ?: firstStroke.copy(brush = firstStroke.brush.copy(type = ToolType.PEN), points = result.points)
         return RegularizedShapeStroke(
             recognizedType = result.type,

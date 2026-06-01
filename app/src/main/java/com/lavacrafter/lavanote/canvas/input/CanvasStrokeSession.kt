@@ -129,7 +129,7 @@ internal class CanvasStrokeSession(
         eraseStrokesAt = { x, y, radius, pageIndex ->
             com.lavacrafter.notes.canvas.eraseStrokesAt(x, y, radius, pageIndex, drawingData, historyController)
         },
-        historyRedrawBridge = historyRedrawBridge,
+        historyRedrawScheduler = historyRedrawScheduler,
         persistChanges = persistChanges,
         recordPendingOperation = recordPendingOperation,
         compactNow = compactNow,
