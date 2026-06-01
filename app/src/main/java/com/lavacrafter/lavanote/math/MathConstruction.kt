@@ -231,6 +231,8 @@ fun buildMathWidgetsFromRequest(
     val selectedGraphWidgets = (selectedWidgets.ifEmpty { widgets }).mapNotNull { widget ->
         widget.firstFunctionGraphOrNull()?.let { graph -> widget to graph }
     }
+    val selectedSearchWidgets = selectedWidgets.filter { it.hasIntersectionSourceObject() }
+    val selectedSearchObject = selectedSearchWidgets.firstOrNull()?.firstSearchTargetObjectOrNull()
     val searchOrientation = selectedGraphWidgets.mapNotNull { it.second.orientation }.firstOrNull() ?: GraphOrientation.Y_OF_X
     val allObjects = widgets.flatMap { it.geoObjects }
     val sourceObjects = if (selectedWidgets.isNotEmpty()) {
@@ -254,7 +256,7 @@ fun buildMathWidgetsFromRequest(
         MathEditorOperation.ANGLE_BISECTOR -> widgets.map { it.id }
         MathEditorOperation.ZERO,
         MathEditorOperation.EXTREMUM_MIN,
-        MathEditorOperation.EXTREMUM_MAX -> selectedGraphWidgets.map { it.first.id }.ifEmpty { widgets.map { it.id } }
+        MathEditorOperation.EXTREMUM_MAX -> selectedSearchWidgets.map { it.id }
         MathEditorOperation.MIDPOINT -> selectedWidget?.let { listOf(it.id) } ?: widgets.map { it.id }
         MathEditorOperation.N_DIVISION -> emptyList()
         MathEditorOperation.PARALLEL,
@@ -456,49 +458,43 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.ZERO -> {
-            val zeroCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
-                nearestZeroPoint(
-                    graph,
-                    guess,
-                    searchRadiusPx = request.searchRadius,
-                    searchStartValue = request.searchStartValue,
-                    searchEndValue = request.searchEndValue,
-                    viewport = widget.contentViewportOrDefault()
-                )
-            }
-            val zeroPoint = zeroCandidates.minByOrNull { distance(it, guess) } ?: return emptyList()
+            val searchWidget = selectedSearchWidgets.firstOrNull() ?: return emptyList()
+            val searchObject = selectedSearchObject ?: return emptyList()
+            val zeroPoint = nearestZeroPointOnObject(
+                geoObject = searchObject,
+                guess = guess,
+                searchStartValue = request.searchStartValue,
+                searchEndValue = request.searchEndValue,
+                viewport = searchWidget.contentViewportOrDefault()
+            ) ?: return emptyList()
             listOf(createMathPointWidgetAt(zeroPoint, label = request.label ?: "零点", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.EXTREMUM_MIN -> {
-            val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
-                nearestExtremumPoint(
-                    graph,
-                    guess,
-                    searchRadiusPx = request.searchRadius,
-                    searchStartValue = request.searchStartValue,
-                    searchEndValue = request.searchEndValue,
-                    viewport = widget.contentViewportOrDefault(),
-                    findMax = false
-                )
-            }
-            val extremumPoint = extremumCandidates.minByOrNull { distance(it, guess) } ?: return emptyList()
+            val searchWidget = selectedSearchWidgets.firstOrNull() ?: return emptyList()
+            val searchObject = selectedSearchObject ?: return emptyList()
+            val extremumPoint = nearestExtremumPointOnObject(
+                geoObject = searchObject,
+                guess = guess,
+                searchStartValue = request.searchStartValue,
+                searchEndValue = request.searchEndValue,
+                viewport = searchWidget.contentViewportOrDefault(),
+                findMax = false
+            ) ?: return emptyList()
             listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: "极小值", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.EXTREMUM_MAX -> {
-            val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
-                nearestExtremumPoint(
-                    graph,
-                    guess,
-                    searchRadiusPx = request.searchRadius,
-                    searchStartValue = request.searchStartValue,
-                    searchEndValue = request.searchEndValue,
-                    viewport = widget.contentViewportOrDefault(),
-                    findMax = true
-                )
-            }
-            val extremumPoint = extremumCandidates.minByOrNull { distance(it, guess) } ?: return emptyList()
+            val searchWidget = selectedSearchWidgets.firstOrNull() ?: return emptyList()
+            val searchObject = selectedSearchObject ?: return emptyList()
+            val extremumPoint = nearestExtremumPointOnObject(
+                geoObject = searchObject,
+                guess = guess,
+                searchStartValue = request.searchStartValue,
+                searchEndValue = request.searchEndValue,
+                viewport = searchWidget.contentViewportOrDefault(),
+                findMax = true
+            ) ?: return emptyList()
             listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: "极大值", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
@@ -798,6 +794,12 @@ private fun MathWidget.withPointColor(color: Int): MathWidget {
 
 private fun MathWidget.hasIntersectionSourceObject(): Boolean {
     return geoObjects.any {
+        it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph
+    }
+}
+
+private fun MathWidget.firstSearchTargetObjectOrNull(): GeoObject? {
+    return geoObjects.firstOrNull {
         it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph
     }
 }

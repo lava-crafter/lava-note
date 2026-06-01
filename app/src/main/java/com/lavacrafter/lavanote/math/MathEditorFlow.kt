@@ -28,7 +28,10 @@ fun defaultMathEditorRequest(
     val selectedWidget = selectedWidgetIndex?.let { widgets.getOrNull(it) }
     val selectedWidgetIds = when (operation) {
         MathEditorOperation.LINE,
-        MathEditorOperation.CIRCLE -> emptyList()
+        MathEditorOperation.CIRCLE,
+        MathEditorOperation.ZERO,
+        MathEditorOperation.EXTREMUM_MIN,
+        MathEditorOperation.EXTREMUM_MAX -> emptyList()
         else -> selectedWidget?.id?.let { listOf(it) }.orEmpty()
     }
     return MathEditorRequest(
@@ -79,10 +82,13 @@ fun defaultMathEditorRequest(
 fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
     val selectedWidgets = selectedWidgetIds.mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
     val selectedLine = selectedWidgets.mapNotNull { it.firstLineSegmentOrNull() }.firstOrNull()
-    val searchStageHint = when (searchSelectionMode) {
-        MathSearchSelectionMode.START_BOUNDARY -> "先选左边界。"
-        MathSearchSelectionMode.END_BOUNDARY -> "再选右边界。"
-        MathSearchSelectionMode.GUESS -> "最后点选猜测点，系统会选范围内最近的候选。"
+    val selectedSearchWidget = selectedSearchWidgets(widgets).firstOrNull()
+    val searchStageHint = when {
+        selectedSearchWidget == null -> "先点选一个线、函数或圆。"
+        searchSelectionMode == MathSearchSelectionMode.START_BOUNDARY -> "先放左边界。"
+        searchSelectionMode == MathSearchSelectionMode.END_BOUNDARY -> "再放右边界，必须在左边界右侧。"
+        guess == null -> "最后放猜测点，系统只会在已选图元上找最近候选。"
+        else -> "已给出猜测点，可以放入页面或继续微调。"
     }
     return when (operation) {
         MathEditorOperation.NEW_PAGE -> "定义新数学页面。"
@@ -129,21 +135,9 @@ fun MathEditorRequest.selectionHint(widgets: List<MathWidget>): String {
         } else {
             searchStageHint
         }
-        MathEditorOperation.ZERO -> if (selectedGraphWidgets(widgets).isEmpty()) {
-            "先点选函数图像，$searchStageHint"
-        } else {
-            searchStageHint
-        }
-        MathEditorOperation.EXTREMUM_MIN -> if (selectedGraphWidgets(widgets).isEmpty()) {
-            "先点选函数图像，$searchStageHint"
-        } else {
-            searchStageHint
-        }
-        MathEditorOperation.EXTREMUM_MAX -> if (selectedGraphWidgets(widgets).isEmpty()) {
-            "先点选函数图像，$searchStageHint"
-        } else {
-            searchStageHint
-        }
+        MathEditorOperation.ZERO -> searchStageHint
+        MathEditorOperation.EXTREMUM_MIN -> searchStageHint
+        MathEditorOperation.EXTREMUM_MAX -> searchStageHint
         MathEditorOperation.MIDPOINT -> "点选两端点或图元，系统会取中点。"
         MathEditorOperation.N_DIVISION -> "n 等分点已停用。"
         MathEditorOperation.PARALLEL -> if (selectedLine == null) {
@@ -313,23 +307,44 @@ fun MathEditorRequest.applyCanvasSelection(
         MathEditorOperation.ZERO,
         MathEditorOperation.EXTREMUM_MIN,
         MathEditorOperation.EXTREMUM_MAX -> {
+            if (operation != MathEditorOperation.INTERSECTION && selectedSearchWidgets(widgets).isEmpty()) {
+                val searchWidgetId = targetWidgetId ?: return this
+                val searchWidget = widgets.firstOrNull { it.id == searchWidgetId } ?: return this
+                if (!searchWidget.hasSearchTargetObject()) {
+                    return this
+                }
+                return copy(
+                    selectedWidgetIds = listOf(searchWidgetId),
+                    selectedWidgetIndex = updatedSelectedWidgetIndex,
+                    searchSelectionMode = MathSearchSelectionMode.START_BOUNDARY,
+                    searchStartValue = null,
+                    searchEndValue = null,
+                    guess = null
+                )
+            }
             val searchValue = searchAxisValue(targetPoint, widgets)
             when (searchSelectionMode) {
                 MathSearchSelectionMode.START_BOUNDARY -> copy(
                     searchStartValue = searchValue,
                     searchSelectionMode = MathSearchSelectionMode.END_BOUNDARY,
-                    selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+                    selectedWidgetIds = selectedWidgetIds,
                     selectedWidgetIndex = updatedSelectedWidgetIndex
                 )
-                MathSearchSelectionMode.END_BOUNDARY -> copy(
-                    searchEndValue = searchValue,
-                    searchSelectionMode = MathSearchSelectionMode.GUESS,
-                    selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
-                    selectedWidgetIndex = updatedSelectedWidgetIndex
-                )
+                MathSearchSelectionMode.END_BOUNDARY -> {
+                    val startValue = searchStartValue ?: return this
+                    if (searchValue <= startValue) {
+                        return this
+                    }
+                    copy(
+                        searchEndValue = searchValue,
+                        searchSelectionMode = MathSearchSelectionMode.GUESS,
+                        selectedWidgetIds = selectedWidgetIds,
+                        selectedWidgetIndex = updatedSelectedWidgetIndex
+                    )
+                }
                 MathSearchSelectionMode.GUESS -> copy(
                     guess = targetPoint,
-                    selectedWidgetIds = if (targetWidgetId != null) withSelectedWidget(targetWidgetId, 2) else selectedWidgetIds,
+                    selectedWidgetIds = selectedWidgetIds,
                     selectedWidgetIndex = updatedSelectedWidgetIndex
                 )
             }
@@ -439,6 +454,10 @@ private fun MathEditorRequest.selectedGraphWidgets(widgets: List<MathWidget>): L
     return selectedWidgetIds.mapNotNull { widgetId -> widgets.firstOrNull { it.id == widgetId } }
 }
 
+private fun MathEditorRequest.selectedSearchWidgets(widgets: List<MathWidget>): List<MathWidget> {
+    return selectedGraphWidgets(widgets).filter { it.hasSearchTargetObject() }
+}
+
 fun MathEditorRequest.selectionChangedComparedTo(previous: MathEditorRequest): Boolean {
     return selectedWidgetIndex != previous.selectedWidgetIndex ||
         selectedWidgetIds != previous.selectedWidgetIds ||
@@ -472,7 +491,7 @@ private fun MathEditorRequest.primarySearchOrientation(widgets: List<MathWidget>
         return geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
     }
 
-    val selectedGraphOrientation = selectedGraphWidgets(widgets)
+    val selectedGraphOrientation = selectedSearchWidgets(widgets)
         .mapNotNull { widget -> widget.functionGraphOrNull()?.orientation }
         .firstOrNull()
     if (selectedGraphOrientation != null) {
@@ -485,4 +504,10 @@ private fun MathEditorRequest.primarySearchOrientation(widgets: List<MathWidget>
 private fun MathWidget.firstPointDocumentOrNull(): Offset? {
     val point = geoObjects.firstOrNull { it is GeoObject.Point } as? GeoObject.Point ?: return null
     return contentToDocument(Offset(point.x, point.y))
+}
+
+private fun MathWidget.hasSearchTargetObject(): Boolean {
+    return geoObjects.any {
+        it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph
+    }
 }

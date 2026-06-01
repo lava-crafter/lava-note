@@ -784,7 +784,6 @@ fun MathPageScreen(
                 } else {
                     documentPoint
                 }
-                val target = mathInputHandler.pickTargetAt(documentPoint)
                 val supportsPinnedPointHover =
                     mathEditorRequest.operation == MathEditorOperation.POINT &&
                         mathEditorRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
@@ -797,6 +796,11 @@ fun MathPageScreen(
                     MathEditorOperation.EXTREMUM_MIN,
                     MathEditorOperation.EXTREMUM_MAX
                 )
+                val target = if (isSearchOperation && mathEditorRequest.selectedWidgetIds.isEmpty()) {
+                    mathInputHandler.pickSearchTargetAt(documentPoint)
+                } else {
+                    mathInputHandler.pickTargetAt(documentPoint)
+                }
                 if (isHoverEvent) {
                     val previewRequest = when {
                         supportsPinnedPointHover && !stylusPointPreviewPinned -> {
@@ -826,6 +830,10 @@ fun MathPageScreen(
                         }
 
                         isSearchOperation -> {
+                            val hasSelectedSearchWidget = mathEditorRequest.selectedWidgetIds.isNotEmpty()
+                            if (!hasSelectedSearchWidget) {
+                                null
+                            } else {
                             val searchOrientation = primarySearchOrientation(mathEditorRequest, mathWidgets.toList())
                             val hoverAxisValue = when (searchOrientation) {
                                 GraphOrientation.Y_OF_X -> selectionPoint.x
@@ -833,8 +841,16 @@ fun MathPageScreen(
                             }
                             when (mathEditorRequest.searchSelectionMode) {
                                 com.lavacrafter.notes.math.MathSearchSelectionMode.START_BOUNDARY -> mathEditorRequest.copy(searchStartValue = hoverAxisValue)
-                                com.lavacrafter.notes.math.MathSearchSelectionMode.END_BOUNDARY -> mathEditorRequest.copy(searchEndValue = hoverAxisValue)
+                                com.lavacrafter.notes.math.MathSearchSelectionMode.END_BOUNDARY -> {
+                                    val startValue = mathEditorRequest.searchStartValue
+                                    if (startValue != null && hoverAxisValue > startValue) {
+                                        mathEditorRequest.copy(searchEndValue = hoverAxisValue)
+                                    } else {
+                                        null
+                                    }
+                                }
                                 com.lavacrafter.notes.math.MathSearchSelectionMode.GUESS -> mathEditorRequest.copy(guess = selectionPoint)
+                            }
                             }
                         }
 
@@ -873,6 +889,8 @@ fun MathPageScreen(
                                     mathEditorRequest.operation == MathEditorOperation.CIRCLE &&
                                         mathEditorRequest.circleMode == MathCircleDefinitionMode.RADIUS &&
                                         mathEditorRequest.circleCenter == null -> mathWidgets.getOrNull(index).isPointWidget()
+                                    isSearchOperation && mathEditorRequest.selectedWidgetIds.isEmpty() ->
+                                        mathWidgets.getOrNull(index).isSearchTargetWidget()
                                     else -> true
                                 }
                             }
@@ -1707,4 +1725,10 @@ private fun MathWidget?.isCircleWidget(): Boolean {
 
 private fun MathWidget?.isFunctionWidget(): Boolean {
     return this?.geoObjects?.any { it is GeoObject.FunctionGraph } == true
+}
+
+private fun MathWidget?.isSearchTargetWidget(): Boolean {
+    return this?.geoObjects?.any {
+        it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph
+    } == true
 }

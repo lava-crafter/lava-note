@@ -125,6 +125,22 @@ class MathTouchRouter(
         return null
     }
 
+    fun pickSearchTargetAt(point: Offset): MathWidgetPickTarget? {
+        val widgets = widgetsProvider()
+        val effectiveHitRadius = currentHitRadiusPx()
+        for (widgetIndex in widgets.indices.reversed()) {
+            val widget = widgets[widgetIndex]
+            if (!widget.hasSearchTargetObject()) {
+                continue
+            }
+            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
+            if (geometryTarget != null) {
+                return geometryTarget
+            }
+        }
+        return null
+    }
+
     fun pickPointTargetAt(point: Offset): MathWidgetPickTarget? {
         val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
@@ -285,5 +301,11 @@ class MathTouchRouter(
         if (clearFocus) {
             onFocusedWidgetChanged(null)
         }
+    }
+}
+
+private fun MathWidget.hasSearchTargetObject(): Boolean {
+    return geoObjects.any {
+        it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph
     }
 }

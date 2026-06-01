@@ -552,6 +552,12 @@ fun MathEditorDialog(
                 )
             }
 
+            val isSequentialSearchOperation = operation in setOf(
+                MathEditorOperation.ZERO,
+                MathEditorOperation.EXTREMUM_MIN,
+                MathEditorOperation.EXTREMUM_MAX
+            )
+
             if (operation in setOf(
                     MathEditorOperation.INTERSECTION,
                     MathEditorOperation.ZERO,
@@ -568,22 +574,28 @@ fun MathEditorDialog(
                     MathEditorOperation.MIRROR_AXIS
                 )) {
                 Text(
-                    text = "先输入边界和猜测点，再在画布上确认。",
+                    text = if (isSequentialSearchOperation) {
+                        "依次选择图元、左边界、右边界，再放猜测点。"
+                    } else {
+                        "先输入边界和猜测点，再在画布上确认。"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                ModeRow(
-                    current = searchSelectionMode,
-                    labels = listOf(
-                        MathSearchSelectionMode.START_BOUNDARY to "左边界",
-                        MathSearchSelectionMode.END_BOUNDARY to "右边界",
-                        MathSearchSelectionMode.GUESS to "猜测点"
-                    ),
-                    onSelect = {
-                        searchSelectionMode = it
-                        emitRequest()
-                    }
-                )
+                if (!isSequentialSearchOperation) {
+                    ModeRow(
+                        current = searchSelectionMode,
+                        labels = listOf(
+                            MathSearchSelectionMode.START_BOUNDARY to "左边界",
+                            MathSearchSelectionMode.END_BOUNDARY to "右边界",
+                            MathSearchSelectionMode.GUESS to "猜测点"
+                        ),
+                        onSelect = {
+                            searchSelectionMode = it
+                            emitRequest()
+                        }
+                    )
+                }
                 OutlinedTextField(
                     value = searchStartValue,
                     onValueChange = {
