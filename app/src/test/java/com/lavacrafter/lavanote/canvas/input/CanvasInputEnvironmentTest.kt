@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.canvas.input
 
 import android.graphics.Color
+import com.lavacrafter.notes.canvas.geometry.PageGeometryResolver
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.model.Brush
@@ -36,7 +37,7 @@ class CanvasInputEnvironmentTest {
         )
         val pageSpec = requireNotNull(layout.pageSpec(1))
 
-        val pageRect = testEnvironment(pageLayout = layout).resolvePageRect(pageSpec)
+        val pageRect = testEnvironment(pageLayout = layout).resolvePageGeometry(pageSpec).visualPageRect
 
         assertEquals(99.5f, pageRect.left, 0.001f)
         assertEquals(694.5f, pageRect.right, 0.001f)
@@ -55,7 +56,7 @@ class CanvasInputEnvironmentTest {
             content = PageContentData(pageIndex = 0),
         )
 
-        val pageRect = testEnvironment(pageLayout = null).resolvePageRect(pageSpec)
+        val pageRect = testEnvironment(pageLayout = null).resolvePageGeometry(pageSpec).visualPageRect
 
         assertEquals(0f, pageRect.left, 0.001f)
         assertEquals(0f, pageRect.top, 0.001f)
@@ -65,16 +66,23 @@ class CanvasInputEnvironmentTest {
 
     @Test
     fun resolveInputAcceptRectAddsBrushAwareMargin() {
-        val pageRect = android.graphics.RectF(100f, 200f, 500f, 800f)
+        val pageSpec = PageSpec(
+            index = 0,
+            topPx = 200f,
+            bottomPx = 800f,
+            widthPx = 400f,
+            heightPx = 600f,
+            content = PageContentData(pageIndex = 0),
+        )
 
         val inputRect = testEnvironment(
             brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 10f),
             scale = 2f,
-        ).resolveInputAcceptRect(pageRect)
+        ).resolvePageGeometry(pageSpec).inputAcceptRect
 
-        assertEquals(80f, inputRect.left, 0.001f)
+        assertEquals(-20f, inputRect.left, 0.001f)
         assertEquals(180f, inputRect.top, 0.001f)
-        assertEquals(520f, inputRect.right, 0.001f)
+        assertEquals(420f, inputRect.right, 0.001f)
         assertEquals(820f, inputRect.bottom, 0.001f)
     }
 
@@ -85,15 +93,14 @@ class CanvasInputEnvironmentTest {
     ): CanvasInputEnvironment {
         return CanvasInputEnvironment(
             viewportTransformProvider = { CanvasViewportTransform(scale = scale, offsetX = 0f, offsetY = 0f) },
-            currentCanvasScale = { scale },
-            currentPageLayout = { pageLayout },
-            currentDocumentHeightPx = { pageLayout?.documentHeightPx },
-            currentViewportWidthPx = { 1080f },
-            currentViewportHeightPx = { 1920f },
-            canvasConfig = { CanvasConfig() },
-            resolvePageSpecForPoint = { null },
+            pageGeometryResolver = PageGeometryResolver(
+                pageLayoutProvider = { pageLayout },
+                currentDocumentHeightPxProvider = { pageLayout?.documentHeightPx },
+                canvasConfigProvider = { CanvasConfig() },
+                currentScaleProvider = { scale },
+                currentBrushProvider = { brush },
+            ),
             displayRefreshRate = { 120f },
-            currentBrush = { brush },
             currentStrokeUnitLengthCm = { 0.1f },
             selectedToolType = { ToolType.PEN },
             palmRejectionEnabled = { false },

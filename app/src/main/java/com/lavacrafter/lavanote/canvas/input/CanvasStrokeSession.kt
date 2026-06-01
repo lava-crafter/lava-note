@@ -8,6 +8,7 @@ import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.ImmediateHistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
 import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
@@ -57,12 +58,14 @@ internal class CanvasStrokeSession(
     scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
 ) {
+    private val historyRedrawScheduler = ImmediateHistoryRedrawScheduler(historyRedrawBridge)
+
     val strokeController: CanvasStrokeController = CanvasStrokeController(
         noteId = noteId,
         state = state,
         drawingData = drawingData,
         historyController = historyController,
-        historyRedrawBridge = historyRedrawBridge,
+        historyRedrawScheduler = historyRedrawScheduler,
         currentBrushProvider = currentBrushProvider,
         currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
         currentBranchIdProvider = currentBranchIdProvider,
@@ -91,7 +94,7 @@ internal class CanvasStrokeSession(
         drawingData = drawingData,
         strokeManager = strokeManager,
         historyController = historyController,
-        historyRedrawBridge = historyRedrawBridge,
+        historyRedrawScheduler = historyRedrawScheduler,
         shapeRecognitionScope = shapeRecognitionScope,
         selectedShapeModeProvider = selectedShapeModeProvider,
         noteContentFileStoreProvider = noteContentFileStoreProvider,
@@ -112,6 +115,7 @@ internal class CanvasStrokeSession(
         onUpdateTouchNavigationTracking = touchNavigationController::updateTouchNavigationTracking,
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
+        historyRedrawScheduler = historyRedrawScheduler,
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,
         inProgressInkBrushes = inProgressInkBrushes,

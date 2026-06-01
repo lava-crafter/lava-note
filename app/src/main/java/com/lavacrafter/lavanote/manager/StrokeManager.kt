@@ -36,6 +36,7 @@ import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -123,7 +124,8 @@ class StrokeManager {
             penMode = penModeCode,
             epsilon = stroke.brush.epsilon,
             strokeUnitLengthCm = stroke.strokeUnitLengthCm,
-            pageIndex = stroke.pageIndex
+            pageIndex = stroke.pageIndex,
+            coordinateSpace = stroke.coordinateSpace,
         )
     }
 
@@ -176,7 +178,8 @@ class StrokeManager {
             brush = brush,
             points = points,
             pageIndex = strokeData.pageIndex,
-            strokeUnitLengthCm = strokeData.strokeUnitLengthCm
+            strokeUnitLengthCm = strokeData.strokeUnitLengthCm,
+            coordinateSpace = strokeData.coordinateSpace,
         )
         if (rebuiltStroke == null) {
             Log.w(TAG, "buildStrokeFromData dropped strokeId=$strokeId points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
@@ -343,7 +346,8 @@ class StrokeManager {
         inkStroke: InkStroke,
         pageIndex: Int,
         points: List<StrokePoint> = emptyList(),
-        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
+        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
     ): Stroke {
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = box?.let { RectF(it.xMin, it.yMin, it.xMax, it.yMax) }
@@ -356,7 +360,8 @@ class StrokeManager {
             bounds = bounds,
             points = points,
             pageIndex = pageIndex,
-            strokeUnitLengthCm = strokeUnitLengthCm
+            strokeUnitLengthCm = strokeUnitLengthCm,
+            coordinateSpace = coordinateSpace,
         )
     }
 
@@ -369,7 +374,8 @@ class StrokeManager {
         brush: Brush,
         points: List<StrokePoint>,
         pageIndex: Int,
-        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
+        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
     ): Stroke? {
         if (points.isEmpty()) {
             Log.w(TAG, "buildStrokeFromPoints empty strokeId=$strokeId pageIndex=$pageIndex")
@@ -453,7 +459,8 @@ class StrokeManager {
             bounds = bounds,
             points = sanitizedPoints,
             pageIndex = pageIndex,
-            strokeUnitLengthCm = strokeUnitLengthCm
+            strokeUnitLengthCm = strokeUnitLengthCm,
+            coordinateSpace = coordinateSpace,
         )
     }
 
@@ -484,7 +491,8 @@ class StrokeManager {
             bounds = null,
             points = strokePoints,
             pageIndex = data.pageIndex,
-            strokeUnitLengthCm = data.strokeUnitLengthCm
+            strokeUnitLengthCm = data.strokeUnitLengthCm,
+            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
         )
         val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
 
@@ -496,7 +504,8 @@ class StrokeManager {
             bounds = bounds,
             points = strokePoints,
             pageIndex = data.pageIndex,
-            strokeUnitLengthCm = data.strokeUnitLengthCm
+            strokeUnitLengthCm = data.strokeUnitLengthCm,
+            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
         )
     }
 
@@ -804,7 +813,8 @@ data class Stroke(
     val bounds: RectF? = null,
     val points: List<StrokePoint> = emptyList(),
     val pageIndex: Int,
-    val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
+    val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
+    val coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
 )
 
 data class StrokePoint(

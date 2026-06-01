@@ -16,12 +16,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.notes.canvas.geometry.PageGeometryResolver
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
-import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.model.ToolType
 
 internal object CanvasRouteInputEnvironmentFactory {
@@ -33,7 +32,6 @@ internal object CanvasRouteInputEnvironmentFactory {
         currentViewportWidthPxProvider: () -> Float,
         currentViewportHeightPxProvider: () -> Float,
         canvasConfigProvider: () -> CanvasConfig,
-        resolvePageSpecForPoint: (Offset) -> PageSpec?,
         displayRefreshRateProvider: () -> Float,
         currentBrushProvider: () -> Brush,
         currentStrokeUnitLengthCmProvider: () -> Float,
@@ -42,15 +40,14 @@ internal object CanvasRouteInputEnvironmentFactory {
     ): CanvasInputEnvironment {
         return CanvasInputEnvironment(
             viewportTransformProvider = viewportTransformProvider,
-            currentCanvasScale = currentCanvasScaleProvider,
-            currentPageLayout = currentPageLayoutProvider,
-            currentDocumentHeightPx = currentDocumentHeightPxProvider,
-            currentViewportWidthPx = currentViewportWidthPxProvider,
-            currentViewportHeightPx = currentViewportHeightPxProvider,
-            canvasConfig = canvasConfigProvider,
-            resolvePageSpecForPoint = resolvePageSpecForPoint,
+            pageGeometryResolver = PageGeometryResolver(
+                pageLayoutProvider = currentPageLayoutProvider,
+                currentDocumentHeightPxProvider = currentDocumentHeightPxProvider,
+                canvasConfigProvider = canvasConfigProvider,
+                currentScaleProvider = currentCanvasScaleProvider,
+                currentBrushProvider = currentBrushProvider,
+            ),
             displayRefreshRate = displayRefreshRateProvider,
-            currentBrush = currentBrushProvider,
             currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
             selectedToolType = selectedToolTypeProvider,
             palmRejectionEnabled = palmRejectionEnabledProvider,

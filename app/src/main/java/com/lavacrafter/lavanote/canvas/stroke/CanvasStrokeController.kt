@@ -25,8 +25,8 @@ import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.CanvasUiState
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.ink.InkInputBackend
@@ -44,7 +44,7 @@ internal class CanvasStrokeController(
     private val state: CanvasUiState,
     private val drawingData: com.lavacrafter.notes.data.DrawingData,
     private val historyController: CanvasHistoryController,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val currentBrushProvider: () -> Brush,
     private val currentStrokeUnitLengthCmProvider: () -> Float,
     private val currentBranchIdProvider: () -> String,
@@ -103,7 +103,7 @@ internal class CanvasStrokeController(
                 "commitFinishedStroke: stored strokeId=${stroke.id} totalStrokes=${drawingData.strokes.size} contentRevision=${drawingData.contentRevision} undo=${drawingData.undoStack.size} redo=${drawingData.redoStack.size}"
             )
         }
-        historyRedrawBridge.onStrokesCommitted()
+        historyRedrawScheduler.requestRedrawAfterInputIdle("stroke-committed")
         val branchId = currentBranchIdProvider()
         persistChanges("appendAdd noteId=$noteId strokeId=${stroke.id}") {
             contentRepository.appendAdd(noteId, branchId, stroke)
@@ -144,7 +144,7 @@ internal class CanvasStrokeController(
                     historyController.clearRedo()
                 }
             }
-            historyRedrawBridge.onStrokesCommitted()
+            historyRedrawScheduler.requestRedraw("finish-active-stroke-for-compaction")
         }
         return unfinishedStroke
     }

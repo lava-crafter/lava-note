@@ -82,7 +82,6 @@ import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
 import com.lavacrafter.notes.canvas.ui.CanvasRouteViewportState
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarUiState
-import com.lavacrafter.notes.canvas.page.resolvePageSpecForPoint
 import com.lavacrafter.notes.canvas.rememberCanvasSession
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
@@ -807,14 +806,6 @@ fun CanvasScreen(
             currentViewportWidthPxProvider = { maxWidth },
             currentViewportHeightPxProvider = { maxHeight },
             canvasConfigProvider = { canvasConfig },
-            resolvePageSpecForPoint = { point ->
-                resolvePageSpecForPoint(
-                    pageLayout = pageLayout,
-                    documentPoint = point,
-                    fallbackPageWidthPx = canvasConfig.dimensions?.width?.toFloat(),
-                    fallbackPageHeightPx = pageLayout?.documentHeightPx ?: viewportController.currentDocumentHeightPx() ?: canvasConfig.dimensions?.height?.toFloat()
-                )
-            },
             displayRefreshRateProvider = { displayRefreshRate },
             currentBrushProvider = { currentBrushState.value },
             currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },

@@ -19,6 +19,7 @@ limitations under the License.
 import androidx.ink.strokes.StrokeInput
 import android.graphics.RectF
 import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -41,7 +42,8 @@ data class StrokeData(
     val penMode: Int = PenMode.FOUNTAIN_PEN.storageValue,
     val epsilon: Float = 0.1f,
     val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
-    val pageIndex: Int
+    val pageIndex: Int,
+    val coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
 )
 
 @Serializable

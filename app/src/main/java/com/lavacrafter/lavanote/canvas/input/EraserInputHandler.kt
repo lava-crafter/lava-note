@@ -21,10 +21,10 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.manager.StrokePredictionSession
 import com.lavacrafter.notes.manager.Stroke
-import com.lavacrafter.notes.model.PageSpec
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class EraserInputHandler(
@@ -76,15 +76,15 @@ internal class EraserInputHandler(
         pointerId: Int,
         eventToDocumentMatrix: Matrix,
         currentScale: Float,
-        pageSpec: PageSpec?,
+        pageGeometry: PageGeometry?,
         documentEvent: MotionEvent,
     ): Boolean {
-        val resolvedPageSpec = pageSpec ?: run { documentEvent.recycle(); return false }
+        val resolvedPageGeometry = pageGeometry ?: run { documentEvent.recycle(); return false }
         onActivePointerIdChanged(pointerId)
         onActiveStrokeEventToDocumentMatrixChanged(Matrix().apply { set(eventToDocumentMatrix) })
-        onActiveStrokePageIndexChanged(resolvedPageSpec.index)
-        onActiveStrokePageBoundsChanged(RectF(0f, resolvedPageSpec.topPx, resolvedPageSpec.widthPx, resolvedPageSpec.bottomPx))
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, resolvedPageSpec.index)
+        onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
+        onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
+        val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, resolvedPageGeometry.pageIndex)
         if (removedStrokes.isNotEmpty()) {
             val removedIds = removedStrokes.map { it.id }
             val branchId = currentBranchIdProvider()

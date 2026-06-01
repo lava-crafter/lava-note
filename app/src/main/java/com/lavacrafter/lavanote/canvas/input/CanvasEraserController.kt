@@ -20,6 +20,7 @@ import android.graphics.Matrix
 import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.manager.Stroke
@@ -67,17 +68,15 @@ internal class CanvasEraserController(
         pointerId: Int,
         eventToDocumentMatrix: Matrix,
         currentScale: Float,
-        pageSpecIndex: Int,
-        visualPageBounds: RectF,
-        inputAcceptBounds: RectF,
+        pageGeometry: PageGeometry,
         documentEvent: MotionEvent,
     ): Boolean {
         state.activePointerId = pointerId
         state.activeStrokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
-        state.activeStrokePageIndex = pageSpecIndex
-        state.activeStrokePageBounds = RectF(visualPageBounds)
-        state.activeStrokeInputBounds = RectF(inputAcceptBounds)
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, pageSpecIndex)
+        state.activeStrokePageIndex = pageGeometry.pageIndex
+        state.activeStrokePageBounds = RectF(pageGeometry.visualPageRect)
+        state.activeStrokeInputBounds = RectF(pageGeometry.inputAcceptRect)
+        val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, pageGeometry.pageIndex)
         handleRemovedStrokes(removedStrokes)
         return true
     }

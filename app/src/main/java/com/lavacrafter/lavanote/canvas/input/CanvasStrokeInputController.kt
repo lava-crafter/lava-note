@@ -17,21 +17,19 @@ limitations under the License.
 */
 
 import android.graphics.Matrix
-import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePredictionSession
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.model.CanvasViewportTransform
-import com.lavacrafter.notes.model.PageSpec
-import java.util.concurrent.atomic.AtomicInteger
 
 internal class CanvasStrokeInputController(
     private val state: CanvasUiState,
@@ -45,6 +43,7 @@ internal class CanvasStrokeInputController(
     private val onUpdateTouchNavigationTracking: (List<androidx.compose.ui.geometry.Offset>) -> Unit,
     private val onRefreshInProgressOverlayVisibility: () -> Unit,
     private val onLowLatencyHostRender: () -> Unit,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val viewportProvider: () -> CanvasViewportTransform,
     private val inkBackend: InkInputBackend,
     private val inProgressInkBrushes: MutableMap<InProgressStrokeId, Brush>,
@@ -72,6 +71,8 @@ internal class CanvasStrokeInputController(
         onInProgressOverlayVisibleChanged = { state.inProgressOverlayVisible = it },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
+        onRealtimeInputStarted = historyRedrawScheduler::onRealtimeInputStarted,
+        onRealtimeInputEnded = historyRedrawScheduler::onRealtimeInputEnded,
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,
         inProgressInkBrushes = inProgressInkBrushes,
@@ -88,9 +89,7 @@ internal class CanvasStrokeInputController(
         actionIndex: Int,
         pointerId: Int,
         documentEvent: MotionEvent,
-        pageSpec: PageSpec?,
-        visualPageRect: RectF? = null,
-        inputAcceptRect: RectF? = null,
+        pageGeometry: PageGeometry?,
         eventToDocumentMatrix: Matrix,
         isStylusLikeTool: Boolean,
     ): Boolean {
@@ -102,9 +101,7 @@ internal class CanvasStrokeInputController(
             actionIndex = actionIndex,
             pointerId = pointerId,
             documentEvent = documentEvent,
-            pageSpec = pageSpec,
-            visualPageRect = visualPageRect,
-            inputAcceptRect = inputAcceptRect,
+            pageGeometry = pageGeometry,
             eventToDocumentMatrix = eventToDocumentMatrix,
             isStylusLikeTool = isStylusLikeTool,
         )

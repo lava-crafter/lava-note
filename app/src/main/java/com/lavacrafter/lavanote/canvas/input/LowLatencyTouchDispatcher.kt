@@ -24,8 +24,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.viewport.toScreenClipBounds
-import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.model.ToolType
 
 private const val EXPECTED_MOVE_DROP_REASON = "outsideInputBounds"
@@ -105,8 +105,8 @@ internal class LowLatencyTouchDispatcher(
         val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
         val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
         val effectivelyEraser = environment.selectedToolType() == ToolType.ERASER || isSideButtonPressed
-        val pageSpec = when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> environment.resolvePageSpecForPoint(documentPoint)
+        val pageGeometry = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> environment.resolvePageGeometryForDocumentPoint(documentPoint)
             else -> null
         }
 
@@ -122,24 +122,18 @@ internal class LowLatencyTouchDispatcher(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (state.inProgressInkId == null) {
-                    logInputDown(rawEvent, actionIndex, documentPoint, pageSpec, viewport)
+                    logInputDown(rawEvent, actionIndex, documentPoint, pageGeometry, viewport)
                     if (effectivelyEraser) {
-                        val spec = pageSpec ?: return false.also { documentEvent.recycle() }
-                        val visualPageRect = environment.resolvePageRect(spec)
-                        val inputAcceptRect = environment.resolveInputAcceptRect(visualPageRect)
+                        val resolvedPageGeometry = pageGeometry ?: return false.also { documentEvent.recycle() }
                         eraserController.handleDown(
                             actionIndex = actionIndex,
                             pointerId = pointerId,
                             eventToDocumentMatrix = eventToDocumentMatrix,
                             currentScale = currentScale,
-                            pageSpecIndex = spec.index,
-                            visualPageBounds = visualPageRect,
-                            inputAcceptBounds = inputAcceptRect,
+                            pageGeometry = resolvedPageGeometry,
                             documentEvent = documentEvent,
                         )
                     } else {
-                        val visualPageRect = pageSpec?.let(environment::resolvePageRect)
-                        val inputAcceptRect = visualPageRect?.let(environment::resolveInputAcceptRect)
                         strokeInputController.handleTouchEvent(
                             inkView = inkView,
                             event = event,
@@ -148,9 +142,7 @@ internal class LowLatencyTouchDispatcher(
                             actionIndex = actionIndex,
                             pointerId = pointerId,
                             documentEvent = documentEvent,
-                            pageSpec = pageSpec,
-                            visualPageRect = visualPageRect,
-                            inputAcceptRect = inputAcceptRect,
+                            pageGeometry = pageGeometry,
                             eventToDocumentMatrix = eventToDocumentMatrix,
                             isStylusLikeTool = isStylusLikeTool,
                         )
@@ -208,7 +200,7 @@ internal class LowLatencyTouchDispatcher(
                                 actionIndex = actionIndex,
                                 pointerId = pointerId,
                                 documentEvent = documentEvent,
-                                pageSpec = null,
+                                pageGeometry = null,
                                 eventToDocumentMatrix = eventToDocumentMatrix,
                                 isStylusLikeTool = isStylusLikeTool,
                             )
@@ -230,7 +222,7 @@ internal class LowLatencyTouchDispatcher(
                             actionIndex = actionIndex,
                             pointerId = pointerId,
                             documentEvent = documentEvent,
-                            pageSpec = null,
+                            pageGeometry = null,
                             eventToDocumentMatrix = eventToDocumentMatrix,
                             isStylusLikeTool = isStylusLikeTool,
                         )
@@ -250,7 +242,7 @@ internal class LowLatencyTouchDispatcher(
                         actionIndex = actionIndex,
                         pointerId = pointerId,
                         documentEvent = documentEvent,
-                        pageSpec = null,
+                        pageGeometry = null,
                         eventToDocumentMatrix = eventToDocumentMatrix,
                         isStylusLikeTool = isStylusLikeTool,
                     )
@@ -268,18 +260,18 @@ internal class LowLatencyTouchDispatcher(
         rawEvent: MotionEvent,
         actionIndex: Int,
         documentPoint: Offset,
-        pageSpec: PageSpec?,
+        pageGeometry: PageGeometry?,
         viewport: com.lavacrafter.notes.model.CanvasViewportTransform,
     ) {
         if (!ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
             return
         }
-        val visualPageRect = pageSpec?.let(environment::resolvePageRect)
-        val inputAcceptRect = visualPageRect?.let(environment::resolveInputAcceptRect)
+        val visualPageRect = pageGeometry?.visualPageRect
+        val inputAcceptRect = pageGeometry?.inputAcceptRect
         val screenClipRect = visualPageRect?.toScreenClipBounds(viewport)
         Log.d(
             LONG_NOTE_INK_EXPERIMENT_TAG,
-            "inputDown: raw=(${rawEvent.getX(actionIndex)},${rawEvent.getY(actionIndex)}) doc=(${documentPoint.x},${documentPoint.y}) pageIndex=${pageSpec?.index} pageTop=${pageSpec?.topPx} pageBottom=${pageSpec?.bottomPx} pageWidth=${pageSpec?.widthPx} pageHeight=${pageSpec?.heightPx} visualPageRect=$visualPageRect inputAcceptRect=$inputAcceptRect clip=$screenClipRect scale=${viewport.safeScale} offset=(${viewport.offsetX},${viewport.offsetY})"
+            "inputDown: raw=(${rawEvent.getX(actionIndex)},${rawEvent.getY(actionIndex)}) doc=(${documentPoint.x},${documentPoint.y}) pageIndex=${pageGeometry?.pageIndex} visualPageRect=$visualPageRect inputAcceptRect=$inputAcceptRect clip=$screenClipRect scale=${viewport.safeScale} offset=(${viewport.offsetX},${viewport.offsetY})"
         )
     }
 
