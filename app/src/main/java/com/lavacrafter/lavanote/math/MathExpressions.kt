@@ -26,11 +26,10 @@ data class ParsedGraphInput(
     val orientation: GraphOrientation
 )
 
-private val knownFunctions = setOf(
+private val builtInFunctionNames = setOf(
     "sin",
     "cos",
     "tan",
-    "cot",
     "asin",
     "acos",
     "atan",
@@ -82,6 +81,9 @@ private val customFunctions = listOf(
     }
 )
 
+private val customFunctionNames = customFunctions.map { it.name.lowercase() }.toSet()
+private val knownFunctions = builtInFunctionNames + customFunctionNames
+
 fun parseGraphInput(rawInput: String, defaultVariableName: String = "x"): ParsedGraphInput {
     val trimmed = rawInput.trim()
     if (trimmed.isEmpty()) {
@@ -114,6 +116,10 @@ fun normalizeMathExpression(rawInput: String, variableName: String = "x"): Strin
         return "0"
     }
 
+    expression = replaceLatexOperatorNames(expression)
+    expression = replaceLatexAbsoluteValue(expression)
+    expression = replaceLatexFiniteSums(expression, variableName)
+    expression = replaceLatexLogWithBase(expression, variableName)
     expression = replaceLatexFractions(expression)
     expression = replaceLatexSqrt(expression)
     expression = expression.replace("\\left", "")
@@ -312,16 +318,134 @@ private fun replaceLatexSqrt(input: String): String {
         if (sqrtIndex < 0) {
             return result
         }
-        val argumentStart = sqrtIndex + 5
-        val argument = readBracedBlock(result, argumentStart) ?: return result
-        val replacement = "sqrt(${argument.content})"
+        var cursor = sqrtIndex + 5
+        while (cursor < result.length && result[cursor].isWhitespace()) {
+            cursor += 1
+        }
+        val degree = if (cursor < result.length && result[cursor] == '[') {
+            val block = readDelimitedBlock(result, cursor, '[', ']') ?: return result
+            cursor = block.nextIndex
+            block.content
+        } else {
+            null
+        }
+        val argument = readBracedBlock(result, cursor) ?: return result
+        val replacement = if (degree.isNullOrBlank()) {
+            "sqrt(${argument.content})"
+        } else {
+            "((${argument.content})^(1/(${degree})))"
+        }
         result = result.substring(0, sqrtIndex) + replacement + result.substring(argument.nextIndex)
     }
+}
+
+private fun replaceLatexOperatorNames(input: String): String {
+    return Regex("""\\operatorname\s*\{([A-Za-z]+)\}""").replace(input) { match ->
+        match.groupValues[1]
+    }
+}
+
+private fun replaceLatexAbsoluteValue(input: String): String {
+    var result = input
+    val pairedBars = listOf("\\left|", "\\right|")
+    while (true) {
+        val start = result.indexOf(pairedBars[0])
+        if (start < 0) {
+            return result
+        }
+        val end = result.indexOf(pairedBars[1], start + pairedBars[0].length)
+        if (end < 0) {
+            return result
+        }
+        val content = result.substring(start + pairedBars[0].length, end)
+        result = result.substring(0, start) + "abs($content)" + result.substring(end + pairedBars[1].length)
+    }
+}
+
+private fun replaceLatexLogWithBase(input: String, variableName: String): String {
+    var result = input
+    var searchStart = 0
+    while (searchStart < result.length) {
+        val match = Regex("""\\?log_""").find(result, searchStart) ?: return result
+        val base = readBlockOrToken(result, match.range.last + 1) ?: run {
+            searchStart = match.range.last + 1
+            continue
+        }
+        val argument = readBlockOrToken(result, base.nextIndex) ?: run {
+            searchStart = base.nextIndex
+            continue
+        }
+        val normalizedBase = normalizeMathExpression(base.content, variableName)
+        val normalizedArgument = normalizeMathExpression(argument.content, variableName)
+        val replacement = "((ln($normalizedArgument))/(ln($normalizedBase)))"
+        result = result.substring(0, match.range.first) + replacement + result.substring(argument.nextIndex)
+        searchStart = match.range.first + replacement.length
+    }
+    return result
+}
+
+private fun replaceLatexFiniteSums(input: String, variableName: String): String {
+    var result = input
+    var searchStart = 0
+    while (searchStart < result.length) {
+        val match = Regex("""\\sum_|sum_""").find(result, searchStart) ?: return result
+        val lower = readBlockOrToken(result, match.range.last + 1) ?: run {
+            searchStart = match.range.last + 1
+            continue
+        }
+        val lowerSpec = parseSummationLowerBound(lower.content) ?: run {
+            searchStart = lower.nextIndex
+            continue
+        }
+        var cursor = lower.nextIndex
+        while (cursor < result.length && result[cursor].isWhitespace()) {
+            cursor += 1
+        }
+        if (cursor >= result.length || result[cursor] != '^') {
+            searchStart = lower.nextIndex
+            continue
+        }
+        val upper = readBlockOrToken(result, cursor + 1) ?: run {
+            searchStart = cursor + 1
+            continue
+        }
+        val body = readBlockOrToken(result, upper.nextIndex) ?: run {
+            searchStart = upper.nextIndex
+            continue
+        }
+
+        val startValue = evaluateConstantInteger(lowerSpec.startExpression, variableName) ?: run {
+            searchStart = body.nextIndex
+            continue
+        }
+        val endValue = evaluateConstantInteger(upper.content, variableName) ?: run {
+            searchStart = body.nextIndex
+            continue
+        }
+        val expanded = expandFiniteSum(
+            indexName = lowerSpec.indexName,
+            startValue = startValue,
+            endValue = endValue,
+            body = body.content,
+            variableName = variableName
+        ) ?: run {
+            searchStart = body.nextIndex
+            continue
+        }
+        result = result.substring(0, match.range.first) + expanded + result.substring(body.nextIndex)
+        searchStart = match.range.first + expanded.length
+    }
+    return result
 }
 
 private data class BracedBlock(
     val content: String,
     val nextIndex: Int
+)
+
+private data class SummationLowerBound(
+    val indexName: String,
+    val startExpression: String
 )
 
 private fun readBracedBlock(input: String, startIndex: Int): BracedBlock? {
@@ -352,4 +476,121 @@ private fun readBracedBlock(input: String, startIndex: Int): BracedBlock? {
         cursor += 1
     }
     return null
+}
+
+private fun readDelimitedBlock(input: String, startIndex: Int, openChar: Char, closeChar: Char): BracedBlock? {
+    var index = startIndex
+    while (index < input.length && input[index].isWhitespace()) {
+        index += 1
+    }
+    if (index >= input.length || input[index] != openChar) {
+        return null
+    }
+
+    var depth = 0
+    val contentStart = index + 1
+    var cursor = contentStart
+    while (cursor < input.length) {
+        when (input[cursor]) {
+            openChar -> depth += 1
+            closeChar -> {
+                if (depth == 0) {
+                    return BracedBlock(
+                        content = input.substring(contentStart, cursor),
+                        nextIndex = cursor + 1
+                    )
+                }
+                depth -= 1
+            }
+        }
+        cursor += 1
+    }
+    return null
+}
+
+private fun readBlockOrToken(input: String, startIndex: Int): BracedBlock? {
+    var index = startIndex
+    while (index < input.length && input[index].isWhitespace()) {
+        index += 1
+    }
+    if (index >= input.length) {
+        return null
+    }
+    return when (input[index]) {
+        '{' -> readBracedBlock(input, index)
+        '(' -> readDelimitedBlock(input, index, '(', ')')
+        '[' -> readDelimitedBlock(input, index, '[', ']')
+        else -> {
+            val tokenStart = index
+            if (input[index].isLetter() || input[index] == '_') {
+                index += 1
+                while (index < input.length && (input[index].isLetterOrDigit() || input[index] == '_')) {
+                    index += 1
+                }
+            } else if (input[index].isDigit() || input[index] == '.' || input[index] == '-') {
+                index += 1
+                while (index < input.length && (input[index].isDigit() || input[index] == '.')) {
+                    index += 1
+                }
+            } else {
+                return null
+            }
+            BracedBlock(input.substring(tokenStart, index), index)
+        }
+    }
+}
+
+private fun parseSummationLowerBound(input: String): SummationLowerBound? {
+    val separatorIndex = input.indexOf('=')
+    if (separatorIndex <= 0 || separatorIndex >= input.lastIndex) {
+        return null
+    }
+    val indexName = input.substring(0, separatorIndex).trim()
+    val startExpression = input.substring(separatorIndex + 1).trim()
+    if (!indexName.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) || startExpression.isBlank()) {
+        return null
+    }
+    return SummationLowerBound(indexName, startExpression)
+}
+
+private fun evaluateConstantInteger(input: String, variableName: String): Int? {
+    val normalized = normalizeMathExpression(input, variableName)
+    val variableRegex = Regex("(?<![A-Za-z0-9_])${Regex.escape(variableName)}(?![A-Za-z0-9_])")
+    if (variableRegex.containsMatchIn(normalized)) {
+        return null
+    }
+    val expression = buildExpression(normalized, variableName) ?: return null
+    val value = try {
+        expression.evaluate()
+    } catch (_: Throwable) {
+        return null
+    }
+    if (!value.isFinite()) {
+        return null
+    }
+    val rounded = kotlin.math.round(value).toInt()
+    return rounded.takeIf { kotlin.math.abs(value - rounded) < 1e-6 }
+}
+
+private fun expandFiniteSum(
+    indexName: String,
+    startValue: Int,
+    endValue: Int,
+    body: String,
+    variableName: String
+): String? {
+    if (endValue < startValue) {
+        return "0"
+    }
+    val termCount = endValue - startValue + 1
+    if (termCount > 512) {
+        return null
+    }
+    val normalizedBody = normalizeMathExpression(body, variableName)
+    val indexRegex = Regex("(?<![A-Za-z0-9_])${Regex.escape(indexName)}(?![A-Za-z0-9_])")
+    val terms = (startValue..endValue).map { current ->
+        val substituted = indexRegex.replace(normalizedBody, "($current)")
+        "($substituted)"
+    }
+    return if (terms.isEmpty()) "0" else terms.joinToString("+")
 }

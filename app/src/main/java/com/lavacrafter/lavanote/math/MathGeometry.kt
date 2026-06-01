@@ -361,8 +361,7 @@ fun nearestZeroPoint(
     searchEndValue: Float? = null,
     viewport: RectF? = null
 ): Offset? {
-    val normalized = normalizeMathExpression(graph.expression, graph.variableName)
-    val expression = ExpressionWrapper(normalized, graph.variableName)
+    val evaluator = buildGraphEvaluator(graph) ?: return null
     val axisValue = if (graph.orientation == GraphOrientation.Y_OF_X) guess.x else guess.y
     val viewportStart = when (graph.orientation) {
         GraphOrientation.Y_OF_X -> viewport?.left
@@ -380,7 +379,7 @@ fun nearestZeroPoint(
     val maxAxis = max(boundedStart, boundedEnd)
     val searchStartAxis = minAxis
     val searchEndAxis = maxAxis
-    val samples = sampleZeroCandidates(expression, graph.variableName, searchStartAxis, searchEndAxis, graph.orientation)
+    val samples = sampleZeroCandidates(evaluator, searchStartAxis, searchEndAxis)
     return samples.minByOrNull { distance(it, guess) }
 }
 
@@ -414,8 +413,7 @@ fun nearestExtremumPoint(
     viewport: RectF? = null,
     findMax: Boolean = false
 ): Offset? {
-    val normalized = normalizeMathExpression(graph.expression, graph.variableName)
-    val expression = ExpressionWrapper(normalized, graph.variableName)
+    val evaluator = buildGraphEvaluator(graph) ?: return null
     val guessAxis = if (graph.orientation == GraphOrientation.Y_OF_X) guess.x else guess.y
     val viewportStart = when (graph.orientation) {
         GraphOrientation.Y_OF_X -> viewport?.left
@@ -429,7 +427,7 @@ fun nearestExtremumPoint(
     val searchEnd = searchEndValue ?: (guessAxis + searchRadiusPx)
     val boundedStart = searchStart.coerceAtLeast(viewportStart ?: searchStart)
     val boundedEnd = searchEnd.coerceAtMost(viewportEnd ?: searchEnd)
-    val sampled = sampleGraphExtremumCandidates(expression, graph.variableName, min(boundedStart, boundedEnd), max(boundedStart, boundedEnd), graph.orientation, findMax)
+    val sampled = sampleGraphExtremumCandidates(evaluator, min(boundedStart, boundedEnd), max(boundedStart, boundedEnd), findMax)
     return sampled.minByOrNull { distance(it, guess) }
 }
 
@@ -1040,29 +1038,27 @@ private fun sampleCircle(circle: GeoObject.Circle, sampleCount: Int): List<Offse
 }
 
 private fun sampleZeroCandidates(
-    expression: ExpressionWrapper,
-    variableName: String,
+    evaluator: GraphEvaluator,
     start: Float,
-    end: Float,
-    orientation: GraphOrientation
+    end: Float
 ): List<Offset> {
     val sampleCount = 120
     val step = ((end - start) / sampleCount).coerceAtLeast(1e-3f)
     val candidates = mutableListOf<Offset>()
     var previousAxis = start
-    var previousValue = evaluateWrappedExpression(expression, variableName, previousAxis, orientation)
+    var previousValue = evaluateGraph(evaluator, previousAxis)
     var axis = start + step
     while (axis <= end + NUMERICAL_EPSILON) {
-        val value = evaluateWrappedExpression(expression, variableName, axis, orientation)
+        val value = evaluateGraph(evaluator, axis)
         if (previousValue != null && value != null) {
             if (abs(value) <= NUMERICAL_EPSILON) {
-                candidates += axisValueToPoint(axis, value, orientation)
+                candidates += axisValueToPoint(axis, value, evaluator.graph.orientation)
             } else if (previousValue.sign() != value.sign()) {
-                val rootAxis = bisectRoot(expression, variableName, previousAxis, axis, orientation)
+                val rootAxis = bisectRoot(evaluator, previousAxis, axis)
                 if (rootAxis != null) {
-                    val rootValue = evaluateWrappedExpression(expression, variableName, rootAxis, orientation)
+                    val rootValue = evaluateGraph(evaluator, rootAxis)
                     if (rootValue != null) {
-                        candidates += axisValueToPoint(rootAxis, rootValue, orientation)
+                        candidates += axisValueToPoint(rootAxis, rootValue, evaluator.graph.orientation)
                     }
                 }
             }
@@ -1075,11 +1071,9 @@ private fun sampleZeroCandidates(
 }
 
 private fun sampleGraphExtremumCandidates(
-    expression: ExpressionWrapper,
-    variableName: String,
+    evaluator: GraphEvaluator,
     start: Float,
     end: Float,
-    orientation: GraphOrientation,
     findMax: Boolean
 ): List<Offset> {
     val sampleCount = 240
@@ -1087,7 +1081,7 @@ private fun sampleGraphExtremumCandidates(
     val samples = mutableListOf<Pair<Float, Float>>()
     var axis = start
     while (axis <= end + NUMERICAL_EPSILON) {
-        val value = evaluateWrappedExpression(expression, variableName, axis, orientation)
+        val value = evaluateGraph(evaluator, axis)
         if (value != null && value.isFinite()) {
             samples += axis to value
         }
@@ -1099,17 +1093,17 @@ private fun sampleGraphExtremumCandidates(
 
     val candidates = mutableListOf<Offset>()
     samples.firstOrNull()?.let { (sampleAxis, _) ->
-        val refinedAxis = refineExtremum(expression, variableName, sampleAxis, step, orientation, findMax)
-        val refinedValue = evaluateWrappedExpression(expression, variableName, refinedAxis, orientation)
+        val refinedAxis = refineExtremum(evaluator, sampleAxis, step, findMax)
+        val refinedValue = evaluateGraph(evaluator, refinedAxis)
         if (refinedValue != null) {
-            candidates += axisValueToPoint(refinedAxis, refinedValue, orientation)
+            candidates += axisValueToPoint(refinedAxis, refinedValue, evaluator.graph.orientation)
         }
     }
     samples.lastOrNull()?.let { (sampleAxis, _) ->
-        val refinedAxis = refineExtremum(expression, variableName, sampleAxis, step, orientation, findMax)
-        val refinedValue = evaluateWrappedExpression(expression, variableName, refinedAxis, orientation)
+        val refinedAxis = refineExtremum(evaluator, sampleAxis, step, findMax)
+        val refinedValue = evaluateGraph(evaluator, refinedAxis)
         if (refinedValue != null) {
-            val point = axisValueToPoint(refinedAxis, refinedValue, orientation)
+            val point = axisValueToPoint(refinedAxis, refinedValue, evaluator.graph.orientation)
             if (candidates.none { distance(it, point) <= 0.25f }) {
                 candidates += point
             }
@@ -1128,10 +1122,10 @@ private fun sampleGraphExtremumCandidates(
         if (!isCandidate) {
             continue
         }
-        val refinedAxis = refineExtremum(expression, variableName, currentAxis, step, orientation, findMax)
-        val refinedValue = evaluateWrappedExpression(expression, variableName, refinedAxis, orientation)
+        val refinedAxis = refineExtremum(evaluator, currentAxis, step, findMax)
+        val refinedValue = evaluateGraph(evaluator, refinedAxis)
         if (refinedValue != null) {
-            val point = axisValueToPoint(refinedAxis, refinedValue, orientation)
+            val point = axisValueToPoint(refinedAxis, refinedValue, evaluator.graph.orientation)
             if (candidates.none { distance(it, point) <= 0.25f }) {
                 candidates += point
             }
@@ -1233,20 +1227,18 @@ private fun extremumCandidatesOnCircle(
 }
 
 private fun refineExtremum(
-    expression: ExpressionWrapper,
-    variableName: String,
+    evaluator: GraphEvaluator,
     guessAxis: Float,
     step: Float,
-    orientation: GraphOrientation,
     findMax: Boolean
 ): Float {
     var bestAxis = guessAxis
-    var bestValue = evaluateWrappedExpression(expression, variableName, guessAxis, orientation) ?: return guessAxis
+    var bestValue = evaluateGraph(evaluator, guessAxis) ?: return guessAxis
     val left = guessAxis - step
     val right = guessAxis + step
     var axis = left
     while (axis <= right + NUMERICAL_EPSILON) {
-        val value = evaluateWrappedExpression(expression, variableName, axis, orientation)
+        val value = evaluateGraph(evaluator, axis)
         if (value != null) {
             val isBetter = if (findMax) value > bestValue else value < bestValue
             if (isBetter) {
@@ -1260,22 +1252,20 @@ private fun refineExtremum(
 }
 
 private fun bisectRoot(
-    expression: ExpressionWrapper,
-    variableName: String,
+    evaluator: GraphEvaluator,
     start: Float,
-    end: Float,
-    orientation: GraphOrientation
+    end: Float
 ): Float? {
     var left = start
     var right = end
-    var leftValue = evaluateWrappedExpression(expression, variableName, left, orientation) ?: return null
-    var rightValue = evaluateWrappedExpression(expression, variableName, right, orientation) ?: return null
+    var leftValue = evaluateGraph(evaluator, left) ?: return null
+    var rightValue = evaluateGraph(evaluator, right) ?: return null
     if (leftValue.sign() == rightValue.sign()) {
         return null
     }
     repeat(32) {
         val middle = (left + right) * 0.5f
-        val middleValue = evaluateWrappedExpression(expression, variableName, middle, orientation) ?: return null
+        val middleValue = evaluateGraph(evaluator, middle) ?: return null
         if (abs(middleValue) <= NUMERICAL_EPSILON) {
             return middle
         }
@@ -1288,24 +1278,6 @@ private fun bisectRoot(
         }
     }
     return (left + right) * 0.5f
-}
-
-private data class ExpressionWrapper(
-    val expression: String,
-    val variableName: String
-)
-
-private fun evaluateWrappedExpression(
-    wrapper: ExpressionWrapper,
-    variableName: String,
-    axis: Float,
-    orientation: GraphOrientation
-): Float? {
-    val expression = buildExpression(wrapper.expression, variableName) ?: return null
-    return when (orientation) {
-        GraphOrientation.Y_OF_X -> evaluateExpression(expression, variableName, axis)
-        GraphOrientation.X_OF_Y -> evaluateExpression(expression, variableName, axis)
-    }
 }
 
 private fun evaluateGraphAt(graph: GeoObject.FunctionGraph, axisValue: Float): Float? {

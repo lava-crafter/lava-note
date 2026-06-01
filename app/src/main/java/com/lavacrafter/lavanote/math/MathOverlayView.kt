@@ -121,21 +121,13 @@ class MathOverlayView @JvmOverloads constructor(
 
     var mathWidgets: List<MathWidget> = emptyList()
         set(value) {
-            val normalized = value.toList()
-            if (field == normalized) {
-                return
-            }
-            field = normalized
+            field = value.toList()
             postInvalidate()
         }
 
     var previewWidgets: List<MathWidget> = emptyList()
         set(value) {
-            val normalized = value.toList()
-            if (field == normalized) {
-                return
-            }
-            field = normalized
+            field = value.toList()
             postInvalidate()
         }
 
