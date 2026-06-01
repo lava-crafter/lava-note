@@ -38,6 +38,8 @@ class MathWidgetRenderer {
         const val MAX_GRAPH_SAMPLE_POINTS = 64_000
         const val GRAPH_SAMPLE_SPACING_SCREEN_PX = 2f
         const val RENDER_OVERSCAN_SCREEN_PX = 48f
+        const val BODY_BITMAP_MAX_SIDE_PX = 1536f
+        const val BODY_BITMAP_MAX_BYTES = 8 * 1024 * 1024
     }
 
     private val reusablePath = Path()
@@ -97,12 +99,15 @@ class MathWidgetRenderer {
         }
 
         val safeScale = renderScale.coerceAtLeast(1f)
-        val maxSidePx = 2048f
-        val maxScaleForWidth = maxSidePx / bounds.width().coerceAtLeast(1f)
-        val maxScaleForHeight = maxSidePx / bounds.height().coerceAtLeast(1f)
+        val maxScaleForWidth = BODY_BITMAP_MAX_SIDE_PX / bounds.width().coerceAtLeast(1f)
+        val maxScaleForHeight = BODY_BITMAP_MAX_SIDE_PX / bounds.height().coerceAtLeast(1f)
         val effectiveScale = safeScale.coerceAtMost(min(maxScaleForWidth, maxScaleForHeight))
         val bitmapWidth = (bounds.width() * effectiveScale).roundToInt().coerceAtLeast(1)
         val bitmapHeight = (bounds.height() * effectiveScale).roundToInt().coerceAtLeast(1)
+        val estimatedBytes = bitmapWidth.toLong() * bitmapHeight.toLong() * 4L
+        if (estimatedBytes > BODY_BITMAP_MAX_BYTES) {
+            return null
+        }
 
         val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
         val bitmapCanvas = Canvas(bitmap)

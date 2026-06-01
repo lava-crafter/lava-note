@@ -30,6 +30,7 @@ private val knownFunctions = setOf(
     "sin",
     "cos",
     "tan",
+    "cot",
     "asin",
     "acos",
     "atan",
@@ -57,6 +58,11 @@ private val customFunctions = listOf(
     object : Function("csc", 1) {
         override fun apply(vararg args: Double): Double {
             return 1.0 / kotlin.math.sin(args[0])
+        }
+    },
+    object : Function("cot", 1) {
+        override fun apply(vararg args: Double): Double {
+            return 1.0 / kotlin.math.tan(args[0])
         }
     },
     object : Function("min", 2) {
@@ -137,8 +143,8 @@ fun normalizeMathExpression(rawInput: String, variableName: String = "x"): Strin
     expression = expression.replace('{', '(')
     expression = expression.replace('}', ')')
     expression = expression.replace(Regex("\\s+"), "")
-    expression = normalizeConstants(expression)
     expression = insertImplicitMultiplication(expression, variableName)
+    expression = normalizeConstants(expression)
     return expression.ifBlank { "0" }
 }
 
@@ -180,7 +186,9 @@ private fun stripMathDelimiters(input: String): String {
 }
 
 private fun normalizeConstants(input: String): String {
-    return input.replace(Regex("(?<![A-Za-z_])pi(?![A-Za-z_])"), "3.141592653589793")
+    return input
+        .replace(Regex("(?<![A-Za-z_])pi(?![A-Za-z_])"), "(3.141592653589793)")
+        .replace(Regex("(?<![A-Za-z_])e(?![A-Za-z_])"), "(2.718281828459045)")
 }
 
 private fun insertImplicitMultiplication(input: String, variableName: String): String {

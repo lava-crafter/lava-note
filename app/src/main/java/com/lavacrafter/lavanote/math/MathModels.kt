@@ -932,7 +932,7 @@ fun MathWidget.bodyRenderCacheKey(renderScale: Float, densityDpi: Int): String {
         append('|')
         append(axisColor)
         append('|')
-        append(geoObjects.hashCode())
+        append(bodyRenderContentVersion())
         append('|')
         transformValues.forEachIndexed { index, value ->
             if (index > 0) {
@@ -941,6 +941,31 @@ fun MathWidget.bodyRenderCacheKey(renderScale: Float, densityDpi: Int): String {
             append(value.cacheToken())
         }
     }
+}
+
+fun MathWidget.bodyRenderContentVersion(): Int {
+    return buildString(192) {
+        append(gridVisible)
+        append('|')
+        append(axisVisible)
+        append('|')
+        append(gridSpacingPx.cacheToken())
+        append('|')
+        append(gridSubdivisions)
+        append('|')
+        append(backgroundColor)
+        append('|')
+        append(frameColor)
+        append('|')
+        append(gridColor)
+        append('|')
+        append(axisColor)
+        append('|')
+        geoObjects.forEach { geoObject ->
+            append(geoObject.hashCode())
+            append(';')
+        }
+    }.hashCode()
 }
 
 private fun RectF.cacheKey(): String {

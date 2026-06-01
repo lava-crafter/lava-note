@@ -41,8 +41,8 @@ class MathOverlayView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
     private companion object {
-        const val BODY_BITMAP_CACHE_MAX_KB = 24 * 1024
-        const val BODY_BITMAP_MAX_SIDE_PX = 2048
+        const val BODY_BITMAP_CACHE_MAX_KB = 16 * 1024
+        const val BODY_BITMAP_MAX_SIDE_PX = 1536
     }
 
     private val transformMatrix = Matrix()
