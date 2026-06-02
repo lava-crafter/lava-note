@@ -221,6 +221,8 @@ data class PageLayout(
             result = 31 * result + spec.content.sourcePageIndex
             result = 31 * result + spec.content.sourcePageWidth.toBits()
             result = 31 * result + spec.content.sourcePageHeight.toBits()
+            result = 31 * result + spec.content.pageWidthPx.toBits()
+            result = 31 * result + spec.content.pageHeightPx.toBits()
         }
         return result
     }
@@ -248,15 +250,15 @@ data class PageLayout(
             val specs = ArrayList<PageSpec>(normalizedPageContents.size)
             var runningTop = 0f
             normalizedPageContents.forEachIndexed { index, content ->
-                val widthPx = if (content.type == PageContentType.PDF && content.sourcePageWidth > 0f) {
-                    content.sourcePageWidth
-                } else {
-                    defaultPageWidthPx
+                val widthPx = when {
+                    content.pageWidthPx > 0f -> content.pageWidthPx
+                    content.type == PageContentType.PDF && content.sourcePageWidth > 0f -> content.sourcePageWidth
+                    else -> defaultPageWidthPx
                 }
-                val heightPx = if (content.type == PageContentType.PDF && content.sourcePageHeight > 0f) {
-                    content.sourcePageHeight
-                } else {
-                    defaultPageHeightPx
+                val heightPx = when {
+                    content.pageHeightPx > 0f -> content.pageHeightPx
+                    content.type == PageContentType.PDF && content.sourcePageHeight > 0f -> content.sourcePageHeight
+                    else -> defaultPageHeightPx
                 }
                 val bottomPx = runningTop + heightPx
                 specs += PageSpec(
@@ -285,9 +287,13 @@ data class PageLayout(
                     if (entry.type == PageContentType.PDF) {
                         entry.copy(pageIndex = entry.pageIndex.coerceAtLeast(0))
                     } else {
-                        PageContentData(
+                        entry.copy(
                             pageIndex = entry.pageIndex.coerceAtLeast(0),
-                            type = PageContentType.STANDARD
+                            type = PageContentType.STANDARD,
+                            sourcePath = null,
+                            sourcePageIndex = 0,
+                            sourcePageWidth = 0f,
+                            sourcePageHeight = 0f,
                         )
                     }
                 }
