@@ -181,7 +181,9 @@ internal class InkStrokeInputHandler(
                     state.activeStrokeInputBounds = RectF(resolvedPageGeometry.inputAcceptRect)
                     state.inProgressStrokeClipBounds = RectF(resolvedPageGeometry.visualPageRect)
                     val strokeEvent = createStrokeSpaceEvent(
+                        rawEvent = rawEvent,
                         documentEvent = documentEvent,
+                        viewport = viewportProvider(),
                         pageRect = resolvedPageGeometry.visualPageRect,
                         coordinateSpace = strokeCoordinateSpace,
                     )
@@ -206,7 +208,7 @@ internal class InkStrokeInputHandler(
                     }
                     val inkBrush = inkBackend.createInkBrush(activeBrush)
                     val motionEventToWorldMatrix = createMotionEventToWorldMatrix(
-                        eventToDocumentMatrix = strokeEventToDocumentMatrix,
+                        viewport = viewportProvider(),
                         pageRect = resolvedPageGeometry.visualPageRect,
                         coordinateSpace = strokeCoordinateSpace,
                     )
@@ -250,7 +252,7 @@ internal class InkStrokeInputHandler(
                             }
                         }
                         state.inProgressStrokeId?.let { id ->
-                            val strokeEvent = createActiveStrokeEvent(documentEvent)
+                            val strokeEvent = createActiveStrokeEvent(rawEvent, documentEvent)
                             try {
                                 inkBackend.addToStroke(id, strokeEvent, pointerIndex)
                             } finally {
@@ -266,7 +268,7 @@ internal class InkStrokeInputHandler(
                     val inkId = state.inProgressInkId
                     if (inkId != null) {
                         val finishedStroke = state.inProgressStrokeId?.let { strokeId ->
-                            val strokeEvent = createActiveStrokeEvent(documentEvent)
+                            val strokeEvent = createActiveStrokeEvent(rawEvent, documentEvent)
                             try {
                                 inkBackend.finishStroke(strokeId, strokeEvent)
                             } finally {
@@ -300,7 +302,7 @@ internal class InkStrokeInputHandler(
                 val canceledInkId = state.inProgressInkId
                 val canceledStrokeId = state.inProgressStrokeId
                 val canceledStroke = canceledStrokeId?.let { strokeId ->
-                    val strokeEvent = createActiveStrokeEvent(documentEvent)
+                    val strokeEvent = createActiveStrokeEvent(rawEvent, documentEvent)
                     try {
                         inkBackend.finishStroke(strokeId, strokeEvent)
                     } finally {
@@ -364,33 +366,59 @@ internal class InkStrokeInputHandler(
         }
     }
 
-    private fun createActiveStrokeEvent(documentEvent: MotionEvent): MotionEvent {
+    private fun createActiveStrokeEvent(
+        rawEvent: MotionEvent,
+        documentEvent: MotionEvent,
+    ): MotionEvent {
         val coordinateSpace = state.activeStrokeCoordinateSpace ?: StrokeCoordinateSpace.DocumentGlobal
-        return createStrokeSpaceEvent(documentEvent, state.activeStrokePageBounds, coordinateSpace)
+        return createStrokeSpaceEvent(
+            rawEvent = rawEvent,
+            documentEvent = documentEvent,
+            viewport = viewportProvider(),
+            pageRect = state.activeStrokePageBounds,
+            coordinateSpace = coordinateSpace,
+        )
     }
 
     private fun createStrokeSpaceEvent(
+        rawEvent: MotionEvent,
         documentEvent: MotionEvent,
+        viewport: com.lavacrafter.notes.model.CanvasViewportTransform,
         pageRect: RectF?,
         coordinateSpace: StrokeCoordinateSpace,
     ): MotionEvent {
-        val strokeEvent = MotionEvent.obtain(documentEvent)
         if (coordinateSpace == StrokeCoordinateSpace.PageLocal && pageRect != null) {
-            strokeEvent.transform(Matrix().apply { setTranslate(-pageRect.left, -pageRect.top) })
+            return PageLocalMotionEventMapper.createPageLocalEvent(rawEvent, viewport, pageRect)
         }
-        return strokeEvent
+        return MotionEvent.obtain(documentEvent)
     }
 
     private fun createMotionEventToWorldMatrix(
-        eventToDocumentMatrix: Matrix,
+        viewport: com.lavacrafter.notes.model.CanvasViewportTransform,
         pageRect: RectF,
         coordinateSpace: StrokeCoordinateSpace,
     ): Matrix {
         if (coordinateSpace == StrokeCoordinateSpace.DocumentGlobal) {
-            return Matrix().apply { set(eventToDocumentMatrix) }
+            return viewport.screenToDocumentMatrix()
         }
-        val documentToPageLocal = Matrix().apply { setTranslate(-pageRect.left, -pageRect.top) }
-        return Matrix().apply { setConcat(documentToPageLocal, eventToDocumentMatrix) }
+        val scale = viewport.safeScale.toDouble().coerceAtLeast(0.001)
+        val sx = 1.0 / scale
+        val sy = if (viewport.invertYAxis) -1.0 / scale else 1.0 / scale
+        val tx = -viewport.offsetX.toDouble() / scale - pageRect.left.toDouble()
+        val ty = if (viewport.invertYAxis) {
+            viewport.offsetY.toDouble() / scale - pageRect.top.toDouble()
+        } else {
+            -viewport.offsetY.toDouble() / scale - pageRect.top.toDouble()
+        }
+        return Matrix().apply {
+            setValues(
+                floatArrayOf(
+                    sx.toFloat(), 0f, tx.toFloat(),
+                    0f, sy.toFloat(), ty.toFloat(),
+                    0f, 0f, 1f,
+                )
+            )
+        }
     }
 
     private fun createStrokeToWorldMatrix(
