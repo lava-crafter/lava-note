@@ -23,6 +23,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.content.ComponentCallbacks2
 import android.util.LruCache
+import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.manager.Stroke
 import kotlin.math.ceil
@@ -527,6 +528,7 @@ class TiledInkHistoryRenderer(
             signature = signature * 31L + stroke.points.hashCode().toLong()
             signature = signature * 31L + stroke.inkStroke.hashCode().toLong()
             signature = signature * 31L + stroke.strokeUnitLengthCm.toBits().toLong()
+            signature = signature * 31L + stroke.coordinateSpace.hashCode().toLong()
             stroke.bounds?.let { bounds ->
                 signature = signature * 31L + bounds.left.toBits().toLong()
                 signature = signature * 31L + bounds.top.toBits().toLong()
@@ -557,7 +559,7 @@ class TiledInkHistoryRenderer(
                     }
                     val pageStrokeViewport = RectF(renderDocumentRect).apply { intersect(pageRect) }
                     drawingData.strokesInPage(pageSpec.index, pageStrokeViewport).forEach { stroke ->
-                        if (stroke.id !in state.hiddenStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect)) {
+                        if (stroke.id !in state.hiddenStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect, pageRect)) {
                             strokes += stroke
                         }
                     }
@@ -565,15 +567,21 @@ class TiledInkHistoryRenderer(
                 return strokes
             }
 
+            val pageRect = StrokeSpaceHelper.resolvePageRect(
+                pageIndex = 0,
+                pageLayout = null,
+                canvasDimensions = state.canvasDimensions,
+                canvasConfig = state.canvasConfig,
+            )
             return drawingData.strokesInPage(0, renderDocumentRect)
-                .filter { stroke -> stroke.id !in state.hiddenStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect) }
+                .filter { stroke -> stroke.id !in state.hiddenStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect, pageRect) }
         } finally {
             readLock.unlock()
         }
     }
 
-    private fun strokeIntersectsTile(stroke: Stroke, renderDocumentRect: RectF): Boolean {
-        val bounds = stroke.bounds ?: return true
+    private fun strokeIntersectsTile(stroke: Stroke, renderDocumentRect: RectF, pageRect: RectF?): Boolean {
+        val bounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, pageRect) ?: return false
         return intersects(bounds, renderDocumentRect)
     }
 }

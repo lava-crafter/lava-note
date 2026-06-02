@@ -19,6 +19,7 @@ import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.shape.ShapeToolMode
 import kotlinx.coroutines.CoroutineScope
 
@@ -47,6 +48,7 @@ internal class CanvasStrokeSession(
     compactNow: () -> kotlinx.coroutines.Job?,
     strokeManager: StrokeManager,
     noteContentFileStoreProvider: () -> NoteContentFileStore?,
+    pageLayoutProvider: () -> PageLayout?,
     selectedShapeModeProvider: () -> ShapeToolMode,
     onRefreshInProgressOverlayVisibility: () -> Unit,
     displayRefreshRateProvider: () -> Float,
@@ -127,7 +129,14 @@ internal class CanvasStrokeSession(
     val eraserController: CanvasEraserController = CanvasEraserController(
         state = strokeInputState,
         eraseStrokesAt = { x, y, radius, pageIndex ->
-            com.lavacrafter.notes.canvas.eraseStrokesAt(x, y, radius, pageIndex, drawingData, historyController)
+            com.lavacrafter.notes.canvas.eraseStrokesAt(
+                x = x,
+                y = y,
+                radius = radius,
+                pageIndex = pageIndex,
+                drawingData = drawingData,
+                historyController = historyController,
+            ) { index -> pageLayoutProvider()?.pageRect(index) }
         },
         historyRedrawScheduler = historyRedrawScheduler,
         persistChanges = persistChanges,
@@ -200,6 +209,7 @@ internal class CanvasStrokeSession(
         isStylusLikeToolType: (Int) -> Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
         onApplyTouchNavigationGesture: (MotionEvent) -> Boolean,
+        onRealtimeInkInputActivity: () -> Unit,
     ): LowLatencyTouchDispatcher {
         return LowLatencyTouchDispatcher(
             state = strokeInputState,
@@ -208,6 +218,7 @@ internal class CanvasStrokeSession(
             environment = environment,
             touchNavigationController = touchNavigationController,
             onApplyTouchNavigationGesture = onApplyTouchNavigationGesture,
+            onRealtimeInkInputActivity = onRealtimeInkInputActivity,
             strokeInputController = strokeInputController,
             eraserController = eraserController,
         )

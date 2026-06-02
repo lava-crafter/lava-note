@@ -36,6 +36,7 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.StrokePredictionSession
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import kotlinx.coroutines.Job
@@ -87,6 +88,7 @@ internal class CanvasInputState(private val state: CanvasUiState) {
     var activePointerId by state::activePointerId
     var activeStrokePageIndex by state::activeStrokePageIndex
     var activeStrokePageBounds by state::activeStrokePageBounds
+    var activeStrokeCoordinateSpace by state::activeStrokeCoordinateSpace
     var activeStrokeInputBounds by state::activeStrokeInputBounds
     var inProgressStrokeClipBounds by state::inProgressStrokeClipBounds
     var activeStrokeEventToDocumentMatrix by state::activeStrokeEventToDocumentMatrix
@@ -131,6 +133,7 @@ internal class CanvasUiState(
     var activePointerId by mutableStateOf(-1)
     var activeStrokePageIndex by mutableStateOf<Int?>(null)
     var activeStrokePageBounds by mutableStateOf<RectF?>(null)
+    var activeStrokeCoordinateSpace by mutableStateOf<StrokeCoordinateSpace?>(null)
     var activeStrokeInputBounds by mutableStateOf<RectF?>(null)
     var inProgressStrokeClipBounds by mutableStateOf<RectF?>(null)
     var activeStrokeEventToDocumentMatrix by mutableStateOf<Matrix?>(null)

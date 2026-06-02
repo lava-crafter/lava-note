@@ -361,6 +361,7 @@ fun CanvasScreen(
         pendingOperationCount = pendingOperationCount,
         strokeManager = strokeManager,
         noteContentFileStore = noteContentFileStore,
+        pageLayoutProvider = { session.viewportController.currentPageLayout() },
         selectedShapeMode = selectedShapeMode,
         onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
         displayRefreshRateProvider = { resolveDisplayRefreshRate(context) },
@@ -842,6 +843,7 @@ fun CanvasScreen(
                     }
                 )
             },
+            onRealtimeInkInputActivity = ::markRealtimeInputActive,
         )
 
     CanvasRouteSlots(
@@ -957,7 +959,6 @@ fun CanvasScreen(
                         if (fastScrollHit) {
                             false
                         } else {
-                            markRealtimeInputActive()
                             lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                         }
                         }

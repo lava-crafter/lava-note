@@ -37,6 +37,7 @@ internal class LowLatencyTouchDispatcher(
     private val environment: CanvasInputEnvironment,
     private val touchNavigationController: TouchNavigationController,
     private val onApplyTouchNavigationGesture: (MotionEvent) -> Boolean,
+    private val onRealtimeInkInputActivity: () -> Unit,
     private val strokeInputController: CanvasStrokeInputController,
     private val eraserController: CanvasEraserController,
 ) {
@@ -134,6 +135,7 @@ internal class LowLatencyTouchDispatcher(
                             documentEvent = documentEvent,
                         )
                     } else {
+                        onRealtimeInkInputActivity()
                         strokeInputController.handleTouchEvent(
                             inkView = inkView,
                             event = event,
@@ -192,6 +194,7 @@ internal class LowLatencyTouchDispatcher(
                             val eraserPageIndex = state.activeStrokePageIndex ?: return false.also { documentEvent.recycle() }
                             eraserController.handleMove(pointerIndex, eraserPageIndex, currentScale, documentEvent)
                         } else {
+                            onRealtimeInkInputActivity()
                             strokeInputController.handleTouchEvent(
                                 inkView = inkView,
                                 event = event,
@@ -214,6 +217,7 @@ internal class LowLatencyTouchDispatcher(
                     if (effectivelyEraser) {
                         eraserController.handleUpOrCancel()
                     } else {
+                        onRealtimeInkInputActivity()
                         strokeInputController.handleTouchEvent(
                             inkView = inkView,
                             event = event,
@@ -234,6 +238,7 @@ internal class LowLatencyTouchDispatcher(
                 if (effectivelyEraser) {
                     eraserController.handleUpOrCancel()
                 } else {
+                    onRealtimeInkInputActivity()
                     strokeInputController.handleTouchEvent(
                         inkView = inkView,
                         event = event,
@@ -309,6 +314,7 @@ internal class LowLatencyTouchDispatcher(
         state.inProgressStrokeId = null
         state.activeStrokePageIndex = null
         state.activeStrokePageBounds = null
+        state.activeStrokeCoordinateSpace = null
         state.activeStrokeInputBounds = null
         state.inProgressStrokeClipBounds = null
         state.activePointerId = -1

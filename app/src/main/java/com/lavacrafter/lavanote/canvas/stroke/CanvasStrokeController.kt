@@ -22,6 +22,7 @@ import android.os.Looper
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.CanvasUiState
@@ -32,6 +33,7 @@ import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -130,6 +132,7 @@ internal class CanvasStrokeController(
         state.activePointerId = -1
         state.activeStrokePageIndex = null
         state.activeStrokePageBounds = null
+        state.activeStrokeCoordinateSpace = null
         state.activeStrokeInputBounds = null
         state.inProgressStrokeClipBounds = null
         state.activeStrokeEventToDocumentMatrix = null
@@ -185,15 +188,17 @@ internal class CanvasStrokeController(
                         inkStroke,
                         fallbackPageIndex,
                         pendingStroke?.points ?: emptyList(),
-                        pendingStroke?.strokeUnitLengthCm ?: currentStrokeUnitLengthCmProvider()
+                        pendingStroke?.strokeUnitLengthCm ?: currentStrokeUnitLengthCmProvider(),
+                        pendingStroke?.coordinateSpace ?: StrokeCoordinateSpace.DocumentGlobal,
                     )
                     val pendingBounds = pendingStroke?.bounds
                     val sdkBounds = renderReadyStroke.bounds
-                    val resolvedBounds = pendingBounds ?: sdkBounds
-                    val mergedStroke = if (resolvedBounds != renderReadyStroke.bounds) {
-                        renderReadyStroke.copy(bounds = resolvedBounds)
-                    } else {
-                        renderReadyStroke
+                    val mergedStroke = canonicalCommittedStroke(pendingStroke, renderReadyStroke)
+                    if (BuildConfig.DEBUG && pendingStroke?.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+                        Log.d(
+                            "CanvasScreen",
+                            "commitAndDrainFinishedSdkStrokes: prefer pending PageLocal strokeId=${pendingStroke.id} pageIndex=${pendingStroke.pageIndex} pendingBounds=$pendingBounds sdkBounds=$sdkBounds"
+                        )
                     }
                     removedStrokeId = mergedStroke.id
                     handoffOverlayOwnsStroke = addStrokeToHandoffOverlay(mergedStroke, inkId)
@@ -711,5 +716,25 @@ internal class CanvasStrokeController(
         const val HIDE_OVERLAY_AFTER_HANDOFF_DELAY_MS = 48L
         const val MAX_PENDING_HANDOFF_STROKES = 64
         const val MAX_PENDING_REALTIME_CLEANUP_AGE_MS = 3_000L
+    }
+}
+
+internal fun canonicalCommittedStroke(
+    pendingStroke: Stroke?,
+    sdkStroke: Stroke,
+): Stroke {
+    if (pendingStroke?.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+        return if (pendingStroke.bounds == null && sdkStroke.bounds != null) {
+            pendingStroke.copy(bounds = sdkStroke.bounds)
+        } else {
+            pendingStroke
+        }
+    }
+
+    val resolvedBounds = pendingStroke?.bounds ?: sdkStroke.bounds
+    return if (resolvedBounds != sdkStroke.bounds) {
+        sdkStroke.copy(bounds = resolvedBounds)
+    } else {
+        sdkStroke
     }
 }

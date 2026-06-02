@@ -201,7 +201,8 @@ class StrokeManager {
         brush: Brush,
         pageIndex: Int,
         pageBounds: RectF,
-        strokeUnitLengthCm: Float
+        strokeUnitLengthCm: Float,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
     ): Int {
         val id = nextId.getAndIncrement()
         val pointerIndex = event.actionIndex
@@ -245,6 +246,7 @@ class StrokeManager {
             pageIndex = pageIndex,
             pageBounds = pageBounds,
             strokeUnitLengthCm = strokeUnitLengthCm,
+            coordinateSpace = coordinateSpace,
             inProgressStroke = inProgressStroke,
             points = mutableListOf(
                 createStrokePoint(initialSample)
@@ -365,8 +367,13 @@ class StrokeManager {
         )
     }
 
-    fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke {
-        return buildStrokeFromInkStroke(allocateStrokeId(), brush, inkStroke, pageIndex)
+    fun buildStrokeFromInkStroke(
+        brush: Brush,
+        inkStroke: InkStroke,
+        pageIndex: Int,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+    ): Stroke {
+        return buildStrokeFromInkStroke(allocateStrokeId(), brush, inkStroke, pageIndex, coordinateSpace = coordinateSpace)
     }
 
     fun buildStrokeFromPoints(
@@ -492,7 +499,7 @@ class StrokeManager {
             points = strokePoints,
             pageIndex = data.pageIndex,
             strokeUnitLengthCm = data.strokeUnitLengthCm,
-            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+            coordinateSpace = data.coordinateSpace,
         )
         val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
 
@@ -505,7 +512,7 @@ class StrokeManager {
             points = strokePoints,
             pageIndex = data.pageIndex,
             strokeUnitLengthCm = data.strokeUnitLengthCm,
-            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+            coordinateSpace = data.coordinateSpace,
         )
     }
 
@@ -772,6 +779,7 @@ data class InProgressStrokeData(
     val pageIndex: Int,
     val pageBounds: RectF,
     val strokeUnitLengthCm: Float,
+    val coordinateSpace: StrokeCoordinateSpace,
     val inProgressStroke: InProgressStroke,
     val points: MutableList<StrokePoint>
 )

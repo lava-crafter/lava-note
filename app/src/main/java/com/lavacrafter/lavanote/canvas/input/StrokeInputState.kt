@@ -26,6 +26,7 @@ import androidx.ink.authoring.InProgressStrokeId
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePredictionSession
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import kotlinx.coroutines.Job
 
 @Stable
@@ -53,6 +54,10 @@ internal class StrokeInputState(private val uiState: CanvasUiState) {
     var activeStrokePageBounds: RectF?
         get() = uiState.activeStrokePageBounds
         set(value) { uiState.activeStrokePageBounds = value }
+
+    var activeStrokeCoordinateSpace: StrokeCoordinateSpace?
+        get() = uiState.activeStrokeCoordinateSpace
+        set(value) { uiState.activeStrokeCoordinateSpace = value }
 
     var activeStrokeInputBounds: RectF?
         get() = uiState.activeStrokeInputBounds

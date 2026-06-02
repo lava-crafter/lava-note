@@ -13,20 +13,24 @@ internal interface HistoryRedrawScheduler {
 }
 
 internal class ImmediateHistoryRedrawScheduler(
-    private val onCommittedRedraw: () -> Unit,
+    private val onCommittedRedraw: (String) -> Unit,
+    private val onImmediateRedraw: (String) -> Unit = onCommittedRedraw,
 ) : HistoryRedrawScheduler {
-    constructor(bridge: CanvasHistoryRedrawBridge) : this(bridge::onStrokesCommitted)
+    constructor(bridge: CanvasHistoryRedrawBridge) : this(
+        onCommittedRedraw = { reason -> bridge.requestRedraw(reason = reason, immediate = false) },
+        onImmediateRedraw = { reason -> bridge.requestRedraw(reason = reason, immediate = true) },
+    )
 
     override fun requestRedraw(reason: String) {
-        onCommittedRedraw()
+        onCommittedRedraw(reason)
     }
 
     override fun requestRedrawAfterInputIdle(reason: String) {
-        onCommittedRedraw()
+        onCommittedRedraw(reason)
     }
 
     override fun flushNow(reason: String) {
-        onCommittedRedraw()
+        onImmediateRedraw(reason)
     }
 
     override fun onRealtimeInputStarted() = Unit

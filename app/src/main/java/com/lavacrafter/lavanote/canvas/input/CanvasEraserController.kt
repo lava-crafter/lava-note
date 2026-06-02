@@ -116,7 +116,7 @@ internal class CanvasEraserController(
         if (removedStrokes.isEmpty()) {
             return
         }
-        historyRedrawScheduler.requestRedraw("strokes-erased")
+        historyRedrawScheduler.flushNow("strokes-erased")
         persistRemovedStrokes(removedStrokes)
     }
 

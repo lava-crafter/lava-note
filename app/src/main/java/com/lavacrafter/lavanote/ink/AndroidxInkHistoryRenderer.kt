@@ -22,6 +22,7 @@ import android.graphics.RectF
 import android.util.Size
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.DrawingData
@@ -30,6 +31,7 @@ import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 
 data class InkHistoryRenderState(
     val drawingData: DrawingData?,
@@ -174,7 +176,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                         skippedHiddenStrokeCount += 1
                                         return@strokeLoop
                                     }
-                                    val bounds = stroke.bounds
+                                    val bounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, paperRectDocument)
                                     if (visibleRect != null && bounds != null) {
                                         if (!intersects(bounds, visibleRect)) {
                                             skippedViewportStrokeCount += 1
@@ -185,7 +187,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                         strokeDrawer.invoke(stroke.inkStroke)
                                         true
                                     } else {
-                                        drawStroke(canvas, stroke, documentToScreenMatrix)
+                                        drawStroke(canvas, stroke, paperRectDocument, documentToScreenMatrix)
                                     }
                                     if (rendered) {
                                         renderedStrokeIds += stroke.id
@@ -241,7 +243,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                         skippedHiddenStrokeCount += 1
                                         return@strokeLoop
                                     }
-                                    val bounds = stroke.bounds
+                                    val bounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, paperRect)
                                     if (visibleRect != null && bounds != null) {
                                         if (!intersects(bounds, visibleRect)) {
                                             skippedViewportStrokeCount += 1
@@ -252,7 +254,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                                         strokeDrawer.invoke(stroke.inkStroke)
                                         true
                                     } else {
-                                        drawStroke(canvas, stroke, documentToScreenMatrix)
+                                        drawStroke(canvas, stroke, paperRect, documentToScreenMatrix)
                                     }
                                     if (rendered) {
                                         renderedStrokeIds += stroke.id
@@ -284,8 +286,19 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top
     }
 
-    private fun drawStroke(canvas: Canvas, stroke: Stroke, strokeToScreenTransform: Matrix): Boolean {
+    private fun drawStroke(
+        canvas: Canvas,
+        stroke: Stroke,
+        pageRect: RectF,
+        documentToScreenMatrix: Matrix,
+    ): Boolean {
+        val strokeToScreenTransform = StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, documentToScreenMatrix)
+            ?: return false
+        val saveCount = canvas.save()
         try {
+            if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+                canvas.translate(pageRect.left, pageRect.top)
+            }
             // Canvas is already transformed; this tells Ink the real screen scale for sampling.
             // textureAnimationProgress=0f means no animation
             strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenTransform, 0f)
@@ -297,6 +310,8 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
                 e
             )
             return false
+        } finally {
+            canvas.restoreToCount(saveCount)
         }
     }
 }

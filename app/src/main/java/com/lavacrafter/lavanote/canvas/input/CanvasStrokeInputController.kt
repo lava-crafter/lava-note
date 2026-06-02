@@ -67,6 +67,7 @@ internal class CanvasStrokeInputController(
         onInProgressStrokeIdChanged = { state.inProgressStrokeId = it },
         onActiveStrokePageIndexChanged = { state.activeStrokePageIndex = it },
         onActiveStrokePageBoundsChanged = { state.activeStrokePageBounds = it },
+        onActiveStrokeCoordinateSpaceChanged = { state.activeStrokeCoordinateSpace = it },
         onActiveStrokeEventToDocumentMatrixChanged = { state.activeStrokeEventToDocumentMatrix = it },
         onInProgressOverlayVisibleChanged = { state.inProgressOverlayVisible = it },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,

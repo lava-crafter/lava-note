@@ -24,14 +24,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.geometry.PageGeometry
+import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePredictionSession
 import com.lavacrafter.notes.manager.resolveStrokePredictionProfile
 import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 
 private const val ENABLE_STROKE_HANDOFF_DIAGNOSTICS = false
@@ -52,6 +55,7 @@ internal class InkStrokeInputHandler(
     private val onInProgressStrokeIdChanged: (Int?) -> Unit,
     private val onActiveStrokePageIndexChanged: (Int?) -> Unit,
     private val onActiveStrokePageBoundsChanged: (RectF?) -> Unit,
+    private val onActiveStrokeCoordinateSpaceChanged: (StrokeCoordinateSpace?) -> Unit,
     private val onActiveStrokeEventToDocumentMatrixChanged: (Matrix?) -> Unit,
     private val onInProgressOverlayVisibleChanged: (Boolean) -> Unit,
     private val onRefreshInProgressOverlayVisibility: () -> Unit,
@@ -151,8 +155,6 @@ internal class InkStrokeInputHandler(
         eventToDocumentMatrix: Matrix,
         isStylusLikeTool: Boolean,
     ): Boolean {
-        val viewport = viewportProvider()
-
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (state.inProgressInkId == null) {
@@ -165,6 +167,7 @@ internal class InkStrokeInputHandler(
                     val strokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
                     onActiveStrokeEventToDocumentMatrixChanged(strokeEventToDocumentMatrix)
                     val activeBrush = currentBrush()
+                    val strokeCoordinateSpace = resolveCoordinateSpace(activeBrush)
                     val predictionProfile = resolveStrokePredictionProfile(
                         refreshRateHz = displayRefreshRate(),
                         isStylusInput = isStylusLikeTool,
@@ -174,18 +177,58 @@ internal class InkStrokeInputHandler(
                     state.activePredictionSession?.record(event)
                     onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
                     onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
+                    onActiveStrokeCoordinateSpaceChanged(strokeCoordinateSpace)
                     state.activeStrokeInputBounds = RectF(resolvedPageGeometry.inputAcceptRect)
                     state.inProgressStrokeClipBounds = RectF(resolvedPageGeometry.visualPageRect)
-                    state.inProgressStrokeId = inkBackend.startStroke(
-                        documentEvent,
-                        activeBrush,
-                        resolvedPageGeometry.pageIndex,
-                        resolvedPageGeometry.inputAcceptRect,
-                        currentStrokeUnitLengthCm(),
+                    val strokeEvent = createStrokeSpaceEvent(
+                        documentEvent = documentEvent,
+                        pageRect = resolvedPageGeometry.visualPageRect,
+                        coordinateSpace = strokeCoordinateSpace,
                     )
+                    val strokeBounds = when (strokeCoordinateSpace) {
+                        StrokeCoordinateSpace.DocumentGlobal -> RectF(resolvedPageGeometry.inputAcceptRect)
+                        StrokeCoordinateSpace.PageLocal -> StrokeSpaceHelper.pageBoundsInStrokeSpace(
+                            coordinateSpace = strokeCoordinateSpace,
+                            pageRect = resolvedPageGeometry.visualPageRect,
+                        )
+                    }
+                    state.inProgressStrokeId = try {
+                        inkBackend.startStroke(
+                            event = strokeEvent,
+                            brush = activeBrush,
+                            pageIndex = resolvedPageGeometry.pageIndex,
+                            pageBounds = strokeBounds,
+                            strokeUnitLengthCm = currentStrokeUnitLengthCm(),
+                            coordinateSpace = strokeCoordinateSpace,
+                        )
+                    } finally {
+                        strokeEvent.recycle()
+                    }
                     val inkBrush = inkBackend.createInkBrush(activeBrush)
-                    val inkInputTransform = viewport.inkInputTransform()
-                    state.inProgressInkId = inkBackend.startInkStroke(inkView, event, pointerId, inkBrush, strokeEventToDocumentMatrix, inkInputTransform.strokeToWorldMatrix)
+                    val motionEventToWorldMatrix = createMotionEventToWorldMatrix(
+                        eventToDocumentMatrix = strokeEventToDocumentMatrix,
+                        pageRect = resolvedPageGeometry.visualPageRect,
+                        coordinateSpace = strokeCoordinateSpace,
+                    )
+                    val strokeToWorldMatrix = createStrokeToWorldMatrix(
+                        pageRect = resolvedPageGeometry.visualPageRect,
+                        coordinateSpace = strokeCoordinateSpace,
+                    )
+                    logPageLocalStrokeStart(
+                        pageGeometry = resolvedPageGeometry,
+                        coordinateSpace = strokeCoordinateSpace,
+                        strokeBounds = strokeBounds,
+                        motionEventToWorldMatrix = motionEventToWorldMatrix,
+                        strokeToWorldMatrix = strokeToWorldMatrix,
+                    )
+                    state.inProgressInkId = inkBackend.startInkStroke(
+                        inkView,
+                        event,
+                        pointerId,
+                        inkBrush,
+                        motionEventToWorldMatrix,
+                        strokeToWorldMatrix,
+                    )
                     state.inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
                     onRealtimeInputStarted()
                     onInProgressOverlayVisibleChanged(true)
@@ -206,7 +249,14 @@ internal class InkStrokeInputHandler(
                                 inkBackend.addToInkStroke(inkView, event, activePointerId, inkId)
                             }
                         }
-                        state.inProgressStrokeId?.let { id -> inkBackend.addToStroke(id, documentEvent, pointerIndex) }
+                        state.inProgressStrokeId?.let { id ->
+                            val strokeEvent = createActiveStrokeEvent(documentEvent)
+                            try {
+                                inkBackend.addToStroke(id, strokeEvent, pointerIndex)
+                            } finally {
+                                strokeEvent.recycle()
+                            }
+                        }
                     }
                 }
             }
@@ -215,7 +265,14 @@ internal class InkStrokeInputHandler(
                 if (pointerId == activePointerId) {
                     val inkId = state.inProgressInkId
                     if (inkId != null) {
-                        val finishedStroke = state.inProgressStrokeId?.let { inkBackend.finishStroke(it, documentEvent) }
+                        val finishedStroke = state.inProgressStrokeId?.let { strokeId ->
+                            val strokeEvent = createActiveStrokeEvent(documentEvent)
+                            try {
+                                inkBackend.finishStroke(strokeId, strokeEvent)
+                            } finally {
+                                strokeEvent.recycle()
+                            }
+                        }
                         if (finishedStroke != null) {
                             pendingStrokesByInkId[inkId] = finishedStroke
                             pendingFinishedInkIds[inkId] = true
@@ -230,6 +287,7 @@ internal class InkStrokeInputHandler(
                     onInProgressStrokeIdChanged(null)
                     onActiveStrokePageIndexChanged(null)
                     onActiveStrokePageBoundsChanged(null)
+                    onActiveStrokeCoordinateSpaceChanged(null)
                     state.activeStrokeInputBounds = null
                     state.inProgressStrokeClipBounds = null
                     onActivePointerIdChanged(-1)
@@ -241,7 +299,14 @@ internal class InkStrokeInputHandler(
             MotionEvent.ACTION_CANCEL -> {
                 val canceledInkId = state.inProgressInkId
                 val canceledStrokeId = state.inProgressStrokeId
-                val canceledStroke = canceledStrokeId?.let { inkBackend.finishStroke(it, documentEvent) }
+                val canceledStroke = canceledStrokeId?.let { strokeId ->
+                    val strokeEvent = createActiveStrokeEvent(documentEvent)
+                    try {
+                        inkBackend.finishStroke(strokeId, strokeEvent)
+                    } finally {
+                        strokeEvent.recycle()
+                    }
+                }
                 state.activePredictionSession?.record(event)
                 if (canceledInkId != null && canceledStroke != null) {
                     pendingStrokesByInkId[canceledInkId] = canceledStroke
@@ -277,6 +342,7 @@ internal class InkStrokeInputHandler(
                 onInProgressStrokeIdChanged(null)
                 onActiveStrokePageIndexChanged(null)
                 onActiveStrokePageBoundsChanged(null)
+                onActiveStrokeCoordinateSpaceChanged(null)
                 state.activeStrokeInputBounds = null
                 state.inProgressStrokeClipBounds = null
                 onActivePointerIdChanged(-1)
@@ -295,6 +361,74 @@ internal class InkStrokeInputHandler(
     private fun logDiagnostics(message: String) {
         if (ENABLE_STROKE_HANDOFF_DIAGNOSTICS) {
             Log.d("CanvasScreen", message)
+        }
+    }
+
+    private fun createActiveStrokeEvent(documentEvent: MotionEvent): MotionEvent {
+        val coordinateSpace = state.activeStrokeCoordinateSpace ?: StrokeCoordinateSpace.DocumentGlobal
+        return createStrokeSpaceEvent(documentEvent, state.activeStrokePageBounds, coordinateSpace)
+    }
+
+    private fun createStrokeSpaceEvent(
+        documentEvent: MotionEvent,
+        pageRect: RectF?,
+        coordinateSpace: StrokeCoordinateSpace,
+    ): MotionEvent {
+        val strokeEvent = MotionEvent.obtain(documentEvent)
+        if (coordinateSpace == StrokeCoordinateSpace.PageLocal && pageRect != null) {
+            strokeEvent.transform(Matrix().apply { setTranslate(-pageRect.left, -pageRect.top) })
+        }
+        return strokeEvent
+    }
+
+    private fun createMotionEventToWorldMatrix(
+        eventToDocumentMatrix: Matrix,
+        pageRect: RectF,
+        coordinateSpace: StrokeCoordinateSpace,
+    ): Matrix {
+        if (coordinateSpace == StrokeCoordinateSpace.DocumentGlobal) {
+            return Matrix().apply { set(eventToDocumentMatrix) }
+        }
+        val documentToPageLocal = Matrix().apply { setTranslate(-pageRect.left, -pageRect.top) }
+        return Matrix().apply { setConcat(documentToPageLocal, eventToDocumentMatrix) }
+    }
+
+    private fun createStrokeToWorldMatrix(
+        pageRect: RectF,
+        coordinateSpace: StrokeCoordinateSpace,
+    ): Matrix {
+        return when (coordinateSpace) {
+            StrokeCoordinateSpace.DocumentGlobal -> Matrix()
+            StrokeCoordinateSpace.PageLocal -> Matrix()
+        }
+    }
+
+    private fun logPageLocalStrokeStart(
+        pageGeometry: PageGeometry,
+        coordinateSpace: StrokeCoordinateSpace,
+        strokeBounds: RectF,
+        motionEventToWorldMatrix: Matrix,
+        strokeToWorldMatrix: Matrix,
+    ) {
+        if (!BuildConfig.DEBUG || coordinateSpace != StrokeCoordinateSpace.PageLocal) {
+            return
+        }
+        Log.d(
+            "CanvasScreen",
+            "pageLocalStrokeStart: pageIndex=${pageGeometry.pageIndex} pageRect=${pageGeometry.visualPageRect} inputAcceptRect=${pageGeometry.inputAcceptRect} strokeBounds=$strokeBounds motionEventToWorld=${matrixSummary(motionEventToWorldMatrix)} strokeToWorld=${matrixSummary(strokeToWorldMatrix)}"
+        )
+    }
+
+    private fun matrixSummary(matrix: Matrix): String {
+        val values = FloatArray(9)
+        matrix.getValues(values)
+        return "[${values.joinToString(",")}]"
+    }
+
+    private fun resolveCoordinateSpace(brush: Brush): StrokeCoordinateSpace {
+        return when (brush.type) {
+            ToolType.PEN, ToolType.HIGHLIGHTER -> StrokeCoordinateSpace.PageLocal
+            ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> StrokeCoordinateSpace.DocumentGlobal
         }
     }
 

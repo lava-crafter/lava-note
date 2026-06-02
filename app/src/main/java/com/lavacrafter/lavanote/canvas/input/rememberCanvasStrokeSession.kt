@@ -17,6 +17,7 @@ import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.shape.ShapeToolMode
 import kotlinx.coroutines.CoroutineScope
 
@@ -36,6 +37,7 @@ internal fun rememberCanvasStrokeSession(
     pendingOperationCount: java.util.concurrent.atomic.AtomicInteger,
     strokeManager: StrokeManager,
     noteContentFileStore: NoteContentFileStore?,
+    pageLayoutProvider: () -> PageLayout?,
     selectedShapeMode: ShapeToolMode,
     onRefreshInProgressOverlayVisibility: () -> Unit,
     displayRefreshRateProvider: () -> Float,
@@ -86,6 +88,7 @@ internal fun rememberCanvasStrokeSession(
             compactNow = persistenceController::compactNow,
             strokeManager = strokeManager,
             noteContentFileStoreProvider = { noteContentFileStore },
+            pageLayoutProvider = pageLayoutProvider,
             selectedShapeModeProvider = { selectedShapeMode },
             onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
             displayRefreshRateProvider = displayRefreshRateProvider,

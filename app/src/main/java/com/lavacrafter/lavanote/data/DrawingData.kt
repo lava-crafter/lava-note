@@ -19,6 +19,7 @@ limitations under the License.
 import android.graphics.RectF
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.math.floor
@@ -112,6 +113,9 @@ class PageIndexedStrokeList(
         val pageStrokes = strokesByPage[pageIndex] ?: return emptyList()
         val queryRect = viewportRect ?: return pageStrokes
         if (queryRect.width() <= 0f || queryRect.height() <= 0f) {
+            return pageStrokes
+        }
+        if (pageStrokes.any { it.coordinateSpace != StrokeCoordinateSpace.DocumentGlobal }) {
             return pageStrokes
         }
 

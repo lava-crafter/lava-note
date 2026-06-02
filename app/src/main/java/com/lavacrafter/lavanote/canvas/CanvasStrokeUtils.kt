@@ -1,9 +1,11 @@
 package com.lavacrafter.notes.canvas
 
+import android.graphics.RectF
 import androidx.ink.geometry.ImmutableBox
 import androidx.ink.geometry.ImmutableVec
 import androidx.ink.geometry.AffineTransform
 import androidx.ink.geometry.Intersection.intersects
+import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.manager.Stroke
@@ -19,12 +21,21 @@ internal fun eraseStrokesAt(
     pageIndex: Int,
     drawingData: DrawingData,
     historyController: CanvasHistoryController,
+    pageRectResolver: (Int) -> RectF?,
 ): List<Stroke> {
     synchronized(drawingData.lock) {
-        val selectionBox = ImmutableBox.fromCenterAndDimensions(ImmutableVec(x, y), radius * 2, radius * 2)
+        val pageRect = pageRectResolver(pageIndex)
+        val documentSelectionRect = RectF(x - radius, y - radius, x + radius, y + radius)
         val pageStrokes = drawingData.strokesInPage(pageIndex).toList()
         val removedStrokes = mutableListOf<Stroke>()
         pageStrokes.forEach { stroke ->
+            val selectionRect = StrokeSpaceHelper.documentRectToStrokeSpace(documentSelectionRect, stroke, pageRect)
+                ?: return@forEach
+            val selectionBox = ImmutableBox.fromCenterAndDimensions(
+                ImmutableVec(selectionRect.centerX(), selectionRect.centerY()),
+                selectionRect.width(),
+                selectionRect.height(),
+            )
             if (stroke.inkStroke.shape.intersects(selectionBox, AffineTransform.IDENTITY)) {
                 historyController.removeStrokeById(stroke.id)
                 removedStrokes.add(stroke)
