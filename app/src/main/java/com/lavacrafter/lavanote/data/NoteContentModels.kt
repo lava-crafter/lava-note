@@ -132,9 +132,7 @@ data class PageContentData(
     val sourcePath: String? = null,
     val sourcePageIndex: Int = 0,
     val sourcePageWidth: Float = 0f,
-    val sourcePageHeight: Float = 0f,
-    val pageWidthPx: Float = 0f,
-    val pageHeightPx: Float = 0f,
+    val sourcePageHeight: Float = 0f
 )
 
 @Serializable

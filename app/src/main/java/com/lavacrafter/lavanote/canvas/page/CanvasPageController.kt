@@ -19,8 +19,6 @@ limitations under the License.
 import com.lavacrafter.notes.canvas.CanvasDocumentState
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.data.PageContentData
-import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.model.PageLayout
 import kotlinx.coroutines.Job
 
@@ -45,19 +43,11 @@ internal class CanvasPageController(
         clearSelectionUi: () -> Unit,
     ) {
         val layout = viewportController.currentPageLayout() ?: return
-        val previousPageSpec = layout.pageSpec(layout.pageCount - 1) ?: return
-        val newPageIndex = layout.pageCount
-        val newPage = PageContentData(
-            pageIndex = newPageIndex,
-            type = PageContentType.STANDARD,
-            pageWidthPx = previousPageSpec.widthPx,
-            pageHeightPx = previousPageSpec.heightPx,
-        )
         val updatedPageContents = PageLayout.canonicalPageContents(
-            pageContents = documentState.pageContents.toList() + newPage,
-            minimumPageCount = newPageIndex + 1,
-            legacyDocumentHeightPx = null,
-            legacyPageHeightPx = null,
+            pageContents = documentState.pageContents.toList(),
+            minimumPageCount = layout.pageCount + 1,
+            legacyDocumentHeightPx = legacyDocumentHeightPx,
+            legacyPageHeightPx = legacyPageHeightPx,
         )
         documentState.pageContents.clear()
         documentState.pageContents.addAll(updatedPageContents)
@@ -67,6 +57,7 @@ internal class CanvasPageController(
         viewportController.persistCanvasMetrics()
         clearSelectionUi()
 
+        val newPageIndex = updatedLayout.pageCount - 1
         val targetOffsetY = topAnchorY - updatedLayout.pageTop(newPageIndex) * currentScale
         val normalizedOffsets = viewportController.normalizedViewportOffsets(
             proposedOffsetX = currentOffsetX,

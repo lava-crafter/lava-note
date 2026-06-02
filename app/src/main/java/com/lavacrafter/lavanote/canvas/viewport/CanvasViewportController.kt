@@ -78,12 +78,12 @@ internal class CanvasViewportController(
     }
 
     fun currentPageLayout(): PageLayout? {
+        val canvasConfig = defaultCanvasConfigProvider()
+        val pageWidthPx = state.savedCanvasWidth ?: canvasConfig.dimensions?.width?.toFloat() ?: return null
+        val pageHeightPx = state.savedCanvasPageHeight ?: canvasConfig.dimensions?.height?.toFloat() ?: return null
         val pageGapPx = canvasPageGapPxProvider()
         val layoutRevision = layoutRevisionProvider()
         val strokePageCount = strokePageCountProvider()
-        val pageContents = pageContentsProvider()
-        val pageWidthPx = resolvedDefaultPageWidth(pageContents) ?: return null
-        val pageHeightPx = resolvedDefaultPageHeight(pageContents) ?: return null
         cachedPageLayoutKey?.let { key ->
             if (
                 key.pageWidthPx == pageWidthPx &&
@@ -97,6 +97,7 @@ internal class CanvasViewportController(
                 cachedPageLayout?.let { return it }
             }
         }
+        val pageContents = pageContentsProvider()
         val imageObjects = imageObjectsProvider()
         val mathWidgets = mathWidgetsProvider()
         val minimumPageCount = maxOf(
@@ -135,43 +136,22 @@ internal class CanvasViewportController(
 
     fun persistCanvasMetrics() {
         val pageLayout = currentPageLayout()
-        val finiteDefaultDimensions = finiteDefaultDimensions()
-        val persistedWidth: Float
-        val persistedHeight: Float
-        val persistedPageHeight: Float?
-        if (pageLayout != null) {
-            val firstPage = pageLayout.pageSpecs.firstOrNull()
-            persistedWidth = firstPage?.widthPx
-                ?: state.savedCanvasWidth
-                ?: finiteDefaultDimensions?.width?.toFloat()
-                ?: return
-            persistedHeight = pageLayout.documentHeightPx
-            persistedPageHeight = firstPage?.heightPx
-                ?: state.savedCanvasPageHeight
-                ?: finiteDefaultDimensions?.height?.toFloat()
-                ?: return
-            state.savedCanvasPageHeight = persistedPageHeight
-        } else {
-            persistedWidth = state.savedCanvasWidth
-                ?: finiteDefaultDimensions?.width?.toFloat()
-                ?: return
-            persistedHeight = state.savedCanvasHeight
-                ?: finiteDefaultDimensions?.height?.toFloat()
-                ?: return
-            persistedPageHeight = state.savedCanvasPageHeight?.takeIf(::isReasonablePageDimension)
-        }
-        state.savedCanvasWidth = persistedWidth
-        state.savedCanvasHeight = persistedHeight
+        val canvasConfig = defaultCanvasConfigProvider()
+        val currentWidth = state.savedCanvasWidth ?: canvasConfig.dimensions?.width?.toFloat() ?: return
+        val defaultPageHeight = state.savedCanvasPageHeight ?: canvasConfig.dimensions?.height?.toFloat() ?: return
+        val totalHeight = pageLayout?.documentHeightPx ?: state.savedCanvasHeight ?: defaultPageHeight
+        state.savedCanvasHeight = totalHeight
+        state.savedCanvasPageHeight = defaultPageHeight
         historyCanvasViewProvider()?.pageLayout = pageLayout
         historyCanvasViewProvider()?.pageGapPx = canvasPageGapPxProvider()
         persistChanges("updateCanvasSize noteId=$noteId") {
             val note = noteDao.getNoteById(noteId) ?: return@persistChanges
-            if (note.canvasHeight != persistedHeight || note.canvasPageHeight != persistedPageHeight || note.canvasWidth != persistedWidth) {
+            if (note.canvasHeight != totalHeight || note.canvasPageHeight != defaultPageHeight || note.canvasWidth != currentWidth) {
                 noteDao.updateNote(
                     note.copy(
-                        canvasWidth = persistedWidth,
-                        canvasHeight = persistedHeight,
-                        canvasPageHeight = persistedPageHeight
+                        canvasWidth = currentWidth,
+                        canvasHeight = totalHeight,
+                        canvasPageHeight = defaultPageHeight
                     )
                 )
             }
@@ -182,13 +162,11 @@ internal class CanvasViewportController(
     fun currentDocumentHeightPx(): Float? {
         return currentPageLayout()?.documentHeightPx
             ?: state.savedCanvasHeight
-            ?: finiteDefaultDimensions()?.height?.toFloat()
+            ?: defaultCanvasConfigProvider().dimensions?.height?.toFloat()
     }
 
     fun currentPageHeightPx(): Float? {
-        return currentPageLayout()?.pageSpecs?.firstOrNull()?.heightPx
-            ?: state.savedCanvasPageHeight?.takeIf(::isReasonablePageDimension)
-            ?: finiteDefaultDimensions()?.height?.toFloat()
+        return state.savedCanvasPageHeight ?: defaultCanvasConfigProvider().dimensions?.height?.toFloat()
     }
 
     fun currentCanvasScale(): Float {
@@ -391,29 +369,18 @@ internal class CanvasViewportController(
         val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
 
         if (canvasDimensions == null) {
-            val finiteDefaultDimensions = finiteDefaultDimensions()
-            val bootstrapWidth = state.savedCanvasWidth
-                ?: finiteDefaultDimensions?.width?.toFloat()
-                ?: viewportWidth.coerceAtLeast(1f)
+            val bootstrapWidth = state.savedCanvasWidth ?: viewportWidth.coerceAtLeast(1f)
             val bootstrapPageHeight = state.savedCanvasPageHeight
-                ?: finiteDefaultDimensions?.height?.toFloat()
-            val bootstrapHeight = state.savedCanvasHeight
-                ?: bootstrapPageHeight
                 ?: (viewportHeight - topAnchorY).coerceAtLeast(1f)
+            val bootstrapHeight = state.savedCanvasHeight ?: bootstrapPageHeight
             val shouldBootstrap =
                 state.savedCanvasWidth == null ||
-                    (state.savedCanvasPageHeight == null && bootstrapPageHeight != null) ||
+                    state.savedCanvasPageHeight == null ||
                     state.savedCanvasHeight == null
             if (shouldBootstrap) {
-                if (state.savedCanvasWidth == null) {
-                    state.savedCanvasWidth = bootstrapWidth
-                }
-                if (state.savedCanvasPageHeight == null && bootstrapPageHeight != null) {
-                    state.savedCanvasPageHeight = bootstrapPageHeight
-                }
-                if (state.savedCanvasHeight == null) {
-                    state.savedCanvasHeight = bootstrapHeight
-                }
+                state.savedCanvasWidth = bootstrapWidth
+                state.savedCanvasPageHeight = bootstrapPageHeight
+                state.savedCanvasHeight = bootstrapHeight
                 Log.d(
                     "CanvasViewportController",
                     "bootstrapped canvas metrics width=$bootstrapWidth pageHeight=$bootstrapPageHeight height=$bootstrapHeight viewport=${viewportWidth}x$viewportHeight topAnchorY=$topAnchorY"
@@ -473,43 +440,5 @@ internal class CanvasViewportController(
             state.offsetY = normalizedOffsets.y
         }
         state.lastViewportSize = currentViewportSize
-    }
-
-    private fun finiteDefaultDimensions(): Size? {
-        return defaultCanvasConfigProvider().dimensions?.takeIf {
-            isReasonablePageDimension(it.width.toFloat()) && isReasonablePageDimension(it.height.toFloat())
-        }
-    }
-
-    private fun resolvedDefaultPageWidth(pageContents: List<PageContentData>): Float? {
-        return state.savedCanvasWidth?.takeIf(::isReasonablePageDimension)
-            ?: pageContents.firstNotNullOfOrNull(::pageContentWidthOrNull)
-            ?: finiteDefaultDimensions()?.width?.toFloat()
-    }
-
-    private fun resolvedDefaultPageHeight(pageContents: List<PageContentData>): Float? {
-        return state.savedCanvasPageHeight?.takeIf(::isReasonablePageDimension)
-            ?: pageContents.firstNotNullOfOrNull(::pageContentHeightOrNull)
-            ?: finiteDefaultDimensions()?.height?.toFloat()
-    }
-
-    private fun pageContentWidthOrNull(pageContent: PageContentData): Float? {
-        return when {
-            isReasonablePageDimension(pageContent.pageWidthPx) -> pageContent.pageWidthPx
-            pageContent.type == com.lavacrafter.notes.data.PageContentType.PDF && isReasonablePageDimension(pageContent.sourcePageWidth) -> pageContent.sourcePageWidth
-            else -> null
-        }
-    }
-
-    private fun pageContentHeightOrNull(pageContent: PageContentData): Float? {
-        return when {
-            isReasonablePageDimension(pageContent.pageHeightPx) -> pageContent.pageHeightPx
-            pageContent.type == com.lavacrafter.notes.data.PageContentType.PDF && isReasonablePageDimension(pageContent.sourcePageHeight) -> pageContent.sourcePageHeight
-            else -> null
-        }
-    }
-
-    private fun isReasonablePageDimension(value: Float): Boolean {
-        return value.isFinite() && value in 100f..10000f
     }
 }

@@ -18,7 +18,6 @@ limitations under the License.
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -27,7 +26,6 @@ import android.util.LruCache
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.manager.Stroke
-import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -110,11 +108,6 @@ class TiledInkHistoryRenderer(
 
         val clippedVisibleDocumentRect = RectF(visibleDocumentRect)
         if (!clippedVisibleDocumentRect.intersect(documentBounds)) {
-            return
-        }
-
-        if (hasVisiblePageLocalStrokes(state, clippedVisibleDocumentRect)) {
-            delegate.render(canvas, state, strokeDrawer)
             return
         }
 
@@ -319,10 +312,6 @@ class TiledInkHistoryRenderer(
             return
         }
 
-        if (hasVisiblePageLocalStrokes(state, clippedVisibleDocumentRect)) {
-            return
-        }
-
         val scaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
         val tileDocumentSize = tileSizePx / scaleBucket
         val startTileX = floor(clippedVisibleDocumentRect.left / tileDocumentSize).toInt()
@@ -445,7 +434,6 @@ class TiledInkHistoryRenderer(
         val renderWidthPx = max(1, (renderDocumentRect.width() * scaleBucket).roundToInt())
         val renderHeightPx = max(1, (renderDocumentRect.height() * scaleBucket).roundToInt())
         val bitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(Color.TRANSPARENT)
         val tileCanvas = Canvas(bitmap)
         val tileTransform = state.viewportTransform.copy(
             scale = scaleBucket,
@@ -456,7 +444,6 @@ class TiledInkHistoryRenderer(
                 -renderDocumentRect.top * scaleBucket
             }
         )
-        val actuallyRenderedStrokeIds = linkedSetOf<Int>()
 
         delegate.render(
             tileCanvas,
@@ -464,15 +451,13 @@ class TiledInkHistoryRenderer(
                 viewportTransform = tileTransform,
                 viewportRect = RectF(renderDocumentRect),
                 onCacheMissDeferred = null,
-                onRenderedStrokeIds = { ids ->
-                    actuallyRenderedStrokeIds += ids
-                },
+                onRenderedStrokeIds = null,
             ),
             strokeDrawer
         )
         return TileSnapshot(
             bitmap = bitmap,
-            renderedStrokeIds = actuallyRenderedStrokeIds,
+            renderedStrokeIds = renderableStrokeIdsForTile(state, renderDocumentRect),
         )
     }
 
@@ -598,10 +583,5 @@ class TiledInkHistoryRenderer(
     private fun strokeIntersectsTile(stroke: Stroke, renderDocumentRect: RectF, pageRect: RectF?): Boolean {
         val bounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, pageRect) ?: return false
         return intersects(bounds, renderDocumentRect)
-    }
-
-    private fun hasVisiblePageLocalStrokes(state: InkHistoryRenderState, visibleDocumentRect: RectF): Boolean {
-        return renderableStrokesForTile(state, visibleDocumentRect)
-            .any { it.coordinateSpace == StrokeCoordinateSpace.PageLocal }
     }
 }
