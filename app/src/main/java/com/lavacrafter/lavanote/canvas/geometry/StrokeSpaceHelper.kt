@@ -8,11 +8,8 @@ import android.util.Size
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.CanvasConfig
-import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
-import kotlin.math.max
-import kotlin.math.min
 
 internal object StrokeSpaceHelper {
     private const val TAG = "StrokeSpaceHelper"
@@ -115,82 +112,6 @@ internal object StrokeSpaceHelper {
     ): Matrix? {
         val strokeToDocumentMatrix = strokeToDocumentMatrix(stroke, pageRect) ?: return null
         return Matrix().apply { setConcat(documentToScreenMatrix, strokeToDocumentMatrix) }
-    }
-
-    fun pageLocalToScreenMatrix(
-        pageRect: RectF?,
-        viewportRect: RectF,
-        viewportTransform: CanvasViewportTransform,
-    ): Matrix? {
-        if (pageRect == null) {
-            return null
-        }
-        val scale = viewportTransform.safeScale.toDouble().coerceAtLeast(0.001)
-        val viewportLeft = viewportRect.left.toDouble()
-        val viewportTop = viewportRect.top.toDouble()
-        val viewportBottom = viewportRect.bottom.toDouble()
-        val viewportScreenLeft = viewportLeft * scale + viewportTransform.offsetX.toDouble()
-        val viewportScreenTop = if (viewportTransform.invertYAxis) {
-            viewportTransform.offsetY.toDouble() - viewportBottom * scale
-        } else {
-            viewportTop * scale + viewportTransform.offsetY.toDouble()
-        }
-        val translateX = ((pageRect.left.toDouble() - viewportLeft) * scale + viewportScreenLeft).toFloat()
-        val translateY = if (viewportTransform.invertYAxis) {
-            ((viewportBottom - pageRect.top.toDouble()) * scale + viewportScreenTop).toFloat()
-        } else {
-            ((pageRect.top.toDouble() - viewportTop) * scale + viewportScreenTop).toFloat()
-        }
-        val scaleY = if (viewportTransform.invertYAxis) -scale.toFloat() else scale.toFloat()
-        return Matrix().apply {
-            setValues(
-                floatArrayOf(
-                    scale.toFloat(), 0f, translateX,
-                    0f, scaleY, translateY,
-                    0f, 0f, 1f,
-                )
-            )
-        }
-    }
-
-    fun documentRectToScreenRect(
-        documentRect: RectF,
-        viewportRect: RectF,
-        viewportTransform: CanvasViewportTransform,
-    ): RectF {
-        val scale = viewportTransform.safeScale.toDouble().coerceAtLeast(0.001)
-        val viewportLeft = viewportRect.left.toDouble()
-        val viewportTop = viewportRect.top.toDouble()
-        val viewportBottom = viewportRect.bottom.toDouble()
-        val viewportScreenLeft = viewportLeft * scale + viewportTransform.offsetX.toDouble()
-        val viewportScreenTop = if (viewportTransform.invertYAxis) {
-            viewportTransform.offsetY.toDouble() - viewportBottom * scale
-        } else {
-            viewportTop * scale + viewportTransform.offsetY.toDouble()
-        }
-
-        fun screenX(documentX: Float): Double {
-            return (documentX.toDouble() - viewportLeft) * scale + viewportScreenLeft
-        }
-
-        fun screenY(documentY: Float): Double {
-            return if (viewportTransform.invertYAxis) {
-                (viewportBottom - documentY.toDouble()) * scale + viewportScreenTop
-            } else {
-                (documentY.toDouble() - viewportTop) * scale + viewportScreenTop
-            }
-        }
-
-        val left = screenX(documentRect.left)
-        val right = screenX(documentRect.right)
-        val top = screenY(documentRect.top)
-        val bottom = screenY(documentRect.bottom)
-        return RectF(
-            min(left, right).toFloat(),
-            min(top, bottom).toFloat(),
-            max(left, right).toFloat(),
-            max(top, bottom).toFloat(),
-        )
     }
 
     fun pageBoundsInStrokeSpace(coordinateSpace: StrokeCoordinateSpace, pageRect: RectF): RectF {
