@@ -24,12 +24,16 @@ internal fun eraseStrokesAt(
     pageRectResolver: (Int) -> RectF?,
 ): List<Stroke> {
     synchronized(drawingData.lock) {
-        val pageRect = pageRectResolver(pageIndex)
         val documentSelectionRect = RectF(x - radius, y - radius, x + radius, y + radius)
         val pageStrokes = drawingData.strokesInPage(pageIndex).toList()
         val removedStrokes = mutableListOf<Stroke>()
         pageStrokes.forEach { stroke ->
-            val selectionRect = StrokeSpaceHelper.documentRectToStrokeSpace(documentSelectionRect, stroke, pageRect)
+            val strokePageRect = pageRectResolver(stroke.pageIndex)
+            val documentBounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, strokePageRect)
+            if (documentBounds != null && !RectF.intersects(documentBounds, documentSelectionRect)) {
+                return@forEach
+            }
+            val selectionRect = StrokeSpaceHelper.documentRectToStrokeSpace(documentSelectionRect, stroke, strokePageRect)
                 ?: return@forEach
             val selectionBox = ImmutableBox.fromCenterAndDimensions(
                 ImmutableVec(selectionRect.centerX(), selectionRect.centerY()),

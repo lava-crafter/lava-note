@@ -1,11 +1,13 @@
 package com.lavacrafter.notes.canvas.input
 
+import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.compose.runtime.Stable
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.ImmediateHistoryRedrawScheduler
@@ -136,7 +138,17 @@ internal class CanvasStrokeSession(
                 pageIndex = pageIndex,
                 drawingData = drawingData,
                 historyController = historyController,
-            ) { index -> pageLayoutProvider()?.pageRect(index) }
+            ) { index ->
+                when {
+                    state.activeStrokePageIndex == index && state.activeStrokePageBounds != null -> {
+                        RectF(state.activeStrokePageBounds)
+                    }
+                    else -> StrokeSpaceHelper.resolvePageRect(
+                        pageIndex = index,
+                        pageLayout = pageLayoutProvider(),
+                    )
+                }
+            }
         },
         historyRedrawScheduler = historyRedrawScheduler,
         persistChanges = persistChanges,

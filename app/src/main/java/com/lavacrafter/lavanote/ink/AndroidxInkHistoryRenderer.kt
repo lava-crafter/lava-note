@@ -292,8 +292,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
         pageRect: RectF,
         documentToScreenMatrix: Matrix,
     ): Boolean {
-        val strokeToScreenTransform = StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, documentToScreenMatrix)
-            ?: return false
         val saveCount = canvas.save()
         try {
             if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
@@ -301,7 +299,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer {
             }
             // Canvas is already transformed; this tells Ink the real screen scale for sampling.
             // textureAnimationProgress=0f means no animation
-            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenTransform, 0f)
+            strokeRenderer.draw(canvas, stroke.inkStroke, documentToScreenMatrix, 0f)
             return true
         } catch (e: RuntimeException) {
             android.util.Log.w(
