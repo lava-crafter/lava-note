@@ -42,4 +42,22 @@ class CoordinateMapperTest {
         assertEquals(documentRect.right, restoredRect.right, 0.001f)
         assertEquals(documentRect.bottom, restoredRect.bottom, 0.001f)
     }
+
+    @Test
+    fun documentRectRoundTripsThroughPageLocalSpaceOnLatePages() {
+        val pageRect = RectF(0f, 16_790_000f, 1080f, 16_791_920f)
+        val documentRect = RectF(24f, 16_790_512f, 160f, 16_790_768f)
+
+        val pageLocalRect = CoordinateMapper.documentRectToPageLocal(documentRect, pageRect)
+        val restoredRect = CoordinateMapper.pageLocalRectToDocument(pageLocalRect, pageRect)
+
+        assertEquals(24f, pageLocalRect.left, 0.001f)
+        assertEquals(512f, pageLocalRect.top, 0.001f)
+        assertEquals(160f, pageLocalRect.right, 0.001f)
+        assertEquals(768f, pageLocalRect.bottom, 0.001f)
+        assertEquals(documentRect.left, restoredRect.left, 0.001f)
+        assertEquals(documentRect.top, restoredRect.top, 0.001f)
+        assertEquals(documentRect.right, restoredRect.right, 0.001f)
+        assertEquals(documentRect.bottom, restoredRect.bottom, 0.001f)
+    }
 }
