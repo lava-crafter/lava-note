@@ -275,6 +275,7 @@ fun MathPageScreen(
     var stylusPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
     var circleRadiusPreviewPinned by remember(noteId) { mutableStateOf(false) }
     var circleThirdPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
+    var angleLinePreviewPinned by remember(noteId) { mutableStateOf(false) }
     var mathEditorRequest by remember(noteId) {
         mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList()))
     }
@@ -415,6 +416,7 @@ fun MathPageScreen(
         stylusPointPreviewPinned = false
         circleRadiusPreviewPinned = false
         circleThirdPointPreviewPinned = false
+        angleLinePreviewPinned = false
         setMathSelectionPreview(null)
         pointSettingsWidgetIndex = null
         pointSettingsPreviewWidget = null
@@ -435,6 +437,7 @@ fun MathPageScreen(
         stylusPointPreviewPinned = false
         circleRadiusPreviewPinned = false
         circleThirdPointPreviewPinned = false
+        angleLinePreviewPinned = false
         setMathSelectionPreview(null)
         selectedWidgetIndex = widgetIndex
         pointSettingsWidgetIndex = widgetIndex
@@ -456,6 +459,7 @@ fun MathPageScreen(
         stylusPointPreviewPinned = false
         circleRadiusPreviewPinned = false
         circleThirdPointPreviewPinned = false
+        angleLinePreviewPinned = false
         setMathSelectionPreview(null)
         selectedWidgetIndex = widgetIndex
         pointSettingsWidgetIndex = null
@@ -477,6 +481,7 @@ fun MathPageScreen(
         stylusPointPreviewPinned = false
         circleRadiusPreviewPinned = false
         circleThirdPointPreviewPinned = false
+        angleLinePreviewPinned = false
         setMathSelectionPreview(null)
         selectedWidgetIndex = widgetIndex
         pointSettingsWidgetIndex = null
@@ -498,6 +503,7 @@ fun MathPageScreen(
         stylusPointPreviewPinned = false
         circleRadiusPreviewPinned = false
         circleThirdPointPreviewPinned = false
+        angleLinePreviewPinned = false
         setMathSelectionPreview(null)
         selectedWidgetIndex = widgetIndex
         pointSettingsWidgetIndex = null
@@ -846,7 +852,7 @@ fun MathPageScreen(
                             val startPoint = mathWidgets
                                 .firstOrNull { it.id == mathEditorRequest.selectedWidgetIds.firstOrNull() }
                                 .firstPointDocumentOrNull()
-                            startPoint?.let { start ->
+                            startPoint?.takeUnless { angleLinePreviewPinned }?.let { start ->
                                 mathEditorRequest.copy(
                                     lineStart = start,
                                     lineEnd = resolveAngleLengthLineEnd(
@@ -953,6 +959,13 @@ fun MathPageScreen(
                         updatedRequest.circlePoint3 != null
                     ) {
                         circleThirdPointPreviewPinned = true
+                    }
+                    if (
+                        mathEditorRequest.operation == MathEditorOperation.LINE &&
+                        mathEditorRequest.lineMode == MathLineDefinitionMode.ANGLE &&
+                        updatedRequest.lineEnd != null
+                    ) {
+                        angleLinePreviewPinned = true
                     }
                     if (updatedRequest != mathEditorRequest) {
                         commitMathSelection(updatedRequest)
@@ -1245,6 +1258,7 @@ fun MathPageScreen(
                     stylusPointPreviewPinned = false
                     circleRadiusPreviewPinned = false
                     circleThirdPointPreviewPinned = false
+                    angleLinePreviewPinned = false
                     setMathSelectionPreview(null)
                 },
                 onRequestChange = { newRequest ->
@@ -1273,6 +1287,13 @@ fun MathPageScreen(
                             newRequest.circlePoint2 != null
                     if (!supportsCircleThirdPointHover || newRequest.circlePoint3 == null) {
                         circleThirdPointPreviewPinned = false
+                    }
+                    val supportsAngleLinePinnedPreview =
+                        newRequest.operation == MathEditorOperation.LINE &&
+                            newRequest.lineMode == MathLineDefinitionMode.ANGLE &&
+                            newRequest.selectedWidgetIds.size == 1
+                    if (!supportsAngleLinePinnedPreview || newRequest.lineEnd == null) {
+                        angleLinePreviewPinned = false
                     }
                     if (
                         newRequest.measurementDisplayMode != mathEditorRequest.measurementDisplayMode &&
@@ -1728,14 +1749,14 @@ private fun DrawScope.drawAngleLengthLinePreview(
         return
     }
 
-    val arcRadius = min(56f, max(24f, screenLength * 0.28f))
+    val arcRadius = min(88f, max(40f, screenLength * 0.38f))
     val vectorAngle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
     val northDelta = shortestAngleDelta(-90f, vectorAngle)
     val southDelta = shortestAngleDelta(90f, vectorAngle)
     val baseAngle = if (abs(northDelta) <= abs(southDelta)) -90f else 90f
     val sweep = shortestAngleDelta(baseAngle, vectorAngle)
     val angle = northSouthAngleDegrees(start, end)
-    val color = ComposeColor(0xFF00897B)
+    val color = ComposeColor.Black
 
     drawArc(
         color = color,
@@ -1744,7 +1765,7 @@ private fun DrawScope.drawAngleLengthLinePreview(
         useCenter = false,
         topLeft = Offset(screenStart.x - arcRadius, screenStart.y - arcRadius),
         size = Size(arcRadius * 2f, arcRadius * 2f),
-        style = Stroke(width = 3f)
+        style = Stroke(width = 4.5f)
     )
 
     val midAngle = Math.toRadians((baseAngle + sweep * 0.5f).toDouble())
@@ -1755,8 +1776,8 @@ private fun DrawScope.drawAngleLengthLinePreview(
     val label = "${"%.1f".format(angle)}°"
     drawIntoCanvas { canvas ->
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = android.graphics.Color.rgb(0, 137, 123)
-            textSize = 34f
+            this.color = android.graphics.Color.BLACK
+            textSize = 44f
             typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
         }
         canvas.nativeCanvas.drawText(label, labelPoint.x, labelPoint.y, paint)
