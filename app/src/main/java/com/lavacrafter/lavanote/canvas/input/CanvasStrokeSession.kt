@@ -10,7 +10,8 @@ import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
-import com.lavacrafter.notes.canvas.history.ImmediateHistoryRedrawScheduler
+import com.lavacrafter.notes.canvas.history.CoalescingHistoryRedrawScheduler
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
 import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
@@ -62,7 +63,7 @@ internal class CanvasStrokeSession(
     scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
 ) {
-    private val historyRedrawScheduler = ImmediateHistoryRedrawScheduler(historyRedrawBridge)
+    val historyRedrawScheduler: HistoryRedrawScheduler = CoalescingHistoryRedrawScheduler(historyRedrawBridge)
 
     val strokeController: CanvasStrokeController = CanvasStrokeController(
         noteId = noteId,

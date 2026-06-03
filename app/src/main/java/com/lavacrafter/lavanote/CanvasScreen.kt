@@ -647,7 +647,7 @@ fun CanvasScreen(
     val historyActions = remember(noteId, historyController, historyCanvasViewRef, persistenceController) {
         CanvasHistoryActions(
             historyController = historyController,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = strokeSession.historyRedrawScheduler,
             flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
             setSelectedImageObjectId = { selectedImageObjectId = it },
             persistSelectionMutation = { removedIds, addedStrokes ->

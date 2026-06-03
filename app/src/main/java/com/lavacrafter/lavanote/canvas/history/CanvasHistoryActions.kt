@@ -20,7 +20,7 @@ import com.lavacrafter.notes.manager.Stroke
 
 internal class CanvasHistoryActions(
     private val historyController: CanvasHistoryController,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val flushPendingShapeStrokes: (String) -> Unit,
     private val setSelectedImageObjectId: (Long?) -> Unit,
     private val persistSelectionMutation: (List<Int>, List<Stroke>) -> Unit,
@@ -33,7 +33,7 @@ internal class CanvasHistoryActions(
         flushPendingShapeStrokes("undo")
         val result = historyController.performUndo() ?: return
         clearFinishedStrokeHandoffOverlay()
-        historyRedrawBridge.onSelectionMutated()
+        historyRedrawScheduler.flushNow("undo")
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)
         }
@@ -51,7 +51,7 @@ internal class CanvasHistoryActions(
         flushPendingShapeStrokes("redo")
         val result = historyController.performRedo() ?: return
         clearFinishedStrokeHandoffOverlay()
-        historyRedrawBridge.onSelectionMutated()
+        historyRedrawScheduler.flushNow("redo")
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)
         }

@@ -32,7 +32,7 @@ class CanvasEraserControllerTest {
         val controller = CanvasEraserController(
             state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
             eraseStrokesAt = { _, _, _, _ -> listOf(removedStroke) },
-            historyRedrawScheduler = ImmediateHistoryRedrawScheduler { redrawCount += 1 },
+            historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { redrawCount += 1 }),
             persistChanges = { _, block -> runBlocking { block() }; Job() },
             recordPendingOperation = {},
             compactNow = { null },
