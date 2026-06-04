@@ -206,16 +206,17 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
     }
 
     private fun trimOverflowIfNeeded() {
-        while (handoffStrokes.size > MAX_HANDOFF_STROKES) {
-            val oldestId = handoffStrokes.keys.firstOrNull() ?: return
-            handoffStrokes.remove(oldestId)
-            Log.w(TAG, "trimOverflowIfNeeded: removed oldest handoff strokeId=$oldestId")
+        if (handoffStrokes.size > MAX_HANDOFF_STROKES_WARNING_THRESHOLD) {
+            Log.w(
+                TAG,
+                "handoff backlog exceeded soft limit size=${handoffStrokes.size}; retaining strokes until history-confirmed"
+            )
         }
     }
 
     private fun scheduleFailsafeRemoval() {
         removeCallbacks(failsafeRunnable)
-        postDelayed(failsafeRunnable, MAX_HANDOFF_AGE_MS)
+        postDelayed(failsafeRunnable, MAX_HANDOFF_AGE_WARNING_MS)
     }
 
     private fun removeExpiredStrokes() {
@@ -224,12 +225,10 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
         }
         val now = SystemClock.uptimeMillis()
         val expiredIds = handoffStrokes.values
-            .filter { now - it.addedAtUptimeMillis >= MAX_HANDOFF_AGE_MS }
+            .filter { now - it.addedAtUptimeMillis >= MAX_HANDOFF_AGE_WARNING_MS }
             .map { it.stroke.id }
         if (expiredIds.isNotEmpty()) {
-            expiredIds.forEach { strokeId -> handoffStrokes.remove(strokeId) }
-            Log.w(TAG, "removeExpiredStrokes: removed expired handoff strokeIds=$expiredIds")
-            postInvalidateOnAnimation()
+            Log.w(TAG, "handoff strokes expired but retained until history-confirmed strokeIds=$expiredIds")
         }
         if (handoffStrokes.isNotEmpty()) {
             scheduleFailsafeRemoval()
@@ -257,7 +256,7 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
 
     private companion object {
         const val TAG = "FinishedHandoffOverlay"
-        const val MAX_HANDOFF_STROKES = 64
-        const val MAX_HANDOFF_AGE_MS = 3_000L
+        const val MAX_HANDOFF_STROKES_WARNING_THRESHOLD = 64
+        const val MAX_HANDOFF_AGE_WARNING_MS = 3_000L
     }
 }

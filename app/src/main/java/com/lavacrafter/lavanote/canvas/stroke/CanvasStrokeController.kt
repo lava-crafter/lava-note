@@ -37,7 +37,7 @@ import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicInteger
 
-private const val ENABLE_FINISHED_STROKE_HANDOFF_OVERLAY = false
+private const val ENABLE_FINISHED_STROKE_HANDOFF_OVERLAY = true
 private const val ENABLE_STROKE_HANDOFF_OVERLAY_DIAGNOSTICS = false
 private const val FINISHED_INK_FORCE_REMOVE_DELAY_MS = 1_500L
 
@@ -307,13 +307,13 @@ internal class CanvasStrokeController(
         }
 
         handoffRemovalScheduledStrokeIds.addAll(readyHandoffStrokeIds)
-        logDiagnostics("onHistoryStrokeIdsRendered: handoff ready strokeIds=$readyHandoffStrokeIds")
+        logHandoffDebug("handoffOverlay: historyConfirmed ready strokeIds=$readyHandoffStrokeIds")
         scheduleAfterNextFrame {
             scheduleAfterNextFrame {
                 onHandoffStrokeRemoveRequested(readyHandoffStrokeIds)
                 clearHandoffTracking(readyHandoffStrokeIds)
                 hideOverlayAfterHandoffIfIdle()
-                logDiagnostics("onHistoryStrokeIdsRendered: handoff overlay removed strokeIds=$readyHandoffStrokeIds pending=${pendingHandoffByStrokeId.size}")
+                logHandoffDebug("handoffOverlay: historyConfirmed remove strokeIds=$readyHandoffStrokeIds pendingAfter=${pendingHandoffByStrokeId.size}")
             }
         }
     }
@@ -338,7 +338,7 @@ internal class CanvasStrokeController(
         }
 
         pendingRealtimeCleanupStrokeIdsScheduled.addAll(readyCleanupStrokeIds)
-        logDiagnostics("onHandoffOverlayStrokeIdsRendered: realtime cleanup ready strokeIds=$readyCleanupStrokeIds")
+        logHandoffDebug("handoffOverlay: rendered strokeIds=$readyCleanupStrokeIds")
         scheduleAfterNextFrame {
             removePendingRealtimeCleanups(
                 inkView = pendingRealtimeCleanupInkView ?: inkView,
@@ -466,7 +466,7 @@ internal class CanvasStrokeController(
             inkId = inkId,
             queuedAtUptimeMillis = android.os.SystemClock.uptimeMillis(),
         )
-        trimPendingRealtimeCleanupOverflow(inkView)
+        warnPendingRealtimeCleanupOverflow()
         scheduleRealtimeCleanupFailsafe()
         logDiagnostics("queueRealtimeCleanupAfterOverlayDraw: inkId=$inkId strokeId=$strokeId pending=${pendingRealtimeCleanupByStrokeId.size}")
         logHandoffState("queueRealtimeCleanupAfterOverlayDraw", inkView)
@@ -483,7 +483,7 @@ internal class CanvasStrokeController(
             false
         }.also { added ->
             if (added) {
-                logDiagnostics("addStrokeToHandoffOverlay: inkId=$inkId strokeId=${stroke.id}")
+                logHandoffDebug("handoffOverlay: add strokeId=${stroke.id} inkId=$inkId pendingHandoff=${pendingHandoffByStrokeId.size}")
             } else if (!loggedMissingHandoffOverlay) {
                 loggedMissingHandoffOverlay = true
                 Log.w("CanvasScreen", "addStrokeToHandoffOverlay: overlay unavailable; falling back to history-rendered realtime cleanup")
@@ -498,8 +498,8 @@ internal class CanvasStrokeController(
             committedAtUptimeMillis = android.os.SystemClock.uptimeMillis(),
         )
         pendingHandoffByInkId[inkId] = strokeId
-        trimPendingHandoffOverflow()
-        logDiagnostics("queueHandoff: inkId=$inkId strokeId=$strokeId pending=${pendingHandoffByStrokeId.size}")
+        warnPendingHandoffOverflow()
+        logHandoffDebug("queueHandoff: inkId=$inkId strokeId=$strokeId pending=${pendingHandoffByStrokeId.size}")
     }
 
     private fun clearHandoffTracking(strokeIds: Set<Int>) {
@@ -568,12 +568,6 @@ internal class CanvasStrokeController(
             pendingRealtimeRemovalInkView = null
             return
         }
-        val inkView = pendingRealtimeRemovalInkView
-        if (inkView == null) {
-            Log.w("CanvasScreen", "removeExpiredPendingRealtimeRemovals: inkView unavailable")
-            schedulePendingRealtimeRemovalFailsafe()
-            return
-        }
 
         val now = android.os.SystemClock.uptimeMillis()
         val expiredRemovals = pendingRealtimeRemovalByStrokeId.values
@@ -585,49 +579,14 @@ internal class CanvasStrokeController(
 
         val pendingOverlayCount = pendingRealtimeCleanupByStrokeId.size
         val pendingHistoryRemovalCount = pendingRealtimeRemovalByStrokeId.size
-        val finishedBefore = runCatching {
-            inkBackend.getFinishedInkStrokes(inkView)
-        }.getOrElse { error ->
-            Log.w("CanvasScreen", "removeExpiredPendingRealtimeRemovals: read failed", error)
-            schedulePendingRealtimeRemovalFailsafe()
-            return
-        }
-
-        val removableInkIds = expiredRemovals
-            .mapTo(linkedSetOf()) { it.inkId }
-            .filterTo(linkedSetOf()) { inkId -> finishedBefore.containsKey(inkId) }
-        if (removableInkIds.isNotEmpty()) {
-            runCatching {
-                inkBackend.removeFinishedInkStrokes(inkView, removableInkIds)
-            }.onFailure { error ->
-                Log.w("CanvasScreen", "removeExpiredPendingRealtimeRemovals: remove failed inkIds=$removableInkIds", error)
-                schedulePendingRealtimeRemovalFailsafe()
-                return
-            }
-        }
-
-        expiredRemovals.forEach { pendingRemoval ->
-            clearPendingRealtimeTracking(pendingRemoval.strokeId, pendingRemoval.inkId)
-            clearFinishedInkTrackingAfterRemove(pendingRemoval.inkId)
-        }
-
-        val finishedCountAfter = if (ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
-            runCatching {
-                inkBackend.getFinishedInkStrokes(inkView).size
-            }.getOrElse { -1 }
-        } else {
-            -1
-        }
-        val removedCount = removableInkIds.size
-        logExperiment(
-            "forceRemoveFinishedInk: removed=$removedCount expired=${expiredRemovals.size} pendingOverlay=$pendingOverlayCount pendingHistoryRemoval=$pendingHistoryRemovalCount finishedCountBefore=${finishedBefore.size} finishedCountAfter=$finishedCountAfter"
+        val expiredStrokeIds = expiredRemovals.mapTo(linkedSetOf()) { it.strokeId }
+        Log.w(
+            "CanvasScreen",
+            "pending realtime removal expired but retained until history-confirmed strokeIds=$expiredStrokeIds pendingOverlay=$pendingOverlayCount pendingHistoryRemoval=$pendingHistoryRemovalCount"
         )
-        logHandoffDebug(
-            "forceRemoveFinishedInk: removed=$removedCount expired=${expiredRemovals.size} pendingHistoryRemoval=$pendingHistoryRemovalCount"
-        )
-        logHandoffState("forceRemoveFinishedInk", inkView, finishedCountAfter)
-        onLowLatencyHostRender()
-        scheduleHideOverlayAfterHandoff()
+        historyRedrawScheduler.requestRedrawAfterInputIdle("pending-realtime-removal-expired")
+        mainHandler.removeCallbacks(pendingRealtimeRemovalFailsafeRunnable)
+        mainHandler.postDelayed(pendingRealtimeRemovalFailsafeRunnable, PENDING_REALTIME_REMOVAL_RECHECK_DELAY_MS)
     }
 
     private fun removePendingRealtimeCleanups(
@@ -645,6 +604,8 @@ internal class CanvasStrokeController(
         }
         if (inkView == null) {
             Log.w("CanvasScreen", "removePendingRealtimeCleanups: inkView unavailable reason=$reason strokeIds=$strokeIds")
+            strokeIds.forEach { pendingRealtimeCleanupStrokeIdsScheduled.remove(it) }
+            scheduleRealtimeCleanupFailsafe()
             return
         }
 
@@ -653,6 +614,8 @@ internal class CanvasStrokeController(
             inkBackend.removeFinishedInkStrokes(inkView, inkIds)
         }.onFailure { error ->
             Log.w("CanvasScreen", "removePendingRealtimeCleanups: remove failed reason=$reason inkIds=$inkIds", error)
+            strokeIds.forEach { pendingRealtimeCleanupStrokeIdsScheduled.remove(it) }
+            scheduleRealtimeCleanupFailsafe()
             return
         }
 
@@ -662,6 +625,10 @@ internal class CanvasStrokeController(
             clearFinishedInkTrackingAfterRemove(cleanup.inkId)
             logDiagnostics("removePendingRealtimeCleanups: removed inkId=${cleanup.inkId} strokeId=${cleanup.strokeId} reason=$reason")
         }
+        val removedStrokeIds = pending.mapTo(linkedSetOf()) { it.strokeId }
+        logHandoffDebug(
+            "finishedInkCleanup: overlayConfirmed strokeIds=$removedStrokeIds removed=${pending.size} pendingAfter=${pendingRealtimeCleanupByStrokeId.size}"
+        )
         logHandoffState("removePendingRealtimeCleanups:$reason", inkView)
         onLowLatencyHostRender()
         scheduleHideOverlayAfterHandoff()
@@ -688,28 +655,32 @@ internal class CanvasStrokeController(
             .filter { now - it.queuedAtUptimeMillis >= MAX_PENDING_REALTIME_CLEANUP_AGE_MS }
             .mapTo(linkedSetOf()) { it.strokeId }
         if (expiredStrokeIds.isNotEmpty()) {
-            Log.w("CanvasScreen", "removeExpiredPendingRealtimeCleanups: removing expired strokeIds=$expiredStrokeIds")
-            removePendingRealtimeCleanups(pendingRealtimeCleanupInkView, expiredStrokeIds, "handoff-overlay-timeout")
+            Log.w(
+                "CanvasScreen",
+                "pending overlay realtime cleanup expired but retained until handoff-overlay-rendered strokeIds=$expiredStrokeIds"
+            )
         }
         if (pendingRealtimeCleanupByStrokeId.isNotEmpty()) {
-            scheduleRealtimeCleanupFailsafe()
+            mainHandler.removeCallbacks(realtimeCleanupFailsafeRunnable)
+            mainHandler.postDelayed(realtimeCleanupFailsafeRunnable, PENDING_REALTIME_CLEANUP_RECHECK_DELAY_MS)
         }
     }
 
-    private fun trimPendingRealtimeCleanupOverflow(inkView: InProgressStrokesView) {
-        while (pendingRealtimeCleanupByStrokeId.size > MAX_PENDING_HANDOFF_STROKES) {
-            val oldestStrokeId = pendingRealtimeCleanupByStrokeId.keys.firstOrNull() ?: return
-            Log.w("CanvasScreen", "trimPendingRealtimeCleanupOverflow: removing oldest realtime cleanup strokeId=$oldestStrokeId")
-            removePendingRealtimeCleanups(inkView, setOf(oldestStrokeId), "handoff-overlay-overflow")
+    private fun warnPendingRealtimeCleanupOverflow() {
+        if (pendingRealtimeCleanupByStrokeId.size > MAX_PENDING_HANDOFF_STROKES_WARNING_THRESHOLD) {
+            Log.w(
+                "CanvasScreen",
+                "pending overlay realtime cleanup backlog exceeded soft limit size=${pendingRealtimeCleanupByStrokeId.size}; retaining until handoff-overlay-rendered"
+            )
         }
     }
 
-    private fun trimPendingHandoffOverflow() {
-        while (pendingHandoffByStrokeId.size > MAX_PENDING_HANDOFF_STROKES) {
-            val oldestStrokeId = pendingHandoffByStrokeId.keys.firstOrNull() ?: return
-            Log.w("CanvasScreen", "trimPendingHandoffOverflow: clearing oldest handoff strokeId=$oldestStrokeId")
-            onHandoffStrokeRemoveRequested(setOf(oldestStrokeId))
-            clearHandoffTracking(setOf(oldestStrokeId))
+    private fun warnPendingHandoffOverflow() {
+        if (pendingHandoffByStrokeId.size > MAX_PENDING_HANDOFF_STROKES_WARNING_THRESHOLD) {
+            Log.w(
+                "CanvasScreen",
+                "handoff backlog exceeded soft limit size=${pendingHandoffByStrokeId.size}; retaining strokes until history-confirmed"
+            )
         }
     }
 
@@ -719,9 +690,15 @@ internal class CanvasStrokeController(
     }
 
     private fun hideOverlayAfterHandoffIfIdle() {
-        if (state.inProgressInkId != null || pendingFinishedInkIds.isNotEmpty() || pendingRealtimeRemovalInkIds.isNotEmpty() || pendingRealtimeCleanupByStrokeId.isNotEmpty()) {
+        if (
+            state.inProgressInkId != null ||
+            pendingFinishedInkIds.isNotEmpty() ||
+            pendingRealtimeRemovalInkIds.isNotEmpty() ||
+            pendingRealtimeCleanupByStrokeId.isNotEmpty() ||
+            pendingHandoffByStrokeId.isNotEmpty()
+        ) {
             logDiagnostics(
-                "hideOverlayAfterHandoffIfIdle: keep visible activeInk=${state.inProgressInkId} pending=${pendingFinishedInkIds.size} queuedRemovals=${pendingRealtimeRemovalInkIds.size} overlayCleanups=${pendingRealtimeCleanupByStrokeId.size}"
+                "hideOverlayAfterHandoffIfIdle: keep visible activeInk=${state.inProgressInkId} pending=${pendingFinishedInkIds.size} queuedRemovals=${pendingRealtimeRemovalInkIds.size} overlayCleanups=${pendingRealtimeCleanupByStrokeId.size} pendingHandoff=${pendingHandoffByStrokeId.size}"
             )
             return
         }
@@ -765,12 +742,6 @@ internal class CanvasStrokeController(
         )
     }
 
-    private fun logExperiment(message: String) {
-        if (ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
-            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message)
-        }
-    }
-
     private fun logHandoffDebug(message: String) {
         if (BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
             Log.d("LongNoteInk", message)
@@ -780,8 +751,10 @@ internal class CanvasStrokeController(
     private companion object {
         const val MAX_COMMITTED_INK_TOMBSTONES = 512
         const val HIDE_OVERLAY_AFTER_HANDOFF_DELAY_MS = 48L
-        const val MAX_PENDING_HANDOFF_STROKES = 64
+        const val MAX_PENDING_HANDOFF_STROKES_WARNING_THRESHOLD = 64
         const val MAX_PENDING_REALTIME_CLEANUP_AGE_MS = 3_000L
+        const val PENDING_REALTIME_REMOVAL_RECHECK_DELAY_MS = 1_000L
+        const val PENDING_REALTIME_CLEANUP_RECHECK_DELAY_MS = 1_000L
     }
 }
 
