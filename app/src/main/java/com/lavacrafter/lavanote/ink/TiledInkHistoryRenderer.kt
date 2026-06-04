@@ -21,7 +21,10 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.content.ComponentCallbacks2
+import android.util.Log
 import android.util.LruCache
+import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.manager.Stroke
@@ -65,6 +68,13 @@ class TiledInkHistoryRenderer(
     private data class TileSnapshot(
         val bitmap: Bitmap,
         val renderedStrokeIds: Set<Int>,
+        val contentRevision: Long,
+        val strokeSignature: Long,
+    )
+
+    private data class ObtainedTileSnapshot(
+        val snapshot: TileSnapshot,
+        val currentForRequestedKey: Boolean,
     )
 
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
@@ -140,25 +150,30 @@ class TiledInkHistoryRenderer(
             tileStrokeIds.forEach { strokeId ->
                 requiredVisibleTileCountByStrokeId[strokeId] = (requiredVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
             }
-            val tileSnapshot = obtainTileBitmap(
+            val obtained = obtainTileBitmap(
                 state = renderState,
                 tile = tile,
                 scaleBucket = scaleBucket,
                 strokeDrawer = strokeDrawer,
                 allowSynchronousRender = !useCachedTilesOnly,
             )
-            if (tileSnapshot == null) {
+            if (obtained == null) {
                 continue
             }
-            canvas.drawBitmap(tileSnapshot.bitmap, null, tile.screenRect, bitmapPaint)
-            tileSnapshot.renderedStrokeIds.forEach { strokeId ->
-                renderedVisibleTileCountByStrokeId[strokeId] = (renderedVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
+            canvas.drawBitmap(obtained.snapshot.bitmap, null, tile.screenRect, bitmapPaint)
+            if (obtained.currentForRequestedKey) {
+                obtained.snapshot.renderedStrokeIds.forEach { strokeId ->
+                    renderedVisibleTileCountByStrokeId[strokeId] = (renderedVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
+                }
             }
         }
         val fullyRenderedStrokeIds = renderedVisibleTileCountByStrokeId
             .filter { (strokeId, renderedTileCount) -> renderedTileCount >= (requiredVisibleTileCountByStrokeId[strokeId] ?: Int.MAX_VALUE) }
             .keys
         if (fullyRenderedStrokeIds.isNotEmpty()) {
+            logHistoryTile(
+                "historyRenderedIds: currentOnly count=${fullyRenderedStrokeIds.size} requiredStrokeCount=${requiredVisibleTileCountByStrokeId.size} revision=${renderState.contentRevision}"
+            )
             state.onRenderedStrokeIds?.invoke(fullyRenderedStrokeIds)
         }
     }
@@ -324,11 +339,12 @@ class TiledInkHistoryRenderer(
         scaleBucket: Float,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         allowSynchronousRender: Boolean,
-    ): TileSnapshot? {
+    ): ObtainedTileSnapshot? {
         val key = buildTileKey(state, tile.documentRect, scaleBucket, tile.tileX, tile.tileY)
         synchronized(cache) {
             cache.get(key)?.let {
-                return it
+                logHistoryTile("historyTile: exactHit tile=(${tile.tileX},${tile.tileY}) revision=${it.contentRevision} strokeSig=${it.strokeSignature}")
+                return ObtainedTileSnapshot(snapshot = it, currentForRequestedKey = true)
             }
         }
         if (!allowSynchronousRender) {
@@ -338,19 +354,25 @@ class TiledInkHistoryRenderer(
             synchronized(cache) {
                 latestTileKeyByFallbackKey[key.fallbackKey]?.let { latestTileKey ->
                     cache.get(latestTileKey)?.let { staleSnapshot ->
-                        return staleSnapshot
+                        logHistoryTile(
+                            "historyTile: staleFallback tile=(${tile.tileX},${tile.tileY}) stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision} stateStrokeSig=${key.strokeSignature} staleStrokeSig=${staleSnapshot.strokeSignature}"
+                        )
+                        return ObtainedTileSnapshot(snapshot = staleSnapshot, currentForRequestedKey = false)
                     }
                 }
             }
             return null
         }
 
-        val tileSnapshot = renderTileBitmap(state, tile, scaleBucket, strokeDrawer)
+        val tileSnapshot = renderTileBitmap(state, tile, scaleBucket, key, strokeDrawer)
         synchronized(cache) {
             cache.put(key, tileSnapshot)
             latestTileKeyByFallbackKey[key.fallbackKey] = key
         }
-        return tileSnapshot
+        logHistoryTile(
+            "historyTile: renderedCurrent tile=(${tile.tileX},${tile.tileY}) revision=${tileSnapshot.contentRevision} strokeSig=${tileSnapshot.strokeSignature} renderedStrokeCount=${tileSnapshot.renderedStrokeIds.size}"
+        )
+        return ObtainedTileSnapshot(snapshot = tileSnapshot, currentForRequestedKey = true)
     }
 
     private fun shouldUseCachedTilesOnly(state: InkHistoryRenderState): Boolean {
@@ -361,6 +383,7 @@ class TiledInkHistoryRenderer(
         state: InkHistoryRenderState,
         tile: HistoryRenderTile,
         scaleBucket: Float,
+        key: TileKey,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ): TileSnapshot {
         val renderDocumentRect = tile.documentRect
@@ -410,7 +433,15 @@ class TiledInkHistoryRenderer(
         return TileSnapshot(
             bitmap = bitmap,
             renderedStrokeIds = renderedStrokeIds,
+            contentRevision = state.contentRevision,
+            strokeSignature = key.strokeSignature,
         )
+    }
+
+    private fun logHistoryTile(message: String) {
+        if (BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+            Log.d("LongNoteInk", message)
+        }
     }
 
     private fun buildTileKey(

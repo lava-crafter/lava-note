@@ -389,6 +389,9 @@ internal class CanvasStrokeController(
             clearFinishedInkTrackingAfterRemove(inkId)
             logDiagnostics("removeHistoryRenderedFinishedInkStrokes: removed inkId=$inkId strokeId=$strokeId")
         }
+        logHandoffDebug(
+            "finishedInkCleanup: historyConfirmed strokeIds=$renderedStrokeIds removed=${renderedRemovals.size} pendingAfter=${pendingRealtimeRemovalByStrokeId.size}"
+        )
         logHandoffState("removeHistoryRenderedFinishedInkStrokes", inkView)
         onLowLatencyHostRender()
         scheduleHideOverlayAfterHandoff()
@@ -444,6 +447,7 @@ internal class CanvasStrokeController(
         pendingRealtimeRemovalInkIds.add(inkId)
         schedulePendingRealtimeRemovalFailsafe()
         logDiagnostics("queueFinishedInkRemovalAfterHistoryRender: inkId=$inkId strokeId=$strokeId")
+        logHandoffDebug("finishedInkCleanup: queued strokeId=$strokeId pending=${pendingRealtimeRemovalByStrokeId.size}")
         logHandoffState("queueFinishedInkRemovalAfterHistoryRender")
     }
 
@@ -618,6 +622,9 @@ internal class CanvasStrokeController(
         logExperiment(
             "forceRemoveFinishedInk: removed=$removedCount expired=${expiredRemovals.size} pendingOverlay=$pendingOverlayCount pendingHistoryRemoval=$pendingHistoryRemovalCount finishedCountBefore=${finishedBefore.size} finishedCountAfter=$finishedCountAfter"
         )
+        logHandoffDebug(
+            "forceRemoveFinishedInk: removed=$removedCount expired=${expiredRemovals.size} pendingHistoryRemoval=$pendingHistoryRemovalCount"
+        )
         logHandoffState("forceRemoveFinishedInk", inkView, finishedCountAfter)
         onLowLatencyHostRender()
         scheduleHideOverlayAfterHandoff()
@@ -761,6 +768,12 @@ internal class CanvasStrokeController(
     private fun logExperiment(message: String) {
         if (ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
             Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message)
+        }
+    }
+
+    private fun logHandoffDebug(message: String) {
+        if (BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+            Log.d("LongNoteInk", message)
         }
     }
 

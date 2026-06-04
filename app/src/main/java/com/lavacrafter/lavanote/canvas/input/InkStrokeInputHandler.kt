@@ -69,6 +69,8 @@ internal class InkStrokeInputHandler(
     private val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
     private val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
 ) {
+    private var realtimeInputStarted = false
+
     private fun cleanupRealtimeInkStroke(
         inkView: InProgressStrokesView,
         inkId: InProgressStrokeId,
@@ -232,7 +234,7 @@ internal class InkStrokeInputHandler(
                         strokeToWorldMatrix,
                     )
                     state.inProgressInkId?.let { inProgressInkBrushes[it] = activeBrush }
-                    onRealtimeInputStarted()
+                    notifyRealtimeInputStarted()
                     onInProgressOverlayVisibleChanged(true)
                     onRefreshInProgressOverlayVisibility()
                     onLowLatencyHostRender()
@@ -265,24 +267,83 @@ internal class InkStrokeInputHandler(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (pointerId == activePointerId) {
-                    val inkId = state.inProgressInkId
-                    if (inkId != null) {
-                        val finishedStroke = state.inProgressStrokeId?.let { strokeId ->
-                            val strokeEvent = createActiveStrokeEvent(rawEvent, documentEvent)
-                            try {
-                                inkBackend.finishStroke(strokeId, strokeEvent)
-                            } finally {
-                                strokeEvent.recycle()
+                    try {
+                        val inkId = state.inProgressInkId
+                        if (inkId != null) {
+                            val finishedStroke = state.inProgressStrokeId?.let { strokeId ->
+                                val strokeEvent = createActiveStrokeEvent(rawEvent, documentEvent)
+                                try {
+                                    inkBackend.finishStroke(strokeId, strokeEvent)
+                                } finally {
+                                    strokeEvent.recycle()
+                                }
                             }
+                            if (finishedStroke != null) {
+                                pendingStrokesByInkId[inkId] = finishedStroke
+                                pendingFinishedInkIds[inkId] = true
+                            }
+                            state.activePredictionSession?.record(event)
+                            inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
+                            onLowLatencyHostRender()
+                            scheduleSdkFinishedDrainRetry(inkView, inkId)
                         }
-                        if (finishedStroke != null) {
-                            pendingStrokesByInkId[inkId] = finishedStroke
-                            pendingFinishedInkIds[inkId] = true
+                        onActivePredictionSessionChanged(null)
+                        onInProgressInkIdChanged(null)
+                        onInProgressStrokeIdChanged(null)
+                        onActiveStrokePageIndexChanged(null)
+                        onActiveStrokePageBoundsChanged(null)
+                        onActiveStrokeCoordinateSpaceChanged(null)
+                        state.activeStrokeInputBounds = null
+                        state.inProgressStrokeClipBounds = null
+                        onActivePointerIdChanged(-1)
+                        onActiveStrokeEventToDocumentMatrixChanged(null)
+                    } finally {
+                        notifyPotentialRealtimeInputEnded()
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                try {
+                    val canceledInkId = state.inProgressInkId
+                    val canceledStrokeId = state.inProgressStrokeId
+                    val canceledStroke = canceledStrokeId?.let { strokeId ->
+                        val strokeEvent = createActiveStrokeEvent(rawEvent, documentEvent)
+                        try {
+                            inkBackend.finishStroke(strokeId, strokeEvent)
+                        } finally {
+                            strokeEvent.recycle()
                         }
-                        state.activePredictionSession?.record(event)
-                        inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
+                    }
+                    state.activePredictionSession?.record(event)
+                    if (canceledInkId != null && canceledStroke != null) {
+                        pendingStrokesByInkId[canceledInkId] = canceledStroke
+                        pendingFinishedInkIds[canceledInkId] = true
+                        try {
+                            inkBackend.finishInkStroke(inkView, event, activePointerId, canceledInkId)
+                            scheduleSdkFinishedDrainRetry(inkView, canceledInkId)
+                        } catch (_: Throwable) {
+                            if (!commitPendingStrokeOnce(canceledInkId, StrokeCommitSource.CancelFallback)) {
+                                commitOrQueueFinishedStroke(canceledStroke)
+                            }
+                            inProgressInkBrushes.remove(canceledInkId)
+                            pendingStrokesByInkId.remove(canceledInkId)
+                            pendingFinishedInkIds.remove(canceledInkId)
+                            cleanupRealtimeInkStroke(inkView, canceledInkId, event, "cancel-fallback")
+                        }
+                    } else if (canceledStroke != null) {
+                        commitOrQueueFinishedStroke(canceledStroke)
+                    } else {
+                        canceledInkId?.let { inkBackend.cancelInkStroke(inkView, it, event) }
                         onLowLatencyHostRender()
-                        scheduleSdkFinishedDrainRetry(inkView, inkId)
+                        canceledStrokeId?.let { inkBackend.cancelStroke(it) }
+                    }
+                    canceledInkId?.let {
+                        inProgressInkBrushes.remove(it)
+                        if (pendingFinishedInkIds[it] != true) {
+                            pendingStrokesByInkId.remove(it)
+                            pendingFinishedInkIds.remove(it)
+                        }
                     }
                     onActivePredictionSessionChanged(null)
                     onInProgressInkIdChanged(null)
@@ -294,64 +355,11 @@ internal class InkStrokeInputHandler(
                     state.inProgressStrokeClipBounds = null
                     onActivePointerIdChanged(-1)
                     onActiveStrokeEventToDocumentMatrixChanged(null)
-                    onRealtimeInputEnded()
+                    onInProgressOverlayVisibleChanged(false)
+                    onRefreshInProgressOverlayVisibility()
+                } finally {
+                    notifyPotentialRealtimeInputEnded()
                 }
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                val canceledInkId = state.inProgressInkId
-                val canceledStrokeId = state.inProgressStrokeId
-                val canceledStroke = canceledStrokeId?.let { strokeId ->
-                    val strokeEvent = createActiveStrokeEvent(rawEvent, documentEvent)
-                    try {
-                        inkBackend.finishStroke(strokeId, strokeEvent)
-                    } finally {
-                        strokeEvent.recycle()
-                    }
-                }
-                state.activePredictionSession?.record(event)
-                if (canceledInkId != null && canceledStroke != null) {
-                    pendingStrokesByInkId[canceledInkId] = canceledStroke
-                    pendingFinishedInkIds[canceledInkId] = true
-                    try {
-                        inkBackend.finishInkStroke(inkView, event, activePointerId, canceledInkId)
-                        scheduleSdkFinishedDrainRetry(inkView, canceledInkId)
-                    } catch (_: Throwable) {
-                        if (!commitPendingStrokeOnce(canceledInkId, StrokeCommitSource.CancelFallback)) {
-                            commitOrQueueFinishedStroke(canceledStroke)
-                        }
-                        inProgressInkBrushes.remove(canceledInkId)
-                        pendingStrokesByInkId.remove(canceledInkId)
-                        pendingFinishedInkIds.remove(canceledInkId)
-                        cleanupRealtimeInkStroke(inkView, canceledInkId, event, "cancel-fallback")
-                    }
-                } else if (canceledStroke != null) {
-                    commitOrQueueFinishedStroke(canceledStroke)
-                } else {
-                    canceledInkId?.let { inkBackend.cancelInkStroke(inkView, it, event) }
-                    onLowLatencyHostRender()
-                    canceledStrokeId?.let { inkBackend.cancelStroke(it) }
-                }
-                canceledInkId?.let {
-                    inProgressInkBrushes.remove(it)
-                    if (pendingFinishedInkIds[it] != true) {
-                        pendingStrokesByInkId.remove(it)
-                        pendingFinishedInkIds.remove(it)
-                    }
-                }
-                onActivePredictionSessionChanged(null)
-                onInProgressInkIdChanged(null)
-                onInProgressStrokeIdChanged(null)
-                onActiveStrokePageIndexChanged(null)
-                onActiveStrokePageBoundsChanged(null)
-                onActiveStrokeCoordinateSpaceChanged(null)
-                state.activeStrokeInputBounds = null
-                state.inProgressStrokeClipBounds = null
-                onActivePointerIdChanged(-1)
-                onActiveStrokeEventToDocumentMatrixChanged(null)
-                onRealtimeInputEnded()
-                onInProgressOverlayVisibleChanged(false)
-                onRefreshInProgressOverlayVisibility()
             }
 
             else -> return false
@@ -363,6 +371,20 @@ internal class InkStrokeInputHandler(
     private fun logDiagnostics(message: String) {
         if (ENABLE_STROKE_HANDOFF_DIAGNOSTICS) {
             Log.d("CanvasScreen", message)
+        }
+    }
+
+    private fun notifyRealtimeInputStarted() {
+        if (!realtimeInputStarted) {
+            realtimeInputStarted = true
+            onRealtimeInputStarted()
+        }
+    }
+
+    private fun notifyPotentialRealtimeInputEnded() {
+        if (realtimeInputStarted) {
+            realtimeInputStarted = false
+            onRealtimeInputEnded()
         }
     }
 

@@ -83,6 +83,8 @@ class HistoryCanvasView @JvmOverloads constructor(
     @Volatile
     private var realtimeInputActiveUntilUptimeMs: Long = 0L
     @Volatile
+    private var deferredHistoryCatchUpWanted: Boolean = false
+    @Volatile
     private var pendingDeferredHistoryCatchUp: Boolean = false
     @Volatile
     private var viewportGeneration: Long = 0L
@@ -110,8 +112,11 @@ class HistoryCanvasView @JvmOverloads constructor(
     private val deferredHistoryCatchUpRunnable = Runnable {
         pendingDeferredHistoryCatchUp = false
         if (isRealtimeInputActive()) {
+            logDebug("historyCatchUp: reschedule activeUntil=$realtimeInputActiveUntilUptimeMs")
             scheduleDeferredHistoryCatchUp()
-        } else {
+        } else if (deferredHistoryCatchUpWanted) {
+            deferredHistoryCatchUpWanted = false
+            logDebug("historyCatchUp: run postInvalidate")
             postInvalidateOnAnimation()
         }
     }
@@ -457,11 +462,13 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     private fun scheduleDeferredHistoryCatchUp() {
+        deferredHistoryCatchUpWanted = true
         if (pendingDeferredHistoryCatchUp) {
             return
         }
         val delayMs = (realtimeInputActiveUntilUptimeMs - SystemClock.uptimeMillis()).coerceAtLeast(0L) + SETTLE_INVALIDATE_MARGIN_MS
         pendingDeferredHistoryCatchUp = true
+        logDebug("historyCatchUp: cacheMissDeferred active=${isRealtimeInputActive()} delay=$delayMs")
         postDelayed(deferredHistoryCatchUpRunnable, delayMs)
     }
 
@@ -471,6 +478,13 @@ class HistoryCanvasView @JvmOverloads constructor(
         }
         removeCallbacks(deferredHistoryCatchUpRunnable)
         pendingDeferredHistoryCatchUp = false
+        deferredHistoryCatchUpWanted = false
+    }
+
+    private fun logDebug(message: String) {
+        if (BuildConfig.DEBUG) {
+            Log.d("HistoryCanvasView", message)
+        }
     }
 
     private fun isEffectivelyInteracting(): Boolean {

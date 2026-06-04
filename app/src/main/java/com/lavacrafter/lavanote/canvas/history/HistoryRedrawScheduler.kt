@@ -3,6 +3,8 @@ package com.lavacrafter.notes.canvas.history
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
+import com.lavacrafter.notes.BuildConfig
 
 internal interface HistoryRedrawScheduler {
     fun requestRedraw(reason: String)
@@ -80,6 +82,7 @@ internal class CoalescingHistoryRedrawScheduler(
             }
             pendingIdleReason = reason
         }
+        logDebug("historyRedrawScheduler: idle scheduled reason=$reason")
         rescheduleIdleRedraw()
     }
 
@@ -93,15 +96,25 @@ internal class CoalescingHistoryRedrawScheduler(
     }
 
     override fun onRealtimeInputStarted() {
-        synchronized(this) {
+        val changed = synchronized(this) {
+            val changed = !realtimeInputActive
             realtimeInputActive = true
+            changed
+        }
+        if (changed) {
+            logDebug("historyRealtime: started")
         }
         rescheduleIdleRedraw()
     }
 
     override fun onRealtimeInputEnded() {
-        synchronized(this) {
+        val changed = synchronized(this) {
+            val changed = realtimeInputActive
             realtimeInputActive = false
+            changed
+        }
+        if (changed) {
+            logDebug("historyRealtime: ended")
         }
         rescheduleIdleRedraw()
     }
@@ -145,8 +158,15 @@ internal class CoalescingHistoryRedrawScheduler(
             }
             is IdleRedrawResolution.Run -> {
                 callbackDispatcher.removeCallbacks(normalRedrawRunnable)
+                logDebug("historyRedrawScheduler: idle run reason=${result.reason}")
                 onScheduledRedraw(result.reason)
             }
+        }
+    }
+
+    private fun logDebug(message: String) {
+        if (BuildConfig.DEBUG) {
+            Log.d("LongNoteInk", message)
         }
     }
 
