@@ -21,6 +21,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.ToolType
@@ -103,9 +104,16 @@ internal class ShapeStrokeController(
             outputStroke = recognizedStroke,
         )
         if (recognizedStroke != null) {
+            historyRedrawScheduler.requestRedraw(
+                reason = "shape-source-strokes-removed",
+                invalidationScope = HistoryInvalidationScope.strokesRemoved(strokesToRecognize),
+            )
             commitFinishedStroke(recognizedStroke)
         } else {
-            historyRedrawScheduler.requestRedraw("shape-recognition-failed")
+            historyRedrawScheduler.requestRedraw(
+                reason = "shape-recognition-failed",
+                invalidationScope = HistoryInvalidationScope.strokesRemoved(strokesToRecognize),
+            )
         }
     }
 
@@ -136,7 +144,10 @@ internal class ShapeStrokeController(
         synchronized(drawingData.lock) {
             drawingData.strokes.add(stroke)
         }
-        historyRedrawScheduler.requestRedraw("shape-queued-stroke")
+        historyRedrawScheduler.requestRedraw(
+            reason = "shape-queued-stroke",
+            invalidationScope = HistoryInvalidationScope.strokeAdded(stroke),
+        )
         scheduleRecognition()
     }
 

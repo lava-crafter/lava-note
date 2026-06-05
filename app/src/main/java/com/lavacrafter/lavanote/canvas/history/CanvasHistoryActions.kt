@@ -17,6 +17,7 @@ limitations under the License.
 */
 
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 
 internal class CanvasHistoryActions(
     private val historyController: CanvasHistoryController,
@@ -33,7 +34,10 @@ internal class CanvasHistoryActions(
         flushPendingShapeStrokes("undo")
         val result = historyController.performUndo() ?: return
         clearFinishedStrokeHandoffOverlay()
-        historyRedrawScheduler.flushNow("undo")
+        historyRedrawScheduler.flushNow(
+            reason = "undo",
+            invalidationScope = invalidationScopeForHistoryMutation(result),
+        )
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)
         }
@@ -51,7 +55,10 @@ internal class CanvasHistoryActions(
         flushPendingShapeStrokes("redo")
         val result = historyController.performRedo() ?: return
         clearFinishedStrokeHandoffOverlay()
-        historyRedrawScheduler.flushNow("redo")
+        historyRedrawScheduler.flushNow(
+            reason = "redo",
+            invalidationScope = invalidationScopeForHistoryMutation(result),
+        )
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)
         }
@@ -63,5 +70,16 @@ internal class CanvasHistoryActions(
         }
         setSelectionMenuVisible(false)
         rebuildSelectionFromCurrentStrokes()
+    }
+
+    private fun invalidationScopeForHistoryMutation(result: HistoryMutationResult): HistoryInvalidationScope {
+        return if (result.removedStrokes.isNotEmpty() || result.addedStrokes.isNotEmpty()) {
+            HistoryInvalidationScope.strokesReplaced(
+                removed = result.removedStrokes,
+                added = result.addedStrokes,
+            )
+        } else {
+            HistoryInvalidationScope.Full
+        }
     }
 }

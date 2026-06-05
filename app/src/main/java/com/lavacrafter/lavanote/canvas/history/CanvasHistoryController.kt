@@ -25,6 +25,7 @@ private const val MAX_UNDO_STEPS = 50
 
 internal data class HistoryMutationResult(
     val removedStrokeIds: List<Int> = emptyList(),
+    val removedStrokes: List<Stroke> = emptyList(),
     val addedStrokes: List<Stroke> = emptyList(),
     val imageObjectsChanged: Boolean = false,
     val clearSelectedImage: Boolean = false,
@@ -74,7 +75,10 @@ internal class CanvasHistoryController(
             val result = when (action) {
                 is HistoryAction.AddStroke -> {
                     removeStrokeById(action.stroke.id)
-                    HistoryMutationResult(removedStrokeIds = listOf(action.stroke.id))
+                    HistoryMutationResult(
+                        removedStrokeIds = listOf(action.stroke.id),
+                        removedStrokes = listOf(action.stroke),
+                    )
                 }
 
                 is HistoryAction.RemoveStrokes -> {
@@ -87,6 +91,7 @@ internal class CanvasHistoryController(
                     drawingData.strokes.addAll(action.removed)
                     HistoryMutationResult(
                         removedStrokeIds = action.added.map { it.id },
+                        removedStrokes = action.added,
                         addedStrokes = action.removed,
                     )
                 }
@@ -125,7 +130,10 @@ internal class CanvasHistoryController(
 
                 is HistoryAction.RemoveStrokes -> {
                     removeStrokesById(action.strokes)
-                    HistoryMutationResult(removedStrokeIds = action.strokes.map { it.id })
+                    HistoryMutationResult(
+                        removedStrokeIds = action.strokes.map { it.id },
+                        removedStrokes = action.strokes,
+                    )
                 }
 
                 is HistoryAction.ReplaceStrokes -> {
@@ -133,6 +141,7 @@ internal class CanvasHistoryController(
                     drawingData.strokes.addAll(action.added)
                     HistoryMutationResult(
                         removedStrokeIds = action.removed.map { it.id },
+                        removedStrokes = action.removed,
                         addedStrokes = action.added,
                     )
                 }

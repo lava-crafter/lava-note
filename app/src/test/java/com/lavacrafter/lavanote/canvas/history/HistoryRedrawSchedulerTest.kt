@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.canvas.history
 
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -181,6 +182,32 @@ class HistoryRedrawSchedulerTest {
 
         dispatcher.advanceTimeBy(500L)
         assertEquals(listOf("undo"), redrawReasons)
+    }
+
+    @Test
+    fun flushNowPreservesPendingInvalidationScope() {
+        val dispatcher = TestHistoryRedrawCallbackDispatcher()
+        val redrawScopes = mutableListOf<HistoryInvalidationScope>()
+        val scheduler = CoalescingHistoryRedrawScheduler(
+            onScheduledRedraw = { _, scope -> redrawScopes += scope },
+            onImmediateRedraw = { _, scope -> redrawScopes += scope },
+            normalCoalesceDelayMs = 16L,
+            inputIdleDelayMs = 64L,
+            maxIdleDelayMs = 192L,
+            callbackDispatcher = dispatcher,
+            clock = { dispatcher.currentTimeMs },
+        )
+
+        scheduler.requestRedraw(
+            reason = "stroke-committed",
+            invalidationScope = HistoryInvalidationScope.Full,
+        )
+        scheduler.flushNow(
+            reason = "viewport",
+            invalidationScope = HistoryInvalidationScope.None,
+        )
+
+        assertEquals(listOf(HistoryInvalidationScope.Full), redrawScopes)
     }
 
     @Test

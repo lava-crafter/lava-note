@@ -64,6 +64,7 @@ data class InkHistoryRenderState(
     val deferCacheMisses: Boolean = false,
     val onCacheMissDeferred: (() -> Unit)? = null,
     val onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null,
+    val historyTileInvalidation: HistoryTileInvalidation? = null,
 ) {
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)

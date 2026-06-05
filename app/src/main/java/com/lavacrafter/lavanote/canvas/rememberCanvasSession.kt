@@ -48,6 +48,7 @@ import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.MathEditorOperation
@@ -166,7 +167,10 @@ internal fun rememberCanvasSession(
             historyCanvasViewProvider = historyCanvasViewProvider,
             historyRedrawScheduler = historyRedrawScheduler,
             onViewportFlingFinished = {
-                historyRedrawScheduler.requestRedraw("viewport-fling-finished")
+                historyRedrawScheduler.requestRedraw(
+                    reason = "viewport-fling-finished",
+                    invalidationScope = HistoryInvalidationScope.None,
+                )
             },
         )
     }

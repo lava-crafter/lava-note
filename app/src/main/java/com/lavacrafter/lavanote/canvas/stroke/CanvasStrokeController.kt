@@ -31,6 +31,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.HistoryAction
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.Brush
@@ -116,7 +117,10 @@ internal class CanvasStrokeController(
                 "commitFinishedStroke: stored strokeId=${stroke.id} totalStrokes=${drawingData.strokes.size} contentRevision=${drawingData.contentRevision} undo=${drawingData.undoStack.size} redo=${drawingData.redoStack.size}"
             )
         }
-        historyRedrawScheduler.requestRedrawAfterInputIdle("stroke-committed")
+        historyRedrawScheduler.requestRedrawAfterInputIdle(
+            reason = "stroke-committed",
+            invalidationScope = HistoryInvalidationScope.strokeAdded(stroke),
+        )
         val branchId = currentBranchIdProvider()
         persistChanges("appendAdd noteId=$noteId strokeId=${stroke.id}") {
             contentRepository.appendAdd(noteId, branchId, stroke)
@@ -158,7 +162,10 @@ internal class CanvasStrokeController(
                     historyController.clearRedo()
                 }
             }
-            historyRedrawScheduler.requestRedraw("finish-active-stroke-for-compaction")
+            historyRedrawScheduler.requestRedraw(
+                reason = "finish-active-stroke-for-compaction",
+                invalidationScope = HistoryInvalidationScope.strokeAdded(stroke),
+            )
         }
         return unfinishedStroke
     }

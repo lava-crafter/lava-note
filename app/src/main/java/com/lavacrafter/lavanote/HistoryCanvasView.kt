@@ -30,6 +30,8 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.ink.InkBackendFactory
+import com.lavacrafter.notes.ink.HistoryDirtyRegionTracker
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
@@ -57,6 +59,7 @@ data class HistoryCanvasRenderInputs(
 class HistoryCanvasView : View {
     private val historyRenderer: InkHistoryRenderer
     private val pageBackgroundRenderer: PageBackgroundRenderer
+    private val historyDirtyRegionTracker = HistoryDirtyRegionTracker()
 
     @JvmOverloads
     constructor(
@@ -253,6 +256,7 @@ class HistoryCanvasView : View {
 
     fun initData(data: DrawingData) {
         drawingData = data
+        historyDirtyRegionTracker.clear()
         requestLegacyInvalidate("init-data")
     }
 
@@ -447,6 +451,7 @@ class HistoryCanvasView : View {
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
             onRenderedStrokeIds = onRenderedStrokeIds,
+            historyTileInvalidation = historyDirtyRegionTracker,
         )
     }
 
@@ -474,7 +479,8 @@ class HistoryCanvasView : View {
         rebuildHistory()
     }
 
-    fun rebuildHistory() {
+    fun rebuildHistory(invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full) {
+        recordHistoryInvalidation(invalidationScope)
         android.util.Log.d("HistoryCanvasView", "rebuildHistory: invalidate")
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             invalidate()
@@ -544,6 +550,7 @@ class HistoryCanvasView : View {
                 deferCacheMisses = isRealtimeInputActive(),
                 onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
                 onRenderedStrokeIds = onRenderedStrokeIds,
+                historyTileInvalidation = historyDirtyRegionTracker,
             )
         )
         if (!isInteracting && effectiveInteracting) {
@@ -596,6 +603,17 @@ class HistoryCanvasView : View {
             return
         }
         postInvalidate()
+    }
+
+    private fun recordHistoryInvalidation(invalidationScope: HistoryInvalidationScope) {
+        val currentRevision = drawingData?.contentRevision ?: 0L
+        historyDirtyRegionTracker.recordInvalidation(
+            scope = invalidationScope,
+            contentRevision = currentRevision,
+            pageLayout = pageLayout,
+            canvasDimensions = canvasDimensions,
+            canvasConfig = canvasConfig,
+        )
     }
 
     private fun isEffectivelyInteracting(): Boolean {

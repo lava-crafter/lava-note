@@ -34,6 +34,7 @@ import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.page.resolveStrokePageIndex
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
@@ -178,7 +179,10 @@ internal class CanvasSelectionController(
         ) ?: return false
         persistSelectionMutation(emptyList(), pastedSelection.pastedStrokes)
         setHistoryHiddenStrokeIds(emptySet())
-        historyRedrawScheduler.requestRedraw("selection-mutated")
+        historyRedrawScheduler.requestRedraw(
+            reason = "selection-mutated",
+            invalidationScope = HistoryInvalidationScope.strokesAdded(pastedSelection.pastedStrokes),
+        )
         refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
         openSelectionMenu()
         return true
@@ -292,7 +296,10 @@ internal class CanvasSelectionController(
         persistSelectionMutation(deletedSelection.removedStrokes.map { it.id }, emptyList())
         selectionController.clearSelection()
         setHistoryHiddenStrokeIds(emptySet())
-        historyRedrawScheduler.requestRedraw("selection-mutated")
+        historyRedrawScheduler.requestRedraw(
+            reason = "selection-mutated",
+            invalidationScope = HistoryInvalidationScope.strokesRemoved(deletedSelection.removedStrokes),
+        )
         selectionMenuVisibleSetter(false)
         selectionMenuAnchorSetter(null)
         selectionOverlayViewProvider()?.clearSelection()
@@ -355,7 +362,13 @@ internal class CanvasSelectionController(
 
         persistSelectionMutation(transformResult.removedIds, transformResult.transformedStrokes)
         setHistoryHiddenStrokeIds(emptySet())
-        historyRedrawScheduler.requestRedraw("selection-mutated")
+        historyRedrawScheduler.requestRedraw(
+            reason = "selection-mutated",
+            invalidationScope = HistoryInvalidationScope.strokesReplaced(
+                removed = transformResult.removedStrokes,
+                added = transformResult.transformedStrokes,
+            ),
+        )
         selectionMenuVisibleSetter(false)
         selectionMenuAnchorSetter(null)
         activeLassoPageIndexSetter(null)

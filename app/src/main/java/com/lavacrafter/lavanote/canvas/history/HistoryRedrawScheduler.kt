@@ -5,13 +5,23 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 
 internal interface HistoryRedrawScheduler {
-    fun requestRedraw(reason: String)
+    fun requestRedraw(
+        reason: String,
+        invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full,
+    )
 
-    fun requestRedrawAfterInputIdle(reason: String)
+    fun requestRedrawAfterInputIdle(
+        reason: String,
+        invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full,
+    )
 
-    fun flushNow(reason: String)
+    fun flushNow(
+        reason: String,
+        invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full,
+    )
 
     fun onRealtimeInputStarted()
 
@@ -37,17 +47,39 @@ private class MainThreadHistoryRedrawCallbackDispatcher : HistoryRedrawCallbackD
 }
 
 internal class CoalescingHistoryRedrawScheduler(
-    private val onScheduledRedraw: (String) -> Unit,
-    private val onImmediateRedraw: (String) -> Unit = onScheduledRedraw,
+    private val onScheduledRedraw: (String, HistoryInvalidationScope) -> Unit,
+    private val onImmediateRedraw: (String, HistoryInvalidationScope) -> Unit = onScheduledRedraw,
     private val normalCoalesceDelayMs: Long = DEFAULT_NORMAL_COALESCE_DELAY_MS,
     private val inputIdleDelayMs: Long = DEFAULT_INPUT_IDLE_DELAY_MS,
     private val maxIdleDelayMs: Long = DEFAULT_MAX_IDLE_DELAY_MS,
     private val callbackDispatcher: HistoryRedrawCallbackDispatcher = MainThreadHistoryRedrawCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
 ) : HistoryRedrawScheduler {
+    constructor(
+        onScheduledRedraw: (String) -> Unit,
+        onImmediateRedraw: (String) -> Unit = onScheduledRedraw,
+        normalCoalesceDelayMs: Long = DEFAULT_NORMAL_COALESCE_DELAY_MS,
+        inputIdleDelayMs: Long = DEFAULT_INPUT_IDLE_DELAY_MS,
+        maxIdleDelayMs: Long = DEFAULT_MAX_IDLE_DELAY_MS,
+        callbackDispatcher: HistoryRedrawCallbackDispatcher = MainThreadHistoryRedrawCallbackDispatcher(),
+        clock: () -> Long = { SystemClock.uptimeMillis() },
+    ) : this(
+        onScheduledRedraw = { reason, _ -> onScheduledRedraw(reason) },
+        onImmediateRedraw = { reason, _ -> onImmediateRedraw(reason) },
+        normalCoalesceDelayMs = normalCoalesceDelayMs,
+        inputIdleDelayMs = inputIdleDelayMs,
+        maxIdleDelayMs = maxIdleDelayMs,
+        callbackDispatcher = callbackDispatcher,
+        clock = clock,
+    )
+
     constructor(bridge: CanvasHistoryRedrawBridge) : this(
-        onScheduledRedraw = { reason -> bridge.requestRedraw(reason = reason, immediate = true) },
-        onImmediateRedraw = { reason -> bridge.requestRedraw(reason = reason, immediate = true) },
+        onScheduledRedraw = { reason, invalidationScope ->
+            bridge.requestRedraw(reason = reason, immediate = true, invalidationScope = invalidationScope)
+        },
+        onImmediateRedraw = { reason, invalidationScope ->
+            bridge.requestRedraw(reason = reason, immediate = true, invalidationScope = invalidationScope)
+        },
     )
 
     private val normalRedrawRunnable = Runnable { runNormalRedraw() }
@@ -58,16 +90,20 @@ internal class CoalescingHistoryRedrawScheduler(
     private var idleRedrawScheduled: Boolean = false
     private var pendingNormalReason: String? = null
     private var pendingIdleReason: String? = null
+    private var pendingNormalScope: HistoryInvalidationScope? = null
+    private var pendingIdleScope: HistoryInvalidationScope? = null
     private var firstPendingIdleUptimeMs: Long = NO_PENDING_IDLE_UPTIME_MS
 
-    override fun requestRedraw(reason: String) {
+    override fun requestRedraw(reason: String, invalidationScope: HistoryInvalidationScope) {
         val resolution = synchronized(this) {
             pendingNormalReason = reason
+            pendingNormalScope = mergeScope(pendingNormalScope, invalidationScope)
             if (realtimeInputActive) {
                 if (pendingIdleReason == null) {
                     pendingIdleReason = reason
                     firstPendingIdleUptimeMs = clock()
                 }
+                pendingIdleScope = mergeScope(pendingIdleScope, invalidationScope)
                 redrawScheduled = false
                 idleRedrawScheduled = true
                 RequestRedrawResolution.DeferToIdle(computeIdleDelayLocked(nowUptimeMs = clock()))
@@ -92,24 +128,27 @@ internal class CoalescingHistoryRedrawScheduler(
         }
     }
 
-    override fun requestRedrawAfterInputIdle(reason: String) {
+    override fun requestRedrawAfterInputIdle(reason: String, invalidationScope: HistoryInvalidationScope) {
         synchronized(this) {
             if (pendingIdleReason == null) {
                 firstPendingIdleUptimeMs = clock()
             }
             pendingIdleReason = reason
+            pendingIdleScope = mergeScope(pendingIdleScope, invalidationScope)
         }
         logDebug("historyRedrawScheduler: idle scheduled reason=$reason")
         rescheduleIdleRedraw()
     }
 
-    override fun flushNow(reason: String) {
-        synchronized(this) {
+    override fun flushNow(reason: String, invalidationScope: HistoryInvalidationScope) {
+        val scopeToFlush = synchronized(this) {
+            val pendingScope = mergeScope(pendingIdleScope, pendingNormalScope) ?: HistoryInvalidationScope.None
             clearPendingStateLocked()
+            pendingScope.merge(invalidationScope)
         }
         callbackDispatcher.removeCallbacks(normalRedrawRunnable)
         callbackDispatcher.removeCallbacks(idleRedrawRunnable)
-        onImmediateRedraw(reason)
+        onImmediateRedraw(reason, scopeToFlush)
     }
 
     override fun onRealtimeInputStarted() {
@@ -141,6 +180,8 @@ internal class CoalescingHistoryRedrawScheduler(
             redrawScheduled = false
             val normalReason = pendingNormalReason
             pendingNormalReason = null
+            val normalScope = pendingNormalScope
+            pendingNormalScope = null
             when {
                 normalReason == null -> NormalRedrawResolution.NoOp
                 realtimeInputActive -> {
@@ -148,19 +189,24 @@ internal class CoalescingHistoryRedrawScheduler(
                         pendingIdleReason = normalReason
                         firstPendingIdleUptimeMs = clock()
                     }
+                    pendingIdleScope = mergeScope(pendingIdleScope, normalScope)
                     idleRedrawScheduled = true
                     NormalRedrawResolution.DeferToIdle(computeIdleDelayLocked(nowUptimeMs = clock()))
                 }
                 pendingIdleReason == null -> NormalRedrawResolution.Run(
                     reason = normalReason,
+                    invalidationScope = normalScope ?: HistoryInvalidationScope.Full,
                     cancelIdleRedraw = false,
                 )
                 else -> {
+                    val runScope = mergeScope(pendingIdleScope, normalScope) ?: HistoryInvalidationScope.Full
                     pendingIdleReason = null
+                    pendingIdleScope = null
                     firstPendingIdleUptimeMs = NO_PENDING_IDLE_UPTIME_MS
                     idleRedrawScheduled = false
                     NormalRedrawResolution.Run(
                         reason = normalReason,
+                        invalidationScope = runScope,
                         cancelIdleRedraw = true,
                     )
                 }
@@ -177,7 +223,7 @@ internal class CoalescingHistoryRedrawScheduler(
                 if (result.cancelIdleRedraw) {
                     callbackDispatcher.removeCallbacks(idleRedrawRunnable)
                 }
-                onScheduledRedraw(result.reason)
+                onScheduledRedraw(result.reason, result.invalidationScope)
             }
         }
     }
@@ -195,7 +241,10 @@ internal class CoalescingHistoryRedrawScheduler(
                     IdleRedrawResolution.Reschedule(remainingMaxDelayMs)
                 } else {
                     idleRedrawScheduled = false
-                    IdleRedrawResolution.Run(resolvePendingReasonLocked().also { clearPendingStateLocked() })
+                    val reason = resolvePendingReasonLocked()
+                    val scope = resolvePendingScopeLocked()
+                    clearPendingStateLocked()
+                    IdleRedrawResolution.Run(reason, scope)
                 }
             }
         }
@@ -208,7 +257,7 @@ internal class CoalescingHistoryRedrawScheduler(
             is IdleRedrawResolution.Run -> {
                 callbackDispatcher.removeCallbacks(normalRedrawRunnable)
                 logDebug("historyRedrawScheduler: idle run reason=${result.reason}")
-                onScheduledRedraw(result.reason)
+                onScheduledRedraw(result.reason, result.invalidationScope)
             }
         }
     }
@@ -259,11 +308,28 @@ internal class CoalescingHistoryRedrawScheduler(
         return pendingIdleReason ?: pendingNormalReason ?: "unspecified"
     }
 
+    private fun resolvePendingScopeLocked(): HistoryInvalidationScope {
+        return mergeScope(pendingIdleScope, pendingNormalScope) ?: HistoryInvalidationScope.Full
+    }
+
+    private fun mergeScope(
+        left: HistoryInvalidationScope?,
+        right: HistoryInvalidationScope?,
+    ): HistoryInvalidationScope? {
+        return when {
+            left == null -> right
+            right == null -> left
+            else -> left.merge(right)
+        }
+    }
+
     private fun clearPendingStateLocked() {
         redrawScheduled = false
         idleRedrawScheduled = false
         pendingNormalReason = null
         pendingIdleReason = null
+        pendingNormalScope = null
+        pendingIdleScope = null
         firstPendingIdleUptimeMs = NO_PENDING_IDLE_UPTIME_MS
     }
 
@@ -272,7 +338,10 @@ internal class CoalescingHistoryRedrawScheduler(
 
         data class Reschedule(val delayMs: Long) : IdleRedrawResolution()
 
-        data class Run(val reason: String) : IdleRedrawResolution()
+        data class Run(
+            val reason: String,
+            val invalidationScope: HistoryInvalidationScope,
+        ) : IdleRedrawResolution()
     }
 
     private sealed class NormalRedrawResolution {
@@ -282,6 +351,7 @@ internal class CoalescingHistoryRedrawScheduler(
 
         data class Run(
             val reason: String,
+            val invalidationScope: HistoryInvalidationScope,
             val cancelIdleRedraw: Boolean,
         ) : NormalRedrawResolution()
     }
@@ -303,24 +373,36 @@ internal class CoalescingHistoryRedrawScheduler(
 }
 
 internal class ImmediateHistoryRedrawScheduler(
-    private val onCommittedRedraw: (String) -> Unit,
-    private val onImmediateRedraw: (String) -> Unit = onCommittedRedraw,
+    private val onCommittedRedraw: (String, HistoryInvalidationScope) -> Unit,
+    private val onImmediateRedraw: (String, HistoryInvalidationScope) -> Unit = onCommittedRedraw,
 ) : HistoryRedrawScheduler {
-    constructor(bridge: CanvasHistoryRedrawBridge) : this(
-        onCommittedRedraw = { reason -> bridge.requestRedraw(reason = reason, immediate = false) },
-        onImmediateRedraw = { reason -> bridge.requestRedraw(reason = reason, immediate = true) },
+    constructor(
+        onCommittedRedraw: (String) -> Unit,
+        onImmediateRedraw: (String) -> Unit = onCommittedRedraw,
+    ) : this(
+        onCommittedRedraw = { reason, _ -> onCommittedRedraw(reason) },
+        onImmediateRedraw = { reason, _ -> onImmediateRedraw(reason) },
     )
 
-    override fun requestRedraw(reason: String) {
-        onCommittedRedraw(reason)
+    constructor(bridge: CanvasHistoryRedrawBridge) : this(
+        onCommittedRedraw = { reason, invalidationScope ->
+            bridge.requestRedraw(reason = reason, immediate = false, invalidationScope = invalidationScope)
+        },
+        onImmediateRedraw = { reason, invalidationScope ->
+            bridge.requestRedraw(reason = reason, immediate = true, invalidationScope = invalidationScope)
+        },
+    )
+
+    override fun requestRedraw(reason: String, invalidationScope: HistoryInvalidationScope) {
+        onCommittedRedraw(reason, invalidationScope)
     }
 
-    override fun requestRedrawAfterInputIdle(reason: String) {
-        onCommittedRedraw(reason)
+    override fun requestRedrawAfterInputIdle(reason: String, invalidationScope: HistoryInvalidationScope) {
+        onCommittedRedraw(reason, invalidationScope)
     }
 
-    override fun flushNow(reason: String) {
-        onImmediateRedraw(reason)
+    override fun flushNow(reason: String, invalidationScope: HistoryInvalidationScope) {
+        onImmediateRedraw(reason, invalidationScope)
     }
 
     override fun onRealtimeInputStarted() = Unit

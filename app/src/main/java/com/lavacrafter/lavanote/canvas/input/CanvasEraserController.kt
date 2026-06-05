@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.manager.Stroke
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -116,7 +117,10 @@ internal class CanvasEraserController(
         if (removedStrokes.isEmpty()) {
             return
         }
-        historyRedrawScheduler.flushNow("strokes-erased")
+        historyRedrawScheduler.flushNow(
+            reason = "strokes-erased",
+            invalidationScope = HistoryInvalidationScope.strokesRemoved(removedStrokes),
+        )
         persistRemovedStrokes(removedStrokes)
     }
 

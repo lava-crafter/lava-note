@@ -41,7 +41,6 @@ class TiledInkHistoryRenderer(
     private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private val imageObjectRenderer = ImageObjectRenderer()
     private data class TileKey(
-        val strokeSignature: Long,
         val fallbackKey: TileFallbackKey,
     )
 
@@ -62,14 +61,15 @@ class TiledInkHistoryRenderer(
         val documentHeightBits: Int,
         val pageGapBits: Int,
         val pageLayoutSignature: Int,
-        val invertYAxis: Boolean
+        val invertYAxis: Boolean,
+        val noteIdHash: Int,
+        val drawingDataIdentityHash: Int,
     )
 
     private data class TileSnapshot(
         val bitmap: Bitmap,
         val renderedStrokeIds: Set<Int>,
         val contentRevision: Long,
-        val strokeSignature: Long,
     )
 
     private data class ObtainedTileSnapshot(
@@ -343,8 +343,10 @@ class TiledInkHistoryRenderer(
         val key = buildTileKey(state, tile.documentRect, scaleBucket, tile.tileX, tile.tileY)
         synchronized(cache) {
             cache.get(key)?.let {
-                logHistoryTile("historyTile: exactHit tile=(${tile.tileX},${tile.tileY}) revision=${it.contentRevision} strokeSig=${it.strokeSignature}")
-                return ObtainedTileSnapshot(snapshot = it, currentForRequestedKey = true)
+                if (isSnapshotCurrentForTile(state, tile, scaleBucket, it)) {
+                    logHistoryTile("historyTile: exactHit tile=(${tile.tileX},${tile.tileY}) revision=${it.contentRevision}")
+                    return ObtainedTileSnapshot(snapshot = it, currentForRequestedKey = true)
+                }
             }
         }
         if (!allowSynchronousRender) {
@@ -352,10 +354,16 @@ class TiledInkHistoryRenderer(
                 state.onCacheMissDeferred?.invoke()
             }
             synchronized(cache) {
+                cache.get(key)?.let { staleSnapshot ->
+                    logHistoryTile(
+                        "historyTile: dirtyFallback tile=(${tile.tileX},${tile.tileY}) stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
+                    )
+                    return ObtainedTileSnapshot(snapshot = staleSnapshot, currentForRequestedKey = false)
+                }
                 latestTileKeyByFallbackKey[key.fallbackKey]?.let { latestTileKey ->
                     cache.get(latestTileKey)?.let { staleSnapshot ->
                         logHistoryTile(
-                            "historyTile: staleFallback tile=(${tile.tileX},${tile.tileY}) stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision} stateStrokeSig=${key.strokeSignature} staleStrokeSig=${staleSnapshot.strokeSignature}"
+                            "historyTile: staleFallback tile=(${tile.tileX},${tile.tileY}) stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
                         )
                         return ObtainedTileSnapshot(snapshot = staleSnapshot, currentForRequestedKey = false)
                     }
@@ -369,10 +377,37 @@ class TiledInkHistoryRenderer(
             cache.put(key, tileSnapshot)
             latestTileKeyByFallbackKey[key.fallbackKey] = key
         }
+        state.historyTileInvalidation?.onTileRendered(
+            tileX = tile.tileX,
+            tileY = tile.tileY,
+            tileDocumentRect = tile.documentRect,
+            scaleBucket = scaleBucket,
+            renderedContentRevision = state.contentRevision,
+        )
         logHistoryTile(
-            "historyTile: renderedCurrent tile=(${tile.tileX},${tile.tileY}) revision=${tileSnapshot.contentRevision} strokeSig=${tileSnapshot.strokeSignature} renderedStrokeCount=${tileSnapshot.renderedStrokeIds.size}"
+            "historyTile: renderedCurrent tile=(${tile.tileX},${tile.tileY}) revision=${tileSnapshot.contentRevision} renderedStrokeCount=${tileSnapshot.renderedStrokeIds.size}"
         )
         return ObtainedTileSnapshot(snapshot = tileSnapshot, currentForRequestedKey = true)
+    }
+
+    private fun isSnapshotCurrentForTile(
+        state: InkHistoryRenderState,
+        tile: HistoryRenderTile,
+        scaleBucket: Float,
+        snapshot: TileSnapshot,
+    ): Boolean {
+        val invalidation = state.historyTileInvalidation
+        return if (invalidation != null) {
+            !invalidation.isTileDirty(
+                tileX = tile.tileX,
+                tileY = tile.tileY,
+                tileDocumentRect = tile.documentRect,
+                scaleBucket = scaleBucket,
+                snapshotContentRevision = snapshot.contentRevision,
+            )
+        } else {
+            snapshot.contentRevision == state.contentRevision
+        }
     }
 
     private fun shouldUseCachedTilesOnly(state: InkHistoryRenderState): Boolean {
@@ -434,7 +469,6 @@ class TiledInkHistoryRenderer(
             bitmap = bitmap,
             renderedStrokeIds = renderedStrokeIds,
             contentRevision = state.contentRevision,
-            strokeSignature = key.strokeSignature,
         )
     }
 
@@ -463,7 +497,6 @@ class TiledInkHistoryRenderer(
             ?: renderDocumentRect.bottom
         val backgroundRenderer = state.pageBackgroundRenderer
         return TileKey(
-            strokeSignature = strokeSignatureForTile(state, renderDocumentRect),
             fallbackKey = TileFallbackKey(
             backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
             backgroundRevision = if (state.renderPageBackgrounds) backgroundRenderer.cacheRevision else 0L,
@@ -481,7 +514,9 @@ class TiledInkHistoryRenderer(
             documentHeightBits = documentHeightPx.toBits(),
             pageGapBits = state.pageGapPx.toBits(),
             pageLayoutSignature = pageLayout?.renderSignature ?: 0,
-            invertYAxis = state.viewportTransform.invertYAxis
+            invertYAxis = state.viewportTransform.invertYAxis,
+            noteIdHash = state.noteId?.hashCode() ?: 0,
+            drawingDataIdentityHash = state.drawingData?.let { System.identityHashCode(it) } ?: 0,
             )
         )
     }
@@ -499,27 +534,6 @@ class TiledInkHistoryRenderer(
 
         val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions ?: return null
         return RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
-    }
-
-    private fun strokeSignatureForTile(state: InkHistoryRenderState, renderDocumentRect: RectF): Long {
-        val strokes = renderableStrokesForTile(state, renderDocumentRect)
-        var signature = 1125899906842597L
-        strokes.forEach { stroke ->
-            signature = signature * 31L + stroke.id.toLong()
-            signature = signature * 31L + stroke.pageIndex.toLong()
-            signature = signature * 31L + stroke.brush.hashCode().toLong()
-            signature = signature * 31L + stroke.points.hashCode().toLong()
-            signature = signature * 31L + stroke.inkStroke.hashCode().toLong()
-            signature = signature * 31L + stroke.strokeUnitLengthCm.toBits().toLong()
-            signature = signature * 31L + stroke.coordinateSpace.hashCode().toLong()
-            stroke.bounds?.let { bounds ->
-                signature = signature * 31L + bounds.left.toBits().toLong()
-                signature = signature * 31L + bounds.top.toBits().toLong()
-                signature = signature * 31L + bounds.right.toBits().toLong()
-                signature = signature * 31L + bounds.bottom.toBits().toLong()
-            }
-        }
-        return signature
     }
 
     private fun renderableStrokeIdsForTile(state: InkHistoryRenderState, renderDocumentRect: RectF): Set<Int> {
