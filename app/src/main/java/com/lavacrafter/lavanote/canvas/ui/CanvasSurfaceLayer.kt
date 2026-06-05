@@ -31,6 +31,7 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
+import com.lavacrafter.notes.HistoryCanvasRenderInputs
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
@@ -235,20 +236,13 @@ internal fun BoxScope.CanvasSurfaceLayer(
         modifier = modifier,
         factory = { ctx ->
             HistoryCanvasView(ctx).apply {
-                initData(contentState.drawingData)
-                this.canvasConfig = contentState.canvasConfig
-                this.canvasDimensions = contentState.canvasDimensions
-                this.viewportRect = renderState.viewportRect
-                this.pageLayout = contentState.pageLayout
-                this.pageGapPx = contentState.canvasPageGapPx
-                this.noteId = contentState.noteId
-                this.pageContents = contentState.pageContents
-                this.imageObjects = contentState.imageObjects
-                this.noteContentFileStore = contentState.noteContentFileStore
+                externalInvalidationDisabled = true
+                applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
                 callbacks.onHistoryCanvasViewCreated(this)
             }
         },
         update = { view ->
+            view.externalInvalidationDisabled = true
             view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             if (renderState.isTransforming) {
                 view.setInteracting(true)
@@ -259,22 +253,12 @@ internal fun BoxScope.CanvasSurfaceLayer(
 
             view.setViewportTransformPresentation(null)
             view.setInteracting(false)
-            view.setViewportTransform(renderState.viewportTransform)
-            view.setRenderScaleBucket(renderState.viewportTransform.safeScale)
-            view.canvasConfig = contentState.canvasConfig
-            view.canvasDimensions = contentState.canvasDimensions
-            view.viewportRect = renderState.viewportRect
-            view.pageLayout = contentState.pageLayout
-            view.pageGapPx = contentState.canvasPageGapPx
-            view.noteId = contentState.noteId
-            view.pageContents = contentState.pageContents
-            view.imageObjects = contentState.imageObjects
-            view.noteContentFileStore = contentState.noteContentFileStore
+            val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
             if (renderState.appliedLoadVersion != renderState.loadVersion) {
                 callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
                 callbacks.onRequestHistoryRedraw("surface-load-version", true)
-            } else {
-                view.invalidate()
+            } else if (changed) {
+                callbacks.onRequestHistoryRedraw("surface-state", false)
             }
             callbacks.onHistoryCanvasViewCreated(view)
         }
@@ -410,4 +394,24 @@ private fun sameRect(left: AndroidRect?, right: AndroidRect?): Boolean {
         left.top == right.top &&
         left.right == right.right &&
         left.bottom == right.bottom
+}
+
+private fun historyCanvasRenderInputs(
+    contentState: CanvasSurfaceContentState,
+    renderState: CanvasSurfaceRenderState,
+): HistoryCanvasRenderInputs {
+    return HistoryCanvasRenderInputs(
+        drawingData = contentState.drawingData,
+        canvasConfig = contentState.canvasConfig,
+        canvasDimensions = contentState.canvasDimensions,
+        viewportTransform = renderState.viewportTransform,
+        renderScaleBucket = renderState.viewportTransform.safeScale,
+        viewportRect = renderState.viewportRect,
+        pageLayout = contentState.pageLayout,
+        pageGapPx = contentState.canvasPageGapPx,
+        noteId = contentState.noteId,
+        pageContents = contentState.pageContents,
+        imageObjects = contentState.imageObjects,
+        noteContentFileStore = contentState.noteContentFileStore,
+    )
 }

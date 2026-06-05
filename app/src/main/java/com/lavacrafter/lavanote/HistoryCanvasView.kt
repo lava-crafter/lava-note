@@ -39,11 +39,49 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import kotlin.math.roundToInt
 
-class HistoryCanvasView @JvmOverloads constructor(
-    context: Context,
-    attrs: AttributeSet? = null,
-    defStyleAttr: Int = 0
-) : View(context, attrs, defStyleAttr) {
+data class HistoryCanvasRenderInputs(
+    val drawingData: DrawingData,
+    val canvasConfig: CanvasConfig,
+    val canvasDimensions: Size?,
+    val viewportTransform: CanvasViewportTransform,
+    val renderScaleBucket: Float,
+    val viewportRect: RectF?,
+    val pageLayout: PageLayout?,
+    val pageGapPx: Float,
+    val noteId: Long?,
+    val pageContents: List<PageContentData>,
+    val imageObjects: List<ImageObjectData>,
+    val noteContentFileStore: NoteContentFileStore?,
+)
+
+class HistoryCanvasView : View {
+    private val historyRenderer: InkHistoryRenderer
+    private val pageBackgroundRenderer: PageBackgroundRenderer
+
+    @JvmOverloads
+    constructor(
+        context: Context,
+        attrs: AttributeSet? = null,
+        defStyleAttr: Int = 0,
+    ) : this(
+        context = context,
+        attrs = attrs,
+        defStyleAttr = defStyleAttr,
+        historyRenderer = InkBackendFactory.createHistoryRenderer(context),
+        pageBackgroundRenderer = PageBackgroundRenderer(context),
+    )
+
+    internal constructor(
+        context: Context,
+        attrs: AttributeSet? = null,
+        defStyleAttr: Int = 0,
+        historyRenderer: InkHistoryRenderer,
+        pageBackgroundRenderer: PageBackgroundRenderer = PageBackgroundRenderer(context),
+    ) : super(context, attrs, defStyleAttr) {
+        this.historyRenderer = historyRenderer
+        this.pageBackgroundRenderer = pageBackgroundRenderer
+    }
+
     private data class PdfHighQualityPageCandidate(
         val pageIndex: Int,
         val centerDistance: Float,
@@ -62,8 +100,6 @@ class HistoryCanvasView @JvmOverloads constructor(
         private const val REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS: Long = 120L
     }
 
-    private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
-    private val pageBackgroundRenderer = PageBackgroundRenderer(context)
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var presentedViewportTransformBase: CanvasViewportTransform? = null
@@ -97,6 +133,7 @@ class HistoryCanvasView @JvmOverloads constructor(
     private var lastViewportRectSample: RectF? = null
     private var lastViewportRectSampleUptimeMs: Long = 0L
     private var lastLoggedPdfRenderStateSignature: String? = null
+    private var applyingRenderInputs: Boolean = false
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
@@ -120,6 +157,8 @@ class HistoryCanvasView @JvmOverloads constructor(
             postInvalidateOnAnimation()
         }
     }
+    var externalInvalidationDisabled: Boolean = false
+
     var noteId: Long? = null
     var pageContents: List<PageContentData> = emptyList()
     var imageObjects: List<ImageObjectData> = emptyList()
@@ -131,7 +170,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 return
             }
             field = value.toSet()
-            postInvalidate()
+            requestLegacyInvalidate("hidden-stroke-ids")
         }
 
     var canvasConfig: CanvasConfig = CanvasConfig()
@@ -140,7 +179,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 return
             }
             field = value
-            postInvalidate()
+            requestLegacyInvalidate("canvas-config")
         }
 
     var canvasDimensions: Size? = null
@@ -149,7 +188,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 return
             }
             field = value
-            postInvalidate()
+            requestLegacyInvalidate("canvas-dimensions")
         }
 
     var pageLayout: PageLayout? = null
@@ -158,7 +197,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 return
             }
             field = value
-            postInvalidate()
+            requestLegacyInvalidate("page-layout")
         }
 
     var pageGapPx: Float = 0f
@@ -167,7 +206,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 return
             }
             field = value
-            postInvalidate()
+            requestLegacyInvalidate("page-gap")
         }
 
     var viewportRect: RectF? = null
@@ -180,7 +219,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
             updateScrollState(copiedValue)
             viewportGeneration += 1L
-            postInvalidate()
+            requestLegacyInvalidate("viewport-rect")
         }
 
     var onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null
@@ -214,7 +253,64 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun initData(data: DrawingData) {
         drawingData = data
-        postInvalidate()
+        requestLegacyInvalidate("init-data")
+    }
+
+    fun applyRenderInputs(inputs: HistoryCanvasRenderInputs): Boolean {
+        var changed = false
+        applyingRenderInputs = true
+        try {
+            if (drawingData !== inputs.drawingData) {
+                drawingData = inputs.drawingData
+                changed = true
+            }
+            if (viewportTransform != inputs.viewportTransform) {
+                setViewportTransform(inputs.viewportTransform)
+                changed = true
+            }
+            if (applyRenderScaleBucket(inputs.renderScaleBucket, requestInvalidate = false)) {
+                changed = true
+            }
+            if (canvasConfig != inputs.canvasConfig) {
+                canvasConfig = inputs.canvasConfig
+                changed = true
+            }
+            if (canvasDimensions != inputs.canvasDimensions) {
+                canvasDimensions = inputs.canvasDimensions
+                changed = true
+            }
+            if (!sameRectF(viewportRect, inputs.viewportRect)) {
+                viewportRect = inputs.viewportRect
+                changed = true
+            }
+            if (!samePageLayout(pageLayout, inputs.pageLayout)) {
+                pageLayout = inputs.pageLayout
+                changed = true
+            }
+            if (pageGapPx != inputs.pageGapPx) {
+                pageGapPx = inputs.pageGapPx
+                changed = true
+            }
+            if (noteId != inputs.noteId) {
+                noteId = inputs.noteId
+                changed = true
+            }
+            if (pageContents != inputs.pageContents) {
+                pageContents = inputs.pageContents
+                changed = true
+            }
+            if (imageObjects != inputs.imageObjects) {
+                imageObjects = inputs.imageObjects
+                changed = true
+            }
+            if (noteContentFileStore != inputs.noteContentFileStore) {
+                noteContentFileStore = inputs.noteContentFileStore
+                changed = true
+            }
+        } finally {
+            applyingRenderInputs = false
+        }
+        return changed
     }
 
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
@@ -250,13 +346,18 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     fun setRenderScaleBucket(scaleBucket: Float) {
+        applyRenderScaleBucket(scaleBucket, requestInvalidate = !externalInvalidationDisabled && !applyingRenderInputs)
+    }
+
+    private fun applyRenderScaleBucket(scaleBucket: Float, requestInvalidate: Boolean): Boolean {
         val normalizedScale = scaleBucket.coerceAtLeast(0.001f)
+        val requestedChanged = requestedRenderScaleBucket != normalizedScale
         requestedRenderScaleBucket = normalizedScale
         if (shouldHoldStableRenderScale()) {
             scheduleStableRenderScaleApplyIfNeeded()
-            return
+            return requestedChanged
         }
-        applyRequestedRenderScaleBucket()
+        return applyRequestedRenderScaleBucket(requestInvalidate) || requestedChanged
     }
 
     fun trimMemory(level: Int) {
@@ -266,14 +367,17 @@ class HistoryCanvasView @JvmOverloads constructor(
         }
     }
 
-    private fun applyRequestedRenderScaleBucket() {
+    private fun applyRequestedRenderScaleBucket(requestInvalidate: Boolean = true): Boolean {
         val normalizedScale = requestedRenderScaleBucket.coerceAtLeast(0.001f)
         if (renderScaleBucket == normalizedScale) {
-            return
+            return false
         }
         renderScaleBucket = normalizedScale
         viewportGeneration += 1L
-        postInvalidate()
+        if (requestInvalidate) {
+            postInvalidateOnAnimation()
+        }
+        return true
     }
 
     fun setInteracting(interacting: Boolean) {
@@ -287,7 +391,7 @@ class HistoryCanvasView @JvmOverloads constructor(
             scheduleSettleInvalidateIfNeeded()
             scheduleStableRenderScaleApplyIfNeeded()
         }
-        postInvalidate()
+        requestLegacyInvalidate("interacting")
     }
 
     fun markRealtimeInputActive() {
@@ -296,7 +400,7 @@ class HistoryCanvasView @JvmOverloads constructor(
 
     fun clearCache() {
         historyRenderer.clearCache()
-        postInvalidate()
+        requestLegacyInvalidate("clear-cache")
     }
 
     @Deprecated("Use setViewportTransform")
@@ -485,6 +589,13 @@ class HistoryCanvasView @JvmOverloads constructor(
         if (BuildConfig.DEBUG) {
             Log.d("HistoryCanvasView", message)
         }
+    }
+
+    private fun requestLegacyInvalidate(reason: String) {
+        if (externalInvalidationDisabled || applyingRenderInputs) {
+            return
+        }
+        postInvalidate()
     }
 
     private fun isEffectivelyInteracting(): Boolean {
@@ -685,5 +796,18 @@ class HistoryCanvasView @JvmOverloads constructor(
             left.pageCount == right.pageCount &&
             left.documentWidthPx == right.documentWidthPx &&
             left.documentHeightPx == right.documentHeightPx
+    }
+
+    private fun sameRectF(left: RectF?, right: RectF?): Boolean {
+        if (left === right) {
+            return true
+        }
+        if (left == null || right == null) {
+            return false
+        }
+        return left.left == right.left &&
+            left.top == right.top &&
+            left.right == right.right &&
+            left.bottom == right.bottom
     }
 }
