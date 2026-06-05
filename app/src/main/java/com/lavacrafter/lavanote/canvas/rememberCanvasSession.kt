@@ -26,6 +26,7 @@ import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.CanvasLoadController
+import com.lavacrafter.notes.canvas.history.CoalescingHistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
@@ -84,6 +85,9 @@ internal fun rememberCanvasSession(
     val historyRedrawBridge = remember(noteId, historyCanvasViewProvider) {
         CanvasHistoryRedrawBridge(historyCanvasViewProvider)
     }
+    val historyRedrawScheduler = remember(noteId, historyRedrawBridge) {
+        CoalescingHistoryRedrawScheduler(historyRedrawBridge)
+    }
     val brushController = remember(noteId, appPreferences, brushState) {
         CanvasBrushController(state = brushState, appPreferences = appPreferences)
     }
@@ -135,7 +139,7 @@ internal fun rememberCanvasSession(
             contentRepository = contentRepository,
             documentState = documentState,
             historyController = historyController,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = historyRedrawScheduler,
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             persistenceController = persistenceController,
@@ -160,9 +164,9 @@ internal fun rememberCanvasSession(
             noteDao = noteDao,
             persistChanges = persistenceController::persistChanges,
             historyCanvasViewProvider = historyCanvasViewProvider,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = historyRedrawScheduler,
             onViewportFlingFinished = {
-                historyRedrawBridge.requestRedraw(reason = "viewport-fling-finished")
+                historyRedrawScheduler.requestRedraw("viewport-fling-finished")
             },
         )
     }
@@ -175,27 +179,27 @@ internal fun rememberCanvasSession(
             persistChanges = persistenceController::persistChanges,
         )
     }
-    val inkBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawBridge, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
+    val inkBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
         InkBranchController(
             noteId = noteId,
             contentRepository = contentRepository,
             documentState = documentState,
             historyController = historyController,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = historyRedrawScheduler,
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             persistenceController = persistenceController,
             historyCanvasViewProvider = historyCanvasViewProvider,
         )
     }
-    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, persistenceController, scope) {
+    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, historyRedrawScheduler, persistenceController, scope) {
         CanvasImageImportController(
             noteId = noteId,
             contentRepository = contentRepository,
             documentState = documentState,
             historyController = historyController,
             historyCanvasViewProvider = historyCanvasViewProvider,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = historyRedrawScheduler,
             currentBranchIdProvider = { documentState.activeInkBranchId },
             flushPersistence = { persistenceController.flushForBranchMutation() },
             scope = scope,
@@ -250,6 +254,7 @@ internal fun rememberCanvasSession(
         imageSelectionController = imageSelectionController,
         selectionSessionController = selectionSessionController,
         brushController = brushController,
+        historyRedrawScheduler = historyRedrawScheduler,
         pdfImportController = pdfImportController,
         dialogState = dialogState,
         persistenceController = persistenceController,

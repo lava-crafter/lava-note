@@ -2,7 +2,12 @@ package com.lavacrafter.notes.canvas.history
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class HistoryRedrawSchedulerTest {
     @Test
     fun requestRedrawCoalescesMultipleCallsIntoOneCallback() {
@@ -122,6 +127,77 @@ class HistoryRedrawSchedulerTest {
 
         dispatcher.advanceTimeBy(1L)
         assertEquals(listOf("stroke-committed"), redrawReasons)
+    }
+
+    @Test
+    fun normalRedrawDuringActiveInputDefersUntilInputEnds() {
+        val dispatcher = TestHistoryRedrawCallbackDispatcher()
+        val redrawReasons = mutableListOf<String>()
+        val scheduler = testScheduler(dispatcher, redrawReasons)
+
+        scheduler.onRealtimeInputStarted()
+        scheduler.requestRedrawAfterInputIdle("stroke-committed")
+        dispatcher.advanceTimeBy(10L)
+        scheduler.requestRedraw("viewport-change")
+
+        dispatcher.advanceTimeBy(16L)
+        assertEquals(emptyList<String>(), redrawReasons)
+
+        dispatcher.advanceTimeBy(100L)
+        assertEquals(emptyList<String>(), redrawReasons)
+
+        scheduler.onRealtimeInputEnded()
+        dispatcher.advanceTimeBy(64L)
+        assertEquals(listOf("stroke-committed"), redrawReasons)
+    }
+
+    @Test
+    fun normalRedrawDuringActiveInputUsesMaxDelayCatchUp() {
+        val dispatcher = TestHistoryRedrawCallbackDispatcher()
+        val redrawReasons = mutableListOf<String>()
+        val scheduler = testScheduler(dispatcher, redrawReasons)
+
+        scheduler.onRealtimeInputStarted()
+        scheduler.requestRedraw("viewport-change")
+
+        dispatcher.advanceTimeBy(191L)
+        assertEquals(emptyList<String>(), redrawReasons)
+
+        dispatcher.advanceTimeBy(1L)
+        assertEquals(listOf("viewport-change"), redrawReasons)
+    }
+
+    @Test
+    fun flushNowDuringActiveInputRunsImmediately() {
+        val dispatcher = TestHistoryRedrawCallbackDispatcher()
+        val redrawReasons = mutableListOf<String>()
+        val scheduler = testScheduler(dispatcher, redrawReasons)
+
+        scheduler.onRealtimeInputStarted()
+        scheduler.requestRedraw("viewport-change")
+
+        scheduler.flushNow("undo")
+        assertEquals(listOf("undo"), redrawReasons)
+
+        dispatcher.advanceTimeBy(500L)
+        assertEquals(listOf("undo"), redrawReasons)
+    }
+
+    @Test
+    fun normalRedrawWhileInputIdleConsumesPendingIdleRedraw() {
+        val dispatcher = TestHistoryRedrawCallbackDispatcher()
+        val redrawReasons = mutableListOf<String>()
+        val scheduler = testScheduler(dispatcher, redrawReasons)
+
+        scheduler.requestRedrawAfterInputIdle("stroke-committed")
+        dispatcher.advanceTimeBy(10L)
+        scheduler.requestRedraw("viewport-change")
+
+        dispatcher.advanceTimeBy(16L)
+        assertEquals(listOf("viewport-change"), redrawReasons)
+
+        dispatcher.advanceTimeBy(100L)
+        assertEquals(listOf("viewport-change"), redrawReasons)
     }
 
     private fun testScheduler(

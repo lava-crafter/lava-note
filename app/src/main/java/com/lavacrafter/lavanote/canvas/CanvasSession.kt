@@ -34,6 +34,7 @@ import com.lavacrafter.notes.canvas.page.CanvasPageController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.CanvasDialogState
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.StrokeSelectionState
 
@@ -48,6 +49,7 @@ internal data class CanvasSession(
     val imageSelectionController: ImageSelectionController,
     val selectionSessionController: SelectionSessionController,
     val brushController: CanvasBrushController,
+    val historyRedrawScheduler: HistoryRedrawScheduler,
     val pdfImportController: CanvasPdfImportController,
     val dialogState: CanvasDialogState,
     val persistenceController: CanvasPersistenceController,

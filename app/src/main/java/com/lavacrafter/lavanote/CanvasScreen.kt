@@ -84,7 +84,6 @@ import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarUiState
 import com.lavacrafter.notes.canvas.rememberCanvasSession
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
 import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.ink.*
@@ -127,9 +126,6 @@ fun CanvasScreen(
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
     val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
-    val historyRedrawBridge = remember(historyCanvasViewRef) {
-        CanvasHistoryRedrawBridge { historyCanvasViewRef.value }
-    }
     val strokeSessionRef = remember { AtomicReference<CanvasStrokeSession?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -353,7 +349,7 @@ fun CanvasScreen(
         historyController = historyController,
         persistenceController = persistenceController,
         drawingData = drawingData,
-        historyRedrawBridge = historyRedrawBridge,
+        historyRedrawScheduler = session.historyRedrawScheduler,
         currentBrushProvider = { brushController.currentBrush(selectedToolType) },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
         currentBranchIdProvider = { documentState.activeInkBranchId },
@@ -578,7 +574,7 @@ fun CanvasScreen(
         selectedImageObjectProvider = { imageSelectionController.selectedImageObject(selectedImageObjectId) },
         imageTransformStartObjectProvider = { imageTransformStartObject },
         replaceImageObject = ::replaceImageObject,
-        historyRedrawBridge = historyRedrawBridge,
+        historyRedrawScheduler = session.historyRedrawScheduler,
         transformStroke = { stroke, matrix -> transformStroke(stroke, matrix, strokeManager) },
         buildStrokeFromData = { strokeData, translationX, translationY ->
             inkBackend.buildStrokeFromData(
@@ -935,7 +931,11 @@ fun CanvasScreen(
                 callbacks = CanvasSurfaceCallbacks(
                     onAppliedLoadVersionChange = { appliedLoadVersion = it },
                     onRequestHistoryRedraw = { reason, immediate ->
-                        historyRedrawBridge.requestRedraw(reason = reason, immediate = immediate)
+                        if (immediate) {
+                            session.historyRedrawScheduler.flushNow(reason)
+                        } else {
+                            session.historyRedrawScheduler.requestRedraw(reason)
+                        }
                     },
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
                     onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },

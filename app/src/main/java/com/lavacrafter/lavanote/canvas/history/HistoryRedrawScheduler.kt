@@ -61,17 +61,34 @@ internal class CoalescingHistoryRedrawScheduler(
     private var firstPendingIdleUptimeMs: Long = NO_PENDING_IDLE_UPTIME_MS
 
     override fun requestRedraw(reason: String) {
-        val shouldSchedule = synchronized(this) {
+        val resolution = synchronized(this) {
             pendingNormalReason = reason
-            if (redrawScheduled) {
-                false
+            if (realtimeInputActive) {
+                if (pendingIdleReason == null) {
+                    pendingIdleReason = reason
+                    firstPendingIdleUptimeMs = clock()
+                }
+                redrawScheduled = false
+                idleRedrawScheduled = true
+                RequestRedrawResolution.DeferToIdle(computeIdleDelayLocked(nowUptimeMs = clock()))
+            } else if (redrawScheduled) {
+                RequestRedrawResolution.NoOp
             } else {
                 redrawScheduled = true
-                true
+                RequestRedrawResolution.ScheduleNormal
             }
         }
-        if (shouldSchedule) {
-            callbackDispatcher.postDelayed(normalRedrawRunnable, normalCoalesceDelayMs)
+
+        when (resolution) {
+            RequestRedrawResolution.NoOp -> Unit
+            RequestRedrawResolution.ScheduleNormal -> {
+                callbackDispatcher.postDelayed(normalRedrawRunnable, normalCoalesceDelayMs)
+            }
+            is RequestRedrawResolution.DeferToIdle -> {
+                callbackDispatcher.removeCallbacks(normalRedrawRunnable)
+                callbackDispatcher.removeCallbacks(idleRedrawRunnable)
+                callbackDispatcher.postDelayed(idleRedrawRunnable, resolution.delayMs)
+            }
         }
     }
 
@@ -120,17 +137,49 @@ internal class CoalescingHistoryRedrawScheduler(
     }
 
     private fun runNormalRedraw() {
-        val reason = synchronized(this) {
+        val result = synchronized(this) {
             redrawScheduled = false
-            if (pendingNormalReason == null && pendingIdleReason == null) {
-                null
-            } else {
-                resolvePendingReasonLocked().also { clearPendingStateLocked() }
+            val normalReason = pendingNormalReason
+            pendingNormalReason = null
+            when {
+                normalReason == null -> NormalRedrawResolution.NoOp
+                realtimeInputActive -> {
+                    if (pendingIdleReason == null) {
+                        pendingIdleReason = normalReason
+                        firstPendingIdleUptimeMs = clock()
+                    }
+                    idleRedrawScheduled = true
+                    NormalRedrawResolution.DeferToIdle(computeIdleDelayLocked(nowUptimeMs = clock()))
+                }
+                pendingIdleReason == null -> NormalRedrawResolution.Run(
+                    reason = normalReason,
+                    cancelIdleRedraw = false,
+                )
+                else -> {
+                    pendingIdleReason = null
+                    firstPendingIdleUptimeMs = NO_PENDING_IDLE_UPTIME_MS
+                    idleRedrawScheduled = false
+                    NormalRedrawResolution.Run(
+                        reason = normalReason,
+                        cancelIdleRedraw = true,
+                    )
+                }
             }
-        } ?: return
+        }
 
-        callbackDispatcher.removeCallbacks(idleRedrawRunnable)
-        onScheduledRedraw(reason)
+        when (result) {
+            NormalRedrawResolution.NoOp -> Unit
+            is NormalRedrawResolution.DeferToIdle -> {
+                callbackDispatcher.removeCallbacks(idleRedrawRunnable)
+                callbackDispatcher.postDelayed(idleRedrawRunnable, result.delayMs)
+            }
+            is NormalRedrawResolution.Run -> {
+                if (result.cancelIdleRedraw) {
+                    callbackDispatcher.removeCallbacks(idleRedrawRunnable)
+                }
+                onScheduledRedraw(result.reason)
+            }
+        }
     }
 
     private fun runIdleRedraw() {
@@ -224,6 +273,25 @@ internal class CoalescingHistoryRedrawScheduler(
         data class Reschedule(val delayMs: Long) : IdleRedrawResolution()
 
         data class Run(val reason: String) : IdleRedrawResolution()
+    }
+
+    private sealed class NormalRedrawResolution {
+        object NoOp : NormalRedrawResolution()
+
+        data class DeferToIdle(val delayMs: Long) : NormalRedrawResolution()
+
+        data class Run(
+            val reason: String,
+            val cancelIdleRedraw: Boolean,
+        ) : NormalRedrawResolution()
+    }
+
+    private sealed class RequestRedrawResolution {
+        object NoOp : RequestRedrawResolution()
+
+        object ScheduleNormal : RequestRedrawResolution()
+
+        data class DeferToIdle(val delayMs: Long) : RequestRedrawResolution()
     }
 
     private companion object {

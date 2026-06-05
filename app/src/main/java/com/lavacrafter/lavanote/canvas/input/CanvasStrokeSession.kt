@@ -8,9 +8,7 @@ import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
-import com.lavacrafter.notes.canvas.history.CoalescingHistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
 import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
@@ -40,7 +38,7 @@ internal class CanvasStrokeSession(
     state: CanvasUiState,
     drawingData: DrawingData,
     historyController: CanvasHistoryController,
-    historyRedrawBridge: CanvasHistoryRedrawBridge,
+    val historyRedrawScheduler: HistoryRedrawScheduler,
     currentBrushProvider: () -> Brush,
     currentStrokeUnitLengthCmProvider: () -> Float,
     currentBranchIdProvider: () -> String,
@@ -63,8 +61,6 @@ internal class CanvasStrokeSession(
     scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
 ) {
-    val historyRedrawScheduler: HistoryRedrawScheduler = CoalescingHistoryRedrawScheduler(historyRedrawBridge)
-
     val strokeController: CanvasStrokeController = CanvasStrokeController(
         noteId = noteId,
         state = state,

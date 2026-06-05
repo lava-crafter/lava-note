@@ -32,7 +32,7 @@ import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.page.resolveStrokePageIndex
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -44,7 +44,7 @@ internal class CanvasSelectionController(
     private val selectionController: SelectionController,
     private val strokeSelectionState: StrokeSelectionState,
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val selectionOverlayViewProvider: () -> SelectionOverlayView?,
     private val selectedImageObjectIdSetter: (Long?) -> Unit,
     private val imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
@@ -169,7 +169,7 @@ internal class CanvasSelectionController(
         ) ?: return false
         persistSelectionMutation(emptyList(), pastedSelection.pastedStrokes)
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyRedrawBridge.onSelectionMutated()
+        historyRedrawScheduler.requestRedraw("selection-mutated")
         refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
         openSelectionMenu()
         return true
@@ -245,7 +245,7 @@ internal class CanvasSelectionController(
     ) {
         if (startImage != null && selectedImageObjectId != null) {
             replaceImageObject(startImage)
-            historyRedrawBridge.onSelectionMutated()
+            historyRedrawScheduler.requestRedraw("selection-mutated")
         }
         imageTransformStartObjectSetter(null)
         selectionSessionController.cancelSelectionTransform()
@@ -273,7 +273,7 @@ internal class CanvasSelectionController(
             selectedImageObjectIdSetter(null)
             imageTransformStartObjectSetter(null)
             selectionController.clearSelection()
-            historyRedrawBridge.onSelectionMutated()
+            historyRedrawScheduler.requestRedraw("selection-mutated")
             selectionMenuVisibleSetter(false)
             selectionMenuAnchorSetter(null)
             selectionOverlayViewProvider()?.clearSelection()
@@ -283,7 +283,7 @@ internal class CanvasSelectionController(
         persistSelectionMutation(deletedSelection.removedStrokes.map { it.id }, emptyList())
         selectionController.clearSelection()
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyRedrawBridge.onSelectionMutated()
+        historyRedrawScheduler.requestRedraw("selection-mutated")
         selectionMenuVisibleSetter(false)
         selectionMenuAnchorSetter(null)
         selectionOverlayViewProvider()?.clearSelection()
@@ -313,7 +313,7 @@ internal class CanvasSelectionController(
             imageTransformStartObjectSetter(null)
             selectionController.finishTransform()
             selectionController.setSelection(after?.let { imageObjectSelectionBounds(it, currentPageLayoutProvider()) } ?: currentBounds)
-            historyRedrawBridge.onSelectionMutated()
+            historyRedrawScheduler.requestRedraw("selection-mutated")
             activeLassoPageIndexSetter(null)
             refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
             return
@@ -346,7 +346,7 @@ internal class CanvasSelectionController(
 
         persistSelectionMutation(transformResult.removedIds, transformResult.transformedStrokes)
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyRedrawBridge.onSelectionMutated()
+        historyRedrawScheduler.requestRedraw("selection-mutated")
         selectionMenuVisibleSetter(false)
         selectionMenuAnchorSetter(null)
         activeLassoPageIndexSetter(null)

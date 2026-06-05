@@ -23,7 +23,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.canvas.CanvasUiState
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.PageContentData
@@ -50,7 +50,7 @@ internal class CanvasViewportController(
     private val noteDao: NoteDao,
     private val persistChanges: (String, suspend () -> Unit) -> Job,
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val onViewportFlingFinished: () -> Unit,
 ) {
     private data class PageLayoutCacheKey(
@@ -155,7 +155,7 @@ internal class CanvasViewportController(
                     )
                 )
             }
-            historyRedrawBridge.requestRedraw(reason = "viewport-fling-finished")
+            historyRedrawScheduler.requestRedraw("viewport-fling-finished")
         }
     }
 

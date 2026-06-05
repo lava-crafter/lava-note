@@ -20,8 +20,8 @@ import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.CanvasDocumentState
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.InkBranchMeta
 import kotlinx.coroutines.sync.Mutex
@@ -38,7 +38,7 @@ internal class InkBranchController(
     private val contentRepository: DocumentSource,
     private val documentState: CanvasDocumentState,
     private val historyController: CanvasHistoryController,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val selectionController: SelectionController,
     private val strokeSelectionState: StrokeSelectionState,
     private val persistenceController: CanvasPersistenceController,
@@ -149,6 +149,6 @@ internal class InkBranchController(
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyRedrawBridge.requestRedraw(reason = "ink-branch-switch", immediate = true)
+        historyRedrawScheduler.flushNow("ink-branch-switch")
     }
 }

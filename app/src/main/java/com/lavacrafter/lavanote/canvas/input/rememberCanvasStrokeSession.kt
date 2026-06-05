@@ -7,8 +7,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.CanvasUiState
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -29,7 +29,7 @@ internal fun rememberCanvasStrokeSession(
     historyController: CanvasHistoryController,
     persistenceController: CanvasPersistenceController,
     drawingData: DrawingData,
-    historyRedrawBridge: CanvasHistoryRedrawBridge,
+    historyRedrawScheduler: HistoryRedrawScheduler,
     currentBrushProvider: () -> Brush,
     currentStrokeUnitLengthCmProvider: () -> Float,
     currentBranchIdProvider: () -> String,
@@ -60,7 +60,7 @@ internal fun rememberCanvasStrokeSession(
         strokeManager,
         noteContentFileStore,
         selectedShapeMode,
-        historyRedrawBridge,
+        historyRedrawScheduler,
         inkBackend,
         touchNavigationController,
     ) {
@@ -77,7 +77,7 @@ internal fun rememberCanvasStrokeSession(
             state = canvasUiState,
             drawingData = drawingData,
             historyController = historyController,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = historyRedrawScheduler,
             currentBrushProvider = currentBrushProvider,
             currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
             currentBranchIdProvider = currentBranchIdProvider,
