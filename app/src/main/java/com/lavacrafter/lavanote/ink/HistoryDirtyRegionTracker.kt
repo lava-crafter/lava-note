@@ -40,6 +40,7 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
     )
 
     private val dirtyRegions = ArrayList<DirtyRegion>()
+    private val dirtyTileContentRevisionByKey = LinkedHashMap<HistoryDirtyTileKey, Long>()
     private var fullDirtyContentRevision: Long = Long.MIN_VALUE
 
     fun recordInvalidation(
@@ -67,6 +68,7 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
     fun clear() {
         synchronized(this) {
             dirtyRegions.clear()
+            dirtyTileContentRevisionByKey.clear()
             fullDirtyContentRevision = Long.MIN_VALUE
         }
     }
@@ -94,9 +96,31 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
             if (fullDirtyContentRevision > snapshotContentRevision) {
                 return true
             }
-            return dirtyRegions.any { dirtyRegion ->
-                dirtyRegion.contentRevision > snapshotContentRevision && intersects(dirtyRegion.rect, tileDocumentRect)
+            val tileKey = HistoryDirtyTileKey(
+                scaleBucketBits = scaleBucket.toBits(),
+                tileX = tileX,
+                tileY = tileY,
+            )
+            val tileDirtyRevision = dirtyTileContentRevisionByKey[tileKey]
+            if (tileDirtyRevision != null && tileDirtyRevision > snapshotContentRevision) {
+                return true
             }
+            val dirtyRevision = dirtyRegions
+                .asSequence()
+                .filter { dirtyRegion ->
+                    dirtyRegion.contentRevision > snapshotContentRevision && intersects(dirtyRegion.rect, tileDocumentRect)
+                }
+                .maxOfOrNull { it.contentRevision }
+                ?: return false
+            dirtyTileContentRevisionByKey[tileKey] = max(
+                dirtyTileContentRevisionByKey[tileKey] ?: Long.MIN_VALUE,
+                dirtyRevision,
+            )
+            if (dirtyTileContentRevisionByKey.size > MAX_DIRTY_TILE_KEY_COUNT) {
+                markFullDirtyLocked(dirtyRevision)
+                return true
+            }
+            return true
         }
     }
 
@@ -106,7 +130,19 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
         tileDocumentRect: RectF,
         scaleBucket: Float,
         renderedContentRevision: Long,
-    ) = Unit
+    ) {
+        synchronized(this) {
+            val tileKey = HistoryDirtyTileKey(
+                scaleBucketBits = scaleBucket.toBits(),
+                tileX = tileX,
+                tileY = tileY,
+            )
+            val dirtyRevision = dirtyTileContentRevisionByKey[tileKey] ?: return
+            if (dirtyRevision <= renderedContentRevision) {
+                dirtyTileContentRevisionByKey.remove(tileKey)
+            }
+        }
+    }
 
     private fun recordStrokeMutationLocked(
         scope: HistoryInvalidationScope.StrokeMutation,
@@ -144,6 +180,7 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
     private fun markFullDirtyLocked(contentRevision: Long) {
         fullDirtyContentRevision = max(fullDirtyContentRevision, contentRevision)
         dirtyRegions.clear()
+        dirtyTileContentRevisionByKey.clear()
     }
 
     private fun dirtyRectForStroke(
@@ -169,6 +206,7 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
 
     companion object {
         private const val MAX_DIRTY_REGION_COUNT = 512
+        private const val MAX_DIRTY_TILE_KEY_COUNT = 4096
         private const val MIN_DIRTY_INFLATION_PX = 2f
 
         fun dirtyTileKeysForRect(

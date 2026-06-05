@@ -40,6 +40,7 @@ internal class CanvasStrokeSession(
     historyController: CanvasHistoryController,
     val historyRedrawScheduler: HistoryRedrawScheduler,
     currentBrushProvider: () -> Brush,
+    eraserSizeProvider: () -> Float,
     currentStrokeUnitLengthCmProvider: () -> Float,
     currentBranchIdProvider: () -> String,
     contentRepository: DocumentSource,
@@ -153,6 +154,7 @@ internal class CanvasStrokeSession(
                 }
             }
         },
+        eraserSizeProvider = eraserSizeProvider,
         historyRedrawScheduler = historyRedrawScheduler,
         persistChanges = persistChanges,
         recordPendingOperation = recordPendingOperation,

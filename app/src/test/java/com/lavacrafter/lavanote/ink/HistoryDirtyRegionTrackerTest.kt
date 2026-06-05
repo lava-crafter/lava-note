@@ -109,4 +109,50 @@ class HistoryDirtyRegionTrackerTest {
         )
     }
 
+    @Test
+    fun dirtyRegionCanDirtyDifferentScaleBucketsIndependently() {
+        val tracker = HistoryDirtyRegionTracker()
+
+        tracker.recordDirtyRects(
+            dirtyRects = listOf(RectF(2f, 2f, 28f, 28f)),
+            contentRevision = 1L,
+        )
+
+        assertTrue(
+            tracker.isTileDirty(
+                tileX = 0,
+                tileY = 0,
+                tileDocumentRect = RectF(0f, 0f, 100f, 100f),
+                scaleBucket = 1f,
+                snapshotContentRevision = 0L,
+            )
+        )
+        tracker.onTileRendered(
+            tileX = 0,
+            tileY = 0,
+            tileDocumentRect = RectF(0f, 0f, 100f, 100f),
+            scaleBucket = 1f,
+            renderedContentRevision = 1L,
+        )
+
+        assertFalse(
+            tracker.isTileDirty(
+                tileX = 0,
+                tileY = 0,
+                tileDocumentRect = RectF(0f, 0f, 100f, 100f),
+                scaleBucket = 1f,
+                snapshotContentRevision = 1L,
+            )
+        )
+        assertTrue(
+            tracker.isTileDirty(
+                tileX = 0,
+                tileY = 0,
+                tileDocumentRect = RectF(0f, 0f, 50f, 50f),
+                scaleBucket = 2f,
+                snapshotContentRevision = 0L,
+            )
+        )
+    }
+
 }

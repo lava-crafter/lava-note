@@ -351,6 +351,7 @@ fun CanvasScreen(
         drawingData = drawingData,
         historyRedrawScheduler = session.historyRedrawScheduler,
         currentBrushProvider = { brushController.currentBrush(selectedToolType) },
+        eraserSizeProvider = { brushState.eraserSize },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
         currentBranchIdProvider = { documentState.activeInkBranchId },
         contentRepository = contentRepository,

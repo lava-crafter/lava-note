@@ -29,9 +29,14 @@ class CanvasEraserControllerTest {
         val removedStroke = testStroke(id = 7)
         var redrawCount = 0
         var persistedIds: List<Int>? = null
+        var requestedRadius = -1f
         val controller = CanvasEraserController(
             state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
-            eraseStrokesAt = { _, _, _, _ -> listOf(removedStroke) },
+            eraseStrokesAt = { _, _, radius, _ ->
+                requestedRadius = radius
+                listOf(removedStroke)
+            },
+            eraserSizeProvider = { 60f },
             historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { redrawCount += 1 }),
             persistChanges = { _, block -> runBlocking { block() }; Job() },
             recordPendingOperation = {},
@@ -75,6 +80,7 @@ class CanvasEraserControllerTest {
         }
 
         assertEquals(1, redrawCount)
+        assertEquals(30f, requestedRadius, 0.0001f)
         assertEquals(listOf(7), persistedIds)
     }
 

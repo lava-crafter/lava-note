@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class EraserInputHandler(
     private val state: CanvasUiState,
     private val eraseStrokesAt: (Float, Float, Float, Int) -> List<Stroke>,
+    private val eraserSizeProvider: () -> Float,
     private val onActivePredictionSessionChanged: (StrokePredictionSession?) -> Unit,
     private val onCursorPositionChanged: (Offset?) -> Unit,
     private val onIsEraserActiveChanged: (Boolean) -> Unit,
@@ -84,7 +85,12 @@ internal class EraserInputHandler(
         onActiveStrokeEventToDocumentMatrixChanged(Matrix().apply { set(eventToDocumentMatrix) })
         onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
         onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, resolvedPageGeometry.pageIndex)
+        val removedStrokes = eraseStrokesAt(
+            documentEvent.getX(actionIndex),
+            documentEvent.getY(actionIndex),
+            EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+            resolvedPageGeometry.pageIndex,
+        )
         if (removedStrokes.isNotEmpty()) {
             val removedIds = removedStrokes.map { it.id }
             val branchId = currentBranchIdProvider()
@@ -103,7 +109,12 @@ internal class EraserInputHandler(
         currentScale: Float,
         documentEvent: MotionEvent,
     ): Boolean {
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), 20f / currentScale, eraserPageIndex)
+        val removedStrokes = eraseStrokesAt(
+            documentEvent.getX(pointerIndex),
+            documentEvent.getY(pointerIndex),
+            EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+            eraserPageIndex,
+        )
         if (removedStrokes.isNotEmpty()) {
             val removedIds = removedStrokes.map { it.id }
             val branchId = currentBranchIdProvider()

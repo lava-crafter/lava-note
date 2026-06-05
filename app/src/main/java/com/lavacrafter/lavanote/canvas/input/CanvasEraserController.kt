@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class CanvasEraserController(
     private val state: StrokeInputState,
     private val eraseStrokesAt: (Float, Float, Float, Int) -> List<Stroke>,
+    private val eraserSizeProvider: () -> Float,
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
     private val recordPendingOperation: () -> Unit,
@@ -77,7 +78,12 @@ internal class CanvasEraserController(
         state.activeStrokePageIndex = pageGeometry.pageIndex
         state.activeStrokePageBounds = RectF(pageGeometry.visualPageRect)
         state.activeStrokeInputBounds = RectF(pageGeometry.inputAcceptRect)
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, pageGeometry.pageIndex)
+        val removedStrokes = eraseStrokesAt(
+            documentEvent.getX(actionIndex),
+            documentEvent.getY(actionIndex),
+            EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+            pageGeometry.pageIndex,
+        )
         handleRemovedStrokes(removedStrokes)
         return true
     }
@@ -88,7 +94,12 @@ internal class CanvasEraserController(
         currentScale: Float,
         documentEvent: MotionEvent,
     ): Boolean {
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), 20f / currentScale, eraserPageIndex)
+        val removedStrokes = eraseStrokesAt(
+            documentEvent.getX(pointerIndex),
+            documentEvent.getY(pointerIndex),
+            EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+            eraserPageIndex,
+        )
         handleRemovedStrokes(removedStrokes)
         return true
     }

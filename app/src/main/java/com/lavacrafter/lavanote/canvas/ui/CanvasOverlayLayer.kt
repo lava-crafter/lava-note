@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
+import com.lavacrafter.notes.canvas.input.EraserRadius
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.InkBranchMeta
@@ -254,6 +255,10 @@ internal fun BoxScope.CanvasOverlayLayer(
     }
 
     if (isEraserActive && cursorPosition != null) {
+        val documentCursorRadius = EraserRadius.documentRadius(
+            eraserSize = eraserSize,
+            viewportScale = viewportScale,
+        )
         ComposeCanvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -265,8 +270,8 @@ internal fun BoxScope.CanvasOverlayLayer(
                     transformOrigin = TransformOrigin(0f, 0f)
                 )
         ) {
-            drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = eraserSize / 2, center = cursorPosition)
-            drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition, style = ComposeStroke(width = 1.dp.toPx() / viewportScale))
+            drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = documentCursorRadius, center = cursorPosition)
+            drawCircle(color = ComposeColor.Black, radius = documentCursorRadius, center = cursorPosition, style = ComposeStroke(width = 1.dp.toPx() / viewportScale))
         }
     }
 
