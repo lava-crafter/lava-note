@@ -19,6 +19,7 @@ limitations under the License.
 import android.util.Log
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
@@ -77,12 +78,14 @@ internal class CanvasStrokeController(
         val strokeId: Int,
         val inkId: InProgressStrokeId,
         val queuedAtUptimeMillis: Long,
+        val cleanupEvent: MotionEvent?,
     )
 
     private data class PendingRealtimeHistoryRemoval(
         val strokeId: Int,
         val inkId: InProgressStrokeId,
         val queuedAtUptimeMillis: Long,
+        val cleanupEvent: MotionEvent?,
     )
 
     private val committedInkIdOrder = ArrayDeque<InProgressStrokeId>()
@@ -349,6 +352,8 @@ internal class CanvasStrokeController(
     }
 
     fun clearHandoffState() {
+        pendingRealtimeRemovalByStrokeId.values.forEach { it.cleanupEvent?.let(::recycleCleanupEvent) }
+        pendingRealtimeCleanupByStrokeId.values.forEach { it.cleanupEvent?.let(::recycleCleanupEvent) }
         pendingHandoffByStrokeId.clear()
         pendingHandoffByInkId.clear()
         handoffRemovalScheduledStrokeIds.clear()
@@ -376,17 +381,16 @@ internal class CanvasStrokeController(
             return
         }
 
-        val inkIds = renderedRemovals.mapTo(linkedSetOf()) { it.second }
-        runCatching {
-            inkBackend.removeFinishedInkStrokes(inkView, inkIds)
-        }.onFailure { error ->
-            Log.w("CanvasScreen", "removeHistoryRenderedFinishedInkStrokes: remove failed inkIds=$inkIds", error)
-            return
-        }
-
         renderedRemovals.forEach { (strokeId, inkId) ->
-            clearPendingRealtimeTracking(strokeId, inkId)
-            clearFinishedInkTrackingAfterRemove(inkId)
+            val cleanup = pendingRealtimeRemovalByStrokeId[strokeId]
+            removeOrCancelRealtimeInkStroke(
+                inkView = inkView,
+                inkId = inkId,
+                strokeId = strokeId,
+                cleanupEvent = cleanup?.cleanupEvent,
+                reason = "history-confirmed",
+            )
+            clearPendingRealtimeTracking(strokeId, inkId, recycleEvents = false)
             logDiagnostics("removeHistoryRenderedFinishedInkStrokes: removed inkId=$inkId strokeId=$strokeId")
         }
         logHandoffDebug(
@@ -416,6 +420,77 @@ internal class CanvasStrokeController(
         }
     }
 
+    fun commitPendingStrokeAfterSdkUnavailable(
+        inkView: InProgressStrokesView,
+        inkId: InProgressStrokeId,
+        cleanupEvent: MotionEvent?,
+    ): Boolean {
+        val pendingStroke = pendingStrokesByInkId[inkId]
+        if (pendingStroke == null) {
+            Log.w(
+                "CanvasScreen",
+                "commitPendingStrokeAfterSdkUnavailable: missing pending stroke inkId=$inkId alreadyCommitted=${committedInkIds[inkId] == true} pendingFinished=${pendingFinishedInkIds[inkId] == true}"
+            )
+            recycleCleanupEvent(cleanupEvent)
+            return false
+        }
+        if (!markCommittedOnce(inkId)) {
+            logDiagnostics("commitPendingStrokeAfterSdkUnavailable: already committed inkId=$inkId strokeId=${pendingStroke.id}")
+            recycleCleanupEvent(cleanupEvent)
+            return false
+        }
+
+        var handoffOverlayOwnsStroke = false
+        try {
+            handoffOverlayOwnsStroke = addStrokeToHandoffOverlay(pendingStroke, inkId)
+            onCommitFinishedStroke(pendingStroke)
+            logCommit(inkId, pendingStroke.id, StrokeCommitSource.SdkFinishedUnavailableFallback)
+        } catch (error: Throwable) {
+            committedInkIds.remove(inkId)
+            if (handoffOverlayOwnsStroke) {
+                onHandoffStrokeRemoveRequested(setOf(pendingStroke.id))
+            }
+            recycleCleanupEvent(cleanupEvent)
+            Log.w(
+                "CanvasScreen",
+                "commitPendingStrokeAfterSdkUnavailable: commit failed inkId=$inkId strokeId=${pendingStroke.id}",
+                error
+            )
+            return false
+        }
+
+        if (BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+            Log.d(
+                LONG_NOTE_INK_EXPERIMENT_TAG,
+                "sdkUnavailableFallback: committed inkId=$inkId strokeId=${pendingStroke.id} pageIndex=${pendingStroke.pageIndex} coordinateSpace=${pendingStroke.coordinateSpace} bounds=${pendingStroke.bounds} handoffOverlay=$handoffOverlayOwnsStroke"
+            )
+        }
+        runCatching {
+            if (handoffOverlayOwnsStroke) {
+                queueHandoff(pendingStroke.id, inkId)
+                queueRealtimeCleanupAfterOverlayDraw(inkView, pendingStroke.id, inkId, cleanupEvent)
+            } else {
+                queueFinishedInkRemovalAfterHistoryRender(inkView, pendingStroke.id, inkId, cleanupEvent)
+            }
+        }.onFailure { error ->
+            Log.w(
+                "CanvasScreen",
+                "commitPendingStrokeAfterSdkUnavailable: cleanup queue failed inkId=$inkId strokeId=${pendingStroke.id}",
+                error
+            )
+            removeOrCancelRealtimeInkStroke(
+                inkView = inkView,
+                inkId = inkId,
+                strokeId = pendingStroke.id,
+                cleanupEvent = cleanupEvent,
+                reason = "sdk-unavailable-fallback-queue-failed",
+            )
+        }
+        onLowLatencyHostRender()
+        scheduleHideOverlayAfterHandoff()
+        return true
+    }
+
     private fun markCommittedOnce(inkId: InProgressStrokeId): Boolean {
         val firstCommit = committedInkIds.putIfAbsent(inkId, true) == null
         if (firstCommit) {
@@ -437,12 +512,15 @@ internal class CanvasStrokeController(
         inkView: InProgressStrokesView,
         strokeId: Int,
         inkId: InProgressStrokeId,
+        cleanupEvent: MotionEvent? = null,
     ) {
         pendingRealtimeRemovalInkView = inkView
+        pendingRealtimeRemovalByStrokeId[strokeId]?.cleanupEvent?.let(::recycleCleanupEvent)
         pendingRealtimeRemovalByStrokeId[strokeId] = PendingRealtimeHistoryRemoval(
             strokeId = strokeId,
             inkId = inkId,
             queuedAtUptimeMillis = android.os.SystemClock.uptimeMillis(),
+            cleanupEvent = cleanupEvent,
         )
         pendingRealtimeRemovalInkIds.add(inkId)
         schedulePendingRealtimeRemovalFailsafe()
@@ -459,12 +537,15 @@ internal class CanvasStrokeController(
         inkView: InProgressStrokesView,
         strokeId: Int,
         inkId: InProgressStrokeId,
+        cleanupEvent: MotionEvent? = null,
     ) {
         pendingRealtimeCleanupInkView = inkView
+        pendingRealtimeCleanupByStrokeId[strokeId]?.cleanupEvent?.let(::recycleCleanupEvent)
         pendingRealtimeCleanupByStrokeId[strokeId] = PendingRealtimeCleanupAfterOverlay(
             strokeId = strokeId,
             inkId = inkId,
             queuedAtUptimeMillis = android.os.SystemClock.uptimeMillis(),
+            cleanupEvent = cleanupEvent,
         )
         warnPendingRealtimeCleanupOverflow()
         scheduleRealtimeCleanupFailsafe()
@@ -518,21 +599,29 @@ internal class CanvasStrokeController(
         strokeId: Int?,
         reason: String,
     ) {
-        runCatching {
-            inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
-            logDiagnostics("removeFinishedInkStrokeNow: removed inkId=$inkId strokeId=$strokeId reason=$reason")
-        }.onFailure { removeError ->
-            Log.w(
-                "CanvasScreen",
-                "removeFinishedInkStrokeNow: remove failed inkId=$inkId reason=$reason",
-                removeError
-            )
-        }
-        clearFinishedInkTrackingAfterRemove(inkId)
+        removeOrCancelRealtimeInkStroke(
+            inkView = inkView,
+            inkId = inkId,
+            strokeId = strokeId,
+            cleanupEvent = null,
+            reason = reason,
+        )
     }
 
-    private fun clearPendingRealtimeTracking(strokeId: Int, inkId: InProgressStrokeId) {
-        pendingRealtimeRemovalByStrokeId.entries.removeAll { (_, pendingRemoval) -> pendingRemoval.inkId == inkId }
+    private fun clearPendingRealtimeTracking(
+        strokeId: Int,
+        inkId: InProgressStrokeId,
+        recycleEvents: Boolean = true,
+    ) {
+        val removalStrokeIds = pendingRealtimeRemovalByStrokeId.entries
+            .filter { (_, pendingRemoval) -> pendingRemoval.inkId == inkId }
+            .map { it.key }
+        removalStrokeIds.forEach { removalStrokeId ->
+            val removed = pendingRealtimeRemovalByStrokeId.remove(removalStrokeId)
+            if (recycleEvents) {
+                removed?.cleanupEvent?.let(::recycleCleanupEvent)
+            }
+        }
         pendingRealtimeRemovalInkIds.remove(inkId)
         if (pendingRealtimeRemovalByStrokeId.isEmpty()) {
             pendingRealtimeRemovalInkView = null
@@ -545,7 +634,10 @@ internal class CanvasStrokeController(
             .filter { it.strokeId == strokeId || it.inkId == inkId }
             .mapTo(linkedSetOf()) { it.strokeId }
         cleanupStrokeIds.forEach { cleanupStrokeId ->
-            pendingRealtimeCleanupByStrokeId.remove(cleanupStrokeId)
+            val removed = pendingRealtimeCleanupByStrokeId.remove(cleanupStrokeId)
+            if (recycleEvents) {
+                removed?.cleanupEvent?.let(::recycleCleanupEvent)
+            }
             pendingRealtimeCleanupStrokeIdsScheduled.remove(cleanupStrokeId)
         }
         if (pendingRealtimeCleanupByStrokeId.isEmpty()) {
@@ -609,20 +701,16 @@ internal class CanvasStrokeController(
             return
         }
 
-        val inkIds = pending.mapTo(linkedSetOf()) { it.inkId }
-        runCatching {
-            inkBackend.removeFinishedInkStrokes(inkView, inkIds)
-        }.onFailure { error ->
-            Log.w("CanvasScreen", "removePendingRealtimeCleanups: remove failed reason=$reason inkIds=$inkIds", error)
-            strokeIds.forEach { pendingRealtimeCleanupStrokeIdsScheduled.remove(it) }
-            scheduleRealtimeCleanupFailsafe()
-            return
-        }
-
         pending.forEach { cleanup ->
+            removeOrCancelRealtimeInkStroke(
+                inkView = inkView,
+                inkId = cleanup.inkId,
+                strokeId = cleanup.strokeId,
+                cleanupEvent = cleanup.cleanupEvent,
+                reason = reason,
+            )
             pendingRealtimeCleanupByStrokeId.remove(cleanup.strokeId)
             pendingRealtimeCleanupStrokeIdsScheduled.remove(cleanup.strokeId)
-            clearFinishedInkTrackingAfterRemove(cleanup.inkId)
             logDiagnostics("removePendingRealtimeCleanups: removed inkId=${cleanup.inkId} strokeId=${cleanup.strokeId} reason=$reason")
         }
         val removedStrokeIds = pending.mapTo(linkedSetOf()) { it.strokeId }
@@ -637,6 +725,64 @@ internal class CanvasStrokeController(
         } else {
             scheduleRealtimeCleanupFailsafe()
         }
+    }
+
+    private fun removeOrCancelRealtimeInkStroke(
+        inkView: InProgressStrokesView,
+        inkId: InProgressStrokeId,
+        strokeId: Int?,
+        cleanupEvent: MotionEvent?,
+        reason: String,
+    ) {
+        var finishedContainsInkId = false
+        var removedFinished = false
+        var canceledRealtime = false
+        runCatching {
+            inkBackend.getFinishedInkStrokes(inkView).containsKey(inkId)
+        }.onSuccess { containsInkId ->
+            finishedContainsInkId = containsInkId
+        }.onFailure { error ->
+            Log.w("CanvasScreen", "removeOrCancelRealtimeInkStroke: read finished failed inkId=$inkId reason=$reason", error)
+        }
+
+        if (finishedContainsInkId) {
+            runCatching {
+                inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
+                removedFinished = true
+            }.onFailure { error ->
+                Log.w("CanvasScreen", "removeOrCancelRealtimeInkStroke: remove failed inkId=$inkId reason=$reason", error)
+            }
+        }
+
+        if (!removedFinished && cleanupEvent != null) {
+            runCatching {
+                inkBackend.cancelInkStroke(inkView, inkId, cleanupEvent)
+                canceledRealtime = true
+            }.onFailure { error ->
+                Log.w("CanvasScreen", "removeOrCancelRealtimeInkStroke: cancel failed inkId=$inkId reason=$reason", error)
+            }
+        }
+
+        if (!removedFinished && !canceledRealtime && cleanupEvent == null) {
+            runCatching {
+                inkBackend.removeFinishedInkStrokes(inkView, setOf(inkId))
+                removedFinished = true
+            }.onFailure { error ->
+                Log.w("CanvasScreen", "removeOrCancelRealtimeInkStroke: fallback remove failed inkId=$inkId reason=$reason", error)
+            }
+        }
+
+        logHandoffDebug(
+            "finishedInkCleanup: reason=$reason inkId=$inkId strokeId=$strokeId finishedContains=$finishedContainsInkId removedFinished=$removedFinished canceledRealtime=$canceledRealtime trackingCleared=true"
+        )
+        clearFinishedInkTrackingAfterRemove(inkId)
+        recycleCleanupEvent(cleanupEvent)
+        onLowLatencyHostRender()
+        scheduleHideOverlayAfterHandoff()
+    }
+
+    private fun recycleCleanupEvent(event: MotionEvent?) {
+        runCatching { event?.recycle() }
     }
 
     private fun scheduleRealtimeCleanupFailsafe() {
