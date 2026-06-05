@@ -67,6 +67,7 @@ internal class InkStrokeInputHandler(
     private val displayRefreshRate: () -> Float,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
     private val commitPendingStrokeOnce: (InProgressStrokeId, StrokeCommitSource) -> Boolean,
+    private val queueCommittedPendingStrokeHandoff: (InProgressStrokesView, InProgressStrokeId, MotionEvent?) -> Boolean,
     private val commitPendingStrokeAfterSdkUnavailable: (InProgressStrokesView, InProgressStrokeId, MotionEvent?) -> Boolean,
     private val commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int,
     private val commitOrQueueFinishedStroke: (Stroke) -> Unit,
@@ -377,11 +378,25 @@ internal class InkStrokeInputHandler(
                             if (finishedStroke != null) {
                                 pendingStrokesByInkId[inkId] = finishedStroke
                                 pendingFinishedInkIds[inkId] = true
+                                commitPendingStrokeOnce(inkId, StrokeCommitSource.PendingOnUp)
                             }
                             state.activePredictionSession?.record(event)
-                            inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
-                            onLowLatencyHostRender()
-                            scheduleSdkFinishedDrain(inkView, inkId, MotionEvent.obtain(event))
+                            val handoffCleanupEvent = if (finishedStroke != null) MotionEvent.obtain(event) else null
+                            try {
+                                inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
+                                onLowLatencyHostRender()
+                                if (finishedStroke != null) {
+                                    queueCommittedPendingStrokeHandoff(inkView, inkId, handoffCleanupEvent)
+                                }
+                                scheduleSdkFinishedDrain(inkView, inkId, MotionEvent.obtain(event))
+                            } catch (error: Throwable) {
+                                recycleCleanupEvent(handoffCleanupEvent)
+                                Log.w("CanvasScreen", "finishInkStroke failed on ACTION_UP inkId=$inkId", error)
+                                cleanupRealtimeInkStroke(inkView, inkId, event, "finish-ink-stroke-failed")
+                                inProgressInkBrushes.remove(inkId)
+                                pendingStrokesByInkId.remove(inkId)
+                                pendingFinishedInkIds.remove(inkId)
+                            }
                         }
                         onActivePredictionSessionChanged(null)
                         onInProgressInkIdChanged(null)

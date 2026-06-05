@@ -109,6 +109,9 @@ internal class CanvasStrokeSession(
         currentBrush = currentBrushProvider,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
         commitPendingStrokeOnce = { inkId, source -> commitPendingStrokeOnce(inkId, source) },
+        queueCommittedPendingStrokeHandoff = { inkView, inkId, cleanupEvent ->
+            queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent)
+        },
         commitPendingStrokeAfterSdkUnavailable = { inkView, inkId, cleanupEvent ->
             commitPendingStrokeAfterSdkUnavailable(inkView, inkId, cleanupEvent)
         },
@@ -210,6 +213,14 @@ internal class CanvasStrokeSession(
         source: StrokeCommitSource = StrokeCommitSource.PendingFallback,
     ): Boolean {
         return strokeController.commitPendingStrokeOnce(inkId, source)
+    }
+
+    fun queueCommittedPendingStrokeHandoff(
+        inkView: InProgressStrokesView,
+        inkId: InProgressStrokeId,
+        cleanupEvent: MotionEvent?,
+    ): Boolean {
+        return strokeController.queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent)
     }
 
     fun commitPendingStrokeAfterSdkUnavailable(

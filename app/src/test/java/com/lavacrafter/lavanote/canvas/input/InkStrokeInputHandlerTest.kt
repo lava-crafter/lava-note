@@ -22,6 +22,8 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -30,6 +32,81 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class InkStrokeInputHandlerTest {
+    @Test
+    fun actionUpCommitsPendingStrokeBeforeSdkFinishedDrain() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val dispatcher = TestInkStrokeInputCallbackDispatcher()
+        val inkId = InProgressStrokeId()
+        val backend = FinishingStrokeBackend(
+            finishedStrokes = linkedMapOf(),
+            strokeById = mapOf(101 to finishedStroke(101)),
+        )
+        val commitCalls = mutableListOf<Pair<InProgressStrokeId, StrokeCommitSource>>()
+        val handoffCalls = mutableListOf<InProgressStrokeId>()
+        val drainCalls = mutableListOf<Set<InProgressStrokeId>>()
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            callbackDispatcher = dispatcher,
+            clock = { dispatcher.currentTimeMs },
+            commitPendingStrokeOnce = { committedInkId, source ->
+                commitCalls += committedInkId to source
+                true
+            },
+            queueCommittedPendingStrokeHandoff = { _, queuedInkId, cleanupEvent ->
+                handoffCalls += queuedInkId
+                cleanupEvent?.recycle()
+                true
+            },
+            commitAndDrainFinishedSdkStrokes = { _, finished ->
+                val drained = requireNotNull(finished)
+                drainCalls += drained.keys
+                drained.size
+            },
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+
+        finishStroke(handler, state, inkView, inkId, 101)
+
+        assertEquals(listOf(inkId to StrokeCommitSource.PendingOnUp), commitCalls)
+        assertEquals(listOf(inkId), handoffCalls)
+        assertEquals(emptyList<Set<InProgressStrokeId>>(), drainCalls)
+        assertEquals(1, dispatcher.scheduledTaskCount())
+    }
+
+    @Test
+    fun actionUpClearsActiveStateWhenFinishInkStrokeThrows() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val dispatcher = TestInkStrokeInputCallbackDispatcher()
+        val inkId = InProgressStrokeId()
+        val backend = FinishingStrokeBackend(
+            finishedStrokes = linkedMapOf(),
+            strokeById = mapOf(101 to finishedStroke(101)),
+            throwOnFinishInkStroke = true,
+        )
+        val commitCalls = mutableListOf<StrokeCommitSource>()
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            callbackDispatcher = dispatcher,
+            clock = { dispatcher.currentTimeMs },
+            commitPendingStrokeOnce = { _, source ->
+                commitCalls += source
+                true
+            },
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+
+        finishStroke(handler, state, inkView, inkId, 101)
+
+        assertEquals(listOf(StrokeCommitSource.PendingOnUp), commitCalls)
+        assertNull(state.inProgressInkId)
+        assertNull(state.inProgressStrokeId)
+        assertEquals(-1, state.activePointerId)
+        assertTrue(backend.cancelInkStrokeCalls.contains(inkId))
+        assertEquals(0, dispatcher.scheduledTaskCount())
+    }
+
     @Test
     fun finishedInkDrainCoalescesMultiplePendingInkIdsIntoOneRetry() {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null)
@@ -79,6 +156,11 @@ class InkStrokeInputHandlerTest {
         backend: InkInputBackend,
         callbackDispatcher: InkStrokeInputCallbackDispatcher = TestInkStrokeInputCallbackDispatcher(),
         clock: () -> Long = { 0L },
+        commitPendingStrokeOnce: (InProgressStrokeId, StrokeCommitSource) -> Boolean = { _: InProgressStrokeId, _: StrokeCommitSource -> false },
+        queueCommittedPendingStrokeHandoff: (InProgressStrokesView, InProgressStrokeId, MotionEvent?) -> Boolean = { _: InProgressStrokesView, _: InProgressStrokeId, cleanupEvent: MotionEvent? ->
+            cleanupEvent?.recycle()
+            false
+        },
         commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int = { _: InProgressStrokesView, _: Map<InProgressStrokeId, InkStroke>? -> 0 },
     ): InkStrokeInputHandler {
         return InkStrokeInputHandler(
@@ -87,7 +169,8 @@ class InkStrokeInputHandlerTest {
             currentStrokeUnitLengthCm = { 0.01f },
             displayRefreshRate = { 60f },
             isSamsungSpenLike = { false },
-            commitPendingStrokeOnce = { _: InProgressStrokeId, _: StrokeCommitSource -> false },
+            commitPendingStrokeOnce = commitPendingStrokeOnce,
+            queueCommittedPendingStrokeHandoff = queueCommittedPendingStrokeHandoff,
             commitPendingStrokeAfterSdkUnavailable = { _: InProgressStrokesView, _: InProgressStrokeId, _: MotionEvent? -> false },
             commitAndDrainFinishedSdkStrokes = commitAndDrainFinishedSdkStrokes,
             commitOrQueueFinishedStroke = {},
@@ -244,9 +327,11 @@ class InkStrokeInputHandlerTest {
     private class FinishingStrokeBackend(
         val finishedStrokes: LinkedHashMap<InProgressStrokeId, InkStroke>,
         private val strokeById: Map<Int, Stroke>,
+        private val throwOnFinishInkStroke: Boolean = false,
     ) : InkInputBackend {
         override val name: String = "test"
         override val displayName: String = "Test"
+        val cancelInkStrokeCalls = mutableListOf<InProgressStrokeId>()
 
         override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) = Unit
         override fun createInkBrush(brush: Brush): InkBrush = throw UnsupportedOperationException()
@@ -305,8 +390,14 @@ class InkStrokeInputHandlerTest {
             strokeId: InProgressStrokeId,
             predictedEvent: MotionEvent?,
         ) = Unit
-        override fun finishInkStroke(view: InProgressStrokesView, event: MotionEvent, pointerId: Int, strokeId: InProgressStrokeId) = Unit
-        override fun cancelInkStroke(view: InProgressStrokesView, strokeId: InProgressStrokeId, event: MotionEvent) = Unit
+        override fun finishInkStroke(view: InProgressStrokesView, event: MotionEvent, pointerId: Int, strokeId: InProgressStrokeId) {
+            if (throwOnFinishInkStroke) {
+                throw IllegalStateException("finish failed")
+            }
+        }
+        override fun cancelInkStroke(view: InProgressStrokesView, strokeId: InProgressStrokeId, event: MotionEvent) {
+            cancelInkStrokeCalls += strokeId
+        }
         override fun getFinishedInkStrokes(view: InProgressStrokesView): Map<InProgressStrokeId, InkStroke> = LinkedHashMap(finishedStrokes)
         override fun removeFinishedInkStrokes(view: InProgressStrokesView, ids: Set<InProgressStrokeId>) = Unit
     }
