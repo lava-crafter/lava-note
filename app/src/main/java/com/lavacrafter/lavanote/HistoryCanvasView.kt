@@ -116,6 +116,8 @@ class HistoryCanvasView : View {
     @Volatile
     private var lastSnapshotInvalidateUptimeMs: Long = 0L
     @Volatile
+    private var pendingSnapshotInvalidate: Boolean = false
+    @Volatile
     private var pendingSettleInvalidate: Boolean = false
     @Volatile
     private var pendingStableRenderScaleApply: Boolean = false
@@ -140,8 +142,18 @@ class HistoryCanvasView : View {
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
+            cancelSnapshotInvalidate()
             postInvalidateOnAnimation()
         }
+    }
+    private val snapshotInvalidateRunnable = Runnable {
+        pendingSnapshotInvalidate = false
+        if (shouldDeferSnapshotInvalidate()) {
+            scheduleSettleInvalidateIfNeeded()
+            return@Runnable
+        }
+        lastSnapshotInvalidateUptimeMs = SystemClock.uptimeMillis()
+        postInvalidateOnAnimation()
     }
     private val stableRenderScaleApplyRunnable = Runnable {
         pendingStableRenderScaleApply = false
@@ -231,26 +243,10 @@ class HistoryCanvasView : View {
         setWillNotDraw(false)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
-            if (shouldDeferSnapshotInvalidate()) {
-                return@setOnSnapshotCachedListener
-            }
-            val now = SystemClock.uptimeMillis()
-            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
-                return@setOnSnapshotCachedListener
-            }
-            lastSnapshotInvalidateUptimeMs = now
-            postInvalidateOnAnimation()
+            scheduleSnapshotInvalidate()
         }
         com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared().setOnSnapshotCachedListener {
-            if (shouldDeferSnapshotInvalidate()) {
-                return@setOnSnapshotCachedListener
-            }
-            val now = SystemClock.uptimeMillis()
-            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
-                return@setOnSnapshotCachedListener
-            }
-            lastSnapshotInvalidateUptimeMs = now
-            postInvalidateOnAnimation()
+            scheduleSnapshotInvalidate()
         }
     }
 
@@ -561,6 +557,7 @@ class HistoryCanvasView : View {
     }
 
     override fun onDetachedFromWindow() {
+        cancelSnapshotInvalidate()
         cancelSettleInvalidate()
         cancelStableRenderScaleApply()
         cancelDeferredHistoryCatchUp()
@@ -653,6 +650,34 @@ class HistoryCanvasView : View {
         pendingSettleInvalidate = false
     }
 
+    private fun scheduleSnapshotInvalidate() {
+        if (shouldDeferSnapshotInvalidate()) {
+            scheduleSettleInvalidateIfNeeded()
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val elapsedMs = now - lastSnapshotInvalidateUptimeMs
+        if (elapsedMs >= SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
+            cancelSnapshotInvalidate()
+            lastSnapshotInvalidateUptimeMs = now
+            postInvalidateOnAnimation()
+            return
+        }
+        if (pendingSnapshotInvalidate) {
+            return
+        }
+        pendingSnapshotInvalidate = true
+        postDelayed(snapshotInvalidateRunnable, SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS - elapsedMs)
+    }
+
+    private fun cancelSnapshotInvalidate() {
+        if (!pendingSnapshotInvalidate) {
+            return
+        }
+        removeCallbacks(snapshotInvalidateRunnable)
+        pendingSnapshotInvalidate = false
+    }
+
     private fun cancelStableRenderScaleApply() {
         if (!pendingStableRenderScaleApply) {
             return
@@ -705,7 +730,6 @@ class HistoryCanvasView : View {
                     .thenByDescending { it.overlapHeight }
                     .thenBy { it.centerOffset }
             )
-            .take(2)
             .mapTo(linkedSetOf()) { it.pageIndex }
     }
 
