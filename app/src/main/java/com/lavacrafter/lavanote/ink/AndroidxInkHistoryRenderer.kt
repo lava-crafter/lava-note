@@ -63,6 +63,7 @@ data class InkHistoryRenderState(
     val renderPageBackgrounds: Boolean = true,
     val deferCacheMisses: Boolean = false,
     val onCacheMissDeferred: (() -> Unit)? = null,
+    val onPdfHighQualityCatchUpNeeded: (() -> Unit)? = null,
     val onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null,
     val historyTileInvalidation: HistoryTileInvalidation? = null,
 ) {

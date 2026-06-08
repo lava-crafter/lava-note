@@ -54,6 +54,7 @@ internal data class PdfBitmapCacheKey(
 internal data class PdfRenderRequest(
     val identity: PdfPageIdentity,
     val sourceFile: File,
+    val canvasPageIndex: Int = identity.pageIndex,
     val widthPx: Int,
     val heightPx: Int,
     val quality: PdfRenderQuality,

@@ -142,8 +142,11 @@ class HistoryCanvasView : View {
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
+            logDebug("pdfSettleRefresh: fired reason=settled")
             cancelSnapshotInvalidate()
             postInvalidateOnAnimation()
+        } else {
+            logDebug("pdfSettleRefresh: skipped reason=interacting")
         }
     }
     private val snapshotInvalidateRunnable = Runnable {
@@ -157,8 +160,14 @@ class HistoryCanvasView : View {
     }
     private val stableRenderScaleApplyRunnable = Runnable {
         pendingStableRenderScaleApply = false
-        if (!shouldHoldStableRenderScale()) {
-            applyRequestedRenderScaleBucket()
+        if (shouldHoldStableRenderScale()) {
+            logDebug("pdfSettleRefresh: scheduled reason=stable_scale_hold")
+            scheduleStableRenderScaleApplyIfNeeded()
+            return@Runnable
+        }
+        if (applyRequestedRenderScaleBucket()) {
+            logDebug("pdfSettleRefresh: fired reason=stable_scale_applied")
+            schedulePdfHighQualityCatchUp()
         }
     }
     private val deferredHistoryCatchUpRunnable = Runnable {
@@ -446,6 +455,7 @@ class HistoryCanvasView : View {
             pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
+            onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
             onRenderedStrokeIds = onRenderedStrokeIds,
             historyTileInvalidation = historyDirtyRegionTracker,
         )
@@ -545,6 +555,7 @@ class HistoryCanvasView : View {
                 pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
                 deferCacheMisses = isRealtimeInputActive(),
                 onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
+                onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
                 onRenderedStrokeIds = onRenderedStrokeIds,
                 historyTileInvalidation = historyDirtyRegionTracker,
             )
@@ -578,6 +589,36 @@ class HistoryCanvasView : View {
         pendingDeferredHistoryCatchUp = true
         logDebug("historyCatchUp: cacheMissDeferred active=${isRealtimeInputActive()} delay=$delayMs")
         postDelayed(deferredHistoryCatchUpRunnable, delayMs)
+    }
+
+    private fun schedulePdfHighQualityCatchUp() {
+        when {
+            isRealtimeInputActive() -> {
+                logDebug("pdfSettleRefresh: scheduled reason=realtime_defer")
+                scheduleDeferredHistoryCatchUp()
+            }
+
+            isInteracting -> {
+                logDebug("pdfSettleRefresh: skipped reason=interacting")
+            }
+
+            isEffectivelyInteracting() || isFastScrolling || isPdfZoomingOutActive() || isViewportScaleUnsettled() -> {
+                val reason = when {
+                    isFastScrolling -> "fast_scroll"
+                    isPdfZoomingOutActive() -> "zooming_out"
+                    isViewportScaleUnsettled() -> "scale_unsettled"
+                    else -> "settle_wait"
+                }
+                logDebug("pdfSettleRefresh: scheduled reason=$reason")
+                scheduleSettleInvalidateIfNeeded()
+                scheduleStableRenderScaleApplyIfNeeded()
+            }
+
+            else -> {
+                logDebug("pdfSettleRefresh: fired reason=visible_high_quality_incomplete")
+                scheduleSnapshotInvalidate()
+            }
+        }
     }
 
     private fun cancelDeferredHistoryCatchUp() {
@@ -628,6 +669,7 @@ class HistoryCanvasView : View {
         val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
         val remainingMs = (TRANSFORM_ACTIVE_WINDOW_MS - elapsedMs).coerceAtLeast(0L)
         pendingSettleInvalidate = true
+        logDebug("pdfSettleRefresh: scheduled reason=settle delay=${remainingMs + SETTLE_INVALIDATE_MARGIN_MS}")
         postDelayed(settleInvalidateRunnable, remainingMs + SETTLE_INVALIDATE_MARGIN_MS)
     }
 

@@ -87,6 +87,93 @@ class HistoryCanvasViewTest {
         assertEquals(setOf(0, 1, 2), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
     }
 
+    @Test
+    fun snapshotRenderStateDisablesHighQualityPagesWhileInteracting() {
+        val view = testHistoryCanvasView()
+        val layout = PageLayout.build(
+            pageContents = emptyList(),
+            defaultPageWidthPx = 100f,
+            defaultPageHeightPx = 100f,
+            pageGapPx = 10f,
+            minimumPageCount = 3,
+        )
+
+        view.initData(DrawingData())
+        view.pageLayout = layout
+        view.viewportRect = RectF(0f, 0f, 100f, 220f)
+        view.setInteracting(true)
+
+        assertEquals(emptySet<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
+    }
+
+    @Test
+    fun snapshotRenderStateDisablesHighQualityPagesWhenScaleUnsettled() {
+        val view = testHistoryCanvasView()
+        val layout = PageLayout.build(
+            pageContents = emptyList(),
+            defaultPageWidthPx = 100f,
+            defaultPageHeightPx = 100f,
+            pageGapPx = 10f,
+            minimumPageCount = 3,
+        )
+
+        view.initData(DrawingData())
+        view.pageLayout = layout
+        view.viewportRect = RectF(0f, 0f, 100f, 220f)
+        view.setViewportTransform(CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f))
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+
+        assertEquals(emptySet<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
+    }
+
+    @Test
+    fun schedulePdfHighQualityCatchUpStableTriggersSnapshotInvalidate() {
+        val view = testHistoryCanvasView()
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+
+        invokePrivate(view, "schedulePdfHighQualityCatchUp")
+
+        assertTrue(getPrivateLong(view, "lastSnapshotInvalidateUptimeMs") > 0L)
+    }
+
+    @Test
+    fun schedulePdfHighQualityCatchUpDuringRealtimeDefersWork() {
+        val view = testHistoryCanvasView()
+        view.markRealtimeInputActive()
+
+        invokePrivate(view, "schedulePdfHighQualityCatchUp")
+
+        assertTrue(getPrivateBoolean(view, "pendingDeferredHistoryCatchUp"))
+    }
+
+    @Test
+    fun stableRenderScaleApplyRunnableReschedulesWhileHoldRemainsActive() {
+        val view = testHistoryCanvasView()
+
+        view.setInteracting(true)
+        view.setRenderScaleBucket(2f)
+
+        assertTrue(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
+        runPrivateRunnable(view, "stableRenderScaleApplyRunnable")
+
+        assertTrue(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
+    }
+
+    @Test
+    fun stableRenderScaleApplyRunnableAppliesScaleAndSchedulesCatchUpWhenStable() {
+        val view = testHistoryCanvasView()
+
+        view.setInteracting(true)
+        view.setRenderScaleBucket(2f)
+        view.setInteracting(false)
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+
+        runPrivateRunnable(view, "stableRenderScaleApplyRunnable")
+
+        assertEquals(2f, getPrivateFloat(view, "renderScaleBucket"), 0.0001f)
+        assertFalse(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
+    }
+
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
         return HistoryCanvasRenderInputs(
             drawingData = drawingData,
@@ -118,6 +205,13 @@ class HistoryCanvasViewTest {
         }
     }
 
+    private fun runPrivateRunnable(target: Any, fieldName: String) {
+        val runnable = target.javaClass.getDeclaredField(fieldName).apply {
+            isAccessible = true
+        }.get(target) as Runnable
+        runnable.run()
+    }
+
     private fun setPrivateLong(target: Any, fieldName: String, value: Long) {
         target.javaClass.getDeclaredField(fieldName).apply {
             isAccessible = true
@@ -135,6 +229,12 @@ class HistoryCanvasViewTest {
         return target.javaClass.getDeclaredField(fieldName).apply {
             isAccessible = true
         }.getBoolean(target)
+    }
+
+    private fun getPrivateFloat(target: Any, fieldName: String): Float {
+        return target.javaClass.getDeclaredField(fieldName).apply {
+            isAccessible = true
+        }.getFloat(target)
     }
 
     private class FakeHistoryRenderer : InkHistoryRenderer {

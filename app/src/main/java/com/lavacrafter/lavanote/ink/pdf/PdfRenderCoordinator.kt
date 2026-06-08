@@ -130,7 +130,7 @@ internal class PdfRenderCoordinator private constructor(
 
     private data class PdfViewportContext(
         val noteId: Long,
-        val currentPageIndex: Int,
+        val currentCanvasPageIndex: Int,
         val scrollDirection: ScrollDirection,
         val isFastScrolling: Boolean,
         val isInteracting: Boolean,
@@ -173,9 +173,15 @@ internal class PdfRenderCoordinator private constructor(
         }
     }
 
+    private fun debugDecisionLog(message: () -> String) {
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, message())
+        }
+    }
+
     fun updateViewportContext(
         noteId: Long,
-        currentPageIndex: Int,
+        currentCanvasPageIndex: Int,
         scrollDirection: ScrollDirection,
         isFastScrolling: Boolean,
         isInteracting: Boolean,
@@ -184,7 +190,7 @@ internal class PdfRenderCoordinator private constructor(
     ) {
         val context = PdfViewportContext(
             noteId = noteId,
-            currentPageIndex = currentPageIndex,
+            currentCanvasPageIndex = currentCanvasPageIndex,
             scrollDirection = scrollDirection,
             isFastScrolling = isFastScrolling,
             isInteracting = isInteracting,
@@ -198,7 +204,7 @@ internal class PdfRenderCoordinator private constructor(
             cancelStaleHighWorkLocked(noteId, generation)
             pumpQueueLocked()
             debugRenderLog {
-                "viewportUpdate noteId=$noteId currentPageIndex=$currentPageIndex generation=$generation stableRenderScale=$stableRenderScale isInteracting=$isInteracting isFastScrolling=$isFastScrolling queued=${queuedJobSummaryLocked(noteId)} inFlight=${inFlightJobSummaryLocked(noteId)} cache=${cacheSummary()}"
+                "viewportUpdate noteId=$noteId currentCanvasPageIndex=$currentCanvasPageIndex generation=$generation stableRenderScale=$stableRenderScale isInteracting=$isInteracting isFastScrolling=$isFastScrolling queued=${queuedJobSummaryLocked(noteId)} inFlight=${inFlightJobSummaryLocked(noteId)} cache=${cacheSummary()}"
             }
         }
     }
@@ -287,11 +293,10 @@ internal class PdfRenderCoordinator private constructor(
         val minScale = request.scaleBucket * minScaleRatio
         val candidates = candidateSnapshotsForIdentity(identity, request.quality).filter { snapshot ->
             val key = snapshot.cacheKey
-            key.isWholePage && key.scaleBucket <= request.scaleBucket && key.scaleBucket >= minScale
+            key.isWholePage && key.scaleBucket >= minScale
         }
 
-        // Return the one with the largest scale <= request.scaleBucket,
-        // but only if it is sufficiently close to avoid obvious upscaling blur.
+        // Phase 4 prefers any usable cached whole-page PDF coverage over blank paper.
         return candidates
             .maxByOrNull { it.cacheKey.scaleBucket }
     }
@@ -319,7 +324,7 @@ internal class PdfRenderCoordinator private constructor(
         return when {
             quality == PdfRenderQuality.HIGH && !isWholePage -> 0.95f
             quality == PdfRenderQuality.HIGH -> 0.9f
-            isWholePage -> 0.8f
+            isWholePage -> 0.7f
             else -> 0.9f
         }
     }
@@ -626,7 +631,7 @@ internal class PdfRenderCoordinator private constructor(
 
     private fun shouldDropJobLocked(job: PdfRenderJob): Boolean {
         val reason = dropReasonForJobLocked(job) ?: return false
-        debugRenderLog {
+        debugDecisionLog {
             "dropJob noteId=${job.request.identity.noteId} page=${job.request.identity.pageIndex} quality=${job.request.quality} wholePage=${job.request.isWholePage} reason=$reason generation=${job.generation} distance=${job.distanceToViewport} queued=${queuedJobSummaryLocked(job.request.identity.noteId)} inFlight=${inFlightJobSummaryLocked(job.request.identity.noteId)}"
         }
         return true
@@ -731,7 +736,7 @@ internal class PdfRenderCoordinator private constructor(
                     context.isFastScrolling -> "fast_scrolling"
                     else -> "interacting"
                 }
-                debugRenderLog {
+                debugDecisionLog {
                     "cancelInFlightHigh noteId=$noteId page=${key.identity.pageIndex} reason=$reason jobGeneration=$jobGeneration currentGeneration=$generation"
                 }
                 deferred.cancel()
@@ -817,8 +822,10 @@ internal class PdfRenderCoordinator private constructor(
         request: PdfRenderRequest,
         viewportContext: PdfViewportContext?,
     ): Float {
-        val currentPage = viewportContext?.currentPageIndex ?: request.identity.pageIndex
-        return abs(request.identity.pageIndex - currentPage).toFloat()
+        return canvasPageDistance(
+            requestCanvasPageIndex = request.canvasPageIndex,
+            currentCanvasPageIndex = viewportContext?.currentCanvasPageIndex,
+        )
     }
 
     private fun directionBias(
@@ -826,7 +833,7 @@ internal class PdfRenderCoordinator private constructor(
         viewportContext: PdfViewportContext?,
     ): Int {
         val context = viewportContext ?: return 0
-        val delta = request.identity.pageIndex - context.currentPageIndex
+        val delta = request.canvasPageIndex - context.currentCanvasPageIndex
         return when (context.scrollDirection) {
             ScrollDirection.Down -> when {
                 delta > 0 -> 1
@@ -1021,15 +1028,15 @@ internal class PdfRenderCoordinator private constructor(
         if (context == null) {
             return Long.MAX_VALUE / 4
         }
-        val pageDistance = abs(key.identity.pageIndex - context.currentPageIndex).toLong()
+        val pageDistance = abs(key.identity.pageIndex - context.currentCanvasPageIndex).toLong()
         val qualityPenalty = when (quality) {
             PdfRenderQuality.HIGH -> 3L
             PdfRenderQuality.MEDIUM -> 2L
             PdfRenderQuality.LOW -> 1L
         }
         val directionPenalty = when (context.scrollDirection) {
-            ScrollDirection.Down -> if (key.identity.pageIndex < context.currentPageIndex) 2L else 0L
-            ScrollDirection.Up -> if (key.identity.pageIndex > context.currentPageIndex) 2L else 0L
+            ScrollDirection.Down -> if (key.identity.pageIndex < context.currentCanvasPageIndex) 2L else 0L
+            ScrollDirection.Up -> if (key.identity.pageIndex > context.currentCanvasPageIndex) 2L else 0L
             ScrollDirection.None -> 0L
         }
         val viewportPenalty = if (!key.isWholePage) 1L else 0L
@@ -1212,4 +1219,12 @@ internal class PdfRenderCoordinator private constructor(
         }
         return canonicalPath.endsWith(File.separator + noteId.toString()) || canonicalPath.contains("/$noteId/")
     }
+}
+
+internal fun canvasPageDistance(
+    requestCanvasPageIndex: Int,
+    currentCanvasPageIndex: Int?,
+): Float {
+    val currentPage = currentCanvasPageIndex ?: requestCanvasPageIndex
+    return abs(requestCanvasPageIndex - currentPage).toFloat()
 }
