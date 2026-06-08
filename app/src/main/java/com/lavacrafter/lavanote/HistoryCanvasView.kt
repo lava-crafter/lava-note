@@ -468,11 +468,11 @@ class HistoryCanvasView : View {
     }
 
     fun addStroke(stroke: com.lavacrafter.notes.manager.Stroke) {
-        rebuildHistory()
+        rebuildHistory(HistoryInvalidationScope.strokeAdded(stroke))
     }
 
     fun removeStrokes(toRemove: List<com.lavacrafter.notes.manager.Stroke>) {
-        rebuildHistory()
+        rebuildHistory(HistoryInvalidationScope.strokesRemoved(toRemove))
     }
 
     fun rebuildHistory(invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full) {

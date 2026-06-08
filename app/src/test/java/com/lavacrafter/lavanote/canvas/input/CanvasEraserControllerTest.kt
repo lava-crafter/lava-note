@@ -43,27 +43,7 @@ class CanvasEraserControllerTest {
             compactNow = { null },
             currentBranchIdProvider = { "main" },
             noteId = 1L,
-            contentRepository = object : DocumentSource {
-                override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
-
-                override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot = throw UnsupportedOperationException()
-
-                override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = null
-
-                override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
-
-                override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
-                    persistedIds = targetIds
-                }
-
-                override suspend fun appendClear(noteId: Long) = Unit
-
-                override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = null
-
-                override fun deleteNoteFiles(noteId: Long) = Unit
-
-                override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = Unit
-            },
+            contentRepository = testDocumentSource(onAppendRemoveMany = { persistedIds = it }),
             pendingOperationCount = AtomicInteger(0),
         )
 
@@ -84,6 +64,43 @@ class CanvasEraserControllerTest {
         assertEquals(listOf(7), persistedIds)
     }
 
+    @Test
+    fun handleMoveUsesScreenStableRadiusAcrossZoomLevels() {
+        val requestedRadii = mutableListOf<Float>()
+        val controller = CanvasEraserController(
+            state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
+            eraseStrokesAt = { _, _, radius, _ ->
+                requestedRadii += radius
+                emptyList()
+            },
+            eraserSizeProvider = { 40f },
+            historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { _, _ -> }),
+            persistChanges = { _, block -> runBlocking { block() }; Job() },
+            recordPendingOperation = {},
+            compactNow = { null },
+            currentBranchIdProvider = { "main" },
+            noteId = 1L,
+            contentRepository = testDocumentSource(),
+            pendingOperationCount = AtomicInteger(0),
+        )
+
+        val event = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_MOVE, 10f, 20f, 0)
+        try {
+            listOf(0.5f, 1f, 2f, 4f).forEach { scale ->
+                controller.handleMove(
+                    pointerIndex = 0,
+                    eraserPageIndex = 2,
+                    currentScale = scale,
+                    documentEvent = event,
+                )
+            }
+        } finally {
+            event.recycle()
+        }
+
+        assertEquals(listOf(40f, 20f, 10f, 5f), requestedRadii)
+    }
+
     private fun testStroke(id: Int): Stroke {
         return Stroke(
             id = id,
@@ -91,6 +108,32 @@ class CanvasEraserControllerTest {
             inkStroke = allocateWithoutConstructor(InkStroke::class.java),
             pageIndex = 0,
         )
+    }
+
+    private fun testDocumentSource(
+        onAppendRemoveMany: (List<Int>) -> Unit = {},
+    ): DocumentSource {
+        return object : DocumentSource {
+            override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
+
+            override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot = throw UnsupportedOperationException()
+
+            override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = null
+
+            override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
+
+            override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
+                onAppendRemoveMany(targetIds)
+            }
+
+            override suspend fun appendClear(noteId: Long) = Unit
+
+            override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = null
+
+            override fun deleteNoteFiles(noteId: Long) = Unit
+
+            override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = Unit
+        }
     }
 
     @Suppress("UNCHECKED_CAST")
