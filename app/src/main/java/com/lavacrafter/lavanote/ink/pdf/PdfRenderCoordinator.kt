@@ -55,8 +55,11 @@ internal class PdfRenderCoordinator private constructor(
 ) {
     companion object {
         private const val TAG: String = "PdfRenderCoordinator"
-        private const val CACHE_BUDGET_DIVISOR: Int = 4
-        private const val MAX_CACHE_MB: Long = 256L
+        private const val DEFAULT_CACHE_BUDGET_DIVISOR: Int = 4
+        private const val HIGH_MEMORY_CACHE_BUDGET_DIVISOR: Int = 3
+        private const val DEFAULT_MAX_CACHE_MB: Long = 256L
+        private const val HIGH_MEMORY_MAX_CACHE_MB: Long = 384L
+        private const val HIGH_MEMORY_THRESHOLD_MB: Int = 256
         private const val MIN_CACHE_MB: Long = 32L
         private const val FAILURE_COOLDOWN_MS: Long = 2_000L
         private const val DOCUMENT_HOLD_LIMIT: Int = 4
@@ -139,23 +142,48 @@ internal class PdfRenderCoordinator private constructor(
         val lastUpdatedUptimeMs: Long,
     )
 
+    internal data class PdfCacheBudgetConfig(
+        val totalBudgetBytes: Int,
+        val lowQualityBudgetBytes: Int,
+        val mediumQualityBudgetBytes: Int,
+        val highQualityBudgetBytes: Int,
+        val isHighMemoryDevice: Boolean,
+    )
+
     init {
         val activityManager = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
         val memoryClassMb: Int = activityManager?.memoryClass ?: 128
-        val cacheBudgetBytes: Long = max(
-            MIN_CACHE_MB * 1024L * 1024L,
-            min(
-                MAX_CACHE_MB * 1024L * 1024L,
-                (memoryClassMb.toLong() * 1024L * 1024L) / CACHE_BUDGET_DIVISOR,
-            ),
-        )
-        val normalizedBudgetBytes = cacheBudgetBytes.toInt()
-        lowQualityBudgetBytes = max(8 * 1024 * 1024, (normalizedBudgetBytes * 0.20f).roundToInt())
-        mediumQualityBudgetBytes = max(8 * 1024 * 1024, (normalizedBudgetBytes * 0.35f).roundToInt())
-        highQualityBudgetBytes = max(8 * 1024 * 1024, normalizedBudgetBytes - lowQualityBudgetBytes - mediumQualityBudgetBytes)
+        val budgetConfig = resolveCacheBudgetConfig(memoryClassMb)
+        lowQualityBudgetBytes = budgetConfig.lowQualityBudgetBytes
+        mediumQualityBudgetBytes = budgetConfig.mediumQualityBudgetBytes
+        highQualityBudgetBytes = budgetConfig.highQualityBudgetBytes
         lowQualityCache = buildCache(lowQualityBudgetBytes, PdfRenderQuality.LOW)
         mediumQualityCache = buildCache(mediumQualityBudgetBytes, PdfRenderQuality.MEDIUM)
         highQualityCache = buildCache(highQualityBudgetBytes, PdfRenderQuality.HIGH)
+    }
+
+    internal fun resolveCacheBudgetConfig(memoryClassMb: Int): PdfCacheBudgetConfig {
+        val normalizedMemoryClassMb = memoryClassMb.coerceAtLeast(MIN_CACHE_MB.toInt())
+        val highMemoryDevice = normalizedMemoryClassMb >= HIGH_MEMORY_THRESHOLD_MB
+        val divisor = if (highMemoryDevice) HIGH_MEMORY_CACHE_BUDGET_DIVISOR else DEFAULT_CACHE_BUDGET_DIVISOR
+        val maxCacheMb = if (highMemoryDevice) HIGH_MEMORY_MAX_CACHE_MB else DEFAULT_MAX_CACHE_MB
+        val totalBudgetBytes = max(
+            MIN_CACHE_MB * 1024L * 1024L,
+            min(
+                maxCacheMb * 1024L * 1024L,
+                (normalizedMemoryClassMb.toLong() * 1024L * 1024L) / divisor,
+            ),
+        ).toInt()
+        val lowBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.20f).roundToInt())
+        val mediumBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.35f).roundToInt())
+        val highBudgetBytes = max(8 * 1024 * 1024, totalBudgetBytes - lowBudgetBytes - mediumBudgetBytes)
+        return PdfCacheBudgetConfig(
+            totalBudgetBytes = totalBudgetBytes,
+            lowQualityBudgetBytes = lowBudgetBytes,
+            mediumQualityBudgetBytes = mediumBudgetBytes,
+            highQualityBudgetBytes = highBudgetBytes,
+            isHighMemoryDevice = highMemoryDevice,
+        )
     }
 
     private var onSnapshotCached: ((PdfBitmapCacheKey) -> Unit)? = null

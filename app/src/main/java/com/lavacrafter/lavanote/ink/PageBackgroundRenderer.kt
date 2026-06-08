@@ -41,7 +41,8 @@ class PageBackgroundRenderer(context: Context) {
         private const val TAG: String = "PageBackgroundRenderer"
         private const val RENDER_SCALE_STEP: Float = 0.25f
         private const val LOW_QUALITY_WHOLE_PAGE_SCALE: Float = 0.75f
-        private const val MEDIUM_QUALITY_WHOLE_PAGE_SCALE: Float = 1.0f
+        // Phase 4: keep medium fallback visibly usable on large zoom factors.
+        private const val MEDIUM_QUALITY_WHOLE_PAGE_SCALE: Float = 2.0f
         private const val MEDIUM_QUALITY_PREFETCH_RADIUS: Int = 2
         private const val LOW_QUALITY_PREFETCH_RADIUS: Int = 4
         private const val MAX_TILE_RENDER_DIMENSION: Int = 4096
@@ -318,6 +319,7 @@ class PageBackgroundRenderer(context: Context) {
             deferredCacheMissTriggered = true
             onCacheMissDeferred?.invoke()
         }
+        val wholePageFallbackKey = fallbackResolution.snapshot?.cacheKey?.takeIf { it.isWholePage }
 
         var requestedHighQualityTiles = 0
         var highQualityCacheHits = 0
@@ -357,6 +359,9 @@ class PageBackgroundRenderer(context: Context) {
                     deferredCacheMissTriggered = true
                     onCacheMissDeferred?.invoke()
                 }
+                return@forEach
+            }
+            if (wholePageFallbackKey != null && resolvedSnapshot.cacheKey == wholePageFallbackKey) {
                 return@forEach
             }
             drawTileBitmap(
@@ -728,6 +733,18 @@ class PageBackgroundRenderer(context: Context) {
             return false
         }
 
+        if (snapshot.cacheKey.isWholePage) {
+            // Anchor whole-page fallback to the page rect so interaction-time
+            // movement reuses the same page mapping instead of re-sampling a
+            // cropped source rect each frame.
+            return drawWholePageBitmap(
+                canvas = canvas,
+                snapshot = snapshot,
+                pageRect = pageRect,
+                clipRect = destinationRect,
+            )
+        }
+
         val key = snapshot.cacheKey
         val scale = key.scaleBucket.coerceAtLeast(0.001f)
         val pageLocalLeft = destinationRect.left - pageRect.left
@@ -760,6 +777,26 @@ class PageBackgroundRenderer(context: Context) {
         }
 
         canvas.drawBitmap(snapshot.bitmap, srcRect, adjustedDestinationRect, bitmapPaint)
+        return true
+    }
+
+    private fun drawWholePageBitmap(
+        canvas: Canvas,
+        snapshot: com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot,
+        pageRect: RectF,
+        clipRect: RectF,
+    ): Boolean {
+        val boundedClipRect = RectF(clipRect)
+        if (!boundedClipRect.intersect(pageRect) || boundedClipRect.width() <= 0f || boundedClipRect.height() <= 0f) {
+            return false
+        }
+        val saveCount = canvas.save()
+        try {
+            canvas.clipRect(boundedClipRect)
+            canvas.drawBitmap(snapshot.bitmap, null, pageRect, bitmapPaint)
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
         return true
     }
 
