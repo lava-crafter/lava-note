@@ -786,17 +786,8 @@ class PageBackgroundRenderer(context: Context) {
         pageRect: RectF,
         clipRect: RectF,
     ): Boolean {
-        val boundedClipRect = RectF(clipRect)
-        if (!boundedClipRect.intersect(pageRect) || boundedClipRect.width() <= 0f || boundedClipRect.height() <= 0f) {
-            return false
-        }
-        val saveCount = canvas.save()
-        try {
-            canvas.clipRect(boundedClipRect)
-            canvas.drawBitmap(snapshot.bitmap, null, pageRect, bitmapPaint)
-        } finally {
-            canvas.restoreToCount(saveCount)
-        }
+        val drawMapping = resolveWholePageBitmapDrawMapping(snapshot, pageRect, clipRect) ?: return false
+        canvas.drawBitmap(snapshot.bitmap, drawMapping.srcRect, drawMapping.destinationRect, bitmapPaint)
         return true
     }
 
@@ -1101,4 +1092,50 @@ class PageBackgroundRenderer(context: Context) {
         }
         return tiles
     }
+}
+
+internal data class WholePageBitmapDrawMapping(
+    val srcRect: android.graphics.Rect,
+    val destinationRect: RectF,
+)
+
+internal fun resolveWholePageBitmapDrawMapping(
+    snapshot: com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot,
+    pageRect: RectF,
+    destinationRect: RectF,
+): WholePageBitmapDrawMapping? {
+    if (!snapshot.cacheKey.isWholePage || destinationRect.width() <= 0f || destinationRect.height() <= 0f) {
+        return null
+    }
+    val scale = snapshot.cacheKey.scaleBucket.coerceAtLeast(0.001f)
+    val pageLocalLeft = destinationRect.left - pageRect.left
+    val pageLocalTop = destinationRect.top - pageRect.top
+    val rawSrcRect = android.graphics.Rect(
+        floor(pageLocalLeft * scale).toInt(),
+        floor(pageLocalTop * scale).toInt(),
+        ceil((pageLocalLeft + destinationRect.width()) * scale).toInt(),
+        ceil((pageLocalTop + destinationRect.height()) * scale).toInt(),
+    )
+    val srcRect = android.graphics.Rect(
+        rawSrcRect.left.coerceIn(0, snapshot.bitmap.width),
+        rawSrcRect.top.coerceIn(0, snapshot.bitmap.height),
+        rawSrcRect.right.coerceIn(0, snapshot.bitmap.width),
+        rawSrcRect.bottom.coerceIn(0, snapshot.bitmap.height),
+    )
+    if (srcRect.width() <= 0 || srcRect.height() <= 0) {
+        return null
+    }
+    val adjustedDestinationRect = RectF(destinationRect).apply {
+        left += (srcRect.left - rawSrcRect.left) / scale
+        top += (srcRect.top - rawSrcRect.top) / scale
+        right -= (rawSrcRect.right - srcRect.right) / scale
+        bottom -= (rawSrcRect.bottom - srcRect.bottom) / scale
+    }
+    if (adjustedDestinationRect.width() <= 0f || adjustedDestinationRect.height() <= 0f) {
+        return null
+    }
+    return WholePageBitmapDrawMapping(
+        srcRect = srcRect,
+        destinationRect = adjustedDestinationRect,
+    )
 }
