@@ -99,8 +99,21 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
         pivotY = 0f
         scaleX = scaleRatio
         scaleY = scaleRatio
-        translationX = presentedViewportTransform.offsetX - (baseTransform.offsetX * scaleRatio)
-        translationY = presentedViewportTransform.offsetY - (baseTransform.offsetY * scaleRatio)
+        translationX = (
+            (baseTransform.screenOriginDocumentX - presentedViewportTransform.screenOriginDocumentX) *
+                presentedViewportTransform.safeScale.toDouble()
+            ).toFloat()
+        translationY = if (presentedViewportTransform.invertYAxis) {
+            (
+                (presentedViewportTransform.screenOriginDocumentY - baseTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        } else {
+            (
+                (baseTransform.screenOriginDocumentY - presentedViewportTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        }
     }
 
     fun addStroke(stroke: Stroke) {

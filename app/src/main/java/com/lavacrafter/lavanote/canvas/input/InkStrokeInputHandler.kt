@@ -541,11 +541,11 @@ internal class InkStrokeInputHandler(
         val scale = viewport.safeScale.toDouble().coerceAtLeast(0.001)
         val sx = 1.0 / scale
         val sy = if (viewport.invertYAxis) -1.0 / scale else 1.0 / scale
-        val tx = -viewport.offsetX.toDouble() / scale - pageRect.left.toDouble()
+        val tx = viewport.screenOriginDocumentX - pageRect.left.toDouble()
         val ty = if (viewport.invertYAxis) {
-            viewport.offsetY.toDouble() / scale - pageRect.top.toDouble()
+            viewport.screenOriginDocumentY - pageRect.top.toDouble()
         } else {
-            -viewport.offsetY.toDouble() / scale - pageRect.top.toDouble()
+            viewport.screenOriginDocumentY - pageRect.top.toDouble()
         }
         return Matrix().apply {
             setValues(

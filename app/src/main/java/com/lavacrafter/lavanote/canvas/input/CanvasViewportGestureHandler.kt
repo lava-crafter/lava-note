@@ -29,6 +29,8 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.viewport.PreciseViewport
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 
 internal suspend fun PointerInputScope.handleViewportGestures(
     state: CanvasUiState,
@@ -37,11 +39,14 @@ internal suspend fun PointerInputScope.handleViewportGestures(
     fastScrollDragging: () -> Boolean,
     gesturesEnabled: () -> Boolean = { true },
     currentCanvasScale: () -> Float,
+    currentPreciseViewportPosition: () -> PreciseViewportPosition,
     minCanvasScale: () -> Float,
     viewportWidth: () -> Float,
     viewportHeight: () -> Float,
     cancelViewportFling: () -> Unit,
     normalizedViewportOffsets: (Float, Float, Float, Float, Float) -> Offset,
+    normalizedViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
+    applyPreciseViewportPosition: (PreciseViewportPosition) -> Unit,
     startViewportFling: (Float, Float, Float, Float) -> Unit,
     cancelHistoryPrefetch: () -> Unit,
     scheduleHistoryPrefetch: () -> Unit,
@@ -99,28 +104,32 @@ internal suspend fun PointerInputScope.handleViewportGestures(
                     val oldScale = currentCanvasScale()
                     val newScale = (oldScale * zoom).coerceIn(minCanvasScale(), 10f)
                     val centroid = event.calculateCentroid(useCurrent = false)
-                    val scaleRatio = newScale / oldScale
-                    val proposedOffsetX = (state.offsetX + pan.x - centroid.x) * scaleRatio + centroid.x
-                    val proposedOffsetY = (state.offsetY + pan.y - centroid.y) * scaleRatio + centroid.y
-                    val normalizedOffsets = normalizedViewportOffsets(
-                        proposedOffsetX,
-                        proposedOffsetY,
+                    val currentPosition = currentPreciseViewportPosition()
+                    val proposedPosition = PreciseViewport.applyGesture(
+                        current = currentPosition,
+                        centroid = centroid,
+                        pan = pan,
+                        nextScale = newScale,
+                    )
+                    val normalizedPosition = normalizedViewportPosition(
+                        proposedPosition.screenOriginDocumentX,
+                        proposedPosition.screenOriginDocumentY,
                         newScale,
                         viewportWidth(),
                         viewportHeight(),
                     )
+                    val proposedOffsetX = PreciseViewport.offsetX(proposedPosition)
+                    val proposedOffsetY = PreciseViewport.offsetY(proposedPosition)
                     val oldOffsetX = state.offsetX
                     val oldOffsetY = state.offsetY
-                    val newOffsetX = normalizedOffsets.x
-                    val newOffsetY = normalizedOffsets.y
+                    val newOffsetX = PreciseViewport.offsetX(normalizedPosition)
+                    val newOffsetY = PreciseViewport.offsetY(normalizedPosition)
                     val deltaOffsetX = newOffsetX - oldOffsetX
                     val deltaOffsetY = newOffsetY - oldOffsetY
                     if (abs(oldOffsetY) > 1_000_000f || abs(deltaOffsetY) == 0f) {
                         Log.d("CanvasScreen", "viewportPanPrecision gen=${viewportPanPrecisionGen++} pan=(${pan.x},${pan.y}) zoom=$zoom oldScale=$oldScale newScale=$newScale oldOffset=($oldOffsetX,$oldOffsetY) proposed=($proposedOffsetX,$proposedOffsetY) newOffset=($newOffsetX,$newOffsetY) delta=($deltaOffsetX,$deltaOffsetY) oldOffsetYDouble=${oldOffsetY.toDouble()} newOffsetYDouble=${newOffsetY.toDouble()} absOffsetYMagnitude=${abs(oldOffsetY)} viewportRect=($oldOffsetX,$oldOffsetY,${viewportWidth()},${viewportHeight()}) pageIndex=${pageIndexProvider()} isTransforming=${state.isTransforming} isFastScrolling=${fastScrollDragging()} validChanges=${validChanges.size} hasStylus=$hasStylus isMultiTouch=$isMultiTouch isSingleFingerTouch=$isSingleFingerTouch")
                     }
-                    state.scale = newScale
-                    state.offsetX = newOffsetX
-                    state.offsetY = newOffsetY
+                    applyPreciseViewportPosition(normalizedPosition)
                     validChanges.forEach { it.consume() }
                 }
             }

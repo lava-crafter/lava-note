@@ -23,6 +23,7 @@ import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.SelectionTransform
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.selection.SelectionSessionController
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.data.ImageObjectData
 
 internal data class CanvasSelectionOverlayInput(
@@ -236,23 +237,23 @@ internal class CanvasInputRouter(
 
     fun applyTouchNavigationGesture(
         event: MotionEvent,
-        currentScale: Float,
+        currentViewportPosition: PreciseViewportPosition,
         minCanvasScale: Float,
         viewportWidth: Float,
         viewportHeight: Float,
         normalizeViewportOffsets: (Float, Float, Float, Float, Float) -> Offset,
-        setScale: (Float) -> Unit,
-        setOffsets: (Float, Float) -> Unit,
+        normalizeViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
+        applyViewportPosition: (PreciseViewportPosition) -> Unit,
     ): Boolean {
         return touchNavigationHandler.applyTouchNavigationGesture(
             event = event,
-            currentScale = currentScale,
+            currentViewportPosition = currentViewportPosition,
             minCanvasScale = minCanvasScale,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight,
             normalizeViewportOffsets = normalizeViewportOffsets,
-            setScale = setScale,
-            setOffsets = setOffsets,
+            normalizeViewportPosition = normalizeViewportPosition,
+            applyViewportPosition = applyViewportPosition,
         )
     }
 }

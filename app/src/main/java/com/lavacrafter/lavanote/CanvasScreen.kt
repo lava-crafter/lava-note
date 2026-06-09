@@ -192,6 +192,8 @@ fun CanvasScreen(
     var scale by routeViewportState::scale
     var offsetX by routeViewportState::offsetX
     var offsetY by routeViewportState::offsetY
+    var preciseScreenOriginDocumentX by routeViewportState::preciseScreenOriginDocumentX
+    var preciseScreenOriginDocumentY by routeViewportState::preciseScreenOriginDocumentY
     var isTransforming by routeViewportState::isTransforming
 
     val toolbarRouteBindings = CanvasToolbarRouteBindings.from(toolState, brushState)
@@ -527,11 +529,13 @@ fun CanvasScreen(
     }
 
     val viewportScale = currentCanvasScale()
-    val viewportTransform = remember(viewportScale, offsetX, offsetY) {
+    val viewportTransform = remember(viewportScale, offsetX, offsetY, preciseScreenOriginDocumentX, preciseScreenOriginDocumentY) {
         CanvasViewportTransform(
             scale = viewportScale,
             offsetX = offsetX,
-            offsetY = offsetY
+            offsetY = offsetY,
+            screenOriginDocumentX = preciseScreenOriginDocumentX,
+            screenOriginDocumentY = preciseScreenOriginDocumentY,
         )
     }
     val viewportTransformState = rememberUpdatedState(viewportTransform)
@@ -695,8 +699,8 @@ fun CanvasScreen(
             viewportWidth = constraints.maxWidth.toFloat(),
             viewportHeight = constraints.maxHeight.toFloat(),
             pageLayout = pageLayout,
-            offsetX = offsetX,
-            offsetY = offsetY,
+            screenOriginDocumentX = preciseScreenOriginDocumentX,
+            screenOriginDocumentY = preciseScreenOriginDocumentY,
             viewportScale = scale,
             currentCanvasScale = currentCanvasScale(),
             topAnchorY = canvasTopInsetPx(),
@@ -712,7 +716,7 @@ fun CanvasScreen(
         val fastScrollDraggingState = rememberUpdatedState(fastScrollState.dragging)
         val currentScale = routeMetrics.currentScale
         val scrollProgress = fastScrollState.scrollProgress(
-            offsetY = offsetY,
+            viewportTopDocument = preciseScreenOriginDocumentY,
             documentHeightPx = viewportController.currentDocumentHeightPx(),
             currentScale = currentScale,
             viewportHeight = maxHeight,
@@ -770,18 +774,20 @@ fun CanvasScreen(
                 canvasTopGapPx = canvasTopGapPx,
             )
             if (toolbarBoundsPx != null && initialViewportSet && canvasDimensions != null) {
-                val normalizedOffsets = viewportController.normalizedViewportOffsets(
-                    proposedOffsetX = offsetX,
-                    proposedOffsetY = offsetY,
+                val normalizedPosition = viewportController.normalizedViewportPosition(
+                    proposedScreenOriginDocumentX = preciseScreenOriginDocumentX,
+                    proposedScreenOriginDocumentY = preciseScreenOriginDocumentY,
                     currentScale = currentCanvasScale(),
                     viewportWidth = maxWidth,
                     viewportHeight = maxHeight,
                     toolbarHeightPx = toolbarHeightPx,
                     canvasTopGapPx = canvasTopGapPx,
                 )
-                if (normalizedOffsets.x != offsetX || normalizedOffsets.y != offsetY) {
-                    offsetX = normalizedOffsets.x
-                    offsetY = normalizedOffsets.y
+                if (
+                    normalizedPosition.screenOriginDocumentX != preciseScreenOriginDocumentX ||
+                        normalizedPosition.screenOriginDocumentY != preciseScreenOriginDocumentY
+                ) {
+                    canvasUiState.updateViewport(normalizedPosition)
                 }
             }
         }
@@ -818,7 +824,7 @@ fun CanvasScreen(
             onApplyTouchNavigationGesture = { event ->
                 canvasInputRouter.applyTouchNavigationGesture(
                     event = event,
-                    currentScale = currentCanvasScale(),
+                    currentViewportPosition = viewportController.currentPreciseViewportPosition(),
                     minCanvasScale = minCanvasScale,
                     viewportWidth = maxWidth,
                     viewportHeight = maxHeight,
@@ -833,11 +839,20 @@ fun CanvasScreen(
                             canvasTopGapPx = canvasTopGapPx,
                         )
                     },
-                    setScale = { scale = it },
-                    setOffsets = { newOffsetX, newOffsetY ->
-                        offsetX = newOffsetX
-                        offsetY = newOffsetY
-                    }
+                    normalizeViewportPosition = { proposedDocumentX, proposedDocumentY, currentScale, viewportWidth, viewportHeight ->
+                        viewportController.normalizedViewportPosition(
+                            proposedScreenOriginDocumentX = proposedDocumentX,
+                            proposedScreenOriginDocumentY = proposedDocumentY,
+                            currentScale = currentScale,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                        )
+                    },
+                    applyViewportPosition = { position ->
+                        canvasUiState.updateViewport(position)
+                    },
                 )
             },
             onRealtimeInkInputActivity = ::markRealtimeInputActive,
@@ -855,6 +870,7 @@ fun CanvasScreen(
                     fastScrollDragging = { fastScrollDraggingState.value },
                     gesturesEnabled = { !modalUiVisible },
                     currentCanvasScale = ::currentCanvasScale,
+                    currentPreciseViewportPosition = viewportController::currentPreciseViewportPosition,
                     minCanvasScale = { minCanvasScale },
                     viewportWidth = { maxWidth },
                     viewportHeight = { maxHeight },
@@ -870,6 +886,18 @@ fun CanvasScreen(
                             canvasTopGapPx = canvasTopGapPx,
                         )
                     },
+                    normalizedViewportPosition = { proposedDocumentX, proposedDocumentY, currentScale, viewportWidth, viewportHeight ->
+                        viewportController.normalizedViewportPosition(
+                            proposedScreenOriginDocumentX = proposedDocumentX,
+                            proposedScreenOriginDocumentY = proposedDocumentY,
+                            currentScale = currentScale,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                        )
+                    },
+                    applyPreciseViewportPosition = { position -> canvasUiState.updateViewport(position) },
                     startViewportFling = { velocityX, velocityY, viewportWidth, viewportHeight ->
                         viewportController.startFling(
                             velocityX = velocityX,
@@ -1004,6 +1032,7 @@ fun CanvasScreen(
                 state = CanvasOverlayUiState.from(
                     pageLayout = pageLayout,
                     pageCount = pageCount,
+                    viewportTransform = viewportTransform,
                     viewportScale = viewportScale,
                     offsetX = offsetX,
                     offsetY = offsetY,
@@ -1059,34 +1088,26 @@ fun CanvasScreen(
                 onFastScrollProgressChange = { progress ->
                     fastScrollState.applyProgress(
                         progress = progress,
-                        currentOffsetX = offsetX,
                         currentScale = currentScale,
                         viewportWidth = maxWidth,
                         viewportHeight = maxHeight,
                         toolbarHeightPx = toolbarHeightPx,
                         canvasTopGapPx = canvasTopGapPx,
                         viewportController = viewportController,
-                        setOffsets = { normalizedOffsets ->
-                            offsetX = normalizedOffsets.x
-                            offsetY = normalizedOffsets.y
-                        },
+                        applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
                     )
                 },
                 onSidebarVisibleChange = { toolbarRouteBindings.sidebarVisible = it },
                 onPageSelected = { index ->
                     fastScrollState.applyPageSelection(
                         pageIndex = index,
-                        currentOffsetX = offsetX,
                         currentScale = currentScale,
                         viewportWidth = maxWidth,
                         viewportHeight = maxHeight,
                         toolbarHeightPx = toolbarHeightPx,
                         canvasTopGapPx = canvasTopGapPx,
                         viewportController = viewportController,
-                        setOffsets = { normalizedOffsets ->
-                            offsetX = normalizedOffsets.x
-                            offsetY = normalizedOffsets.y
-                        },
+                        applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
                         onPageSelectedCallback = { toolbarRouteBindings.sidebarVisible = false },
                     )
                 },

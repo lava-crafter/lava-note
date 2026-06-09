@@ -18,6 +18,8 @@ limitations under the License.
 
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.notes.canvas.viewport.PreciseViewport
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 
 internal class TouchNavigationController(
     private val state: StrokeInputState,
@@ -66,15 +68,13 @@ internal class TouchNavigationController(
 
     fun applyTouchNavigationGesture(
         event: MotionEvent,
-        currentOffsetX: Float,
-        currentOffsetY: Float,
-        currentScale: Float,
+        currentViewportPosition: PreciseViewportPosition,
         minCanvasScale: Float,
         viewportWidth: Float,
         viewportHeight: Float,
         normalizeViewportOffsets: (Float, Float, Float, Float, Float) -> Offset,
-        setScale: (Float) -> Unit,
-        setOffsets: (Float, Float) -> Unit,
+        normalizeViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
+        applyViewportPosition: (PreciseViewportPosition) -> Unit,
     ): Boolean {
         val points = touchNavigationPoints(event)
         if (points.isEmpty()) {
@@ -107,19 +107,29 @@ internal class TouchNavigationController(
         }
 
         if (zoom != 1f || pan != Offset.Zero) {
+            val currentScale = currentViewportPosition.scale
             val nextScale = (currentScale * zoom).coerceIn(minCanvasScale, 10f)
-            val scaleRatio = nextScale / currentScale
-            val proposedOffsetX = (currentOffsetX + pan.x - centroid.x) * scaleRatio + centroid.x
-            val proposedOffsetY = (currentOffsetY + pan.y - centroid.y) * scaleRatio + centroid.y
-            val normalizedOffsets = normalizeViewportOffsets(
-                proposedOffsetX,
-                proposedOffsetY,
+            val proposedPosition = PreciseViewport.applyGesture(
+                current = currentViewportPosition,
+                centroid = centroid,
+                pan = pan,
+                nextScale = nextScale,
+            )
+            normalizeViewportOffsets(
+                PreciseViewport.offsetX(proposedPosition),
+                PreciseViewport.offsetY(proposedPosition),
                 nextScale,
                 viewportWidth,
                 viewportHeight,
             )
-            setScale(nextScale)
-            setOffsets(normalizedOffsets.x, normalizedOffsets.y)
+            val normalizedPosition = normalizeViewportPosition(
+                proposedPosition.screenOriginDocumentX,
+                proposedPosition.screenOriginDocumentY,
+                nextScale,
+                viewportWidth,
+                viewportHeight,
+            )
+            applyViewportPosition(normalizedPosition)
         }
 
         updateTouchNavigationTracking(points)

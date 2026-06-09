@@ -96,6 +96,7 @@ import kotlinx.coroutines.withContext
 internal data class CanvasOverlayUiState(
     val pageLayout: PageLayout?,
     val pageCount: Int,
+    val viewportTransform: CanvasViewportTransform,
     val viewportScale: Float,
     val offsetX: Float,
     val offsetY: Float,
@@ -123,6 +124,7 @@ internal data class CanvasOverlayUiState(
         fun from(
             pageLayout: PageLayout?,
             pageCount: Int,
+            viewportTransform: CanvasViewportTransform,
             viewportScale: Float,
             offsetX: Float,
             offsetY: Float,
@@ -148,6 +150,7 @@ internal data class CanvasOverlayUiState(
             return CanvasOverlayUiState(
                 pageLayout = pageLayout,
                 pageCount = pageCount,
+                viewportTransform = viewportTransform,
                 viewportScale = viewportScale,
                 offsetX = offsetX,
                 offsetY = offsetY,
@@ -195,6 +198,7 @@ internal fun BoxScope.CanvasOverlayLayer(
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
+    val viewportTransform = state.viewportTransform
     val viewportScale = state.viewportScale
     val offsetX = state.offsetX
     val offsetY = state.offsetY
@@ -221,15 +225,7 @@ internal fun BoxScope.CanvasOverlayLayer(
 
     if (pageLayout != null && pageCount > 0) {
         ComposeCanvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = viewportScale,
-                    scaleY = viewportScale,
-                    translationX = offsetX,
-                    translationY = offsetY,
-                    transformOrigin = TransformOrigin(0f, 0f)
-                )
+            modifier = Modifier.fillMaxSize()
         ) {
             val safeScale = viewportScale.coerceAtLeast(0.001f)
             val textPaint = android.graphics.Paint().apply {
@@ -240,38 +236,34 @@ internal fun BoxScope.CanvasOverlayLayer(
             }
             val totalPages = pageCount.coerceAtLeast(1)
             val visibleDocumentRect = RectF(
-                -offsetX / safeScale,
-                -offsetY / safeScale,
-                (-offsetX + size.width) / safeScale,
-                (-offsetY + size.height) / safeScale,
+                viewportTransform.screenOriginDocumentX.toFloat(),
+                viewportTransform.screenOriginDocumentY.toFloat(),
+                (viewportTransform.screenOriginDocumentX + size.width / safeScale).toFloat(),
+                (viewportTransform.screenOriginDocumentY + size.height / safeScale).toFloat(),
             )
             pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { spec ->
                 val label = "${spec.index + 1}/$totalPages"
-                val x = pageLayout.pageLeft(spec) + spec.widthPx - (14f / safeScale)
-                val y = spec.bottomPx - (12f / safeScale)
+                val pagePoint = viewportTransform.documentToScreen(
+                    Offset(
+                        pageLayout.pageLeft(spec) + spec.widthPx - (14f / safeScale),
+                        spec.bottomPx - (12f / safeScale),
+                    )
+                )
+                val x = pagePoint.x
+                val y = pagePoint.y
                 drawContext.canvas.nativeCanvas.drawText(label, x, y, textPaint)
             }
         }
     }
 
     if (isEraserActive && cursorPosition != null) {
-        val documentCursorRadius = EraserRadius.documentRadius(
-            eraserSize = eraserSize,
-            viewportScale = viewportScale,
-        )
+        val screenCursorRadius = EraserRadius.screenRadiusPx(eraserSize = eraserSize)
+        val screenCursorCenter = viewportTransform.documentToScreen(cursorPosition)
         ComposeCanvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = viewportScale,
-                    scaleY = viewportScale,
-                    translationX = offsetX,
-                    translationY = offsetY,
-                    transformOrigin = TransformOrigin(0f, 0f)
-                )
+            modifier = Modifier.fillMaxSize()
         ) {
-            drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = documentCursorRadius, center = cursorPosition)
-            drawCircle(color = ComposeColor.Black, radius = documentCursorRadius, center = cursorPosition, style = ComposeStroke(width = 1.dp.toPx() / viewportScale))
+            drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = screenCursorRadius, center = screenCursorCenter)
+            drawCircle(color = ComposeColor.Black, radius = screenCursorRadius, center = screenCursorCenter, style = ComposeStroke(width = 1.dp.toPx()))
         }
     }
 

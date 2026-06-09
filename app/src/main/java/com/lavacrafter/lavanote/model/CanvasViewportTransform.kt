@@ -23,7 +23,13 @@ data class CanvasViewportTransform(
     val scale: Float,
     val offsetX: Float,
     val offsetY: Float,
-    val invertYAxis: Boolean = false
+    val invertYAxis: Boolean = false,
+    val screenOriginDocumentX: Double = -offsetX.toDouble() / scale.coerceAtLeast(0.001f).toDouble(),
+    val screenOriginDocumentY: Double = if (invertYAxis) {
+        offsetY.toDouble() / scale.coerceAtLeast(0.001f).toDouble()
+    } else {
+        -offsetY.toDouble() / scale.coerceAtLeast(0.001f).toDouble()
+    },
 ) {
     val safeScale: Float
         get() = scale.coerceAtLeast(0.001f)
@@ -74,17 +80,29 @@ data class CanvasViewportTransform(
 
     fun documentToScreen(point: Offset): Offset {
         return if (invertYAxis) {
-            Offset(point.x * safeScale + offsetX, offsetY - point.y * safeScale)
+            Offset(
+                ((point.x.toDouble() - screenOriginDocumentX) * safeScale.toDouble()).toFloat(),
+                ((screenOriginDocumentY - point.y.toDouble()) * safeScale.toDouble()).toFloat(),
+            )
         } else {
-            Offset(point.x * safeScale + offsetX, point.y * safeScale + offsetY)
+            Offset(
+                ((point.x.toDouble() - screenOriginDocumentX) * safeScale.toDouble()).toFloat(),
+                ((point.y.toDouble() - screenOriginDocumentY) * safeScale.toDouble()).toFloat(),
+            )
         }
     }
 
     fun screenToDocument(point: Offset): Offset {
         return if (invertYAxis) {
-            Offset((point.x - offsetX) / safeScale, (offsetY - point.y) / safeScale)
+            Offset(
+                (screenOriginDocumentX + point.x.toDouble() / safeScale.toDouble()).toFloat(),
+                (screenOriginDocumentY - point.y.toDouble() / safeScale.toDouble()).toFloat(),
+            )
         } else {
-            Offset((point.x - offsetX) / safeScale, (point.y - offsetY) / safeScale)
+            Offset(
+                (screenOriginDocumentX + point.x.toDouble() / safeScale.toDouble()).toFloat(),
+                (screenOriginDocumentY + point.y.toDouble() / safeScale.toDouble()).toFloat(),
+            )
         }
     }
 

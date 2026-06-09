@@ -121,17 +121,17 @@ internal object HistoryTileGeometry {
         snapToPixels: Boolean,
     ): RectF {
         val scale = viewportTransform.safeScale.toDouble()
-        val screenLeft = left * scale + viewportTransform.offsetX.toDouble()
-        val screenRight = right * scale + viewportTransform.offsetX.toDouble()
+        val screenLeft = (left - viewportTransform.screenOriginDocumentX) * scale
+        val screenRight = (right - viewportTransform.screenOriginDocumentX) * scale
         val (screenTop, screenBottom) = if (viewportTransform.invertYAxis) {
             Pair(
-                viewportTransform.offsetY.toDouble() - bottom * scale,
-                viewportTransform.offsetY.toDouble() - top * scale,
+                (viewportTransform.screenOriginDocumentY - bottom) * scale,
+                (viewportTransform.screenOriginDocumentY - top) * scale,
             )
         } else {
             Pair(
-                top * scale + viewportTransform.offsetY.toDouble(),
-                bottom * scale + viewportTransform.offsetY.toDouble(),
+                (top - viewportTransform.screenOriginDocumentY) * scale,
+                (bottom - viewportTransform.screenOriginDocumentY) * scale,
             )
         }
         return if (snapToPixels) {

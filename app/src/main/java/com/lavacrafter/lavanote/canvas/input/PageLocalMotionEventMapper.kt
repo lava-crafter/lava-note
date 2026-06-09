@@ -69,11 +69,11 @@ internal object PageLocalMotionEventMapper {
         val scale = viewport.safeScale.toDouble().coerceAtLeast(0.001)
         val rawX = pointerCoords.x.toDouble()
         val rawY = pointerCoords.y.toDouble()
-        val documentX = (rawX - viewport.offsetX.toDouble()) / scale
+        val documentX = viewport.screenOriginDocumentX + rawX / scale
         val documentY = if (viewport.invertYAxis) {
-            (viewport.offsetY.toDouble() - rawY) / scale
+            viewport.screenOriginDocumentY - rawY / scale
         } else {
-            (rawY - viewport.offsetY.toDouble()) / scale
+            viewport.screenOriginDocumentY + rawY / scale
         }
 
         pointerCoords.x = (documentX - pageRect.left.toDouble()).toFloat()

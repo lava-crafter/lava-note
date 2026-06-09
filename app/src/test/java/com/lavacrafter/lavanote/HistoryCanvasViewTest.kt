@@ -174,6 +174,30 @@ class HistoryCanvasViewTest {
         assertFalse(getPrivateBoolean(view, "pendingStableRenderScaleApply"))
     }
 
+    @Test
+    fun viewportPresentationUsesPreciseDocumentOriginsForSmallLatePageDelta() {
+        val view = testHistoryCanvasView()
+        val base = CanvasViewportTransform(
+            scale = 4f,
+            offsetX = 0f,
+            offsetY = -400_000_000f,
+            screenOriginDocumentX = 0.0,
+            screenOriginDocumentY = 100_000_000.0,
+        )
+        val current = CanvasViewportTransform(
+            scale = 4f,
+            offsetX = 0f,
+            offsetY = -400_000_000f,
+            screenOriginDocumentX = 0.0,
+            screenOriginDocumentY = 100_000_000.125,
+        )
+
+        view.setViewportTransform(base)
+        view.setViewportTransformPresentation(current)
+
+        assertEquals(-0.5f, view.translationY, 0.0001f)
+    }
+
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
         return HistoryCanvasRenderInputs(
             drawingData = drawingData,

@@ -173,6 +173,10 @@ internal class CanvasViewportController(
         return if (state.scale < 0f) 1f else state.scale
     }
 
+    fun currentPreciseViewportPosition(): PreciseViewportPosition {
+        return state.preciseViewportPosition()
+    }
+
     fun fastScrollProgress(
         offsetY: Float,
         currentScale: Float,
@@ -200,17 +204,37 @@ internal class CanvasViewportController(
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
     ): Offset? {
+        return positionForFastScrollProgress(
+            progress = progress,
+            currentScale = currentScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )?.let { position ->
+            Offset(PreciseViewport.offsetX(position), PreciseViewport.offsetY(position))
+        }
+    }
+
+    fun positionForFastScrollProgress(
+        progress: Float,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+    ): PreciseViewportPosition? {
         val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
         val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(0f) ?: return null
-        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
-        val scrollRangePx = (documentHeightPx * currentScale - visibleHeightPx).coerceAtLeast(0f)
-        if (scrollRangePx <= 0f) {
+        val safeScale = currentScale.coerceAtLeast(0.001f)
+        val minDocumentTop = -topAnchorY.toDouble() / safeScale.toDouble()
+        val maxDocumentTop = documentHeightPx.toDouble() - viewportHeight.toDouble() / safeScale.toDouble()
+        if (maxDocumentTop <= minDocumentTop) {
             return null
         }
-        val targetOffsetY = topAnchorY - (progress.coerceIn(0f, 1f) * scrollRangePx)
-        return normalizedViewportOffsets(
-            proposedOffsetX = currentOffsetX,
-            proposedOffsetY = targetOffsetY,
+        return normalizedViewportPosition(
+            proposedScreenOriginDocumentX = state.preciseScreenOriginDocumentX,
+            proposedScreenOriginDocumentY = minDocumentTop + (maxDocumentTop - minDocumentTop) * progress.coerceIn(0f, 1f).toDouble(),
             currentScale = currentScale,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight,
@@ -228,17 +252,77 @@ internal class CanvasViewportController(
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
     ): Offset? {
-        val layout = currentPageLayout() ?: return null
-        val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
-        val targetOffsetY = topAnchorY - layout.pageTop(pageIndex) * currentScale
-        return normalizedViewportOffsets(
-            proposedOffsetX = currentOffsetX,
-            proposedOffsetY = targetOffsetY,
+        return positionForPageIndex(
+            pageIndex = pageIndex,
             currentScale = currentScale,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight,
             toolbarHeightPx = toolbarHeightPx,
             canvasTopGapPx = canvasTopGapPx,
+        )?.let { position ->
+            Offset(PreciseViewport.offsetX(position), PreciseViewport.offsetY(position))
+        }
+    }
+
+    fun positionForPageIndex(
+        pageIndex: Int,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+    ): PreciseViewportPosition? {
+        val layout = currentPageLayout() ?: return null
+        val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
+        val safeScale = currentScale.coerceAtLeast(0.001f)
+        return normalizedViewportPosition(
+            proposedScreenOriginDocumentX = state.preciseScreenOriginDocumentX,
+            proposedScreenOriginDocumentY = layout.pageTop(pageIndex).toDouble() - topAnchorY.toDouble() / safeScale.toDouble(),
+            currentScale = currentScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )
+    }
+
+    fun normalizedViewportPosition(
+        proposedScreenOriginDocumentX: Double,
+        proposedScreenOriginDocumentY: Double,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+    ): PreciseViewportPosition {
+        val layout = currentPageLayout()
+        val pageWidthPx = layout?.documentWidthPx ?: state.savedCanvasWidth ?: defaultCanvasConfigProvider().dimensions?.width?.toFloat()
+            ?: return PreciseViewportPosition(currentScale, proposedScreenOriginDocumentX, proposedScreenOriginDocumentY)
+        val documentHeightPx = layout?.documentHeightPx ?: currentDocumentHeightPx()
+            ?: return PreciseViewportPosition(currentScale, proposedScreenOriginDocumentX, proposedScreenOriginDocumentY)
+        val safeScale = currentScale.coerceAtLeast(0.001f)
+        val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
+        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
+        val minDocumentLeft = if (pageWidthPx * safeScale <= viewportWidth) {
+            -((viewportWidth - pageWidthPx * safeScale) * 0.5f / safeScale).toDouble()
+        } else {
+            0.0
+        }
+        val maxDocumentLeft = if (pageWidthPx * safeScale <= viewportWidth) {
+            minDocumentLeft
+        } else {
+            (pageWidthPx - viewportWidth / safeScale).toDouble()
+        }
+        val minDocumentTop = -topAnchorY.toDouble() / safeScale.toDouble()
+        val maxDocumentTop = if (documentHeightPx * safeScale <= visibleHeightPx) {
+            minDocumentTop
+        } else {
+            documentHeightPx.toDouble() - viewportHeight.toDouble() / safeScale.toDouble()
+        }
+        return PreciseViewportPosition(
+            scale = currentScale,
+            screenOriginDocumentX = proposedScreenOriginDocumentX.coerceIn(minDocumentLeft, maxDocumentLeft),
+            screenOriginDocumentY = proposedScreenOriginDocumentY.coerceIn(minDocumentTop, maxDocumentTop),
         )
     }
 
@@ -251,29 +335,27 @@ internal class CanvasViewportController(
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
     ): Offset {
-        val layout = currentPageLayout()
-        val pageWidthPx = layout?.documentWidthPx ?: state.savedCanvasWidth ?: defaultCanvasConfigProvider().dimensions?.width?.toFloat()
-            ?: return Offset(proposedOffsetX, proposedOffsetY)
-        val documentHeightPx = layout?.documentHeightPx ?: currentDocumentHeightPx() ?: return Offset(proposedOffsetX, proposedOffsetY)
-        val contentWidthPx = pageWidthPx * currentScale
-        val contentHeightPx = documentHeightPx * currentScale
-        val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
-        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
-
-        val clampedX = if (contentWidthPx <= viewportWidth) {
-            (viewportWidth - contentWidthPx) / 2f
-        } else {
-            proposedOffsetX.coerceIn(viewportWidth - contentWidthPx, 0f)
-        }
-
-        val bottomLimitY = if (contentHeightPx <= visibleHeightPx) {
-            topAnchorY
-        } else {
-            topAnchorY - (contentHeightPx - visibleHeightPx)
-        }
-
-        val clampedY = proposedOffsetY.coerceIn(bottomLimitY, topAnchorY)
-        return Offset(clampedX, clampedY)
+        val normalizedPosition = normalizedViewportPosition(
+            proposedScreenOriginDocumentX = PreciseViewport.fromOffsets(
+                scale = currentScale,
+                offsetX = proposedOffsetX,
+                offsetY = proposedOffsetY,
+            ).screenOriginDocumentX,
+            proposedScreenOriginDocumentY = PreciseViewport.fromOffsets(
+                scale = currentScale,
+                offsetX = proposedOffsetX,
+                offsetY = proposedOffsetY,
+            ).screenOriginDocumentY,
+            currentScale = currentScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )
+        return Offset(
+            PreciseViewport.offsetX(normalizedPosition),
+            PreciseViewport.offsetY(normalizedPosition),
+        )
     }
 
     fun cancelFling() {
@@ -330,17 +412,24 @@ internal class CanvasViewportController(
             state.isTransforming = true
             try {
                 while (viewportScroller.computeScrollOffset()) {
-                    val updatedOffsets = normalizedViewportOffsets(
-                        proposedOffsetX = viewportScroller.currX.toFloat(),
-                        proposedOffsetY = viewportScroller.currY.toFloat(),
+                    val updatedPosition = normalizedViewportPosition(
+                        proposedScreenOriginDocumentX = PreciseViewport.fromOffsets(
+                            scale = currentCanvasScale(),
+                            offsetX = viewportScroller.currX.toFloat(),
+                            offsetY = viewportScroller.currY.toFloat(),
+                        ).screenOriginDocumentX,
+                        proposedScreenOriginDocumentY = PreciseViewport.fromOffsets(
+                            scale = currentCanvasScale(),
+                            offsetX = viewportScroller.currX.toFloat(),
+                            offsetY = viewportScroller.currY.toFloat(),
+                        ).screenOriginDocumentY,
                         currentScale = currentCanvasScale(),
                         viewportWidth = viewportWidth,
                         viewportHeight = viewportHeight,
                         toolbarHeightPx = toolbarHeightPx,
                         canvasTopGapPx = canvasTopGapPx,
                     )
-                    state.offsetX = updatedOffsets.x
-                    state.offsetY = updatedOffsets.y
+                    state.updateViewport(updatedPosition)
                     withFrameNanos { }
                 }
             } finally {
@@ -394,18 +483,18 @@ internal class CanvasViewportController(
         }
 
         if (!state.initialViewportSet && canvasDimensions != null) {
-            state.scale = minCanvasScale
-            state.offsetX = (viewportWidth - canvasDimensions.width * state.scale) / 2f
-            state.offsetY = topAnchorY
+            state.updateViewport(
+                scale = minCanvasScale,
+                offsetX = (viewportWidth - canvasDimensions.width * minCanvasScale) / 2f,
+                offsetY = topAnchorY,
+            )
             state.initialViewportSet = true
             state.lastViewportSize = currentViewportSize
             return
         }
 
         if (state.scale < 0f && canvasDimensions == null) {
-            state.scale = 1f
-            state.offsetX = 0f
-            state.offsetY = topAnchorY
+            state.updateViewport(scale = 1f, offsetX = 0f, offsetY = topAnchorY)
             state.lastViewportSize = currentViewportSize
             return
         }
@@ -414,30 +503,35 @@ internal class CanvasViewportController(
         if (state.initialViewportSet && previousViewportSize != null && previousViewportSize != currentViewportSize) {
             cancelFling()
             val currentScale = currentCanvasScale()
-            val anchorDocumentPoint = viewportCenterDocumentPoint(
-                offsetX = state.offsetX,
-                offsetY = state.offsetY,
-                scale = currentScale,
-                viewportWidth = previousViewportSize.width.toFloat(),
-                viewportHeight = previousViewportSize.height.toFloat(),
-                topAnchorY = topAnchorY
+            val currentPosition = state.preciseViewportPosition()
+            val previousVisibleCenterY = topAnchorY + (previousViewportSize.height.toDouble() - topAnchorY.toDouble()) * 0.5
+            val anchorDocumentPoint = Offset(
+                x = (currentPosition.screenOriginDocumentX + previousViewportSize.width.toDouble() / (2.0 * currentScale.coerceAtLeast(0.001f).toDouble())).toFloat(),
+                y = (currentPosition.screenOriginDocumentY + previousVisibleCenterY / currentScale.coerceAtLeast(0.001f).toDouble()).toFloat(),
             )
             val targetVisibleHeightPx = (currentViewportHeight.toFloat() - topAnchorY).coerceAtLeast(1f)
             val targetCenterX = currentViewportWidth / 2f
             val targetCenterY = topAnchorY + targetVisibleHeightPx / 2f
             val proposedOffsetX = targetCenterX - anchorDocumentPoint.x * currentScale
             val proposedOffsetY = targetCenterY - anchorDocumentPoint.y * currentScale
-            val normalizedOffsets = normalizedViewportOffsets(
-                proposedOffsetX = proposedOffsetX,
-                proposedOffsetY = proposedOffsetY,
+            val normalizedPosition = normalizedViewportPosition(
+                proposedScreenOriginDocumentX = PreciseViewport.fromOffsets(
+                    scale = currentScale,
+                    offsetX = proposedOffsetX,
+                    offsetY = proposedOffsetY,
+                ).screenOriginDocumentX,
+                proposedScreenOriginDocumentY = PreciseViewport.fromOffsets(
+                    scale = currentScale,
+                    offsetX = proposedOffsetX,
+                    offsetY = proposedOffsetY,
+                ).screenOriginDocumentY,
                 currentScale = currentScale,
                 viewportWidth = currentViewportWidth.toFloat(),
                 viewportHeight = currentViewportHeight.toFloat(),
                 toolbarHeightPx = toolbarHeightPx,
                 canvasTopGapPx = canvasTopGapPx,
             )
-            state.offsetX = normalizedOffsets.x
-            state.offsetY = normalizedOffsets.y
+            state.updateViewport(normalizedPosition)
         }
         state.lastViewportSize = currentViewportSize
     }
