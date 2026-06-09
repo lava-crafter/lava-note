@@ -23,6 +23,8 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.geometry.Offset
+import android.util.Log
+import kotlin.math.abs
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -46,8 +48,10 @@ internal suspend fun PointerInputScope.handleViewportGestures(
     setTransforming: (Boolean) -> Unit,
     setHistoryCanvasInteracting: (Boolean) -> Unit,
     canStartViewportFling: () -> Boolean,
+    pageIndexProvider: () -> Int,
     shouldIgnoreGestureStart: (Offset) -> Boolean = { false },
 ) {
+    var viewportPanPrecisionGen = 0
     awaitEachGesture {
         if (!gesturesEnabled()) {
             waitForUpOrCancellation()
@@ -105,9 +109,18 @@ internal suspend fun PointerInputScope.handleViewportGestures(
                         viewportWidth(),
                         viewportHeight(),
                     )
+                    val oldOffsetX = state.offsetX
+                    val oldOffsetY = state.offsetY
+                    val newOffsetX = normalizedOffsets.x
+                    val newOffsetY = normalizedOffsets.y
+                    val deltaOffsetX = newOffsetX - oldOffsetX
+                    val deltaOffsetY = newOffsetY - oldOffsetY
+                    if (abs(oldOffsetY) > 1_000_000f || abs(deltaOffsetY) == 0f) {
+                        Log.d("CanvasScreen", "viewportPanPrecision gen=${viewportPanPrecisionGen++} pan=(${pan.x},${pan.y}) zoom=$zoom oldScale=$oldScale newScale=$newScale oldOffset=($oldOffsetX,$oldOffsetY) proposed=($proposedOffsetX,$proposedOffsetY) newOffset=($newOffsetX,$newOffsetY) delta=($deltaOffsetX,$deltaOffsetY) oldOffsetYDouble=${oldOffsetY.toDouble()} newOffsetYDouble=${newOffsetY.toDouble()} absOffsetYMagnitude=${abs(oldOffsetY)} viewportRect=($oldOffsetX,$oldOffsetY,${viewportWidth()},${viewportHeight()}) pageIndex=${pageIndexProvider()} isTransforming=${state.isTransforming} isFastScrolling=${fastScrollDragging()} validChanges=${validChanges.size} hasStylus=$hasStylus isMultiTouch=$isMultiTouch isSingleFingerTouch=$isSingleFingerTouch")
+                    }
                     state.scale = newScale
-                    state.offsetX = normalizedOffsets.x
-                    state.offsetY = normalizedOffsets.y
+                    state.offsetX = newOffsetX
+                    state.offsetY = newOffsetY
                     validChanges.forEach { it.consume() }
                 }
             }

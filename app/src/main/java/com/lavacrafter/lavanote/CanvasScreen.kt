@@ -885,6 +885,7 @@ fun CanvasScreen(
                     setTransforming = { isTransforming = it },
                     setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
                     canStartViewportFling = { canvasDimensions != null && pageLayout != null },
+                    pageIndexProvider = { routeMetrics.currentPageIndex },
                     shouldIgnoreGestureStart = { position ->
                         val sidebarHit =
                             toolbarRouteBindings.sidebarVisible &&
