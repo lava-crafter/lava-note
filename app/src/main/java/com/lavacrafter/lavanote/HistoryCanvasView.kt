@@ -34,6 +34,7 @@ import com.lavacrafter.notes.ink.HistoryDirtyRegionTracker
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
+import com.lavacrafter.notes.ink.HistoryTileAppendMutation
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.ScrollDirection
 import com.lavacrafter.notes.model.CanvasConfig
@@ -139,6 +140,7 @@ class HistoryCanvasView : View {
     private var lastViewportRectSampleUptimeMs: Long = 0L
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var applyingRenderInputs: Boolean = false
+    private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
@@ -262,6 +264,7 @@ class HistoryCanvasView : View {
     fun initData(data: DrawingData) {
         drawingData = data
         historyDirtyRegionTracker.clear()
+        pendingHistoryInvalidationScope = HistoryInvalidationScope.None
         requestLegacyInvalidate("init-data")
     }
 
@@ -471,6 +474,7 @@ class HistoryCanvasView : View {
             onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
             onRenderedStrokeIds = onRenderedStrokeIds,
             historyTileInvalidation = historyDirtyRegionTracker,
+            historyTileAppendMutation = resolveHistoryTileAppendMutation(currentDrawingData.contentRevision),
         )
     }
 
@@ -571,8 +575,17 @@ class HistoryCanvasView : View {
                 onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
                 onRenderedStrokeIds = onRenderedStrokeIds,
                 historyTileInvalidation = historyDirtyRegionTracker,
+                historyTileAppendMutation = resolveHistoryTileAppendMutation(currentRevision),
             )
         )
+        if (canCommitHistoryInvalidationScopeAfterDraw(
+                effectiveInteracting = effectiveInteracting,
+                pdfZoomingOutActive = pdfZoomingOutActive,
+                viewportScaleUnsettled = viewportScaleUnsettled,
+            )
+        ) {
+            pendingHistoryInvalidationScope = HistoryInvalidationScope.None
+        }
         if (!isInteracting && effectiveInteracting) {
             scheduleSettleInvalidateIfNeeded()
         } else {
@@ -658,6 +671,7 @@ class HistoryCanvasView : View {
 
     private fun recordHistoryInvalidation(invalidationScope: HistoryInvalidationScope) {
         val currentRevision = drawingData?.contentRevision ?: 0L
+        pendingHistoryInvalidationScope = pendingHistoryInvalidationScope.merge(invalidationScope)
         historyDirtyRegionTracker.recordInvalidation(
             scope = invalidationScope,
             contentRevision = currentRevision,
@@ -665,6 +679,29 @@ class HistoryCanvasView : View {
             canvasDimensions = canvasDimensions,
             canvasConfig = canvasConfig,
         )
+    }
+
+    private fun resolveHistoryTileAppendMutation(contentRevision: Long): HistoryTileAppendMutation? {
+        val scope = pendingHistoryInvalidationScope as? HistoryInvalidationScope.StrokeMutation ?: return null
+        if (scope.addedStrokes.isEmpty() || scope.removedStrokes.isNotEmpty()) {
+            return null
+        }
+        return HistoryTileAppendMutation(
+            addedStrokes = scope.addedStrokes,
+            contentRevision = contentRevision,
+        )
+    }
+
+    private fun canCommitHistoryInvalidationScopeAfterDraw(
+        effectiveInteracting: Boolean,
+        pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
+    ): Boolean {
+        return !effectiveInteracting &&
+            !isFastScrolling &&
+            !pdfZoomingOutActive &&
+            !viewportScaleUnsettled &&
+            !isRealtimeInputActive()
     }
 
     private fun isEffectivelyInteracting(): Boolean {

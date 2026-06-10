@@ -77,6 +77,11 @@ class TiledInkHistoryRenderer(
         val currentForRequestedKey: Boolean,
     )
 
+    private data class TileSnapshotUpdate(
+        val snapshot: TileSnapshot,
+        val mode: String,
+    )
+
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         isFilterBitmap = true
         isAntiAlias = true
@@ -341,12 +346,14 @@ class TiledInkHistoryRenderer(
         allowSynchronousRender: Boolean,
     ): ObtainedTileSnapshot? {
         val key = buildTileKey(state, tile.documentRect, scaleBucket, tile.tileX, tile.tileY)
+        var staleExactSnapshot: TileSnapshot? = null
         synchronized(cache) {
             cache.get(key)?.let {
                 if (isSnapshotCurrentForTile(state, tile, scaleBucket, it)) {
                     logHistoryTile("historyTile: exactHit tile=(${tile.tileX},${tile.tileY}) revision=${it.contentRevision}")
                     return ObtainedTileSnapshot(snapshot = it, currentForRequestedKey = true)
                 }
+                staleExactSnapshot = it
             }
         }
         if (!allowSynchronousRender) {
@@ -372,6 +379,31 @@ class TiledInkHistoryRenderer(
             return null
         }
 
+        staleExactSnapshot?.let { snapshot ->
+            tryAppendToSnapshot(
+                state = state,
+                tile = tile,
+                scaleBucket = scaleBucket,
+                snapshot = snapshot,
+            )?.let { updatedSnapshot ->
+                synchronized(cache) {
+                    cache.put(key, updatedSnapshot.snapshot)
+                    latestTileKeyByFallbackKey[key.fallbackKey] = key
+                }
+                state.historyTileInvalidation?.onTileRendered(
+                    tileX = tile.tileX,
+                    tileY = tile.tileY,
+                    tileDocumentRect = tile.documentRect,
+                    scaleBucket = scaleBucket,
+                    renderedContentRevision = state.contentRevision,
+                )
+                logHistoryTile(
+                    "historyTile: ${updatedSnapshot.mode} tile=(${tile.tileX},${tile.tileY}) revision=${updatedSnapshot.snapshot.contentRevision} renderedStrokeCount=${updatedSnapshot.snapshot.renderedStrokeIds.size}"
+                )
+                return ObtainedTileSnapshot(snapshot = updatedSnapshot.snapshot, currentForRequestedKey = true)
+            }
+        }
+
         val tileSnapshot = renderTileBitmap(state, tile, scaleBucket, key, strokeDrawer)
         synchronized(cache) {
             cache.put(key, tileSnapshot)
@@ -388,6 +420,52 @@ class TiledInkHistoryRenderer(
             "historyTile: renderedCurrent tile=(${tile.tileX},${tile.tileY}) revision=${tileSnapshot.contentRevision} renderedStrokeCount=${tileSnapshot.renderedStrokeIds.size}"
         )
         return ObtainedTileSnapshot(snapshot = tileSnapshot, currentForRequestedKey = true)
+    }
+
+    private fun tryAppendToSnapshot(
+        state: InkHistoryRenderState,
+        tile: HistoryRenderTile,
+        scaleBucket: Float,
+        snapshot: TileSnapshot,
+    ): TileSnapshotUpdate? {
+        val appendMutation = state.historyTileAppendMutation ?: return null
+        if (appendMutation.contentRevision != state.contentRevision) {
+            return null
+        }
+        if (snapshot.contentRevision >= appendMutation.contentRevision) {
+            return null
+        }
+        val tileStrokeAppender = delegate as? TileLocalStrokeAppender ?: return null
+        val candidateStrokes = appendMutation.addedStrokes.filterTo(ArrayList()) { stroke ->
+            stroke.id !in snapshot.renderedStrokeIds && strokeIntersectsTile(stroke, tile.documentRect, resolvePageRect(state, stroke))
+        }
+        if (candidateStrokes.isEmpty()) {
+            return TileSnapshotUpdate(
+                snapshot = snapshot.copy(contentRevision = state.contentRevision),
+                mode = "appendAdvanceRevision",
+            )
+        }
+        val renderedStrokeIds = tileStrokeAppender.appendTileLocalStrokes(
+            canvas = Canvas(snapshot.bitmap),
+            state = state.copy(
+                renderPageBackgrounds = false,
+                renderImageObjects = false,
+                onCacheMissDeferred = null,
+                onRenderedStrokeIds = null,
+            ),
+            renderDocumentRect = tile.documentRect,
+            tileOriginDocumentX = tile.tileOriginDocumentX,
+            tileOriginDocumentY = tile.tileOriginDocumentY,
+            scaleBucket = scaleBucket,
+            strokes = candidateStrokes,
+        )
+        return TileSnapshotUpdate(
+            snapshot = snapshot.copy(
+                renderedStrokeIds = snapshot.renderedStrokeIds + renderedStrokeIds,
+                contentRevision = state.contentRevision,
+            ),
+            mode = if (renderedStrokeIds.isEmpty()) "appendNoVisibleStroke" else "appendApplied",
+        )
     }
 
     private fun isSnapshotCurrentForTile(
@@ -534,6 +612,15 @@ class TiledInkHistoryRenderer(
 
         val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions ?: return null
         return RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
+    }
+
+    private fun resolvePageRect(state: InkHistoryRenderState, stroke: Stroke): RectF? {
+        return StrokeSpaceHelper.resolvePageRect(
+            stroke = stroke,
+            pageLayout = state.pageLayout,
+            canvasDimensions = state.canvasDimensions,
+            canvasConfig = state.canvasConfig,
+        )
     }
 
     private fun renderableStrokeIdsForTile(state: InkHistoryRenderState, renderDocumentRect: RectF): Set<Int> {

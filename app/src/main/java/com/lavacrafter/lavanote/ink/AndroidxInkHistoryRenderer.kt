@@ -66,11 +66,17 @@ data class InkHistoryRenderState(
     val onPdfHighQualityCatchUpNeeded: (() -> Unit)? = null,
     val onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null,
     val historyTileInvalidation: HistoryTileInvalidation? = null,
+    val historyTileAppendMutation: HistoryTileAppendMutation? = null,
 ) {
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
     }
 }
+
+data class HistoryTileAppendMutation(
+    val addedStrokes: List<Stroke>,
+    val contentRevision: Long,
+)
 
 enum class ScrollDirection {
     Up,
@@ -107,8 +113,20 @@ internal interface TileLocalInkHistoryRenderer {
     ): Set<Int>
 }
 
+internal interface TileLocalStrokeAppender {
+    fun appendTileLocalStrokes(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        renderDocumentRect: RectF,
+        tileOriginDocumentX: Double,
+        tileOriginDocumentY: Double,
+        scaleBucket: Float,
+        strokes: Collection<Stroke>,
+    ): Set<Int>
+}
+
 @OptIn(ExperimentalInkCustomBrushApi::class)
-class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRenderer {
+class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRenderer, TileLocalStrokeAppender {
     private val strokeRenderer = CanvasStrokeRenderer.create()
     private val imageObjectRenderer = ImageObjectRenderer()
 
@@ -443,6 +461,71 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                     } finally {
                         canvas.restoreToCount(pageSaveCount)
                     }
+                }
+            }
+        } finally {
+            canvas.restore()
+        }
+
+        return renderedStrokeIds
+    }
+
+    override fun appendTileLocalStrokes(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        renderDocumentRect: RectF,
+        tileOriginDocumentX: Double,
+        tileOriginDocumentY: Double,
+        scaleBucket: Float,
+        strokes: Collection<Stroke>,
+    ): Set<Int> {
+        if (strokes.isEmpty()) {
+            return emptySet()
+        }
+        val localViewportRect = HistoryTileGeometry.tileLocalViewport(renderDocumentRect)
+        val tileRenderState = state.copy(
+            viewportTransform = CanvasViewportTransform(
+                scale = scaleBucket,
+                offsetX = 0f,
+                offsetY = if (state.viewportTransform.invertYAxis) renderDocumentRect.height() * scaleBucket else 0f,
+                invertYAxis = state.viewportTransform.invertYAxis,
+            ),
+            viewportRect = localViewportRect,
+            renderScaleBucket = scaleBucket,
+        )
+        val tileDocumentToScreenMatrix = tileRenderState.viewportTransform.documentToScreenMatrix()
+        val renderedStrokeIds = linkedSetOf<Int>()
+
+        canvas.save()
+        try {
+            canvas.concat(tileDocumentToScreenMatrix)
+            strokes.forEach strokeLoop@{ stroke ->
+                if (stroke.id in state.hiddenStrokeIds) {
+                    return@strokeLoop
+                }
+                val pageRectDocument = StrokeSpaceHelper.resolvePageRect(
+                    stroke = stroke,
+                    pageLayout = state.pageLayout,
+                    canvasDimensions = state.canvasDimensions,
+                    canvasConfig = state.canvasConfig,
+                ) ?: return@strokeLoop
+                val bounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, pageRectDocument)
+                if (bounds != null && !intersects(bounds, renderDocumentRect)) {
+                    return@strokeLoop
+                }
+                val pageRectLocal = HistoryTileGeometry.tileLocalRect(
+                    documentRect = pageRectDocument,
+                    tileOriginDocumentX = tileOriginDocumentX,
+                    tileOriginDocumentY = tileOriginDocumentY,
+                )
+                val pageSaveCount = canvas.save()
+                try {
+                    canvas.clipRect(pageRectLocal)
+                    if (drawStroke(canvas, stroke, pageRectLocal, tileDocumentToScreenMatrix)) {
+                        renderedStrokeIds += stroke.id
+                    }
+                } finally {
+                    canvas.restoreToCount(pageSaveCount)
                 }
             }
         } finally {
