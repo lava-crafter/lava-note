@@ -4,6 +4,7 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
+import kotlin.math.roundToInt
 
 class PreciseViewportTest {
     @Test
@@ -47,5 +48,28 @@ class PreciseViewportTest {
         val mappedDocumentPoint = transform.screenToDocument(androidx.compose.ui.geometry.Offset.Zero)
 
         assertEquals(100_000_000.125f, mappedDocumentPoint.y, 0.0001f)
+    }
+
+    @Test
+    fun relativeScreenDeltaPreservesLatePagePrecisionLostByRoundedOffsets() {
+        val current = PreciseViewportPosition(
+            scale = 4f,
+            screenOriginDocumentX = 0.0,
+            screenOriginDocumentY = 100_000_000.125,
+        )
+
+        val next = PreciseViewport.translateByScreenDelta(
+            current = current,
+            deltaX = 0f,
+            deltaY = 1f,
+        )
+        val legacyNext = PreciseViewport.fromOffsets(
+            scale = current.scale,
+            offsetX = PreciseViewport.offsetX(current).roundToInt().toFloat(),
+            offsetY = PreciseViewport.offsetY(current).roundToInt().toFloat() + 1f,
+        )
+
+        assertEquals(99_999_999.875, next.screenOriginDocumentY, 0.0)
+        assertNotEquals(legacyNext.screenOriginDocumentY, next.screenOriginDocumentY)
     }
 }

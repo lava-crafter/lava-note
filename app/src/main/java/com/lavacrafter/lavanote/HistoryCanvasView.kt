@@ -682,6 +682,9 @@ class HistoryCanvasView : View {
     }
 
     private fun resolveHistoryTileAppendMutation(contentRevision: Long): HistoryTileAppendMutation? {
+        if (!BuildConfig.ENABLE_HISTORY_TILE_APPEND_CACHE) {
+            return null
+        }
         val scope = pendingHistoryInvalidationScope as? HistoryInvalidationScope.StrokeMutation ?: return null
         if (scope.addedStrokes.isEmpty() || scope.removedStrokes.isNotEmpty()) {
             return null

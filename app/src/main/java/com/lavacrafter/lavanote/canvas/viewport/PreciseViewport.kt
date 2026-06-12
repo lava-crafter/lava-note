@@ -58,4 +58,17 @@ internal object PreciseViewport {
             screenOriginDocumentY = anchorDocumentY - nextCentroidY / safeNextScale,
         )
     }
+
+    fun translateByScreenDelta(
+        current: PreciseViewportPosition,
+        deltaX: Float,
+        deltaY: Float,
+    ): PreciseViewportPosition {
+        val safeScale = current.scale.coerceAtLeast(0.001f).toDouble()
+        return PreciseViewportPosition(
+            scale = current.scale,
+            screenOriginDocumentX = current.screenOriginDocumentX - deltaX.toDouble() / safeScale,
+            screenOriginDocumentY = current.screenOriginDocumentY - deltaY.toDouble() / safeScale,
+        )
+    }
 }

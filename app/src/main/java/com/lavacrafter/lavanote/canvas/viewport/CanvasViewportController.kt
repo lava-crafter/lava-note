@@ -177,45 +177,6 @@ internal class CanvasViewportController(
         return state.preciseViewportPosition()
     }
 
-    fun fastScrollProgress(
-        offsetY: Float,
-        currentScale: Float,
-        viewportHeight: Float,
-        toolbarHeightPx: Float,
-        canvasTopGapPx: Float,
-    ): Float {
-        val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
-        val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(0f) ?: return 0f
-        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
-        val scrollRangePx = (documentHeightPx * currentScale - visibleHeightPx).coerceAtLeast(0f)
-        return if (scrollRangePx <= 0f) {
-            0f
-        } else {
-            ((topAnchorY - offsetY) / scrollRangePx).coerceIn(0f, 1f)
-        }
-    }
-
-    fun offsetForFastScrollProgress(
-        progress: Float,
-        currentOffsetX: Float,
-        currentScale: Float,
-        viewportWidth: Float,
-        viewportHeight: Float,
-        toolbarHeightPx: Float,
-        canvasTopGapPx: Float,
-    ): Offset? {
-        return positionForFastScrollProgress(
-            progress = progress,
-            currentScale = currentScale,
-            viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight,
-            toolbarHeightPx = toolbarHeightPx,
-            canvasTopGapPx = canvasTopGapPx,
-        )?.let { position ->
-            Offset(PreciseViewport.offsetX(position), PreciseViewport.offsetY(position))
-        }
-    }
-
     fun positionForFastScrollProgress(
         progress: Float,
         currentScale: Float,
@@ -241,27 +202,6 @@ internal class CanvasViewportController(
             toolbarHeightPx = toolbarHeightPx,
             canvasTopGapPx = canvasTopGapPx,
         )
-    }
-
-    fun offsetForPageIndex(
-        pageIndex: Int,
-        currentOffsetX: Float,
-        currentScale: Float,
-        viewportWidth: Float,
-        viewportHeight: Float,
-        toolbarHeightPx: Float,
-        canvasTopGapPx: Float,
-    ): Offset? {
-        return positionForPageIndex(
-            pageIndex = pageIndex,
-            currentScale = currentScale,
-            viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight,
-            toolbarHeightPx = toolbarHeightPx,
-            canvasTopGapPx = canvasTopGapPx,
-        )?.let { position ->
-            Offset(PreciseViewport.offsetX(position), PreciseViewport.offsetY(position))
-        }
     }
 
     fun positionForPageIndex(
@@ -372,7 +312,8 @@ internal class CanvasViewportController(
     ) {
         val layout = currentPageLayout()
         val pageWidthPx = layout?.documentWidthPx ?: state.savedCanvasWidth ?: defaultCanvasConfigProvider().dimensions?.width?.toFloat() ?: return
-        val currentScale = currentCanvasScale()
+        val startPosition = currentPreciseViewportPosition()
+        val currentScale = startPosition.scale.coerceAtLeast(0.001f)
         val documentHeightPx = layout?.documentHeightPx ?: currentDocumentHeightPx() ?: return
         val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
         val contentWidthPx = pageWidthPx * currentScale
@@ -394,17 +335,21 @@ internal class CanvasViewportController(
             (topAnchorY - (contentHeightPx - visibleHeightPx)).roundToInt()
         }
         val maxY = topAnchorY.roundToInt()
+        val startOffsetX = PreciseViewport.offsetX(startPosition)
+        val startOffsetY = PreciseViewport.offsetY(startPosition)
+        val flingDeltaXRange = relativeScrollRange(startOffsetX, minX, maxX)
+        val flingDeltaYRange = relativeScrollRange(startOffsetY, minY, maxY)
 
         cancelFling()
         viewportScroller.fling(
-            state.offsetX.roundToInt(),
-            state.offsetY.roundToInt(),
+            0,
+            0,
             velocityX.roundToInt(),
             velocityY.roundToInt(),
-            minX,
-            maxX,
-            minY,
-            maxY,
+            flingDeltaXRange.first,
+            flingDeltaXRange.last,
+            flingDeltaYRange.first,
+            flingDeltaYRange.last,
             0,
             0
         )
@@ -412,18 +357,15 @@ internal class CanvasViewportController(
             state.isTransforming = true
             try {
                 while (viewportScroller.computeScrollOffset()) {
+                    val proposedPosition = PreciseViewport.translateByScreenDelta(
+                        current = startPosition,
+                        deltaX = viewportScroller.currX.toFloat(),
+                        deltaY = viewportScroller.currY.toFloat(),
+                    )
                     val updatedPosition = normalizedViewportPosition(
-                        proposedScreenOriginDocumentX = PreciseViewport.fromOffsets(
-                            scale = currentCanvasScale(),
-                            offsetX = viewportScroller.currX.toFloat(),
-                            offsetY = viewportScroller.currY.toFloat(),
-                        ).screenOriginDocumentX,
-                        proposedScreenOriginDocumentY = PreciseViewport.fromOffsets(
-                            scale = currentCanvasScale(),
-                            offsetX = viewportScroller.currX.toFloat(),
-                            offsetY = viewportScroller.currY.toFloat(),
-                        ).screenOriginDocumentY,
-                        currentScale = currentCanvasScale(),
+                        proposedScreenOriginDocumentX = proposedPosition.screenOriginDocumentX,
+                        proposedScreenOriginDocumentY = proposedPosition.screenOriginDocumentY,
+                        currentScale = startPosition.scale,
                         viewportWidth = viewportWidth,
                         viewportHeight = viewportHeight,
                         toolbarHeightPx = toolbarHeightPx,
@@ -437,6 +379,20 @@ internal class CanvasViewportController(
                 state.viewportFlingJob = null
                 onViewportFlingFinished()
             }
+        }
+    }
+
+    private fun relativeScrollRange(currentOffset: Float, minOffset: Int, maxOffset: Int): IntRange {
+        val minDelta = ((minOffset.toDouble() - currentOffset.toDouble())
+            .coerceIn(Int.MIN_VALUE.toDouble(), Int.MAX_VALUE.toDouble()))
+            .roundToInt()
+        val maxDelta = ((maxOffset.toDouble() - currentOffset.toDouble())
+            .coerceIn(Int.MIN_VALUE.toDouble(), Int.MAX_VALUE.toDouble()))
+            .roundToInt()
+        return if (minDelta <= maxDelta) {
+            minDelta..maxDelta
+        } else {
+            maxDelta..minDelta
         }
     }
 

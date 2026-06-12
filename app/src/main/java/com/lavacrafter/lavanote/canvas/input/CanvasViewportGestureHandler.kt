@@ -22,6 +22,8 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import androidx.compose.ui.geometry.Offset
 import android.util.Log
 import kotlin.math.abs
@@ -126,7 +128,7 @@ internal suspend fun PointerInputScope.handleViewportGestures(
                     val newOffsetY = PreciseViewport.offsetY(normalizedPosition)
                     val deltaOffsetX = newOffsetX - oldOffsetX
                     val deltaOffsetY = newOffsetY - oldOffsetY
-                    if (abs(oldOffsetY) > 1_000_000f || abs(deltaOffsetY) == 0f) {
+                    if ((BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) && (abs(oldOffsetY) > 1_000_000f || abs(deltaOffsetY) == 0f)) {
                         Log.d("CanvasScreen", "viewportPanPrecision gen=${viewportPanPrecisionGen++} pan=(${pan.x},${pan.y}) zoom=$zoom oldScale=$oldScale newScale=$newScale oldOffset=($oldOffsetX,$oldOffsetY) proposed=($proposedOffsetX,$proposedOffsetY) newOffset=($newOffsetX,$newOffsetY) delta=($deltaOffsetX,$deltaOffsetY) oldOffsetYDouble=${oldOffsetY.toDouble()} newOffsetYDouble=${newOffsetY.toDouble()} absOffsetYMagnitude=${abs(oldOffsetY)} viewportRect=($oldOffsetX,$oldOffsetY,${viewportWidth()},${viewportHeight()}) pageIndex=${pageIndexProvider()} isTransforming=${state.isTransforming} isFastScrolling=${fastScrollDragging()} validChanges=${validChanges.size} hasStylus=$hasStylus isMultiTouch=$isMultiTouch isSingleFingerTouch=$isSingleFingerTouch")
                     }
                     applyPreciseViewportPosition(normalizedPosition)

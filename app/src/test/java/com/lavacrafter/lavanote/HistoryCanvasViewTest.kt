@@ -3,15 +3,22 @@ package com.lavacrafter.notes
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.util.Size
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -198,6 +205,20 @@ class HistoryCanvasViewTest {
         assertEquals(-0.5f, view.translationY, 0.0001f)
     }
 
+    @Test
+    fun appendTileMutationDisabledByDefaultBuildFlag() {
+        val view = testHistoryCanvasView()
+        setPrivateField(
+            target = view,
+            fieldName = "pendingHistoryInvalidationScope",
+            value = HistoryInvalidationScope.strokeAdded(testStroke(id = 7, bounds = RectF(0f, 0f, 10f, 10f))),
+        )
+
+        val mutation = invokePrivateWithResult<Any?>(view, "resolveHistoryTileAppendMutation", Long::class.javaPrimitiveType!!, 1L)
+
+        assertNull(mutation)
+    }
+
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
         return HistoryCanvasRenderInputs(
             drawingData = drawingData,
@@ -227,6 +248,13 @@ class HistoryCanvasViewTest {
             isAccessible = true
             invoke(target)
         }
+    }
+
+    private fun <T> invokePrivateWithResult(target: Any, methodName: String, parameterType: Class<*>, argument: Any): T {
+        @Suppress("UNCHECKED_CAST")
+        return target.javaClass.getDeclaredMethod(methodName, parameterType).apply {
+            isAccessible = true
+        }.invoke(target, argument) as T
     }
 
     private fun runPrivateRunnable(target: Any, fieldName: String) {
@@ -259,6 +287,35 @@ class HistoryCanvasViewTest {
         return target.javaClass.getDeclaredField(fieldName).apply {
             isAccessible = true
         }.getFloat(target)
+    }
+
+    private fun setPrivateField(target: Any, fieldName: String, value: Any?) {
+        target.javaClass.getDeclaredField(fieldName).apply {
+            isAccessible = true
+            set(target, value)
+        }
+    }
+
+    private fun testStroke(id: Int, bounds: RectF): Stroke {
+        return Stroke(
+            id = id,
+            points = listOf(
+                StrokePoint(bounds.left, bounds.top, 1f, 0L),
+                StrokePoint(bounds.right, bounds.bottom, 1f, 8L),
+            ),
+            inkStroke = allocateWithoutConstructor(androidx.ink.strokes.Stroke::class.java),
+            brush = Brush(ToolType.PEN, android.graphics.Color.BLACK, 4f, 1f),
+            pageIndex = 0,
+            bounds = bounds,
+            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+        )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
     }
 
     private class FakeHistoryRenderer : InkHistoryRenderer {
