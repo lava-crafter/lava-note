@@ -9,7 +9,6 @@ import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
-import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.ink.InkInputBackend
@@ -34,8 +33,6 @@ internal fun rememberCanvasStrokeSession(
     eraserSizeProvider: () -> Float,
     currentStrokeUnitLengthCmProvider: () -> Float,
     currentBranchIdProvider: () -> String,
-    contentRepository: DocumentSource,
-    pendingOperationCount: java.util.concurrent.atomic.AtomicInteger,
     strokeManager: StrokeManager,
     noteContentFileStore: NoteContentFileStore?,
     pageLayoutProvider: () -> PageLayout?,
@@ -83,11 +80,16 @@ internal fun rememberCanvasStrokeSession(
             eraserSizeProvider = eraserSizeProvider,
             currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
             currentBranchIdProvider = currentBranchIdProvider,
-            contentRepository = contentRepository,
-            pendingOperationCount = pendingOperationCount,
-            persistChanges = { label, block -> persistenceController.persistChanges(label, block) },
-            recordPendingOperation = persistenceController::recordPendingOperation,
-            compactNow = persistenceController::compactNow,
+            persistStrokeAdded = persistenceController::persistStrokeAdded,
+            persistRemovedStrokeIds = persistenceController::persistStrokesRemoved,
+            onRealtimeInputStarted = {
+                historyRedrawScheduler.onRealtimeInputStarted()
+                persistenceController.onRealtimeInputStarted()
+            },
+            onRealtimeInputEnded = {
+                historyRedrawScheduler.onRealtimeInputEnded()
+                persistenceController.onRealtimeInputEnded()
+            },
             strokeManager = strokeManager,
             noteContentFileStoreProvider = { noteContentFileStore },
             pageLayoutProvider = pageLayoutProvider,

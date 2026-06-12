@@ -113,7 +113,7 @@ class StrokeBranchStore(
             Log.w(TAG, "appendAdd skipped empty points noteId=$noteId branchId=$branchId strokeId=${stroke.id}")
             return false
         }
-        appendOperation(noteId, branchId, NoteOperation(type = OpType.ADD, stroke = strokeData))
+        appendOperations(noteId, branchId, listOf(NoteOperation(type = OpType.ADD, stroke = strokeData)))
         Log.d(TAG, "appendAdd noteId=$noteId branchId=$branchId strokeId=${stroke.id} points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
         return true
     }
@@ -122,13 +122,34 @@ class StrokeBranchStore(
         if (targetIds.isEmpty()) {
             return
         }
-        appendOperation(noteId, branchId, NoteOperation(type = OpType.REMOVE_MANY, targetIds = targetIds))
+        appendOperations(noteId, branchId, listOf(NoteOperation(type = OpType.REMOVE_MANY, targetIds = targetIds)))
         Log.d(TAG, "appendRemoveMany noteId=$noteId branchId=$branchId ids=${targetIds.size}")
     }
 
     fun appendClear(noteId: Long, branchId: String) {
-        appendOperation(noteId, branchId, NoteOperation(type = OpType.CLEAR))
+        appendOperations(noteId, branchId, listOf(NoteOperation(type = OpType.CLEAR)))
         Log.d(TAG, "appendClear noteId=$noteId branchId=$branchId")
+    }
+
+    fun appendOperations(noteId: Long, branchId: String, operations: List<NoteOperation>) {
+        if (operations.isEmpty()) {
+            return
+        }
+        ensureBranchParent(noteId, branchId)
+        val operationFile = branchFiles(noteId, branchId).operationFile
+        var payloadBytes = 0
+        DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
+            operations.forEach { operation ->
+                val payload = proto.encodeToByteArray(NoteOperation.serializer(), operation)
+                payloadBytes += payload.size
+                output.writeInt(payload.size)
+                output.write(payload)
+            }
+        }
+        Log.d(
+            TAG,
+            "appendOperations noteId=$noteId branchId=$branchId count=${operations.size} payloadBytes=$payloadBytes opsBytesAfter=${operationFile.length()}"
+        )
     }
 
     fun compact(noteId: Long, branchId: String, strokes: List<Stroke>): List<Stroke> {
@@ -214,22 +235,6 @@ class StrokeBranchStore(
             )
             null
         }
-    }
-
-    private fun appendOperation(noteId: Long, branchId: String, operation: NoteOperation) {
-        ensureBranchParent(noteId, branchId)
-        val operationFile = branchFiles(noteId, branchId).operationFile
-        var payloadSize = 0
-        DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
-            val payload = proto.encodeToByteArray(NoteOperation.serializer(), operation)
-            payloadSize = payload.size
-            output.writeInt(payload.size)
-            output.write(payload)
-        }
-        Log.d(
-            TAG,
-            "appendOperation noteId=$noteId branchId=$branchId type=${operation.type} payloadBytes=$payloadSize opsBytesAfter=${operationFile.length()}"
-        )
     }
 
     private fun rebuildStrokes(noteId: Long, branchId: String, strokeDataList: Collection<StrokeData>): List<Stroke> {

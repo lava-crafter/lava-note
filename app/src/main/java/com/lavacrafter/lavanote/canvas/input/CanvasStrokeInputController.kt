@@ -28,7 +28,6 @@ import com.lavacrafter.notes.manager.StrokePredictionSession
 import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.canvas.CanvasUiState
-import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
 internal class CanvasStrokeInputController(
@@ -45,7 +44,8 @@ internal class CanvasStrokeInputController(
     private val onUpdateTouchNavigationTracking: (List<androidx.compose.ui.geometry.Offset>) -> Unit,
     private val onRefreshInProgressOverlayVisibility: () -> Unit,
     private val onLowLatencyHostRender: () -> Unit,
-    private val historyRedrawScheduler: HistoryRedrawScheduler,
+    private val onRealtimeInputStarted: () -> Unit,
+    private val onRealtimeInputEnded: () -> Unit,
     private val viewportProvider: () -> CanvasViewportTransform,
     private val inkBackend: InkInputBackend,
     private val inProgressInkBrushes: MutableMap<InProgressStrokeId, Brush>,
@@ -76,8 +76,8 @@ internal class CanvasStrokeInputController(
         onInProgressOverlayVisibleChanged = { state.inProgressOverlayVisible = it },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
-        onRealtimeInputStarted = historyRedrawScheduler::onRealtimeInputStarted,
-        onRealtimeInputEnded = historyRedrawScheduler::onRealtimeInputEnded,
+        onRealtimeInputStarted = onRealtimeInputStarted,
+        onRealtimeInputEnded = onRealtimeInputEnded,
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,
         inProgressInkBrushes = inProgressInkBrushes,

@@ -329,15 +329,10 @@ fun CanvasScreen(
 
     val persistenceController = session.persistenceController
     val loadController = session.loadController
-    val pendingOperationCount = persistenceController.pendingOperationCount
     val exitNavigationInProgress = persistenceController.exitNavigationInProgress
 
     fun persistChanges(label: String, block: suspend () -> Unit): Job {
         return persistenceController.persistChanges(label, block)
-    }
-
-    fun recordPendingOperation() {
-        persistenceController.recordPendingOperation()
     }
 
     fun compactNow(): Job? {
@@ -356,8 +351,6 @@ fun CanvasScreen(
         eraserSizeProvider = { brushState.eraserSize },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
         currentBranchIdProvider = { documentState.activeInkBranchId },
-        contentRepository = contentRepository,
-        pendingOperationCount = pendingOperationCount,
         strokeManager = strokeManager,
         noteContentFileStore = noteContentFileStore,
         pageLayoutProvider = { session.viewportController.currentPageLayout() },

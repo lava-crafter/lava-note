@@ -13,7 +13,6 @@ import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
 import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
-import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
@@ -43,11 +42,10 @@ internal class CanvasStrokeSession(
     eraserSizeProvider: () -> Float,
     currentStrokeUnitLengthCmProvider: () -> Float,
     currentBranchIdProvider: () -> String,
-    contentRepository: DocumentSource,
-    pendingOperationCount: java.util.concurrent.atomic.AtomicInteger,
-    persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
-    recordPendingOperation: () -> Unit,
-    compactNow: () -> kotlinx.coroutines.Job?,
+    persistStrokeAdded: (String, Stroke) -> Unit,
+    persistRemovedStrokeIds: (String, List<Int>) -> Unit,
+    onRealtimeInputStarted: () -> Unit,
+    onRealtimeInputEnded: () -> Unit,
     strokeManager: StrokeManager,
     noteContentFileStoreProvider: () -> NoteContentFileStore?,
     pageLayoutProvider: () -> PageLayout?,
@@ -63,7 +61,6 @@ internal class CanvasStrokeSession(
     inkBackend: InkInputBackend,
 ) {
     val strokeController: CanvasStrokeController = CanvasStrokeController(
-        noteId = noteId,
         state = state,
         drawingData = drawingData,
         historyController = historyController,
@@ -71,11 +68,7 @@ internal class CanvasStrokeSession(
         currentBrushProvider = currentBrushProvider,
         currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
         currentBranchIdProvider = currentBranchIdProvider,
-        contentRepository = contentRepository,
-        pendingOperationCount = pendingOperationCount,
-        persistChanges = persistChanges,
-        recordPendingOperation = recordPendingOperation,
-        compactNow = compactNow,
+        persistStrokeAdded = persistStrokeAdded,
         inProgressInkBrushes = inProgressInkBrushes,
         committedInkIds = committedInkIds,
         pendingStrokesByInkId = pendingStrokesByInkId,
@@ -123,7 +116,8 @@ internal class CanvasStrokeSession(
         onUpdateTouchNavigationTracking = touchNavigationController::updateTouchNavigationTracking,
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
-        historyRedrawScheduler = historyRedrawScheduler,
+        onRealtimeInputStarted = onRealtimeInputStarted,
+        onRealtimeInputEnded = onRealtimeInputEnded,
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,
         inProgressInkBrushes = inProgressInkBrushes,
@@ -156,13 +150,8 @@ internal class CanvasStrokeSession(
         },
         eraserSizeProvider = eraserSizeProvider,
         historyRedrawScheduler = historyRedrawScheduler,
-        persistChanges = persistChanges,
-        recordPendingOperation = recordPendingOperation,
-        compactNow = compactNow,
         currentBranchIdProvider = currentBranchIdProvider,
-        noteId = noteId,
-        contentRepository = contentRepository,
-        pendingOperationCount = pendingOperationCount,
+        persistRemovedStrokeIds = persistRemovedStrokeIds,
     )
 
     init {

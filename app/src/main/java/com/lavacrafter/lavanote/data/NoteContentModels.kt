@@ -53,6 +53,13 @@ data class NoteOperation(
     val targetIds: List<Int> = emptyList()
 )
 
+data class BranchNoteMutation(
+    val branchId: String,
+    val type: OpType,
+    val stroke: com.lavacrafter.notes.manager.Stroke? = null,
+    val targetIds: List<Int> = emptyList()
+)
+
 @Serializable
 enum class OpType {
     ADD,

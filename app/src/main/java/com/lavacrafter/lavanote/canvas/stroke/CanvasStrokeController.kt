@@ -29,7 +29,6 @@ import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
-import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.InkInputBackend
@@ -37,14 +36,12 @@ import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import java.util.ArrayDeque
-import java.util.concurrent.atomic.AtomicInteger
 
 private const val ENABLE_FINISHED_STROKE_HANDOFF_OVERLAY = true
 private const val ENABLE_STROKE_HANDOFF_OVERLAY_DIAGNOSTICS = false
 private const val FINISHED_INK_FORCE_REMOVE_DELAY_MS = 1_500L
 
 internal class CanvasStrokeController(
-    private val noteId: Long,
     private val state: CanvasUiState,
     private val drawingData: com.lavacrafter.notes.data.DrawingData,
     private val historyController: CanvasHistoryController,
@@ -52,11 +49,7 @@ internal class CanvasStrokeController(
     private val currentBrushProvider: () -> Brush,
     private val currentStrokeUnitLengthCmProvider: () -> Float,
     private val currentBranchIdProvider: () -> String,
-    private val contentRepository: DocumentSource,
-    private val pendingOperationCount: AtomicInteger,
-    private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
-    private val recordPendingOperation: () -> Unit,
-    private val compactNow: () -> kotlinx.coroutines.Job?,
+    private val persistStrokeAdded: (String, Stroke) -> Unit,
     private val inProgressInkBrushes: MutableMap<InProgressStrokeId, Brush>,
     private val committedInkIds: MutableMap<InProgressStrokeId, Boolean>,
     private val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
@@ -121,14 +114,7 @@ internal class CanvasStrokeController(
             reason = "stroke-committed",
             invalidationScope = HistoryInvalidationScope.strokeAdded(stroke),
         )
-        val branchId = currentBranchIdProvider()
-        persistChanges("appendAdd noteId=$noteId strokeId=${stroke.id}") {
-            contentRepository.appendAdd(noteId, branchId, stroke)
-            recordPendingOperation()
-            if (pendingOperationCount.get() >= 50) {
-                compactNow()
-            }
-        }
+        persistStrokeAdded(currentBranchIdProvider(), stroke)
     }
 
     fun finishActiveStrokeForCompaction(): Stroke? {

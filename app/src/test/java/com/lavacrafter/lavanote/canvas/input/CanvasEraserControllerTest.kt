@@ -5,16 +5,9 @@ import android.view.MotionEvent
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.ImmediateHistoryRedrawScheduler
-import com.lavacrafter.notes.data.DocumentPageSnapshot
-import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.manager.Stroke
-import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
-import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,13 +31,8 @@ class CanvasEraserControllerTest {
             },
             eraserSizeProvider = { 60f },
             historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { redrawCount += 1 }),
-            persistChanges = { _, block -> runBlocking { block() }; Job() },
-            recordPendingOperation = {},
-            compactNow = { null },
             currentBranchIdProvider = { "main" },
-            noteId = 1L,
-            contentRepository = testDocumentSource(onAppendRemoveMany = { persistedIds = it }),
-            pendingOperationCount = AtomicInteger(0),
+            persistRemovedStrokeIds = { _, ids -> persistedIds = ids },
         )
 
         val event = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_MOVE, 10f, 20f, 0)
@@ -75,13 +63,8 @@ class CanvasEraserControllerTest {
             },
             eraserSizeProvider = { 40f },
             historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { _, _ -> }),
-            persistChanges = { _, block -> runBlocking { block() }; Job() },
-            recordPendingOperation = {},
-            compactNow = { null },
             currentBranchIdProvider = { "main" },
-            noteId = 1L,
-            contentRepository = testDocumentSource(),
-            pendingOperationCount = AtomicInteger(0),
+            persistRemovedStrokeIds = { _, _ -> },
         )
 
         val event = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_MOVE, 10f, 20f, 0)
@@ -108,32 +91,6 @@ class CanvasEraserControllerTest {
             inkStroke = allocateWithoutConstructor(InkStroke::class.java),
             pageIndex = 0,
         )
-    }
-
-    private fun testDocumentSource(
-        onAppendRemoveMany: (List<Int>) -> Unit = {},
-    ): DocumentSource {
-        return object : DocumentSource {
-            override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
-
-            override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot = throw UnsupportedOperationException()
-
-            override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = null
-
-            override suspend fun appendAdd(noteId: Long, stroke: Stroke) = Unit
-
-            override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) {
-                onAppendRemoveMany(targetIds)
-            }
-
-            override suspend fun appendClear(noteId: Long) = Unit
-
-            override suspend fun compact(noteId: Long, strokes: List<Stroke>): String? = null
-
-            override fun deleteNoteFiles(noteId: Long) = Unit
-
-            override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = Unit
-        }
     }
 
     @Suppress("UNCHECKED_CAST")

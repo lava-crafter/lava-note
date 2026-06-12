@@ -514,6 +514,41 @@ class NoteContentRepository(
         }
     }
 
+    override suspend fun appendMutations(noteId: Long, mutations: List<BranchNoteMutation>) {
+        if (mutations.isEmpty()) {
+            return
+        }
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                val groupedOperations = ArrayList<Pair<String, MutableList<NoteOperation>>>()
+                mutations.forEach { mutation ->
+                    val operation = when (mutation.type) {
+                        OpType.ADD -> {
+                            val stroke = mutation.stroke ?: return@forEach
+                            val strokeData = strokeManager.toStrokeData(stroke)
+                            if (strokeData.points.isEmpty()) {
+                                android.util.Log.w(TAG, "appendMutations skipped empty points noteId=$noteId branchId=${mutation.branchId} strokeId=${stroke.id}")
+                                return@forEach
+                            }
+                            NoteOperation(type = OpType.ADD, stroke = strokeData)
+                        }
+                        OpType.REMOVE_MANY -> NoteOperation(type = OpType.REMOVE_MANY, targetIds = mutation.targetIds)
+                        OpType.CLEAR -> NoteOperation(type = OpType.CLEAR)
+                    }
+                    val bucket = groupedOperations.lastOrNull()?.takeIf { it.first == mutation.branchId }?.second
+                    if (bucket != null) {
+                        bucket += operation
+                    } else {
+                        groupedOperations += mutation.branchId to mutableListOf(operation)
+                    }
+                }
+                groupedOperations.forEach { (branchId, operations) ->
+                    strokeBranchStore.appendOperations(noteId, branchId, operations)
+                }
+            }
+        }
+    }
+
     override suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
