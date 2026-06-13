@@ -37,6 +37,7 @@ import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.HistoryTileAppendMutation
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.ScrollDirection
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -504,7 +505,7 @@ class HistoryCanvasView : View {
 
     fun rebuildHistory(invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full) {
         recordHistoryInvalidation(invalidationScope)
-        android.util.Log.d("HistoryCanvasView", "rebuildHistory: invalidate")
+        logDebug("rebuildHistory: invalidate")
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             invalidate()
         } else {
@@ -517,8 +518,7 @@ class HistoryCanvasView : View {
         val currentDrawingData = drawingData
         val currentRevision = currentDrawingData?.contentRevision ?: 0L
         if (currentRevision != lastLoggedContentRevision) {
-            android.util.Log.d(
-                "HistoryCanvasView",
+            logDebug(
                 "onDraw: revision=$currentRevision strokes=${currentDrawingData?.strokes?.size ?: 0} layerType=$layerType canvasHw=${canvas.isHardwareAccelerated} viewportRect=$viewportRect pageLayoutPages=${pageLayout?.pageCount}"
             )
             lastLoggedContentRevision = currentRevision
@@ -657,7 +657,7 @@ class HistoryCanvasView : View {
     }
 
     private fun logDebug(message: String) {
-        if (BuildConfig.DEBUG) {
+        if (BuildConfig.DEBUG && ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
             Log.d("HistoryCanvasView", message)
         }
     }
@@ -840,7 +840,7 @@ class HistoryCanvasView : View {
         viewportScaleUnsettled: Boolean,
         pdfHighQualityAllowedPages: Set<Int>,
     ) {
-        if (!BuildConfig.DEBUG) {
+        if (!BuildConfig.DEBUG || !ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
             return
         }
         val signature = listOf(

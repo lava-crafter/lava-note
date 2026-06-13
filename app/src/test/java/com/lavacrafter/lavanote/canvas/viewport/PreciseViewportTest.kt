@@ -75,6 +75,23 @@ class PreciseViewportTest {
     }
 
     @Test
+    fun screenToDocumentMatrixUsesExplicitPreciseOrigin() {
+        val transform = CanvasViewportTransform(
+            scale = 4f,
+            offsetX = -400f,
+            offsetY = -400f,
+            screenOriginDocumentX = 123.25,
+            screenOriginDocumentY = 456.5,
+        )
+        val point = floatArrayOf(8f, 12f)
+
+        transform.screenToDocumentMatrix().mapPoints(point)
+
+        assertEquals(125.25f, point[0], 0.0001f)
+        assertEquals(459.5f, point[1], 0.0001f)
+    }
+
+    @Test
     fun pageLocalTranslationPreservesLatePageSubpixelTranslation() {
         val position = PreciseViewportPosition(
             scale = 4f,

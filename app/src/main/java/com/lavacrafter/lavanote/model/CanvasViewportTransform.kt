@@ -83,16 +83,16 @@ data class CanvasViewportTransform(
             if (invertYAxis) {
                 setValues(
                     floatArrayOf(
-                        1f / safeScale, 0f, -offsetX / safeScale,
-                        0f, -1f / safeScale, offsetY / safeScale,
+                        1f / safeScale, 0f, screenOriginDocumentX.toFloat(),
+                        0f, -1f / safeScale, screenOriginDocumentY.toFloat(),
                         0f, 0f, 1f
                     )
                 )
             } else {
                 setValues(
                     floatArrayOf(
-                        1f / safeScale, 0f, -offsetX / safeScale,
-                        0f, 1f / safeScale, -offsetY / safeScale,
+                        1f / safeScale, 0f, screenOriginDocumentX.toFloat(),
+                        0f, 1f / safeScale, screenOriginDocumentY.toFloat(),
                         0f, 0f, 1f
                     )
                 )

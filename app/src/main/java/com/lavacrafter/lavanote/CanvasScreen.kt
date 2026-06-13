@@ -375,6 +375,8 @@ fun CanvasScreen(
                 scale = session.viewportController.currentCanvasScale(),
                 offsetX = offsetX,
                 offsetY = offsetY,
+                screenOriginDocumentX = preciseScreenOriginDocumentX,
+                screenOriginDocumentY = preciseScreenOriginDocumentY,
             )
         },
         onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
