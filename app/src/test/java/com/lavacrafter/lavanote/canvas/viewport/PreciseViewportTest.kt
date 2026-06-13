@@ -3,6 +3,7 @@ package com.lavacrafter.notes.canvas.viewport
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.roundToInt
 
@@ -71,5 +72,28 @@ class PreciseViewportTest {
 
         assertEquals(99_999_999.875, next.screenOriginDocumentY, 0.0)
         assertNotEquals(legacyNext.screenOriginDocumentY, next.screenOriginDocumentY)
+    }
+
+    @Test
+    fun pageLocalTranslationPreservesLatePageSubpixelTranslation() {
+        val position = PreciseViewportPosition(
+            scale = 4f,
+            screenOriginDocumentX = 0.0,
+            screenOriginDocumentY = 100_000_000.125,
+        )
+        val transform = CanvasViewportTransform(
+            scale = position.scale,
+            offsetX = PreciseViewport.offsetX(position),
+            offsetY = PreciseViewport.offsetY(position),
+            screenOriginDocumentX = position.screenOriginDocumentX,
+            screenOriginDocumentY = position.screenOriginDocumentY,
+        )
+
+        val globalTranslation = transform.documentToScreenTranslation()
+        val pageLocalTranslation = transform.documentToScreenTranslation(documentOriginY = 100_000_000.0)
+
+        assertEquals(-400_000_000f, globalTranslation.y, 0.001f)
+        assertEquals(-0.5f, pageLocalTranslation.y, 0.001f)
+        assertTrue(pageLocalTranslation.y != globalTranslation.y)
     }
 }

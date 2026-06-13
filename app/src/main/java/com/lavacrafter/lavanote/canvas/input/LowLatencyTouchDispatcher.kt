@@ -21,6 +21,7 @@ import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.Velocity
 import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
@@ -37,6 +38,11 @@ internal class LowLatencyTouchDispatcher(
     private val environment: CanvasInputEnvironment,
     private val touchNavigationController: TouchNavigationController,
     private val onApplyTouchNavigationGesture: (MotionEvent) -> Boolean,
+    private val cancelViewportFling: () -> Unit,
+    private val onTouchNavigationInteractionStart: () -> Unit,
+    private val onTouchNavigationInteractionEnd: () -> Unit,
+    private val canStartViewportFling: () -> Boolean,
+    private val startViewportFling: (Float, Float) -> Unit,
     private val onRealtimeInkInputActivity: () -> Unit,
     private val strokeInputController: CanvasStrokeInputController,
     private val eraserController: CanvasEraserController,
@@ -62,27 +68,45 @@ internal class LowLatencyTouchDispatcher(
             false
         }
 
+        if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+            cancelViewportFling()
+            cancelTouchNavigationInteractionIfActive()
+        }
+
         if (isStylusOnlyNavigationCandidate && !isStylusLikeTool && !isActivePointerStylus) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN,
                 MotionEvent.ACTION_POINTER_DOWN -> {
-                    touchNavigationController.updateTouchNavigationTracking(touchNavigationController.touchNavigationPoints(event, false))
+                    beginTouchNavigationInteractionIfNeeded()
+                    touchNavigationController.onNavigationPointersChanged(event)
                     return true
                 }
 
                 MotionEvent.ACTION_MOVE -> if (state.touchNavigationActive) {
-                    onApplyTouchNavigationGesture(event)
+                    val wasActive = state.touchNavigationActive
+                    if (onApplyTouchNavigationGesture(event)) {
+                        touchNavigationController.recordNavigationMotion(event)
+                    } else {
+                        touchNavigationController.cancelTouchNavigation()
+                        if (wasActive) {
+                            onTouchNavigationInteractionEnd()
+                        }
+                    }
                     return true
                 }
 
                 MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_POINTER_UP -> if (state.touchNavigationActive) {
-                    touchNavigationController.updateTouchNavigationTracking(touchNavigationController.touchNavigationPoints(event, true))
+                    val wasActive = state.touchNavigationActive
+                    val flingVelocity = touchNavigationController.finishNavigation(event, excludeActionIndex = true)
+                    if (wasActive && !state.touchNavigationActive) {
+                        completeTouchNavigationInteraction(flingVelocity)
+                    }
                     return true
                 }
 
                 MotionEvent.ACTION_CANCEL -> if (state.touchNavigationActive) {
-                    touchNavigationController.updateTouchNavigationTracking(emptyList())
+                    cancelTouchNavigationInteractionIfActive()
                     return true
                 }
             }
@@ -320,5 +344,28 @@ internal class LowLatencyTouchDispatcher(
         state.activePointerId = -1
         state.activeStrokeEventToDocumentMatrix = null
         state.inProgressOverlayVisible = false
+    }
+
+    private fun beginTouchNavigationInteractionIfNeeded() {
+        if (state.touchNavigationActive) {
+            return
+        }
+        cancelViewportFling()
+        onTouchNavigationInteractionStart()
+    }
+
+    private fun cancelTouchNavigationInteractionIfActive() {
+        if (!state.touchNavigationActive) {
+            return
+        }
+        touchNavigationController.cancelTouchNavigation()
+        onTouchNavigationInteractionEnd()
+    }
+
+    private fun completeTouchNavigationInteraction(flingVelocity: Velocity?) {
+        onTouchNavigationInteractionEnd()
+        if (flingVelocity != null && canStartViewportFling()) {
+            startViewportFling(flingVelocity.x, flingVelocity.y)
+        }
     }
 }

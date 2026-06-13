@@ -189,36 +189,31 @@ class TiledInkHistoryRenderer(
         visibleDocumentRect: RectF,
     ) {
         val pageLayout = state.pageLayout
-        val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
-        canvas.save()
-        try {
-            canvas.concat(documentToScreenMatrix)
-            if (pageLayout != null) {
-                pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { pageSpec ->
-                    val pageRect = pageLayout.pageRect(pageSpec)
+        if (pageLayout != null) {
+            pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { pageSpec ->
+                val pageRect = pageLayout.pageRect(pageSpec)
+                renderPageLocal(canvas, state, pageRect, visibleDocumentRect) { pageRectLocal, visibleRectLocal ->
                     state.pageBackgroundRenderer.renderPage(
                         canvas = canvas,
                         pageIndex = pageSpec.index,
-                        pageRect = pageRect,
-                        viewportRect = visibleDocumentRect,
+                        pageRect = pageRectLocal,
+                        viewportRect = visibleRectLocal,
                         state = state,
                     )
                 }
-                return
             }
+            return
+        }
 
-            val documentBounds = resolveDocumentBounds(state) ?: return
-            if (intersects(documentBounds, visibleDocumentRect)) {
-                state.pageBackgroundRenderer.renderPage(
-                    canvas = canvas,
-                    pageIndex = 0,
-                    pageRect = documentBounds,
-                    viewportRect = visibleDocumentRect,
-                    state = state,
-                )
-            }
-        } finally {
-            canvas.restore()
+        val documentBounds = resolveDocumentBounds(state) ?: return
+        renderPageLocal(canvas, state, documentBounds, visibleDocumentRect) { pageRectLocal, visibleRectLocal ->
+            state.pageBackgroundRenderer.renderPage(
+                canvas = canvas,
+                pageIndex = 0,
+                pageRect = pageRectLocal,
+                viewportRect = visibleRectLocal,
+                state = state,
+            )
         }
     }
 
@@ -227,47 +222,78 @@ class TiledInkHistoryRenderer(
         state: InkHistoryRenderState,
         visibleDocumentRect: RectF,
     ) {
-        val documentToScreenMatrix = state.viewportTransform.documentToScreenMatrix()
-        canvas.save()
-        try {
-            canvas.concat(documentToScreenMatrix)
-            val pageLayout = state.pageLayout
-            if (pageLayout != null) {
-                pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { pageSpec ->
-                    val pageRect = pageLayout.pageRect(pageSpec)
+        val pageLayout = state.pageLayout
+        if (pageLayout != null) {
+            pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { pageSpec ->
+                val pageRect = pageLayout.pageRect(pageSpec)
+                renderPageLocal(canvas, state, pageRect, visibleDocumentRect) { pageRectLocal, visibleRectLocal ->
                     val saveCount = canvas.save()
                     try {
-                        canvas.clipRect(pageRect)
+                        canvas.clipRect(pageRectLocal)
                         imageObjectRenderer.renderPageImages(
                             canvas = canvas,
                             pageIndex = pageSpec.index,
-                            pageTopPx = pageSpec.topPx,
-                            viewportRect = visibleDocumentRect,
+                            pageTopPx = 0f,
+                            pageLeftPx = 0f,
+                            viewportRect = visibleRectLocal,
                             state = state,
                         )
                     } finally {
                         canvas.restoreToCount(saveCount)
                     }
                 }
-                return
             }
+            return
+        }
 
-            val documentBounds = resolveDocumentBounds(state) ?: return
+        val documentBounds = resolveDocumentBounds(state) ?: return
+        renderPageLocal(canvas, state, documentBounds, visibleDocumentRect) { pageRectLocal, visibleRectLocal ->
             val saveCount = canvas.save()
             try {
-                canvas.clipRect(documentBounds)
+                canvas.clipRect(pageRectLocal)
                 imageObjectRenderer.renderPageImages(
                     canvas = canvas,
                     pageIndex = 0,
                     pageTopPx = 0f,
-                    viewportRect = visibleDocumentRect,
+                    pageLeftPx = 0f,
+                    viewportRect = visibleRectLocal,
                     state = state,
                 )
             } finally {
                 canvas.restoreToCount(saveCount)
             }
+        }
+    }
+
+    private inline fun renderPageLocal(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        pageRectDocument: RectF,
+        visibleDocumentRect: RectF,
+        block: (pageRectLocal: RectF, visibleRectLocal: RectF) -> Unit,
+    ) {
+        val visibleRectDocument = RectF(pageRectDocument)
+        if (!visibleRectDocument.intersect(visibleDocumentRect)) {
+            return
+        }
+        val pageRectLocal = RectF(0f, 0f, pageRectDocument.width(), pageRectDocument.height())
+        val visibleRectLocal = RectF(
+            visibleRectDocument.left - pageRectDocument.left,
+            visibleRectDocument.top - pageRectDocument.top,
+            visibleRectDocument.right - pageRectDocument.left,
+            visibleRectDocument.bottom - pageRectDocument.top,
+        )
+        val saveCount = canvas.save()
+        try {
+            canvas.concat(
+                state.viewportTransform.documentToScreenMatrix(
+                    documentOriginX = pageRectDocument.left.toDouble(),
+                    documentOriginY = pageRectDocument.top.toDouble(),
+                )
+            )
+            block(pageRectLocal, visibleRectLocal)
         } finally {
-            canvas.restore()
+            canvas.restoreToCount(saveCount)
         }
     }
 

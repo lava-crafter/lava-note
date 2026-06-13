@@ -293,6 +293,18 @@ fun CanvasScreen(
         historyCanvasViewRef.value?.setInteracting(interacting)
     }
 
+    fun beginViewportTouchInteraction() {
+        isTransforming = true
+        setHistoryCanvasInteracting(true)
+        cancelHistoryPrefetch()
+    }
+
+    fun endViewportTouchInteraction() {
+        isTransforming = false
+        setHistoryCanvasInteracting(false)
+        scheduleHistoryPrefetch()
+    }
+
     fun markRealtimeInputActive() {
         historyCanvasViewRef.value?.markRealtimeInputActive()
     }
@@ -846,6 +858,20 @@ fun CanvasScreen(
                     applyViewportPosition = { position ->
                         canvasUiState.updateViewport(position)
                     },
+                )
+            },
+            cancelViewportFling = viewportController::cancelFling,
+            onTouchNavigationInteractionStart = ::beginViewportTouchInteraction,
+            onTouchNavigationInteractionEnd = ::endViewportTouchInteraction,
+            canStartViewportFling = { canvasDimensions != null && pageLayout != null },
+            startViewportFling = { velocityX, velocityY ->
+                viewportController.startFling(
+                    velocityX = velocityX,
+                    velocityY = velocityY,
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight,
+                    toolbarHeightPx = toolbarHeightPx,
+                    canvasTopGapPx = canvasTopGapPx,
                 )
             },
             onRealtimeInkInputActivity = ::markRealtimeInputActive,

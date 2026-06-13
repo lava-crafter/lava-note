@@ -34,21 +34,43 @@ data class CanvasViewportTransform(
     val safeScale: Float
         get() = scale.coerceAtLeast(0.001f)
 
-    fun documentToScreenMatrix(): Matrix {
+    fun documentToScreenTranslation(
+        documentOriginX: Double = 0.0,
+        documentOriginY: Double = 0.0,
+    ): Offset {
+        val scale = safeScale.toDouble()
+        return Offset(
+            x = ((documentOriginX - screenOriginDocumentX) * scale).toFloat(),
+            y = if (invertYAxis) {
+                ((screenOriginDocumentY - documentOriginY) * scale).toFloat()
+            } else {
+                ((documentOriginY - screenOriginDocumentY) * scale).toFloat()
+            },
+        )
+    }
+
+    fun documentToScreenMatrix(
+        documentOriginX: Double = 0.0,
+        documentOriginY: Double = 0.0,
+    ): Matrix {
+        val translation = documentToScreenTranslation(
+            documentOriginX = documentOriginX,
+            documentOriginY = documentOriginY,
+        )
         return Matrix().apply {
             if (invertYAxis) {
                 setValues(
                     floatArrayOf(
-                        safeScale, 0f, offsetX,
-                        0f, -safeScale, offsetY,
+                        safeScale, 0f, translation.x,
+                        0f, -safeScale, translation.y,
                         0f, 0f, 1f
                     )
                 )
             } else {
                 setValues(
                     floatArrayOf(
-                        safeScale, 0f, offsetX,
-                        0f, safeScale, offsetY,
+                        safeScale, 0f, translation.x,
+                        0f, safeScale, translation.y,
                         0f, 0f, 1f
                     )
                 )

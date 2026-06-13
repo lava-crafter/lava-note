@@ -30,9 +30,23 @@ import kotlin.math.abs
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.unit.Velocity
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+
+internal data class ViewportVelocitySample(
+    val uptimeMillis: Long,
+    val position: Offset,
+)
+
+internal fun calculateViewportFlingVelocity(samples: Iterable<ViewportVelocitySample>): Velocity {
+    val velocityTracker = VelocityTracker()
+    samples.forEach { sample ->
+        velocityTracker.addPosition(sample.uptimeMillis, sample.position)
+    }
+    return velocityTracker.calculateVelocity()
+}
 
 internal suspend fun PointerInputScope.handleViewportGestures(
     state: CanvasUiState,
@@ -70,8 +84,9 @@ internal suspend fun PointerInputScope.handleViewportGestures(
             waitForUpOrCancellation()
             return@awaitEachGesture
         }
-        val velocityTracker = VelocityTracker()
-        velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
+        val velocitySamples = mutableListOf(
+            ViewportVelocitySample(firstDown.uptimeMillis, firstDown.position)
+        )
         var canvasTransformActive = false
         var gestureHadMultiTouch = false
 
@@ -97,6 +112,10 @@ internal suspend fun PointerInputScope.handleViewportGestures(
                 }
                 if (isMultiTouch) {
                     gestureHadMultiTouch = true
+                } else {
+                    validChanges.forEach { change ->
+                        velocitySamples += ViewportVelocitySample(change.uptimeMillis, change.position)
+                    }
                 }
 
                 val zoom = if (isMultiTouch) event.calculateZoom() else 1f
@@ -142,7 +161,7 @@ internal suspend fun PointerInputScope.handleViewportGestures(
             setHistoryCanvasInteracting(false)
             scheduleHistoryPrefetch()
             if (!gestureHadMultiTouch && !fastScrollDragging() && canStartViewportFling()) {
-                val velocity = velocityTracker.calculateVelocity()
+                val velocity = calculateViewportFlingVelocity(velocitySamples)
                 startViewportFling(velocity.x, velocity.y, viewportWidth(), viewportHeight())
             }
         }
