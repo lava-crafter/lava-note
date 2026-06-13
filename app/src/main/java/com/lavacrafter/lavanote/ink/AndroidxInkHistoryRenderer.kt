@@ -201,7 +201,11 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                             val pageStrokeViewport = visibleRect?.let { visible ->
                                 RectF(visible).apply { intersect(paperRectDocument) }
                             }
-                            val pageStrokes = drawingData.strokesInPage(pageSpec.index, pageStrokeViewport)
+                            val pageStrokes = drawingData.strokesInPage(
+                                pageIndex = pageSpec.index,
+                                viewportRect = pageStrokeViewport,
+                                pageRect = paperRectDocument,
+                            )
                             if (pageStrokes.isNotEmpty()) {
                                 pageStrokes.forEach strokeLoop@{ stroke ->
                                     if (stroke.id in state.hiddenStrokeIds) {
@@ -268,7 +272,11 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                             val pageStrokeViewport = visibleRect?.let { visible ->
                                 RectF(visible).apply { intersect(paperRect) }
                             }
-                            val pageStrokes = drawingData.strokesInPage(0, pageStrokeViewport)
+                            val pageStrokes = drawingData.strokesInPage(
+                                pageIndex = 0,
+                                viewportRect = pageStrokeViewport,
+                                pageRect = paperRect,
+                            )
                             if (pageStrokes.isNotEmpty()) {
                                 pageStrokes.forEach strokeLoop@{ stroke ->
                                     if (stroke.id in state.hiddenStrokeIds) {
@@ -379,7 +387,11 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                             canvas.clipRect(pageRectLocal)
 
                             val pageStrokeViewport = RectF(renderDocumentRect).apply { intersect(pageRectDocument) }
-                            val pageStrokes = drawingData.strokesInPage(pageSpec.index, pageStrokeViewport)
+                            val pageStrokes = drawingData.strokesInPage(
+                                pageIndex = pageSpec.index,
+                                viewportRect = pageStrokeViewport,
+                                pageRect = pageRectDocument,
+                            )
                             if (pageStrokes.isNotEmpty()) {
                                 pageStrokes.forEach strokeLoop@{ stroke ->
                                     if (stroke.id in state.hiddenStrokeIds) {
@@ -434,7 +446,11 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                         readLock.lock()
                         try {
                             val pageStrokeViewport = RectF(renderDocumentRect).apply { intersect(pageRectDocument) }
-                            val pageStrokes = drawingData.strokesInPage(0, pageStrokeViewport)
+                            val pageStrokes = drawingData.strokesInPage(
+                                pageIndex = 0,
+                                viewportRect = pageStrokeViewport,
+                                pageRect = pageRectDocument,
+                            )
                             if (pageStrokes.isNotEmpty()) {
                                 pageStrokes.forEach strokeLoop@{ stroke ->
                                     if (stroke.id in state.hiddenStrokeIds) {

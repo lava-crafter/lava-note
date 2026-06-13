@@ -25,6 +25,7 @@ import android.util.Log
 import android.util.LruCache
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.manager.Stroke
@@ -582,6 +583,12 @@ class TiledInkHistoryRenderer(
         }
     }
 
+    private fun logStrokeQueryMetrics(message: String) {
+        if (ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message)
+        }
+    }
+
     private fun buildTileKey(
         state: InkHistoryRenderState,
         renderDocumentRect: RectF,
@@ -661,6 +668,7 @@ class TiledInkHistoryRenderer(
             val pageLayout = state.pageLayout
             if (pageLayout != null) {
                 val strokes = ArrayList<Stroke>()
+                var candidateStrokeCount = 0
                 // Long notes should avoid scanning every page for each visible tile.
                 pageLayout.visiblePageSpecs(renderDocumentRect).forEach { pageSpec ->
                     val pageRect = pageLayout.pageRect(pageSpec)
@@ -668,12 +676,21 @@ class TiledInkHistoryRenderer(
                         return@forEach
                     }
                     val pageStrokeViewport = RectF(renderDocumentRect).apply { intersect(pageRect) }
-                    drawingData.strokesInPage(pageSpec.index, pageStrokeViewport).forEach { stroke ->
+                    val pageCandidates = drawingData.strokesInPage(
+                        pageIndex = pageSpec.index,
+                        viewportRect = pageStrokeViewport,
+                        pageRect = pageRect,
+                    )
+                    candidateStrokeCount += pageCandidates.size
+                    pageCandidates.forEach { stroke ->
                         if (stroke.id !in state.hiddenStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect, pageRect)) {
                             strokes += stroke
                         }
                     }
                 }
+                logStrokeQueryMetrics(
+                    "historyStrokeQuery tileRect=$renderDocumentRect candidateCount=$candidateStrokeCount renderableCount=${strokes.size}"
+                )
                 return strokes
             }
 
@@ -683,8 +700,17 @@ class TiledInkHistoryRenderer(
                 canvasDimensions = state.canvasDimensions,
                 canvasConfig = state.canvasConfig,
             )
-            return drawingData.strokesInPage(0, renderDocumentRect)
+            val pageCandidates = drawingData.strokesInPage(
+                pageIndex = 0,
+                viewportRect = renderDocumentRect,
+                pageRect = pageRect,
+            )
+            val renderable = pageCandidates
                 .filter { stroke -> stroke.id !in state.hiddenStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect, pageRect) }
+            logStrokeQueryMetrics(
+                "historyStrokeQuery tileRect=$renderDocumentRect candidateCount=${pageCandidates.size} renderableCount=${renderable.size}"
+            )
+            return renderable
         } finally {
             readLock.unlock()
         }
