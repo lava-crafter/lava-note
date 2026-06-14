@@ -8,6 +8,7 @@ import android.util.Size
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 
@@ -112,6 +113,27 @@ internal object StrokeSpaceHelper {
     ): Matrix? {
         val strokeToDocumentMatrix = strokeToDocumentMatrix(stroke, pageRect) ?: return null
         return Matrix().apply { setConcat(documentToScreenMatrix, strokeToDocumentMatrix) }
+    }
+
+    fun strokeToScreenMatrix(
+        stroke: Stroke,
+        pageRect: RectF?,
+        viewportTransform: CanvasViewportTransform,
+    ): Matrix? {
+        return when (stroke.coordinateSpace) {
+            StrokeCoordinateSpace.DocumentGlobal -> viewportTransform.documentToScreenMatrix()
+            StrokeCoordinateSpace.PageLocal -> {
+                if (pageRect == null) {
+                    warnMissingPageRectOnce(stroke)
+                    null
+                } else {
+                    viewportTransform.documentToScreenMatrix(
+                        documentOriginX = pageRect.left.toDouble(),
+                        documentOriginY = pageRect.top.toDouble(),
+                    )
+                }
+            }
+        }
     }
 
     fun pageBoundsInStrokeSpace(coordinateSpace: StrokeCoordinateSpace, pageRect: RectF): RectF {

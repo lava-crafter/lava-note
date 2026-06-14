@@ -18,7 +18,6 @@ limitations under the License.
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.RectF
 import android.os.SystemClock
 import android.util.Size
@@ -32,7 +31,6 @@ import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
-import com.lavacrafter.notes.model.StrokeCoordinateSpace
 
 @OptIn(ExperimentalInkCustomBrushApi::class)
 internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
@@ -162,10 +160,9 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
         }
 
         val visibleRect = viewportRect
-        val documentToScreenMatrix = viewportTransform.documentToScreenMatrix()
         val renderedStrokeIds = linkedSetOf<Int>()
         handoffStrokes.values.forEach { handoffStroke ->
-            if (drawStroke(canvas, handoffStroke.stroke, visibleRect, documentToScreenMatrix)) {
+            if (drawStroke(canvas, handoffStroke.stroke, visibleRect)) {
                 renderedStrokeIds += handoffStroke.stroke.id
             }
         }
@@ -184,7 +181,6 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
         canvas: Canvas,
         stroke: Stroke,
         visibleRect: RectF?,
-        documentToScreenMatrix: Matrix,
     ): Boolean {
         val pageRect = StrokeSpaceHelper.resolvePageRect(
             stroke = stroke,
@@ -199,16 +195,15 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
         if (visibleRect != null && pageRect != null && !intersects(pageRect, visibleRect)) {
             return false
         }
+        val strokeToScreenMatrix = StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, viewportTransform)
+            ?: return false
         val saveCount = canvas.save()
         try {
-            canvas.concat(documentToScreenMatrix)
+            canvas.concat(strokeToScreenMatrix)
             if (pageRect != null) {
-                canvas.clipRect(pageRect)
+                canvas.clipRect(StrokeSpaceHelper.pageBoundsInStrokeSpace(stroke.coordinateSpace, pageRect))
             }
-            if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal && pageRect != null) {
-                canvas.translate(pageRect.left, pageRect.top)
-            }
-            strokeRenderer.draw(canvas, stroke.inkStroke, documentToScreenMatrix, 0f)
+            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenMatrix, 0f)
             return true
         } catch (e: RuntimeException) {
             Log.w(TAG, "CanvasStrokeRenderer failed for handoff strokeId=${stroke.id}; skipping stroke", e)
