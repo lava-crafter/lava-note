@@ -29,6 +29,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -68,9 +69,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.canvas.input.EraserRadius
@@ -200,8 +201,6 @@ internal fun BoxScope.CanvasOverlayLayer(
     val pageCount = state.pageCount
     val viewportTransform = state.viewportTransform
     val viewportScale = state.viewportScale
-    val offsetX = state.offsetX
-    val offsetY = state.offsetY
     val isEraserActive = state.isEraserActive
     val cursorPosition = state.cursorPosition
     val eraserSize = state.eraserSize
@@ -223,35 +222,38 @@ internal fun BoxScope.CanvasOverlayLayer(
     val noteContentFileStore = state.noteContentFileStore
     var sidebarMode by remember { mutableStateOf(CanvasSidebarMode.Pages) }
 
-    if (pageLayout != null && pageCount > 0) {
-        ComposeCanvas(
-            modifier = Modifier.fillMaxSize()
+    if (pageLayout != null && pageCount > 0 && fastScrollVisible) {
+        val density = LocalDensity.current
+        BoxWithConstraints(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .fillMaxSize()
         ) {
-            val safeScale = viewportScale.coerceAtLeast(0.001f)
-            val textPaint = android.graphics.Paint().apply {
-                isAntiAlias = true
-                color = android.graphics.Color.argb(210, 50, 50, 50)
-                textAlign = android.graphics.Paint.Align.RIGHT
-                textSize = (15f / safeScale).coerceAtLeast(8f)
-            }
-            val totalPages = pageCount.coerceAtLeast(1)
-            val visibleDocumentRect = RectF(
-                viewportTransform.screenOriginDocumentX.toFloat(),
-                viewportTransform.screenOriginDocumentY.toFloat(),
-                (viewportTransform.screenOriginDocumentX + size.width / safeScale).toFloat(),
-                (viewportTransform.screenOriginDocumentY + size.height / safeScale).toFloat(),
+            val viewportWidthPx = with(density) { maxWidth.toPx() }
+            val viewportHeightPx = with(density) { maxHeight.toPx() }
+            val currentPageLabel = currentPageLabel(
+                pageLayout = pageLayout,
+                pageCount = pageCount,
+                viewportTransform = viewportTransform,
+                viewportScale = viewportScale,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
             )
-            pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { spec ->
-                val label = "${spec.index + 1}/$totalPages"
-                val pagePoint = viewportTransform.documentToScreen(
-                    Offset(
-                        pageLayout.pageLeft(spec) + spec.widthPx - (14f / safeScale),
-                        spec.bottomPx - (12f / safeScale),
+            if (currentPageLabel != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 28.dp, bottom = 28.dp)
+                        .background(ComposeColor(0xCC303030), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = currentPageLabel,
+                        color = ComposeColor.White,
+                        style = MaterialTheme.typography.labelMedium,
                     )
-                )
-                val x = pagePoint.x
-                val y = pagePoint.y
-                drawContext.canvas.nativeCanvas.drawText(label, x, y, textPaint)
+                }
             }
         }
     }
@@ -355,6 +357,35 @@ internal fun BoxScope.CanvasOverlayLayer(
     ) {
         Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
     }
+}
+
+private fun currentPageLabel(
+    pageLayout: PageLayout,
+    pageCount: Int,
+    viewportTransform: CanvasViewportTransform,
+    viewportScale: Float,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+): String? {
+    val safeScale = viewportScale.coerceAtLeast(0.001f)
+    val visibleDocumentRect = RectF(
+        viewportTransform.screenOriginDocumentX.toFloat(),
+        viewportTransform.screenOriginDocumentY.toFloat(),
+        (viewportTransform.screenOriginDocumentX + viewportWidthPx / safeScale).toFloat(),
+        (viewportTransform.screenOriginDocumentY + viewportHeightPx / safeScale).toFloat(),
+    )
+    val visiblePages = pageLayout.visiblePageSpecs(visibleDocumentRect)
+    if (visiblePages.isEmpty()) {
+        return null
+    }
+    val currentPage = visiblePages.maxByOrNull { spec ->
+        val pageLeft = pageLayout.pageLeft(spec)
+        val pageRight = pageLeft + spec.widthPx
+        val overlapWidth = (pageRight.coerceAtMost(visibleDocumentRect.right) - pageLeft.coerceAtLeast(visibleDocumentRect.left)).coerceAtLeast(0f)
+        val overlapHeight = (spec.bottomPx.coerceAtMost(visibleDocumentRect.bottom) - spec.topPx.coerceAtLeast(visibleDocumentRect.top)).coerceAtLeast(0f)
+        overlapWidth * overlapHeight
+    } ?: return null
+    return "${currentPage.index + 1}/${pageCount.coerceAtLeast(1)}"
 }
 
 @Composable

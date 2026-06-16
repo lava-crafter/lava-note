@@ -19,6 +19,7 @@ limitations under the License.
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.content.ComponentCallbacks2
 import android.util.Log
@@ -41,6 +42,11 @@ class TiledInkHistoryRenderer(
 ) : InkHistoryRenderer {
     private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private val imageObjectRenderer = ImageObjectRenderer()
+
+    private companion object {
+        private const val TILE_RENDER_PADDING_PX = 32
+        private const val MAX_PRIORITY_SYNCHRONOUS_TILES = 4
+    }
     private data class TileKey(
         val fallbackKey: TileFallbackKey,
     )
@@ -150,26 +156,42 @@ class TiledInkHistoryRenderer(
         }
         val requiredVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
         val renderedVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
+        var prioritySynchronousTiles = 0
 
         for (tile in visibleTiles) {
             val tileStrokeIds = renderableStrokeIdsForTile(renderState, tile.documentRect)
             tileStrokeIds.forEach { strokeId ->
                 requiredVisibleTileCountByStrokeId[strokeId] = (requiredVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
             }
+            val priorityTile = useCachedTilesOnly &&
+                prioritySynchronousTiles < MAX_PRIORITY_SYNCHRONOUS_TILES &&
+                shouldRenderPriorityTile(renderState, tileStrokeIds)
             val obtained = obtainTileBitmap(
                 state = renderState,
                 tile = tile,
+                documentBounds = documentBounds,
                 scaleBucket = scaleBucket,
                 strokeDrawer = strokeDrawer,
-                allowSynchronousRender = !useCachedTilesOnly,
+                allowSynchronousRender = !useCachedTilesOnly || priorityTile,
             )
+            if (priorityTile && obtained?.currentForRequestedKey == true) {
+                prioritySynchronousTiles += 1
+            }
             if (obtained == null) {
                 continue
             }
-            canvas.drawBitmap(obtained.snapshot.bitmap, null, tile.screenRect, bitmapPaint)
+            val renderDocumentRect = paddedRenderDocumentRect(tile.documentRect, documentBounds, scaleBucket)
+            canvas.drawBitmap(
+                obtained.snapshot.bitmap,
+                coreSourceRect(tile.documentRect, renderDocumentRect, obtained.snapshot.bitmap),
+                tile.screenRect,
+                bitmapPaint,
+            )
             if (obtained.currentForRequestedKey) {
                 obtained.snapshot.renderedStrokeIds.forEach { strokeId ->
-                    renderedVisibleTileCountByStrokeId[strokeId] = (renderedVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
+                    if (strokeId in tileStrokeIds) {
+                        renderedVisibleTileCountByStrokeId[strokeId] = (renderedVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
+                    }
                 }
             }
         }
@@ -329,6 +351,7 @@ class TiledInkHistoryRenderer(
             obtainTileBitmap(
                 state = state,
                 tile = tile,
+                documentBounds = documentBounds,
                 scaleBucket = scaleBucket,
                 strokeDrawer = null,
                 allowSynchronousRender = true,
@@ -368,11 +391,13 @@ class TiledInkHistoryRenderer(
     private fun obtainTileBitmap(
         state: InkHistoryRenderState,
         tile: HistoryRenderTile,
+        documentBounds: RectF,
         scaleBucket: Float,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         allowSynchronousRender: Boolean,
     ): ObtainedTileSnapshot? {
-        val key = buildTileKey(state, tile.documentRect, scaleBucket, tile.tileX, tile.tileY)
+        val renderDocumentRect = paddedRenderDocumentRect(tile.documentRect, documentBounds, scaleBucket)
+        val key = buildTileKey(state, renderDocumentRect, scaleBucket, tile.tileX, tile.tileY)
         var staleExactSnapshot: TileSnapshot? = null
         synchronized(cache) {
             cache.get(key)?.let {
@@ -410,6 +435,7 @@ class TiledInkHistoryRenderer(
             tryAppendToSnapshot(
                 state = state,
                 tile = tile,
+                renderDocumentRect = renderDocumentRect,
                 scaleBucket = scaleBucket,
                 snapshot = snapshot,
             )?.let { updatedSnapshot ->
@@ -431,7 +457,7 @@ class TiledInkHistoryRenderer(
             }
         }
 
-        val tileSnapshot = renderTileBitmap(state, tile, scaleBucket, key, strokeDrawer)
+        val tileSnapshot = renderTileBitmap(state, tile, renderDocumentRect, scaleBucket, key, strokeDrawer)
         synchronized(cache) {
             cache.put(key, tileSnapshot)
             latestTileKeyByFallbackKey[key.fallbackKey] = key
@@ -452,6 +478,7 @@ class TiledInkHistoryRenderer(
     private fun tryAppendToSnapshot(
         state: InkHistoryRenderState,
         tile: HistoryRenderTile,
+        renderDocumentRect: RectF,
         scaleBucket: Float,
         snapshot: TileSnapshot,
     ): TileSnapshotUpdate? {
@@ -464,7 +491,7 @@ class TiledInkHistoryRenderer(
         }
         val tileStrokeAppender = delegate as? TileLocalStrokeAppender ?: return null
         val candidateStrokes = appendMutation.addedStrokes.filterTo(ArrayList()) { stroke ->
-            stroke.id !in snapshot.renderedStrokeIds && strokeIntersectsTile(stroke, tile.documentRect, resolvePageRect(state, stroke))
+            stroke.id !in snapshot.renderedStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect, resolvePageRect(state, stroke))
         }
         if (candidateStrokes.isEmpty()) {
             return TileSnapshotUpdate(
@@ -480,9 +507,9 @@ class TiledInkHistoryRenderer(
                 onCacheMissDeferred = null,
                 onRenderedStrokeIds = null,
             ),
-            renderDocumentRect = tile.documentRect,
-            tileOriginDocumentX = tile.tileOriginDocumentX,
-            tileOriginDocumentY = tile.tileOriginDocumentY,
+            renderDocumentRect = renderDocumentRect,
+            tileOriginDocumentX = renderDocumentRect.left.toDouble(),
+            tileOriginDocumentY = renderDocumentRect.top.toDouble(),
             scaleBucket = scaleBucket,
             strokes = candidateStrokes,
         )
@@ -519,14 +546,42 @@ class TiledInkHistoryRenderer(
         return state.deferCacheMisses || state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive || state.viewportScaleUnsettled
     }
 
+    private fun shouldRenderPriorityTile(state: InkHistoryRenderState, tileStrokeIds: Set<Int>): Boolean {
+        val appendMutation = state.historyTileAppendMutation ?: return false
+        if (state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive || state.viewportScaleUnsettled) {
+            return false
+        }
+        return appendMutation.addedStrokes.any { it.id in tileStrokeIds }
+    }
+
+    private fun paddedRenderDocumentRect(coreDocumentRect: RectF, documentBounds: RectF, scaleBucket: Float): RectF {
+        val paddingDocument = TILE_RENDER_PADDING_PX / scaleBucket.coerceAtLeast(0.001f)
+        return RectF(
+            (coreDocumentRect.left - paddingDocument).coerceAtLeast(documentBounds.left),
+            (coreDocumentRect.top - paddingDocument).coerceAtLeast(documentBounds.top),
+            (coreDocumentRect.right + paddingDocument).coerceAtMost(documentBounds.right),
+            (coreDocumentRect.bottom + paddingDocument).coerceAtMost(documentBounds.bottom),
+        )
+    }
+
+    private fun coreSourceRect(coreDocumentRect: RectF, renderDocumentRect: RectF, bitmap: Bitmap): Rect {
+        val scaleX = bitmap.width / renderDocumentRect.width().coerceAtLeast(0.001f)
+        val scaleY = bitmap.height / renderDocumentRect.height().coerceAtLeast(0.001f)
+        val left = ((coreDocumentRect.left - renderDocumentRect.left) * scaleX).roundToInt().coerceIn(0, bitmap.width - 1)
+        val top = ((coreDocumentRect.top - renderDocumentRect.top) * scaleY).roundToInt().coerceIn(0, bitmap.height - 1)
+        val right = ((coreDocumentRect.right - renderDocumentRect.left) * scaleX).roundToInt().coerceIn(left + 1, bitmap.width)
+        val bottom = ((coreDocumentRect.bottom - renderDocumentRect.top) * scaleY).roundToInt().coerceIn(top + 1, bitmap.height)
+        return Rect(left, top, right, bottom)
+    }
+
     private fun renderTileBitmap(
         state: InkHistoryRenderState,
         tile: HistoryRenderTile,
+        renderDocumentRect: RectF,
         scaleBucket: Float,
         key: TileKey,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ): TileSnapshot {
-        val renderDocumentRect = tile.documentRect
         val renderWidthPx = max(1, (renderDocumentRect.width() * scaleBucket).roundToInt())
         val renderHeightPx = max(1, (renderDocumentRect.height() * scaleBucket).roundToInt())
         val bitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
@@ -540,8 +595,8 @@ class TiledInkHistoryRenderer(
                     onRenderedStrokeIds = null,
                 ),
                 renderDocumentRect = renderDocumentRect,
-                tileOriginDocumentX = tile.tileOriginDocumentX,
-                tileOriginDocumentY = tile.tileOriginDocumentY,
+                tileOriginDocumentX = renderDocumentRect.left.toDouble(),
+                tileOriginDocumentY = renderDocumentRect.top.toDouble(),
                 scaleBucket = scaleBucket,
                 strokeDrawer = strokeDrawer,
             )

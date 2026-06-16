@@ -26,6 +26,29 @@ class HistoryTileGeometryTest {
         assertEquals(1680f, localRect.bottom, 0.001f)
     }
 
+
+    @Test
+    fun snappedAdjacentHorizontalTileEdgesStayContinuousAtLatePages() {
+        val tiles = HistoryTileGeometry.planVisibleTiles(
+            visibleDocumentRect = RectF(0f, 16_790_240f, 160f, 16_790_360f),
+            documentBounds = RectF(0f, 0f, 1000f, 17_000_000f),
+            viewportTransform = CanvasViewportTransform(
+                scale = 10f,
+                offsetX = 0.25f,
+                offsetY = -167_902_400f,
+            ),
+            scaleBucket = 10f,
+            tileSizePx = 512,
+            snapToPixels = true,
+        ).filter { it.tileY == 327934 }
+
+        assertTrue(tiles.size >= 2)
+        val orderedTiles = tiles.sortedBy { it.tileX }
+        for (index in 0 until orderedTiles.lastIndex) {
+            assertEquals(orderedTiles[index].screenRect.right, orderedTiles[index + 1].screenRect.left, 0f)
+        }
+    }
+
     @Test
     fun snappedAdjacentTileEdgesStayContinuousAtLatePages() {
         val tiles = HistoryTileGeometry.planVisibleTiles(

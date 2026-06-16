@@ -49,7 +49,7 @@ class TiledInkHistoryRendererTest {
             state = renderState(contentRevision = 1L, tracker = tracker),
         )
 
-        assertEquals(listOf(RectF(0f, 0f, 100f, 100f)), delegate.renderedViewportRects)
+        assertEquals(listOf(RectF(0f, 0f, 132f, 100f)), delegate.renderedViewportRects)
     }
 
     @Test
@@ -134,7 +134,7 @@ class TiledInkHistoryRendererTest {
             state = renderState(contentRevision = 1L, tracker = tracker),
         )
 
-        assertEquals(listOf(RectF(0f, 0f, 100f, 100f)), delegate.renderedViewportRects)
+        assertEquals(listOf(RectF(0f, 0f, 132f, 100f)), delegate.renderedViewportRects)
         assertEquals(0, delegate.appendCallCount)
     }
 
