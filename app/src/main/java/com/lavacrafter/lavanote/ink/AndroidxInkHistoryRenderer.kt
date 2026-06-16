@@ -17,11 +17,14 @@ limitations under the License.
 
 
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.RectF
+import android.util.Log
 import android.util.Size
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
@@ -223,7 +226,13 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                                         strokeDrawer.invoke(stroke.inkStroke)
                                         true
                                     } else {
-                                        drawStroke(canvas, stroke, paperRectDocument, documentToScreenMatrix)
+                                        drawStroke(
+                                            canvas = canvas,
+                                            stroke = stroke,
+                                            pageRectDocument = paperRectDocument,
+                                            viewportTransform = state.viewportTransform,
+                                            drawStage = "historyFrame",
+                                        )
                                     }
                                     if (rendered) {
                                         renderedStrokeIds += stroke.id
@@ -294,7 +303,13 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                                         strokeDrawer.invoke(stroke.inkStroke)
                                         true
                                     } else {
-                                        drawStroke(canvas, stroke, paperRect, documentToScreenMatrix)
+                                        drawStroke(
+                                            canvas = canvas,
+                                            stroke = stroke,
+                                            pageRectDocument = paperRect,
+                                            viewportTransform = state.viewportTransform,
+                                            drawStage = "historyFrame",
+                                        )
                                     }
                                     if (rendered) {
                                         renderedStrokeIds += stroke.id
@@ -405,7 +420,15 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                                         strokeDrawer.invoke(stroke.inkStroke)
                                         true
                                     } else {
-                                        drawStroke(canvas, stroke, pageRectLocal, tileDocumentToScreenMatrix)
+                                        drawStroke(
+                                            canvas = canvas,
+                                            stroke = stroke,
+                                            pageRectDocument = pageRectDocument,
+                                            viewportTransform = tileRenderState.viewportTransform,
+                                            localDocumentOriginX = tileOriginDocumentX,
+                                            localDocumentOriginY = tileOriginDocumentY,
+                                            drawStage = "historyTile",
+                                        )
                                     }
                                     if (rendered) {
                                         renderedStrokeIds += stroke.id
@@ -464,7 +487,15 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                                         strokeDrawer.invoke(stroke.inkStroke)
                                         true
                                     } else {
-                                        drawStroke(canvas, stroke, pageRectLocal, tileDocumentToScreenMatrix)
+                                        drawStroke(
+                                            canvas = canvas,
+                                            stroke = stroke,
+                                            pageRectDocument = pageRectDocument,
+                                            viewportTransform = tileRenderState.viewportTransform,
+                                            localDocumentOriginX = tileOriginDocumentX,
+                                            localDocumentOriginY = tileOriginDocumentY,
+                                            drawStage = "historyTile",
+                                        )
                                     }
                                     if (rendered) {
                                         renderedStrokeIds += stroke.id
@@ -537,7 +568,17 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                 val pageSaveCount = canvas.save()
                 try {
                     canvas.clipRect(pageRectLocal)
-                    if (drawStroke(canvas, stroke, pageRectLocal, tileDocumentToScreenMatrix)) {
+                    if (
+                        drawStroke(
+                            canvas = canvas,
+                            stroke = stroke,
+                            pageRectDocument = pageRectDocument,
+                            viewportTransform = tileRenderState.viewportTransform,
+                            localDocumentOriginX = tileOriginDocumentX,
+                            localDocumentOriginY = tileOriginDocumentY,
+                            drawStage = "historyTileAppend",
+                        )
+                    ) {
                         renderedStrokeIds += stroke.id
                     }
                 } finally {
@@ -558,17 +599,38 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
     private fun drawStroke(
         canvas: Canvas,
         stroke: Stroke,
-        pageRect: RectF,
-        documentToScreenMatrix: Matrix,
+        pageRectDocument: RectF,
+        viewportTransform: CanvasViewportTransform,
+        localDocumentOriginX: Double = 0.0,
+        localDocumentOriginY: Double = 0.0,
+        drawStage: String,
     ): Boolean {
+        val strokeToScreenMatrix = StrokeSpaceHelper.strokeToScreenMatrix(
+            stroke = stroke,
+            pageRect = pageRectDocument,
+            viewportTransform = viewportTransform,
+            localDocumentOriginX = localDocumentOriginX,
+            localDocumentOriginY = localDocumentOriginY,
+        ) ?: return false
         val saveCount = canvas.save()
         try {
             if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
-                canvas.translate(pageRect.left, pageRect.top)
+                canvas.translate(
+                    (pageRectDocument.left.toDouble() - localDocumentOriginX).toFloat(),
+                    (pageRectDocument.top.toDouble() - localDocumentOriginY).toFloat(),
+                )
             }
             // Canvas is already transformed; this tells Ink the real screen scale for sampling.
             // textureAnimationProgress=0f means no animation
-            strokeRenderer.draw(canvas, stroke.inkStroke, documentToScreenMatrix, 0f)
+            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenMatrix, 0f)
+            logStrokeDraw(
+                drawStage = drawStage,
+                stroke = stroke,
+                pageRectDocument = pageRectDocument,
+                viewportTransform = viewportTransform,
+                localDocumentOriginX = localDocumentOriginX,
+                localDocumentOriginY = localDocumentOriginY,
+            )
             return true
         } catch (e: RuntimeException) {
             android.util.Log.w(
@@ -580,5 +642,22 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
         } finally {
             canvas.restoreToCount(saveCount)
         }
+    }
+
+    private fun logStrokeDraw(
+        drawStage: String,
+        stroke: Stroke,
+        pageRectDocument: RectF,
+        viewportTransform: CanvasViewportTransform,
+        localDocumentOriginX: Double,
+        localDocumentOriginY: Double,
+    ) {
+        if ((!(BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS)) || stroke.coordinateSpace != StrokeCoordinateSpace.PageLocal) {
+            return
+        }
+        Log.d(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "historyStroke: stage=$drawStage strokeId=${stroke.id} pageIndex=${stroke.pageIndex} coordinateSpace=${stroke.coordinateSpace} pointCount=${stroke.points.size} pageRect=$pageRectDocument localOrigin=($localDocumentOriginX,$localDocumentOriginY) viewportScale=${viewportTransform.safeScale} viewportOrigin=(${viewportTransform.screenOriginDocumentX},${viewportTransform.screenOriginDocumentY}) ownBounds=${StrokeSpaceHelper.strokeBoundsInOwnSpace(stroke)} documentBounds=${StrokeSpaceHelper.strokeBoundsInDocument(stroke, pageRectDocument)} screenBounds=${StrokeSpaceHelper.strokeBoundsInScreen(stroke, pageRectDocument, viewportTransform, localDocumentOriginX, localDocumentOriginY)}"
+        )
     }
 }

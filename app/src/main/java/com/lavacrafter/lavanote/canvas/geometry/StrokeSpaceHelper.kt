@@ -11,6 +11,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import kotlin.math.max
 
 internal object StrokeSpaceHelper {
     private const val TAG = "StrokeSpaceHelper"
@@ -119,21 +120,69 @@ internal object StrokeSpaceHelper {
         stroke: Stroke,
         pageRect: RectF?,
         viewportTransform: CanvasViewportTransform,
+        localDocumentOriginX: Double = 0.0,
+        localDocumentOriginY: Double = 0.0,
     ): Matrix? {
         return when (stroke.coordinateSpace) {
-            StrokeCoordinateSpace.DocumentGlobal -> viewportTransform.documentToScreenMatrix()
+            StrokeCoordinateSpace.DocumentGlobal -> viewportTransform.documentToScreenMatrix(
+                documentOriginX = -localDocumentOriginX,
+                documentOriginY = -localDocumentOriginY,
+            )
             StrokeCoordinateSpace.PageLocal -> {
                 if (pageRect == null) {
                     warnMissingPageRectOnce(stroke)
                     null
                 } else {
-                    viewportTransform.documentToScreenMatrix(
-                        documentOriginX = pageRect.left.toDouble(),
-                        documentOriginY = pageRect.top.toDouble(),
+                    pageLocalToScreenMatrix(
+                        pageRect = pageRect,
+                        viewportTransform = viewportTransform,
+                        localDocumentOriginX = localDocumentOriginX,
+                        localDocumentOriginY = localDocumentOriginY,
                     )
                 }
             }
         }
+    }
+
+    fun pageLocalToScreenMatrix(
+        pageRect: RectF,
+        viewportTransform: CanvasViewportTransform,
+        localDocumentOriginX: Double = 0.0,
+        localDocumentOriginY: Double = 0.0,
+    ): Matrix {
+        return viewportTransform.documentToScreenMatrix(
+            documentOriginX = pageRect.left.toDouble() - localDocumentOriginX,
+            documentOriginY = pageRect.top.toDouble() - localDocumentOriginY,
+        )
+    }
+
+    fun strokeBoundsInScreen(
+        stroke: Stroke,
+        pageRect: RectF?,
+        viewportTransform: CanvasViewportTransform,
+        localDocumentOriginX: Double = 0.0,
+        localDocumentOriginY: Double = 0.0,
+    ): RectF? {
+        val bounds = strokeBoundsInOwnSpace(stroke) ?: return null
+        val matrix = strokeToScreenMatrix(
+            stroke = stroke,
+            pageRect = pageRect,
+            viewportTransform = viewportTransform,
+            localDocumentOriginX = localDocumentOriginX,
+            localDocumentOriginY = localDocumentOriginY,
+        ) ?: return null
+        return RectF(bounds).apply { matrix.mapRect(this) }
+    }
+
+    fun inflatedStrokeBoundsInDocument(
+        stroke: Stroke,
+        pageRect: RectF?,
+        brushInflationMultiplier: Float = 2f,
+        minimumInflationPx: Float = 2f,
+    ): RectF? {
+        val bounds = strokeBoundsInDocument(stroke, pageRect) ?: return null
+        val inflation = max(stroke.brush.size * brushInflationMultiplier, minimumInflationPx)
+        return RectF(bounds).apply { inset(-inflation, -inflation) }
     }
 
     fun pageBoundsInStrokeSpace(coordinateSpace: StrokeCoordinateSpace, pageRect: RectF): RectF {

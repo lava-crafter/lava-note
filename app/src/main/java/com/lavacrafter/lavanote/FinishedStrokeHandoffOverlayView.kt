@@ -27,6 +27,9 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -197,6 +200,11 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
         }
         val strokeToScreenMatrix = StrokeSpaceHelper.strokeToScreenMatrix(stroke, pageRect, viewportTransform)
             ?: return false
+        val strokeScreenBounds = StrokeSpaceHelper.strokeBoundsInScreen(
+            stroke = stroke,
+            pageRect = pageRect,
+            viewportTransform = viewportTransform,
+        )
         val saveCount = canvas.save()
         try {
             canvas.concat(strokeToScreenMatrix)
@@ -204,6 +212,7 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
                 canvas.clipRect(StrokeSpaceHelper.pageBoundsInStrokeSpace(stroke.coordinateSpace, pageRect))
             }
             strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenMatrix, 0f)
+            logHandoffStrokeDraw(stroke, pageRect, bounds, strokeScreenBounds, visibleRect)
             return true
         } catch (e: RuntimeException) {
             Log.w(TAG, "CanvasStrokeRenderer failed for handoff strokeId=${stroke.id}; skipping stroke", e)
@@ -247,6 +256,22 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
         if (handoffStrokes.isEmpty()) {
             removeCallbacks(failsafeRunnable)
         }
+    }
+
+    private fun logHandoffStrokeDraw(
+        stroke: Stroke,
+        pageRect: RectF?,
+        documentBounds: RectF?,
+        screenBounds: RectF?,
+        visibleRect: RectF?,
+    ) {
+        if ((!(BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS)) || stroke.coordinateSpace != com.lavacrafter.notes.model.StrokeCoordinateSpace.PageLocal) {
+            return
+        }
+        Log.d(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "handoffOverlay: strokeId=${stroke.id} pageIndex=${stroke.pageIndex} coordinateSpace=${stroke.coordinateSpace} pointCount=${stroke.points.size} pageRect=$pageRect viewportScale=${viewportTransform.safeScale} viewportOrigin=(${viewportTransform.screenOriginDocumentX},${viewportTransform.screenOriginDocumentY}) visibleRect=$visibleRect ownBounds=${StrokeSpaceHelper.strokeBoundsInOwnSpace(stroke)} documentBounds=$documentBounds screenBounds=$screenBounds"
+        )
     }
 
     private fun intersects(left: RectF, right: RectF): Boolean {

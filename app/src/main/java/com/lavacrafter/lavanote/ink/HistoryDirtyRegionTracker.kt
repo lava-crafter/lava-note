@@ -195,9 +195,11 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
             canvasDimensions = canvasDimensions,
             canvasConfig = canvasConfig,
         )
-        val bounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, pageRect) ?: return null
-        val inflation = max(stroke.brush.size * 2f, MIN_DIRTY_INFLATION_PX)
-        return RectF(bounds).apply { inset(-inflation, -inflation) }
+        return StrokeSpaceHelper.inflatedStrokeBoundsInDocument(
+            stroke = stroke,
+            pageRect = pageRect,
+            minimumInflationPx = MIN_DIRTY_INFLATION_PX,
+        )
     }
 
     private fun intersects(left: RectF, right: RectF): Boolean {

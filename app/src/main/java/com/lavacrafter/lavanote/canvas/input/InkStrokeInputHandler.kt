@@ -29,6 +29,8 @@ import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
@@ -319,6 +321,7 @@ internal class InkStrokeInputHandler(
                         pageGeometry = resolvedPageGeometry,
                         coordinateSpace = strokeCoordinateSpace,
                         strokeBounds = strokeBounds,
+                        viewport = viewportProvider(),
                         motionEventToWorldMatrix = motionEventToWorldMatrix,
                         strokeToWorldMatrix = strokeToWorldMatrix,
                     )
@@ -538,20 +541,24 @@ internal class InkStrokeInputHandler(
         if (coordinateSpace == StrokeCoordinateSpace.DocumentGlobal) {
             return viewport.screenToDocumentMatrix()
         }
-        val scale = viewport.safeScale.toDouble().coerceAtLeast(0.001)
-        val sx = 1.0 / scale
-        val sy = if (viewport.invertYAxis) -1.0 / scale else 1.0 / scale
-        val tx = viewport.screenOriginDocumentX - pageRect.left.toDouble()
-        val ty = if (viewport.invertYAxis) {
-            viewport.screenOriginDocumentY - pageRect.top.toDouble()
-        } else {
-            viewport.screenOriginDocumentY - pageRect.top.toDouble()
+        val inverse = Matrix()
+        val pageLocalToScreenMatrix = StrokeSpaceHelper.pageLocalToScreenMatrix(
+            pageRect = pageRect,
+            viewportTransform = viewport,
+        )
+        if (pageLocalToScreenMatrix.invert(inverse)) {
+            return inverse
         }
+        Log.w(
+            "CanvasScreen",
+            "createMotionEventToWorldMatrix: failed to invert pageLocalToScreenMatrix pageRect=$pageRect viewportScale=${viewport.safeScale}"
+        )
+        val scale = viewport.safeScale.toDouble().coerceAtLeast(0.001)
         return Matrix().apply {
             setValues(
                 floatArrayOf(
-                    sx.toFloat(), 0f, tx.toFloat(),
-                    0f, sy.toFloat(), ty.toFloat(),
+                    (1.0 / scale).toFloat(), 0f, (viewport.screenOriginDocumentX - pageRect.left.toDouble()).toFloat(),
+                    0f, (if (viewport.invertYAxis) -1.0 / scale else 1.0 / scale).toFloat(), (viewport.screenOriginDocumentY - pageRect.top.toDouble()).toFloat(),
                     0f, 0f, 1f,
                 )
             )
@@ -572,15 +579,16 @@ internal class InkStrokeInputHandler(
         pageGeometry: PageGeometry,
         coordinateSpace: StrokeCoordinateSpace,
         strokeBounds: RectF,
+        viewport: com.lavacrafter.notes.model.CanvasViewportTransform,
         motionEventToWorldMatrix: Matrix,
         strokeToWorldMatrix: Matrix,
     ) {
-        if (!BuildConfig.DEBUG || coordinateSpace != StrokeCoordinateSpace.PageLocal) {
+        if ((!(BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS)) || coordinateSpace != StrokeCoordinateSpace.PageLocal) {
             return
         }
         Log.d(
-            "CanvasScreen",
-            "pageLocalStrokeStart: pageIndex=${pageGeometry.pageIndex} pageRect=${pageGeometry.visualPageRect} inputAcceptRect=${pageGeometry.inputAcceptRect} strokeBounds=$strokeBounds motionEventToWorld=${matrixSummary(motionEventToWorldMatrix)} strokeToWorld=${matrixSummary(strokeToWorldMatrix)}"
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "pageLocalStrokeStart: pageIndex=${pageGeometry.pageIndex} coordinateSpace=$coordinateSpace pageRect=${pageGeometry.visualPageRect} inputAcceptRect=${pageGeometry.inputAcceptRect} strokeBounds=$strokeBounds viewportScale=${viewport.safeScale} viewportOrigin=(${viewport.screenOriginDocumentX},${viewport.screenOriginDocumentY}) motionEventToWorld=${matrixSummary(motionEventToWorldMatrix)} strokeToWorld=${matrixSummary(strokeToWorldMatrix)}"
         )
     }
 

@@ -6,14 +6,17 @@ import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -72,6 +75,63 @@ class StrokeSpaceHelperTest {
 
         assertNull(StrokeSpaceHelper.strokeBoundsInDocument(stroke, null))
         assertNull(StrokeSpaceHelper.documentPointToStrokeSpace(1f, 2f, stroke, null))
+    }
+
+    @Test
+    fun pageLocalScreenMatrixSupportsTileLocalOriginWithoutChangingScreenBounds() {
+        val stroke = testStroke(
+            coordinateSpace = StrokeCoordinateSpace.PageLocal,
+            bounds = RectF(20f, 30f, 80f, 120f),
+        )
+        val pageRect = RectF(0f, 16_800_000f, 1200f, 16_801_000f)
+        val viewport = CanvasViewportTransform(
+            scale = 3.4f,
+            offsetX = -340f,
+            offsetY = -57_120_000f,
+        )
+
+        val directMatrix = StrokeSpaceHelper.pageLocalToScreenMatrix(
+            pageRect = pageRect,
+            viewportTransform = viewport,
+        )
+        val tileLocalScreenBounds = StrokeSpaceHelper.strokeBoundsInScreen(
+            stroke = stroke,
+            pageRect = pageRect,
+            viewportTransform = CanvasViewportTransform(scale = 3.4f, offsetX = 0f, offsetY = 0f),
+            localDocumentOriginX = pageRect.left.toDouble(),
+            localDocumentOriginY = pageRect.top.toDouble(),
+        )
+
+        requireNotNull(tileLocalScreenBounds)
+        val matrixValues = FloatArray(9)
+        directMatrix.getValues(matrixValues)
+        assertTrue(abs(matrixValues[2]) < 2_000f)
+        assertTrue(abs(matrixValues[5]) < 2_000f)
+        assertEquals(68f, tileLocalScreenBounds.left, 0.001f)
+        assertEquals(102f, tileLocalScreenBounds.top, 0.001f)
+        assertEquals(272f, tileLocalScreenBounds.right, 0.001f)
+        assertEquals(408f, tileLocalScreenBounds.bottom, 0.001f)
+    }
+
+    @Test
+    fun inflatedDocumentBoundsIncludeBrushPadding() {
+        val stroke = testStroke(
+            coordinateSpace = StrokeCoordinateSpace.PageLocal,
+            bounds = RectF(20f, 30f, 80f, 120f),
+        ).copy(
+            brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 5f),
+        )
+
+        val inflated = StrokeSpaceHelper.inflatedStrokeBoundsInDocument(
+            stroke = stroke,
+            pageRect = RectF(400f, 600f, 1000f, 1400f),
+        )
+
+        requireNotNull(inflated)
+        assertEquals(410f, inflated.left, 0.001f)
+        assertEquals(620f, inflated.top, 0.001f)
+        assertEquals(490f, inflated.right, 0.001f)
+        assertEquals(730f, inflated.bottom, 0.001f)
     }
 
     private fun testStroke(

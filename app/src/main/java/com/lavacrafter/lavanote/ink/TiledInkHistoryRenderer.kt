@@ -178,7 +178,7 @@ class TiledInkHistoryRenderer(
             .keys
         if (fullyRenderedStrokeIds.isNotEmpty()) {
             logHistoryTile(
-                "historyRenderedIds: currentOnly count=${fullyRenderedStrokeIds.size} requiredStrokeCount=${requiredVisibleTileCountByStrokeId.size} revision=${renderState.contentRevision}"
+                "historyRenderedIds: currentOnly count=${fullyRenderedStrokeIds.size} requiredStrokeCount=${requiredVisibleTileCountByStrokeId.size} visibleTileCount=${visibleTiles.size} revision=${renderState.contentRevision}"
             )
             state.onRenderedStrokeIds?.invoke(fullyRenderedStrokeIds)
         }
@@ -377,7 +377,7 @@ class TiledInkHistoryRenderer(
         synchronized(cache) {
             cache.get(key)?.let {
                 if (isSnapshotCurrentForTile(state, tile, scaleBucket, it)) {
-                    logHistoryTile("historyTile: exactHit tile=(${tile.tileX},${tile.tileY}) revision=${it.contentRevision}")
+                    logHistoryTile("historyTile: exactHit ${tileSummary(tile)} revision=${it.contentRevision}")
                     return ObtainedTileSnapshot(snapshot = it, currentForRequestedKey = true)
                 }
                 staleExactSnapshot = it
@@ -390,14 +390,14 @@ class TiledInkHistoryRenderer(
             synchronized(cache) {
                 cache.get(key)?.let { staleSnapshot ->
                     logHistoryTile(
-                        "historyTile: dirtyFallback tile=(${tile.tileX},${tile.tileY}) stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
+                        "historyTile: dirtyFallback ${tileSummary(tile)} stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
                     )
                     return ObtainedTileSnapshot(snapshot = staleSnapshot, currentForRequestedKey = false)
                 }
                 latestTileKeyByFallbackKey[key.fallbackKey]?.let { latestTileKey ->
                     cache.get(latestTileKey)?.let { staleSnapshot ->
                         logHistoryTile(
-                            "historyTile: staleFallback tile=(${tile.tileX},${tile.tileY}) stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
+                            "historyTile: staleFallback ${tileSummary(tile)} stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
                         )
                         return ObtainedTileSnapshot(snapshot = staleSnapshot, currentForRequestedKey = false)
                     }
@@ -425,7 +425,7 @@ class TiledInkHistoryRenderer(
                     renderedContentRevision = state.contentRevision,
                 )
                 logHistoryTile(
-                    "historyTile: ${updatedSnapshot.mode} tile=(${tile.tileX},${tile.tileY}) revision=${updatedSnapshot.snapshot.contentRevision} renderedStrokeCount=${updatedSnapshot.snapshot.renderedStrokeIds.size}"
+                    "historyTile: ${updatedSnapshot.mode} ${tileSummary(tile)} revision=${updatedSnapshot.snapshot.contentRevision} renderedStrokeCount=${updatedSnapshot.snapshot.renderedStrokeIds.size}"
                 )
                 return ObtainedTileSnapshot(snapshot = updatedSnapshot.snapshot, currentForRequestedKey = true)
             }
@@ -444,7 +444,7 @@ class TiledInkHistoryRenderer(
             renderedContentRevision = state.contentRevision,
         )
         logHistoryTile(
-            "historyTile: renderedCurrent tile=(${tile.tileX},${tile.tileY}) revision=${tileSnapshot.contentRevision} renderedStrokeCount=${tileSnapshot.renderedStrokeIds.size}"
+            "historyTile: renderedCurrent ${tileSummary(tile)} revision=${tileSnapshot.contentRevision} renderedStrokeCount=${tileSnapshot.renderedStrokeIds.size}"
         )
         return ObtainedTileSnapshot(snapshot = tileSnapshot, currentForRequestedKey = true)
     }
@@ -717,7 +717,11 @@ class TiledInkHistoryRenderer(
     }
 
     private fun strokeIntersectsTile(stroke: Stroke, renderDocumentRect: RectF, pageRect: RectF?): Boolean {
-        val bounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, pageRect) ?: return false
+        val bounds = StrokeSpaceHelper.inflatedStrokeBoundsInDocument(stroke, pageRect) ?: return false
         return intersects(bounds, renderDocumentRect)
+    }
+
+    private fun tileSummary(tile: HistoryRenderTile): String {
+        return "tile=(${tile.tileX},${tile.tileY}) docRect=${tile.documentRect} screenRect=${tile.screenRect} origin=(${tile.tileOriginDocumentX},${tile.tileOriginDocumentY})"
     }
 }

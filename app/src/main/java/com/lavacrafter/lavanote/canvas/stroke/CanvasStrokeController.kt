@@ -226,11 +226,13 @@ internal class CanvasStrokeController(
                         }
 
                         onCommitFinishedStroke(mergedStroke)
+                        logCommittedPageLocalStroke(mergedStroke, pendingBounds, sdkBounds)
                         committedCount += 1
                         committedStrokeId = mergedStroke.id
                         logCommit(inkId, mergedStroke.id, StrokeCommitSource.SdkFinished)
                     } else {
                         onCommitFinishedStroke(mergedStroke)
+                        logCommittedPageLocalStroke(mergedStroke, pendingBounds, sdkBounds)
                         committedCount += 1
                         committedStrokeId = mergedStroke.id
                         Log.w("CanvasScreen", "commitAndDrainFinishedSdkStrokes: missing pending stroke for inkId=$inkId, committed fallback")
@@ -966,6 +968,20 @@ internal class CanvasStrokeController(
         if (BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
             Log.d("LongNoteInk", message)
         }
+    }
+
+    private fun logCommittedPageLocalStroke(
+        stroke: Stroke,
+        pendingBounds: android.graphics.RectF?,
+        sdkBounds: android.graphics.RectF?,
+    ) {
+        if ((!(BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS)) || stroke.coordinateSpace != StrokeCoordinateSpace.PageLocal) {
+            return
+        }
+        Log.d(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "pageLocalStrokeCommit: strokeId=${stroke.id} pageIndex=${stroke.pageIndex} coordinateSpace=${stroke.coordinateSpace} pointCount=${stroke.points.size} committedBounds=${stroke.bounds} pendingBounds=$pendingBounds sdkBounds=$sdkBounds viewportScale=${state.scale} viewportOrigin=(${state.preciseScreenOriginDocumentX},${state.preciseScreenOriginDocumentY})"
+        )
     }
 
     private companion object {
