@@ -16,6 +16,7 @@ limitations under the License.
 */
 
 
+import android.graphics.RectF
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 
@@ -37,15 +38,31 @@ data class PageLayout(
     val pageCount: Int
         get() = pageSpecs.size
 
-    val documentWidthPx: Float
-        get() = pageSpecs.maxOfOrNull { it.widthPx } ?: 0f
+    private val widestPagePx: Float = pageSpecs.maxOfOrNull { it.widthPx } ?: 0f
+    private val tallestPagePx: Float = pageSpecs.maxOfOrNull { it.heightPx } ?: 0f
 
-    val documentHeightPx: Float
-        get() = pageSpecs.lastOrNull()?.bottomPx ?: 0f
+    val documentWidthPx: Float = widestPagePx
+
+    val documentHeightPx: Float = pageSpecs.lastOrNull()?.bottomPx ?: 0f
+
+    val hasPdfContent: Boolean = pageSpecs.any { it.content.type == PageContentType.PDF }
+
+    val renderSignature: Int = buildRenderSignature()
 
     fun orderedPageSpecs(): List<PageSpec> = pageSpecs
 
     fun pageSpec(pageIndex: Int): PageSpec? = pageSpecs.getOrNull(pageIndex)
+
+    fun pageLeft(pageSpec: PageSpec): Float = ((documentWidthPx - pageSpec.widthPx) * 0.5f).coerceAtLeast(0f)
+
+    fun pageRight(pageSpec: PageSpec): Float = pageLeft(pageSpec) + pageSpec.widthPx
+
+    fun pageRect(pageSpec: PageSpec): RectF {
+        val left = pageLeft(pageSpec)
+        return RectF(left, pageSpec.topPx, left + pageSpec.widthPx, pageSpec.bottomPx)
+    }
+
+    fun pageRect(pageIndex: Int): RectF? = pageSpec(pageIndex)?.let(::pageRect)
 
     fun pageTop(pageIndex: Int): Float = pageSpec(pageIndex)?.topPx ?: insertionTop(pageIndex)
 
@@ -65,11 +82,48 @@ data class PageLayout(
     }
 
     fun minScaleToFit(viewportWidthPx: Float, viewportHeightPx: Float, topInsetPx: Float = 0f): Float {
-        val widestPage = pageSpecs.maxOfOrNull { it.widthPx } ?: 1f
-        val tallestPage = pageSpecs.maxOfOrNull { it.heightPx } ?: 1f
+        val widestPage = widestPagePx.coerceAtLeast(1f)
+        val tallestPage = tallestPagePx.coerceAtLeast(1f)
         val availableWidthPx = viewportWidthPx.coerceAtLeast(1f)
         val availableHeightPx = (viewportHeightPx - topInsetPx).coerceAtLeast(1f)
         return minOf(availableWidthPx / widestPage, availableHeightPx / tallestPage)
+    }
+
+    fun visiblePageSpecs(viewportRect: RectF, verticalOverscanPx: Float = 0f): List<PageSpec> {
+        if (viewportRect.width() <= 0f || viewportRect.height() <= 0f || pageSpecs.isEmpty()) {
+            return emptyList()
+        }
+        val verticalCandidates = pageSpecsOverlappingVerticalRange(
+            topPx = viewportRect.top - verticalOverscanPx,
+            bottomPx = viewportRect.bottom + verticalOverscanPx,
+        )
+        if (verticalCandidates.isEmpty()) {
+            return emptyList()
+        }
+        return verticalCandidates.filter { pageSpec ->
+            val left = pageLeft(pageSpec)
+            val right = left + pageSpec.widthPx
+            left < viewportRect.right && right > viewportRect.left
+        }
+    }
+
+    fun pageSpecsOverlappingVerticalRange(topPx: Float, bottomPx: Float): List<PageSpec> {
+        if (pageSpecs.isEmpty() || bottomPx <= topPx) {
+            return emptyList()
+        }
+        val firstIndex = firstPageIndexWithBottomGreaterThan(topPx)
+        if (firstIndex !in pageSpecs.indices) {
+            return emptyList()
+        }
+        val result = ArrayList<PageSpec>()
+        for (index in firstIndex until pageSpecs.size) {
+            val pageSpec = pageSpecs[index]
+            if (pageSpec.topPx >= bottomPx) {
+                break
+            }
+            result += pageSpec
+        }
+        return result
     }
 
     fun pageSpecForCanvasY(canvasY: Float): PageSpec? {
@@ -90,9 +144,27 @@ data class PageLayout(
         return null
     }
 
+    fun nearestPageSpecForCanvasY(canvasY: Float): PageSpec? {
+        pageSpecForCanvasY(canvasY)?.let { return it }
+        if (pageSpecs.isEmpty()) {
+            return null
+        }
+        val insertionIndex = firstPageIndexWithBottomGreaterThan(canvasY)
+        val previous = pageSpecs.getOrNull(insertionIndex - 1)
+        val next = pageSpecs.getOrNull(insertionIndex)
+        return when {
+            previous == null -> next ?: pageSpecs.first()
+            next == null -> previous
+            verticalDistanceToPage(canvasY, previous) <= verticalDistanceToPage(canvasY, next) -> previous
+            else -> next
+        }
+    }
+
     fun pageSpecForCanvasPoint(canvasX: Float, canvasY: Float): PageSpec? {
         val pageSpec = pageSpecForCanvasY(canvasY) ?: return null
-        return if (canvasX in 0f..pageSpec.widthPx) pageSpec else null
+        val left = pageLeft(pageSpec)
+        val right = left + pageSpec.widthPx
+        return if (canvasX in left..right) pageSpec else null
     }
 
     fun pageIndexForCanvasPoint(canvasX: Float, canvasY: Float): Int? {
@@ -110,7 +182,47 @@ data class PageLayout(
         }
         val currentScale = scale.coerceAtLeast(0.001f)
         val visibleCenterCanvasY = ((topInsetPx + (viewportHeightPx - topInsetPx) * 0.5f) - offsetY) / currentScale
-        return pageSpecForCanvasY(visibleCenterCanvasY)?.index ?: pageSpecs.last().index
+        return nearestPageSpecForCanvasY(visibleCenterCanvasY)?.index ?: pageSpecs.last().index
+    }
+
+    private fun firstPageIndexWithBottomGreaterThan(canvasY: Float): Int {
+        var low = 0
+        var high = pageSpecs.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (pageSpecs[mid].bottomPx > canvasY) {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        return low
+    }
+
+    private fun verticalDistanceToPage(canvasY: Float, pageSpec: PageSpec): Float {
+        return when {
+            canvasY < pageSpec.topPx -> pageSpec.topPx - canvasY
+            canvasY > pageSpec.bottomPx -> canvasY - pageSpec.bottomPx
+            else -> 0f
+        }
+    }
+
+    private fun buildRenderSignature(): Int {
+        var result = pageGapPx.toBits()
+        result = 31 * result + pageSpecs.size
+        pageSpecs.forEach { spec ->
+            result = 31 * result + spec.index
+            result = 31 * result + spec.topPx.toBits()
+            result = 31 * result + spec.bottomPx.toBits()
+            result = 31 * result + spec.widthPx.toBits()
+            result = 31 * result + spec.heightPx.toBits()
+            result = 31 * result + spec.content.type.hashCode()
+            result = 31 * result + (spec.content.sourcePath?.hashCode() ?: 0)
+            result = 31 * result + spec.content.sourcePageIndex
+            result = 31 * result + spec.content.sourcePageWidth.toBits()
+            result = 31 * result + spec.content.sourcePageHeight.toBits()
+        }
+        return result
     }
 
     companion object {

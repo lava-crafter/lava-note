@@ -19,24 +19,32 @@ limitations under the License.
 import androidx.ink.geometry.MutableVec
 import androidx.ink.strokes.Stroke as InkStroke
 
+private const val ENABLE_VERBOSE_STROKE_GEOMETRY_LOGS = false
+
+private inline fun logStrokeGeometryDebug(message: () -> String) {
+    if (ENABLE_VERBOSE_STROKE_GEOMETRY_LOGS) {
+        android.util.Log.d("StrokeManager", message())
+    }
+}
+
 internal fun extractMeshFromInkStroke(inkStroke: InkStroke): List<MeshGeom> {
     val shape = inkStroke.shape
     val result = ArrayList<MeshGeom>()
     val tempVec = MutableVec()
 
     val groupCount = shape.getRenderGroupCount()
-    android.util.Log.d("StrokeManager", "extractMesh: groupCount=$groupCount")
+    logStrokeGeometryDebug { "extractMesh: groupCount=$groupCount" }
 
     for (i in 0 until groupCount) {
         val meshes = shape.renderGroupMeshes(i)
-        android.util.Log.d("StrokeManager", "Group $i: ${meshes.size} meshes")
+        logStrokeGeometryDebug { "Group $i: ${meshes.size} meshes" }
 
         for (meshIdx in meshes.indices) {
             val mesh = meshes[meshIdx]
             val vertexCount = mesh.vertexCount
             val triangleCount = mesh.triangleCount
 
-            android.util.Log.d("StrokeManager", "Processing mesh $meshIdx: verts=$vertexCount triangles=$triangleCount")
+            logStrokeGeometryDebug { "Processing mesh $meshIdx: verts=$vertexCount triangles=$triangleCount" }
 
             val vertices = FloatArray(vertexCount * 2)
             for (vIndex in 0 until vertexCount) {
@@ -56,10 +64,9 @@ internal fun extractMeshFromInkStroke(inkStroke: InkStroke): List<MeshGeom> {
                 } else {
                     -1
                 }
-                android.util.Log.d(
-                    "StrokeManager",
+                logStrokeGeometryDebug {
                     "Index buffer: expectedCount=$expectedIndexCount remaining=$remaining bytesPerIndex=$bytesPerIndex"
-                )
+                }
 
                 if (expectedIndexCount <= 0 || remaining < expectedIndexCount) {
                     android.util.Log.w(
@@ -107,7 +114,7 @@ internal fun extractMeshFromInkStroke(inkStroke: InkStroke): List<MeshGeom> {
                     if (parseFailed) {
                         ShortArray(0)
                     } else {
-                        android.util.Log.d("StrokeManager", "Read ${indices.size} indices successfully")
+                        logStrokeGeometryDebug { "Read ${indices.size} indices successfully" }
                         indices
                     }
                 }
@@ -118,12 +125,12 @@ internal fun extractMeshFromInkStroke(inkStroke: InkStroke): List<MeshGeom> {
 
             if (indexArray.isNotEmpty()) {
                 result.add(MeshGeom(vertices, indexArray))
-                android.util.Log.d("StrokeManager", "Mesh added to result: total=${result.size}")
+                logStrokeGeometryDebug { "Mesh added to result: total=${result.size}" }
             } else {
                 android.util.Log.w("StrokeManager", "Empty index array for mesh $meshIdx")
             }
         }
     }
-    android.util.Log.d("StrokeManager", "extractMesh complete: returned ${result.size} meshes")
+    logStrokeGeometryDebug { "extractMesh complete: returned ${result.size} meshes" }
     return result
 }

@@ -26,7 +26,7 @@ fun getToolbarActionIcon(action: ToolbarAction): ImageVector {
         ToolbarAction.PEN -> Icons.Default.Draw
         ToolbarAction.HIGHLIGHTER -> Icons.Default.Brush
         ToolbarAction.ERASER -> Icons.Default.Clear
-        ToolbarAction.LASSO -> Icons.Default.CropFree
+        ToolbarAction.LASSO -> MaterialLassoSelect
         ToolbarAction.ADD_PAGE -> Icons.Default.Add
         ToolbarAction.PDF_IMPORT -> Icons.Default.PictureAsPdf
         ToolbarAction.MATH_PAGE -> Icons.Default.Functions

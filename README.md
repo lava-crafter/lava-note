@@ -16,25 +16,103 @@ limitations under the License.
 
 # lava_note
 
-Lava Note is a Jetpack Compose whiteboard focused on fast handwriting, per-brush presets, and low-latency stroke rendering.
+Lava Note is a Jetpack Compose note app for handwriting, PDF annotation, math editing, and large-document navigation.
 
 ## Requirements
 
-1. **Java Development Kit:** On Linux you can `sudo apt install openjdk-17-jdk-headless` and then `export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64` (add the export to your shell profile so Gradle always picks it up).
-2. **Android SDK:** After `sudo apt install android-sdk`, export `ANDROID_SDK_ROOT=/usr/lib/android-sdk` (or `ANDROID_HOME=/usr/lib/android-sdk`) and add it to your shell profile. Use `sdkmanager --install "platform-tools" "platforms;android-34"` to pull in SDK 34 and `yes | sdkmanager --licenses` to accept licenses. Create `local.properties` beside `build.gradle.kts` with `sdk.dir=/usr/lib/android-sdk` so Gradle can find the SDK.
-3. **Gradle:** Either install Gradle locally or generate the Gradle wrapper once via `gradle wrapper`. After that you can run `./gradlew assembleDebug`.
+1. JDK 17
+2. Android SDK 36
+3. `local.properties` with `sdk.dir`
+4. Gradle wrapper: `./gradlew`
 
-## Building the Debug APK
+## Build
 
-1. Confirm `local.properties` exists with `sdk.dir` and that your `JAVA_HOME` references JDK 17.
-2. From the project root, run `./gradlew assembleDebug`. The APK will appear under `app/build/outputs/apk/debug/app-debug.apk`.
-3. This build uses `com.lavacrafter.notes` as the `applicationId` and targets SDK 34 with a `minSdkVersion` of 24.
+```bash
+./gradlew assembleDebug
+./gradlew assembleRelease
+```
 
-## Development notes
+Debug APK:
 
-- The entry point is `MainActivity` which simply renders `CanvasScreen` (see `app/src/main/java/com/lavacrafter/lavanote/CanvasScreen.kt`).
-- Brush presets are slot-based: pen 1, pen 2, pencil, highlighter 1, and highlighter 2 each keep their own color, size, and opacity.
-- Brush preset settings are stored locally via DataStore and restored when a note is reopened.
-- `CanvasScreen` feeds `androidx.input.motionprediction` predicted events into the in-progress layer, while only the real stroke is committed to history and storage.
-- The prediction profile is tuned from the current display refresh rate so 60 Hz, 90 Hz, 120 Hz, and 144 Hz devices can use different prediction windows.
-- UI colors and theme styles live in `app/src/main/res/values`, and the manifest declares `Theme.LavaNote` as the launcher theme.
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+Release signing is optional; the app still builds without the files under `~/.android/`.
+
+## Current scope
+
+- low-latency ink input with prediction
+- PDF import and annotation
+- floating toolbar customization
+- shape recognition
+- math page / math editor
+- branch-based note storage
+
+## Rendering model
+
+```text
+PDF/page background
+ -> committed strokes
+ -> active editing overlay
+ -> selection overlay
+ -> prediction overlay
+```
+
+Predicted strokes are transient and are never written into storage.
+
+## Current code layout
+
+The app is still a single `:app` module, but most code already lives in separated packages under:
+
+- `canvas/*`
+- `data/*`
+- `math/*`
+- `shape/*`
+- `ui/toolbar/*`
+- `ui/system/*`
+
+See `docs/architecture.md` for the target split and `storage.md` for the current file layout.
+
+## Tooling
+
+Current toolbar actions include:
+
+- pen
+- highlighter
+- eraser
+- lasso
+- shapes
+- add page
+- PDF import
+- math page
+- math editor
+- undo / redo
+
+See `docs/tools.md`.
+
+## Performance
+
+Target workloads:
+
+- 120Hz stylus devices
+- 1000-page PDFs
+- 50k+ stroke notes
+
+See `docs/performance.md` and `docs/testing.md`.
+
+## Notes
+
+- `CanvasScreen` is still the main coordinator, but canvas state and layers are already split out.
+- Current storage uses `page_content.bin`, `branches.bin`, branch snapshots, `math_snapshot.bin`, `preview.png`, `pdf/`, and `images/`.
+- PDF rendering and annotation rendering should stay independent.
+
+## Documentation index
+
+- `docs/architecture.md`
+- `docs/storage-format.md`
+- `docs/pdf-annotation-model.md`
+- `docs/tools.md`
+- `docs/performance.md`
+- `docs/testing.md`
+- `storage.md`

@@ -1,0 +1,257 @@
+package com.lavacrafter.notes.canvas
+
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.util.Size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.ink.authoring.InProgressStrokeId
+import com.lavacrafter.notes.canvas.viewport.PreciseViewport
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+import com.lavacrafter.notes.NotePdfExportOptions
+import com.lavacrafter.notes.StrokeSelectionState
+import com.lavacrafter.notes.canvas.tools.BrushPresetId
+import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.manager.StrokePredictionSession
+import com.lavacrafter.notes.math.MathEditorOperation
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.shape.ShapeToolMode
+import kotlinx.coroutines.Job
+
+@Stable
+internal class CanvasViewportState(private val state: CanvasUiState) {
+    var loadVersion by state::loadVersion
+    var appliedLoadVersion by state::appliedLoadVersion
+    var scale by state::scale
+    var offsetX by state::offsetX
+    var offsetY by state::offsetY
+    var preciseScreenOriginDocumentX by state::preciseScreenOriginDocumentX
+    var preciseScreenOriginDocumentY by state::preciseScreenOriginDocumentY
+    var isTransforming by state::isTransforming
+    var savedCanvasWidth by state::savedCanvasWidth
+    var savedCanvasHeight by state::savedCanvasHeight
+    var savedCanvasPageHeight by state::savedCanvasPageHeight
+    var toolbarBoundsPx by state::toolbarBoundsPx
+    var statusBarHeightPx by state::statusBarHeightPx
+    var viewportFlingJob by state::viewportFlingJob
+    var initialViewportSet by state::initialViewportSet
+    var lastViewportSize by state::lastViewportSize
+}
+
+@Stable
+internal class CanvasToolState(private val state: CanvasUiState) {
+    var activeMenuTool by state::activeMenuTool
+    var shapesModeEnabled by state::shapesModeEnabled
+    var sidebarVisible by state::sidebarVisible
+    var selectedToolType by state::selectedToolType
+    var selectedShapeMode by state::selectedShapeMode
+    var selectedPenPresetId by state::selectedPenPresetId
+    var selectedHighlighterPresetId by state::selectedHighlighterPresetId
+    var brushSettingsLoaded by state::brushSettingsLoaded
+}
+
+@Stable
+internal class CanvasSelectionUiState(private val state: CanvasUiState) {
+    var selectionMenuVisible by state::selectionMenuVisible
+    var selectionMenuAnchor by state::selectionMenuAnchor
+    var activeLassoPageIndex by state::activeLassoPageIndex
+    var selectedImageObjectId by state::selectedImageObjectId
+    var imageTransformStartObject by state::imageTransformStartObject
+}
+
+@Stable
+internal class CanvasInputState(private val state: CanvasUiState) {
+    var inProgressStrokeId by state::inProgressStrokeId
+    var inProgressInkId by state::inProgressInkId
+    var activePredictionSession by state::activePredictionSession
+    var activePointerId by state::activePointerId
+    var activeStrokePageIndex by state::activeStrokePageIndex
+    var activeStrokePageBounds by state::activeStrokePageBounds
+    var activeStrokeCoordinateSpace by state::activeStrokeCoordinateSpace
+    var activeStrokeInputBounds by state::activeStrokeInputBounds
+    var inProgressStrokeClipBounds by state::inProgressStrokeClipBounds
+    var activeStrokeEventToDocumentMatrix by state::activeStrokeEventToDocumentMatrix
+    var touchNavigationActive by state::touchNavigationActive
+    var touchNavigationCentroid by state::touchNavigationCentroid
+    var touchNavigationSpan by state::touchNavigationSpan
+    var touchNavigationPointerCount by state::touchNavigationPointerCount
+    var inProgressOverlayVisible by state::inProgressOverlayVisible
+}
+
+@Stable
+internal class CanvasTransientState(private val state: CanvasUiState) {
+    var savedCanvasPageHeight by state::savedCanvasPageHeight
+    var pendingPdfExportOptions by state::pendingPdfExportOptions
+    var mathMenuVisible by state::mathMenuVisible
+    var cursorPosition by state::cursorPosition
+    var isEraserActive by state::isEraserActive
+}
+
+@Stable
+internal class CanvasUiState(
+    initialSavedCanvasPageHeight: Float?,
+) {
+    var loadVersion by mutableStateOf(0)
+    var appliedLoadVersion by mutableStateOf(-1)
+
+    var selectionMenuVisible by mutableStateOf(false)
+    var selectionMenuAnchor by mutableStateOf<Offset?>(null)
+
+    private var scaleState by mutableStateOf(-1f)
+    private var offsetXState by mutableStateOf(0f)
+    private var offsetYState by mutableStateOf(0f)
+    var preciseScreenOriginDocumentX by mutableStateOf(0.0)
+    var preciseScreenOriginDocumentY by mutableStateOf(0.0)
+    var scale: Float
+        get() = scaleState
+        set(value) {
+            scaleState = value
+        }
+    var offsetX: Float
+        get() = offsetXState
+        set(value) {
+            offsetXState = value
+            syncPreciseViewportFromProjectedOffsets()
+        }
+    var offsetY: Float
+        get() = offsetYState
+        set(value) {
+            offsetYState = value
+            syncPreciseViewportFromProjectedOffsets()
+        }
+    var isTransforming by mutableStateOf(false)
+
+    var activeMenuTool by mutableStateOf<ToolType?>(null)
+    var shapesModeEnabled by mutableStateOf(false)
+    var sidebarVisible by mutableStateOf(false)
+
+    var inProgressStrokeId by mutableStateOf<Int?>(null)
+    var inProgressInkId by mutableStateOf<InProgressStrokeId?>(null)
+    var activePredictionSession by mutableStateOf<StrokePredictionSession?>(null)
+    var activePointerId by mutableStateOf(-1)
+    var activeStrokePageIndex by mutableStateOf<Int?>(null)
+    var activeStrokePageBounds by mutableStateOf<RectF?>(null)
+    var activeStrokeCoordinateSpace by mutableStateOf<StrokeCoordinateSpace?>(null)
+    var activeStrokeInputBounds by mutableStateOf<RectF?>(null)
+    var inProgressStrokeClipBounds by mutableStateOf<RectF?>(null)
+    var activeStrokeEventToDocumentMatrix by mutableStateOf<Matrix?>(null)
+    var touchNavigationActive by mutableStateOf(false)
+    var touchNavigationCentroid by mutableStateOf<Offset?>(null)
+    var touchNavigationSpan by mutableStateOf<Float?>(null)
+    var touchNavigationPointerCount by mutableIntStateOf(0)
+    var activeLassoPageIndex by mutableStateOf<Int?>(null)
+    var inProgressOverlayVisible by mutableStateOf(false)
+
+    var pendingShapeMode by mutableStateOf<ShapeToolMode?>(null)
+    var pendingShapeBrush by mutableStateOf<Brush?>(null)
+    var pendingShapePageIndex by mutableStateOf<Int?>(null)
+    var pendingShapeRecognitionJob by mutableStateOf<Job?>(null)
+
+    var activeMathPageIndex by mutableStateOf(0)
+    var selectedMathWidgetIndex by mutableStateOf<Int?>(null)
+    var selectedImageObjectId by mutableStateOf<Long?>(null)
+    var imageTransformStartObject by mutableStateOf<ImageObjectData?>(null)
+    var savedCanvasPageHeight by mutableStateOf(initialSavedCanvasPageHeight)
+    var viewportFlingJob by mutableStateOf<Job?>(null)
+
+    var mathModeEnabled by mutableStateOf(false)
+    var mathMenuVisible by mutableStateOf(false)
+    var showMathEditor by mutableStateOf(false)
+    var stylusPointPreviewPinned by mutableStateOf(false)
+    var mathEditorOperation by mutableStateOf(MathEditorOperation.FUNCTION)
+    var mathSelectionPreviewWidgetIndex by mutableStateOf<Int?>(null)
+
+    var pendingPdfExportOptions by mutableStateOf<NotePdfExportOptions?>(null)
+    var toolbarBoundsPx by mutableStateOf<Rect?>(null)
+    var statusBarHeightPx by mutableStateOf(0f)
+
+    var savedCanvasWidth by mutableStateOf<Float?>(null)
+    var savedCanvasHeight by mutableStateOf<Float?>(null)
+
+    var selectedToolType by mutableStateOf(ToolType.PEN)
+    var selectedPenPresetId by mutableStateOf(BrushPresetId.PEN_1)
+    var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.HIGHLIGHTER_1)
+    var selectedShapeMode by mutableStateOf(ShapeToolMode.AUTO)
+    var brushSettingsLoaded by mutableStateOf(false)
+
+    var cursorPosition by mutableStateOf<Offset?>(null)
+    var isEraserActive by mutableStateOf(false)
+    var initialViewportSet by mutableStateOf(false)
+    var lastViewportSize by mutableStateOf<Size?>(null)
+
+    val viewport = CanvasViewportState(this)
+    val tool = CanvasToolState(this)
+    val selection = CanvasSelectionUiState(this)
+    val input = CanvasInputState(this)
+    val transient = CanvasTransientState(this)
+
+    fun preciseViewportPosition(): PreciseViewportPosition {
+        return PreciseViewportPosition(
+            scale = scale,
+            screenOriginDocumentX = preciseScreenOriginDocumentX,
+            screenOriginDocumentY = preciseScreenOriginDocumentY,
+        )
+    }
+
+    fun updateViewport(position: PreciseViewportPosition) {
+        scaleState = position.scale
+        preciseScreenOriginDocumentX = position.screenOriginDocumentX
+        preciseScreenOriginDocumentY = position.screenOriginDocumentY
+        offsetXState = PreciseViewport.offsetX(position)
+        offsetYState = PreciseViewport.offsetY(position)
+    }
+
+    fun updateViewport(scale: Float, offsetX: Float, offsetY: Float) {
+        val precise = PreciseViewport.fromOffsets(
+            scale = scale,
+            offsetX = offsetX,
+            offsetY = offsetY,
+        )
+        updateViewport(precise)
+    }
+
+    private fun syncPreciseViewportFromProjectedOffsets() {
+        val precise = PreciseViewport.fromOffsets(
+            scale = scaleState,
+            offsetX = offsetXState,
+            offsetY = offsetYState,
+        )
+        preciseScreenOriginDocumentX = precise.screenOriginDocumentX
+        preciseScreenOriginDocumentY = precise.screenOriginDocumentY
+    }
+}
+
+@Composable
+internal fun rememberCanvasUiState(
+    noteId: Long,
+    initialSavedCanvasPageHeight: Float?,
+): CanvasUiState {
+    return remember(noteId) {
+        CanvasUiState(initialSavedCanvasPageHeight = initialSavedCanvasPageHeight)
+    }
+}

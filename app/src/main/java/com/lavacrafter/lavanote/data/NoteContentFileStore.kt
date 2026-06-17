@@ -25,20 +25,50 @@ class NoteContentFileStore(private val context: Context) {
 
     fun noteDir(noteId: Long): File = File(notesRoot, noteId.toString())
 
-    fun snapshotFile(noteId: Long): File = File(noteDir(noteId), "snapshot.bin")
+    fun branchesFile(noteId: Long): File = File(noteDir(noteId), "branches.bin")
 
-    fun operationFile(noteId: Long): File = File(noteDir(noteId), "ops.bin")
+    fun branchesDir(noteId: Long): File = File(noteDir(noteId), "branches")
 
-    fun mathSnapshotFile(noteId: Long): File = File(noteDir(noteId), "math.bin")
+    fun branchDir(noteId: Long, branchId: String): File {
+        return File(branchesDir(noteId), branchId.sanitizePathSegment())
+    }
+
+    fun branchSnapshotFile(noteId: Long, branchId: String): File {
+        return File(branchDir(noteId, branchId), "snapshot.bin")
+    }
+
+    fun branchOperationFile(noteId: Long, branchId: String): File {
+        return File(branchDir(noteId, branchId), "operation.bin")
+    }
+
+    fun mathSnapshotFile(noteId: Long): File = File(noteDir(noteId), "math_snapshot.bin")
 
     fun pageContentFile(noteId: Long): File = File(noteDir(noteId), "page_content.bin")
+
+    fun branchImageObjectFile(noteId: Long, branchId: String): File {
+        return File(branchDir(noteId, branchId), "image_objects.bin")
+    }
 
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")
 
+    fun imageAssetsDir(noteId: Long): File = File(noteDir(noteId), "images")
+
     fun ensurePdfAssetsDir(noteId: Long): File {
         val directory = pdfAssetsDir(noteId)
+        directory.mkdirs()
+        return directory
+    }
+
+    fun ensureImageAssetsDir(noteId: Long): File {
+        val directory = imageAssetsDir(noteId)
+        directory.mkdirs()
+        return directory
+    }
+
+    fun ensureBranchDir(noteId: Long, branchId: String): File {
+        val directory = branchDir(noteId, branchId)
         directory.mkdirs()
         return directory
     }
@@ -47,6 +77,10 @@ class NoteContentFileStore(private val context: Context) {
         val directory = noteDir(noteId)
         directory.mkdirs()
         return directory
+    }
+
+    fun deleteBranchDir(noteId: Long, branchId: String) {
+        branchDir(noteId, branchId).deleteRecursively()
     }
 
     fun deleteNoteFiles(noteId: Long) {
@@ -68,4 +102,8 @@ class NoteContentFileStore(private val context: Context) {
             }
         }
     }
+}
+
+private fun String.sanitizePathSegment(): String {
+    return replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "unnamed" }
 }

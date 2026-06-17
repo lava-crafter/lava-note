@@ -23,7 +23,7 @@ limitations under the License.
 - `app/src/main/java/com/lavacrafter/lavanote/math/`：数学域模型、表达式解析、几何构造、渲染、触摸路由和编辑对话框。
 - `app/src/main/java/com/lavacrafter/lavanote/data/`：数学快照持久化与笔记文件读取。
 - `app/src/main/java/com/lavacrafter/lavanote/interaction/`：通用拖拽逻辑，统一处理数学图元和其他可拖拽对象。
-- `CanvasScreen.kt`：主画布集成、工具栏入口、数学层叠加渲染与持久化触发。
+- `CanvasScreen.kt`：主画布入口，负责数学层嵌入和少量协调逻辑；画布状态、控制器与 UI 层已拆到 `canvas/` 下。
 
 ## 2. 数据模型
 
@@ -138,6 +138,8 @@ limitations under the License.
 - 数学层状态和预览渲染。
 - 数学层持久化触发。
 - 左上角数学气泡的嵌入式编辑入口。
+
+说明：与数学无关的画布状态、历史/选择/PDF/工具/UI 职责已拆分到 `canvas/` 下，`CanvasScreen.kt` 现在主要保留入口组合和数学层接入。
 
 `MathPageScreen.kt` 提供了独立的数学页面：
 

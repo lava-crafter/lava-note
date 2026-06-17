@@ -17,7 +17,9 @@ limitations under the License.
 
 
 import androidx.ink.strokes.StrokeInput
+import android.graphics.RectF
 import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -40,13 +42,21 @@ data class StrokeData(
     val penMode: Int = PenMode.FOUNTAIN_PEN.storageValue,
     val epsilon: Float = 0.1f,
     val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
-    val pageIndex: Int
+    val pageIndex: Int,
+    val coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
 )
 
 @Serializable
 data class NoteOperation(
     val type: OpType,
     val stroke: StrokeData? = null,
+    val targetIds: List<Int> = emptyList()
+)
+
+data class BranchNoteMutation(
+    val branchId: String,
+    val type: OpType,
+    val stroke: com.lavacrafter.notes.manager.Stroke? = null,
     val targetIds: List<Int> = emptyList()
 )
 
@@ -70,8 +80,51 @@ data class NoteLoadResult(
     val strokes: List<com.lavacrafter.notes.manager.Stroke>,
     val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val pageContents: List<PageContentData> = emptyList(),
+    val imageObjects: List<ImageObjectData> = emptyList(),
+    val inkBranches: List<InkBranchMeta> = listOf(defaultInkBranch()),
+    val activeInkBranchId: String = DEFAULT_INK_BRANCH_ID,
     val pendingOperationCount: Int
 )
+
+data class InkBranchContent(
+    val branchId: String,
+    val strokes: List<com.lavacrafter.notes.manager.Stroke> = emptyList(),
+    val imageObjects: List<ImageObjectData> = emptyList(),
+    val pendingOperationCount: Int = 0,
+)
+
+data class InkBranchDeleteResult(
+    val branches: List<InkBranchMeta>,
+    val deletedBranchId: String?,
+    val activeBranchId: String,
+)
+
+const val DEFAULT_INK_BRANCH_ID = "main"
+
+@Serializable
+data class InkBranchMeta(
+    val branchId: String,
+    val name: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val active: Boolean = false,
+)
+
+@Serializable
+data class InkBranchSnapshot(
+    val version: Int = 1,
+    val branches: List<InkBranchMeta> = emptyList(),
+)
+
+fun defaultInkBranch(now: Long = System.currentTimeMillis()): InkBranchMeta {
+    return InkBranchMeta(
+        branchId = DEFAULT_INK_BRANCH_ID,
+        name = "Main",
+        createdAt = now,
+        updatedAt = now,
+        active = true,
+    )
+}
 
 @Serializable
 enum class PageContentType {
@@ -100,6 +153,39 @@ data class PdfImportResult(
     val insertedPageCount: Int,
     val sourcePath: String
 )
+
+data class ImageImportResult(
+    val imageObject: ImageObjectData,
+    val sourcePath: String
+)
+
+@Serializable
+data class ImageObjectData(
+    val id: Long,
+    val pageIndex: Int,
+    val sourcePath: String,
+    val xOnPage: Float,
+    val yOnPage: Float,
+    val width: Float,
+    val height: Float,
+    val intrinsicWidth: Int = 0,
+    val intrinsicHeight: Int = 0,
+)
+
+@Serializable
+data class ImageObjectSnapshot(
+    val version: Int = 1,
+    val objects: List<ImageObjectData> = emptyList()
+)
+
+fun ImageObjectData.documentBounds(pageTopPx: Float, pageLeftPx: Float = 0f): RectF {
+    return RectF(
+        pageLeftPx + xOnPage,
+        pageTopPx + yOnPage,
+        pageLeftPx + xOnPage + width,
+        pageTopPx + yOnPage + height,
+    )
+}
 
 @Serializable
 data class PdfRectData(

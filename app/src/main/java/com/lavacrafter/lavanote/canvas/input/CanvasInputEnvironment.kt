@@ -1,0 +1,29 @@
+package com.lavacrafter.notes.canvas.input
+
+import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
+import com.lavacrafter.notes.canvas.geometry.PageGeometryResolver
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageSpec
+import com.lavacrafter.notes.model.ToolType
+
+internal data class CanvasInputEnvironment(
+    val viewportTransformProvider: () -> CanvasViewportTransform,
+    val pageGeometryResolver: PageGeometryResolver,
+    val displayRefreshRate: () -> Float,
+    val currentStrokeUnitLengthCm: () -> Float,
+    val selectedToolType: () -> ToolType,
+    val palmRejectionEnabled: () -> Boolean,
+) {
+    fun resolvePageSpecForDocumentPoint(point: Offset): PageSpec? {
+        return pageGeometryResolver.resolvePageSpecForDocumentPoint(point)
+    }
+
+    fun resolvePageGeometry(pageSpec: PageSpec): PageGeometry {
+        return pageGeometryResolver.resolvePageGeometry(pageSpec)
+    }
+
+    fun resolvePageGeometryForDocumentPoint(point: Offset): PageGeometry? {
+        return pageGeometryResolver.resolvePageGeometryForDocumentPoint(point)
+    }
+}

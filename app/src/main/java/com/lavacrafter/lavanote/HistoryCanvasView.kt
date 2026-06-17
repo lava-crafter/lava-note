@@ -17,39 +17,99 @@ limitations under the License.
 
 
 import android.content.Context
+import android.content.ComponentCallbacks2
 import android.graphics.Matrix
 import android.os.SystemClock
 import android.graphics.RectF
+import android.util.Log
 import android.util.AttributeSet
 import android.util.Size
 import android.view.View
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.ink.InkBackendFactory
+import com.lavacrafter.notes.ink.HistoryDirtyRegionTracker
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
+import com.lavacrafter.notes.ink.HistoryTileAppendMutation
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
+import com.lavacrafter.notes.ink.ScrollDirection
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
+import kotlin.math.roundToInt
 
-class HistoryCanvasView @JvmOverloads constructor(
-    context: Context,
-    attrs: AttributeSet? = null,
-    defStyleAttr: Int = 0
-) : View(context, attrs, defStyleAttr) {
-    companion object {
-        private const val TRANSFORM_ACTIVE_WINDOW_MS: Long = 120L
-        private const val SETTLE_INVALIDATE_MARGIN_MS: Long = 8L
-        private const val SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS: Long = 32L
+data class HistoryCanvasRenderInputs(
+    val drawingData: DrawingData,
+    val canvasConfig: CanvasConfig,
+    val canvasDimensions: Size?,
+    val viewportTransform: CanvasViewportTransform,
+    val renderScaleBucket: Float,
+    val viewportRect: RectF?,
+    val pageLayout: PageLayout?,
+    val pageGapPx: Float,
+    val noteId: Long?,
+    val pageContents: List<PageContentData>,
+    val imageObjects: List<ImageObjectData>,
+    val noteContentFileStore: NoteContentFileStore?,
+)
+
+class HistoryCanvasView : View {
+    private val historyRenderer: InkHistoryRenderer
+    private val pageBackgroundRenderer: PageBackgroundRenderer
+    private val historyDirtyRegionTracker = HistoryDirtyRegionTracker()
+
+    @JvmOverloads
+    constructor(
+        context: Context,
+        attrs: AttributeSet? = null,
+        defStyleAttr: Int = 0,
+    ) : this(
+        context = context,
+        attrs = attrs,
+        defStyleAttr = defStyleAttr,
+        historyRenderer = InkBackendFactory.createHistoryRenderer(context),
+        pageBackgroundRenderer = PageBackgroundRenderer(context),
+    )
+
+    internal constructor(
+        context: Context,
+        attrs: AttributeSet? = null,
+        defStyleAttr: Int = 0,
+        historyRenderer: InkHistoryRenderer,
+        pageBackgroundRenderer: PageBackgroundRenderer = PageBackgroundRenderer(context),
+    ) : super(context, attrs, defStyleAttr) {
+        this.historyRenderer = historyRenderer
+        this.pageBackgroundRenderer = pageBackgroundRenderer
     }
 
-    private val historyRenderer: InkHistoryRenderer = InkBackendFactory.createHistoryRenderer(context)
-    private val pageBackgroundRenderer = PageBackgroundRenderer(context)
+    private data class PdfHighQualityPageCandidate(
+        val pageIndex: Int,
+        val centerDistance: Float,
+        val overlapHeight: Float,
+        val centerOffset: Float,
+    )
+
+    companion object {
+        private const val TRANSFORM_ACTIVE_WINDOW_MS: Long = 120L
+        private const val STABLE_RENDER_SCALE_DELAY_MS: Long = 160L
+        private const val SETTLE_INVALIDATE_MARGIN_MS: Long = 8L
+        private const val SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS: Long = 32L
+        private const val FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC: Float = 2200f
+        private const val PDF_ZOOM_SCALE_EPSILON: Float = 0.001f
+        private const val VIEWPORT_SCALE_UNSETTLED_EPSILON: Float = 0.05f
+        private const val REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS: Long = 120L
+    }
+
     private var drawingData: DrawingData? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
+    private var presentedViewportTransformBase: CanvasViewportTransform? = null
     private var renderScaleBucket: Float = 1f
+    private var requestedRenderScaleBucket: Float = 1f
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
     @Volatile
     private var isInteracting: Boolean = false
@@ -58,15 +118,77 @@ class HistoryCanvasView @JvmOverloads constructor(
     @Volatile
     private var lastSnapshotInvalidateUptimeMs: Long = 0L
     @Volatile
+    private var pendingSnapshotInvalidate: Boolean = false
+    @Volatile
     private var pendingSettleInvalidate: Boolean = false
+    @Volatile
+    private var pendingStableRenderScaleApply: Boolean = false
+    @Volatile
+    private var realtimeInputActiveUntilUptimeMs: Long = 0L
+    @Volatile
+    private var deferredHistoryCatchUpWanted: Boolean = false
+    @Volatile
+    private var pendingDeferredHistoryCatchUp: Boolean = false
+    @Volatile
+    private var viewportGeneration: Long = 0L
+    @Volatile
+    private var scrollVelocityY: Float = 0f
+    @Volatile
+    private var scrollDirection: ScrollDirection = ScrollDirection.None
+    @Volatile
+    private var isFastScrolling: Boolean = false
+    private var lastViewportRectSample: RectF? = null
+    private var lastViewportRectSampleUptimeMs: Long = 0L
+    private var lastLoggedPdfRenderStateSignature: String? = null
+    private var applyingRenderInputs: Boolean = false
+    private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
+            logDebug("pdfSettleRefresh: fired reason=settled")
+            cancelSnapshotInvalidate()
+            postInvalidateOnAnimation()
+        } else {
+            logDebug("pdfSettleRefresh: skipped reason=interacting")
+        }
+    }
+    private val snapshotInvalidateRunnable = Runnable {
+        pendingSnapshotInvalidate = false
+        if (shouldDeferSnapshotInvalidate()) {
+            scheduleSettleInvalidateIfNeeded()
+            return@Runnable
+        }
+        lastSnapshotInvalidateUptimeMs = SystemClock.uptimeMillis()
+        postInvalidateOnAnimation()
+    }
+    private val stableRenderScaleApplyRunnable = Runnable {
+        pendingStableRenderScaleApply = false
+        if (shouldHoldStableRenderScale()) {
+            logDebug("pdfSettleRefresh: scheduled reason=stable_scale_hold")
+            scheduleStableRenderScaleApplyIfNeeded()
+            return@Runnable
+        }
+        if (applyRequestedRenderScaleBucket()) {
+            logDebug("pdfSettleRefresh: fired reason=stable_scale_applied")
+            schedulePdfHighQualityCatchUp()
+        }
+    }
+    private val deferredHistoryCatchUpRunnable = Runnable {
+        pendingDeferredHistoryCatchUp = false
+        if (isRealtimeInputActive()) {
+            logDebug("historyCatchUp: reschedule activeUntil=$realtimeInputActiveUntilUptimeMs")
+            scheduleDeferredHistoryCatchUp()
+        } else if (deferredHistoryCatchUpWanted) {
+            deferredHistoryCatchUpWanted = false
+            logDebug("historyCatchUp: run postInvalidate")
             postInvalidateOnAnimation()
         }
     }
+    var externalInvalidationDisabled: Boolean = false
+
     var noteId: Long? = null
     var pageContents: List<PageContentData> = emptyList()
+    var imageObjects: List<ImageObjectData> = emptyList()
     var noteContentFileStore: NoteContentFileStore? = null
 
     var hiddenStrokeIds: Set<Int> = emptySet()
@@ -75,7 +197,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 return
             }
             field = value.toSet()
-            postInvalidate()
+            requestLegacyInvalidate("hidden-stroke-ids")
         }
 
     var canvasConfig: CanvasConfig = CanvasConfig()
@@ -84,7 +206,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 return
             }
             field = value
-            postInvalidate()
+            requestLegacyInvalidate("canvas-config")
         }
 
     var canvasDimensions: Size? = null
@@ -93,16 +215,16 @@ class HistoryCanvasView @JvmOverloads constructor(
                 return
             }
             field = value
-            postInvalidate()
+            requestLegacyInvalidate("canvas-dimensions")
         }
 
     var pageLayout: PageLayout? = null
         set(value) {
-            if (field == value) {
+            if (samePageLayout(field, value)) {
                 return
             }
             field = value
-            postInvalidate()
+            requestLegacyInvalidate("page-layout")
         }
 
     var pageGapPx: Float = 0f
@@ -111,7 +233,7 @@ class HistoryCanvasView @JvmOverloads constructor(
                 return
             }
             field = value
-            postInvalidate()
+            requestLegacyInvalidate("page-gap")
         }
 
     var viewportRect: RectF? = null
@@ -119,8 +241,12 @@ class HistoryCanvasView @JvmOverloads constructor(
             if (field == value) {
                 return
             }
-            field = value?.let { RectF(it) }
-            postInvalidate()
+            val copiedValue = value?.let { RectF(it) }
+            field = copiedValue
+            lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
+            updateScrollState(copiedValue)
+            viewportGeneration += 1L
+            requestLegacyInvalidate("viewport-rect")
         }
 
     var onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null
@@ -129,18 +255,75 @@ class HistoryCanvasView @JvmOverloads constructor(
         setWillNotDraw(false)
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
-            val now = SystemClock.uptimeMillis()
-            if (now - lastSnapshotInvalidateUptimeMs < SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
-                return@setOnSnapshotCachedListener
-            }
-            lastSnapshotInvalidateUptimeMs = now
-            postInvalidateOnAnimation()
+            scheduleSnapshotInvalidate()
+        }
+        com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared().setOnSnapshotCachedListener {
+            scheduleSnapshotInvalidate()
         }
     }
 
     fun initData(data: DrawingData) {
         drawingData = data
-        postInvalidate()
+        historyDirtyRegionTracker.clear()
+        pendingHistoryInvalidationScope = HistoryInvalidationScope.None
+        requestLegacyInvalidate("init-data")
+    }
+
+    fun applyRenderInputs(inputs: HistoryCanvasRenderInputs): Boolean {
+        var changed = false
+        applyingRenderInputs = true
+        try {
+            if (drawingData !== inputs.drawingData) {
+                drawingData = inputs.drawingData
+                changed = true
+            }
+            if (viewportTransform != inputs.viewportTransform) {
+                setViewportTransform(inputs.viewportTransform)
+                changed = true
+            }
+            if (applyRenderScaleBucket(inputs.renderScaleBucket, requestInvalidate = false)) {
+                changed = true
+            }
+            if (canvasConfig != inputs.canvasConfig) {
+                canvasConfig = inputs.canvasConfig
+                changed = true
+            }
+            if (canvasDimensions != inputs.canvasDimensions) {
+                canvasDimensions = inputs.canvasDimensions
+                changed = true
+            }
+            if (!sameRectF(viewportRect, inputs.viewportRect)) {
+                viewportRect = inputs.viewportRect
+                changed = true
+            }
+            if (!samePageLayout(pageLayout, inputs.pageLayout)) {
+                pageLayout = inputs.pageLayout
+                changed = true
+            }
+            if (pageGapPx != inputs.pageGapPx) {
+                pageGapPx = inputs.pageGapPx
+                changed = true
+            }
+            if (noteId != inputs.noteId) {
+                noteId = inputs.noteId
+                changed = true
+            }
+            if (pageContents != inputs.pageContents) {
+                pageContents = inputs.pageContents
+                changed = true
+            }
+            if (imageObjects != inputs.imageObjects) {
+                imageObjects = inputs.imageObjects
+                changed = true
+            }
+            if (noteContentFileStore != inputs.noteContentFileStore) {
+                noteContentFileStore = inputs.noteContentFileStore
+                changed = true
+            }
+        } finally {
+            applyingRenderInputs = false
+        }
+        return changed
     }
 
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
@@ -151,29 +334,99 @@ class HistoryCanvasView @JvmOverloads constructor(
         this.viewportTransform = viewportTransform
     }
 
-    fun setRenderScaleBucket(scaleBucket: Float) {
-        val normalizedScale = scaleBucket.coerceAtLeast(0.001f)
-        if (renderScaleBucket == normalizedScale) {
+    fun setViewportTransformPresentation(presentedViewportTransform: CanvasViewportTransform?) {
+        if (presentedViewportTransform == null) {
+            presentedViewportTransformBase = null
+            pivotX = 0f
+            pivotY = 0f
+            scaleX = 1f
+            scaleY = 1f
+            translationX = 0f
+            translationY = 0f
             return
         }
+
+        val baseTransform = presentedViewportTransformBase ?: viewportTransform.also {
+            presentedViewportTransformBase = it
+        }
+        val scaleRatio = presentedViewportTransform.safeScale / baseTransform.safeScale
+        pivotX = 0f
+        pivotY = 0f
+        scaleX = scaleRatio
+        scaleY = scaleRatio
+        translationX = (
+            (baseTransform.screenOriginDocumentX - presentedViewportTransform.screenOriginDocumentX) *
+                presentedViewportTransform.safeScale.toDouble()
+            ).toFloat()
+        translationY = if (presentedViewportTransform.invertYAxis) {
+            (
+                (presentedViewportTransform.screenOriginDocumentY - baseTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        } else {
+            (
+                (baseTransform.screenOriginDocumentY - presentedViewportTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        }
+    }
+
+    fun setRenderScaleBucket(scaleBucket: Float) {
+        applyRenderScaleBucket(scaleBucket, requestInvalidate = !externalInvalidationDisabled && !applyingRenderInputs)
+    }
+
+    private fun applyRenderScaleBucket(scaleBucket: Float, requestInvalidate: Boolean): Boolean {
+        val normalizedScale = scaleBucket.coerceAtLeast(0.001f)
+        val requestedChanged = requestedRenderScaleBucket != normalizedScale
+        requestedRenderScaleBucket = normalizedScale
+        if (shouldHoldStableRenderScale()) {
+            scheduleStableRenderScaleApplyIfNeeded()
+            return requestedChanged
+        }
+        return applyRequestedRenderScaleBucket(requestInvalidate) || requestedChanged
+    }
+
+    fun trimMemory(level: Int) {
+        historyRenderer.trimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            pageBackgroundRenderer.clearPrefetchState()
+        }
+    }
+
+    private fun applyRequestedRenderScaleBucket(requestInvalidate: Boolean = true): Boolean {
+        val normalizedScale = requestedRenderScaleBucket.coerceAtLeast(0.001f)
+        if (renderScaleBucket == normalizedScale) {
+            return false
+        }
         renderScaleBucket = normalizedScale
-        postInvalidate()
+        viewportGeneration += 1L
+        if (requestInvalidate) {
+            postInvalidateOnAnimation()
+        }
+        return true
     }
 
     fun setInteracting(interacting: Boolean) {
         if (this.isInteracting == interacting) return
         this.isInteracting = interacting
         if (interacting) {
+            lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
             cancelSettleInvalidate()
+            cancelStableRenderScaleApply()
         } else {
             scheduleSettleInvalidateIfNeeded()
+            scheduleStableRenderScaleApplyIfNeeded()
         }
-        postInvalidate()
+        requestLegacyInvalidate("interacting")
+    }
+
+    fun markRealtimeInputActive() {
+        realtimeInputActiveUntilUptimeMs = SystemClock.uptimeMillis() + REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS
     }
 
     fun clearCache() {
         historyRenderer.clearCache()
-        postInvalidate()
+        requestLegacyInvalidate("clear-cache")
     }
 
     @Deprecated("Use setViewportTransform")
@@ -184,6 +437,14 @@ class HistoryCanvasView @JvmOverloads constructor(
     fun snapshotRenderState(renderScaleBucket: Float? = null): InkHistoryRenderState? {
         val currentDrawingData = drawingData ?: return null
         val effectiveInteracting = isEffectivelyInteracting()
+        val effectiveRenderScaleBucket = renderScaleBucket ?: this.renderScaleBucket
+        val pdfZoomingOutActive = isPdfZoomingOutActive()
+        val viewportScaleUnsettled = isViewportScaleUnsettled()
+        val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
+            effectiveInteracting = effectiveInteracting,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+        )
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
@@ -192,14 +453,29 @@ class HistoryCanvasView @JvmOverloads constructor(
             pageLayout = pageLayout,
             pageGapPx = pageGapPx,
             viewportTransform = viewportTransform,
-            renderScaleBucket = renderScaleBucket,
+            renderScaleBucket = effectiveRenderScaleBucket,
             viewportRect = viewportRect?.let { RectF(it) },
             isInteracting = effectiveInteracting,
+            scrollVelocityY = scrollVelocityY,
+            scrollDirection = scrollDirection,
+            isFastScrolling = isFastScrolling,
+            stableRenderScale = this.renderScaleBucket,
+            viewportGeneration = viewportGeneration,
             contentRevision = currentDrawingData.contentRevision,
             noteId = noteId,
             pageContents = pageContents,
+            imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
-            pageBackgroundRenderer = pageBackgroundRenderer
+            pageBackgroundRenderer = pageBackgroundRenderer,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+            pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
+            deferCacheMisses = isRealtimeInputActive(),
+            onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
+            onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
+            onRenderedStrokeIds = onRenderedStrokeIds,
+            historyTileInvalidation = historyDirtyRegionTracker,
+            historyTileAppendMutation = resolveHistoryTileAppendMutation(currentDrawingData.contentRevision),
         )
     }
 
@@ -220,15 +496,16 @@ class HistoryCanvasView @JvmOverloads constructor(
     }
 
     fun addStroke(stroke: com.lavacrafter.notes.manager.Stroke) {
-        rebuildHistory()
+        rebuildHistory(HistoryInvalidationScope.strokeAdded(stroke))
     }
 
     fun removeStrokes(toRemove: List<com.lavacrafter.notes.manager.Stroke>) {
-        rebuildHistory()
+        rebuildHistory(HistoryInvalidationScope.strokesRemoved(toRemove))
     }
 
-    fun rebuildHistory() {
-        android.util.Log.d("HistoryCanvasView", "rebuildHistory: invalidate")
+    fun rebuildHistory(invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full) {
+        recordHistoryInvalidation(invalidationScope)
+        logDebug("rebuildHistory: invalidate")
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             invalidate()
         } else {
@@ -241,13 +518,31 @@ class HistoryCanvasView @JvmOverloads constructor(
         val currentDrawingData = drawingData
         val currentRevision = currentDrawingData?.contentRevision ?: 0L
         if (currentRevision != lastLoggedContentRevision) {
-            android.util.Log.d(
-                "HistoryCanvasView",
+            logDebug(
                 "onDraw: revision=$currentRevision strokes=${currentDrawingData?.strokes?.size ?: 0} layerType=$layerType canvasHw=${canvas.isHardwareAccelerated} viewportRect=$viewportRect pageLayoutPages=${pageLayout?.pageCount}"
             )
             lastLoggedContentRevision = currentRevision
         }
         val effectiveInteracting = isEffectivelyInteracting()
+        val pdfZoomingOutActive = isPdfZoomingOutActive()
+        val viewportScaleUnsettled = isViewportScaleUnsettled()
+        val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
+            effectiveInteracting = effectiveInteracting,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+        )
+        logPdfRenderStateIfNeeded(
+            liveViewportScale = viewportTransform.safeScale,
+            renderScaleBucket = renderScaleBucket,
+            stableRenderScale = this.renderScaleBucket,
+            viewportGeneration = viewportGeneration,
+            isInteracting = effectiveInteracting,
+            isFastScrolling = isFastScrolling,
+            preferLowQualityPdf = false,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+            pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
+        )
         historyRenderer.render(
             canvas,
             InkHistoryRenderState(
@@ -261,27 +556,155 @@ class HistoryCanvasView @JvmOverloads constructor(
                 renderScaleBucket = renderScaleBucket,
                 viewportRect = this.viewportRect,
                 isInteracting = effectiveInteracting,
+                scrollVelocityY = scrollVelocityY,
+                scrollDirection = scrollDirection,
+                isFastScrolling = isFastScrolling,
+                stableRenderScale = renderScaleBucket,
+                viewportGeneration = viewportGeneration,
                 contentRevision = currentRevision,
                 noteId = noteId,
                 pageContents = pageContents,
+                imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
-                pageBackgroundRenderer = pageBackgroundRenderer
+                pageBackgroundRenderer = pageBackgroundRenderer,
+                pdfZoomingOutActive = pdfZoomingOutActive,
+                viewportScaleUnsettled = viewportScaleUnsettled,
+                pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
+                deferCacheMisses = isRealtimeInputActive(),
+                onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
+                onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
+                onRenderedStrokeIds = onRenderedStrokeIds,
+                historyTileInvalidation = historyDirtyRegionTracker,
+                historyTileAppendMutation = resolveHistoryTileAppendMutation(currentRevision),
             )
         )
+        if (canCommitHistoryInvalidationScopeAfterDraw(
+                effectiveInteracting = effectiveInteracting,
+                pdfZoomingOutActive = pdfZoomingOutActive,
+                viewportScaleUnsettled = viewportScaleUnsettled,
+            )
+        ) {
+            pendingHistoryInvalidationScope = HistoryInvalidationScope.None
+        }
         if (!isInteracting && effectiveInteracting) {
             scheduleSettleInvalidateIfNeeded()
         } else {
             cancelSettleInvalidate()
         }
-        val renderedStrokeIds = currentDrawingData?.strokes?.mapTo(hashSetOf()) { it.id }.orEmpty()
-        if (renderedStrokeIds.isNotEmpty()) {
-            onRenderedStrokeIds?.invoke(renderedStrokeIds)
-        }
     }
 
     override fun onDetachedFromWindow() {
+        cancelSnapshotInvalidate()
         cancelSettleInvalidate()
+        cancelStableRenderScaleApply()
+        cancelDeferredHistoryCatchUp()
+        setViewportTransformPresentation(null)
         super.onDetachedFromWindow()
+    }
+
+    private fun isRealtimeInputActive(): Boolean {
+        return SystemClock.uptimeMillis() <= realtimeInputActiveUntilUptimeMs
+    }
+
+    private fun scheduleDeferredHistoryCatchUp() {
+        deferredHistoryCatchUpWanted = true
+        if (pendingDeferredHistoryCatchUp) {
+            return
+        }
+        val delayMs = (realtimeInputActiveUntilUptimeMs - SystemClock.uptimeMillis()).coerceAtLeast(0L) + SETTLE_INVALIDATE_MARGIN_MS
+        pendingDeferredHistoryCatchUp = true
+        logDebug("historyCatchUp: cacheMissDeferred active=${isRealtimeInputActive()} delay=$delayMs")
+        postDelayed(deferredHistoryCatchUpRunnable, delayMs)
+    }
+
+    private fun schedulePdfHighQualityCatchUp() {
+        when {
+            isRealtimeInputActive() -> {
+                logDebug("pdfSettleRefresh: scheduled reason=realtime_defer")
+                scheduleDeferredHistoryCatchUp()
+            }
+
+            isInteracting -> {
+                logDebug("pdfSettleRefresh: skipped reason=interacting")
+            }
+
+            isEffectivelyInteracting() || isFastScrolling || isPdfZoomingOutActive() || isViewportScaleUnsettled() -> {
+                val reason = when {
+                    isFastScrolling -> "fast_scroll"
+                    isPdfZoomingOutActive() -> "zooming_out"
+                    isViewportScaleUnsettled() -> "scale_unsettled"
+                    else -> "settle_wait"
+                }
+                logDebug("pdfSettleRefresh: scheduled reason=$reason")
+                scheduleSettleInvalidateIfNeeded()
+                scheduleStableRenderScaleApplyIfNeeded()
+            }
+
+            else -> {
+                logDebug("pdfSettleRefresh: fired reason=visible_high_quality_incomplete")
+                scheduleSnapshotInvalidate()
+            }
+        }
+    }
+
+    private fun cancelDeferredHistoryCatchUp() {
+        if (!pendingDeferredHistoryCatchUp) {
+            return
+        }
+        removeCallbacks(deferredHistoryCatchUpRunnable)
+        pendingDeferredHistoryCatchUp = false
+        deferredHistoryCatchUpWanted = false
+    }
+
+    private fun logDebug(message: String) {
+        if (BuildConfig.DEBUG && ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+            Log.d("HistoryCanvasView", message)
+        }
+    }
+
+    private fun requestLegacyInvalidate(reason: String) {
+        if (externalInvalidationDisabled || applyingRenderInputs) {
+            return
+        }
+        postInvalidate()
+    }
+
+    private fun recordHistoryInvalidation(invalidationScope: HistoryInvalidationScope) {
+        val currentRevision = drawingData?.contentRevision ?: 0L
+        pendingHistoryInvalidationScope = pendingHistoryInvalidationScope.merge(invalidationScope)
+        historyDirtyRegionTracker.recordInvalidation(
+            scope = invalidationScope,
+            contentRevision = currentRevision,
+            pageLayout = pageLayout,
+            canvasDimensions = canvasDimensions,
+            canvasConfig = canvasConfig,
+        )
+    }
+
+    private fun resolveHistoryTileAppendMutation(contentRevision: Long): HistoryTileAppendMutation? {
+        if (!BuildConfig.ENABLE_HISTORY_TILE_APPEND_CACHE) {
+            return null
+        }
+        val scope = pendingHistoryInvalidationScope as? HistoryInvalidationScope.StrokeMutation ?: return null
+        if (scope.addedStrokes.isEmpty() || scope.removedStrokes.isNotEmpty()) {
+            return null
+        }
+        return HistoryTileAppendMutation(
+            addedStrokes = scope.addedStrokes,
+            contentRevision = contentRevision,
+        )
+    }
+
+    private fun canCommitHistoryInvalidationScopeAfterDraw(
+        effectiveInteracting: Boolean,
+        pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
+    ): Boolean {
+        return !effectiveInteracting &&
+            !isFastScrolling &&
+            !pdfZoomingOutActive &&
+            !viewportScaleUnsettled &&
+            !isRealtimeInputActive()
     }
 
     private fun isEffectivelyInteracting(): Boolean {
@@ -299,7 +722,19 @@ class HistoryCanvasView @JvmOverloads constructor(
         val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
         val remainingMs = (TRANSFORM_ACTIVE_WINDOW_MS - elapsedMs).coerceAtLeast(0L)
         pendingSettleInvalidate = true
+        logDebug("pdfSettleRefresh: scheduled reason=settle delay=${remainingMs + SETTLE_INVALIDATE_MARGIN_MS}")
         postDelayed(settleInvalidateRunnable, remainingMs + SETTLE_INVALIDATE_MARGIN_MS)
+    }
+
+    private fun scheduleStableRenderScaleApplyIfNeeded() {
+        if (pendingStableRenderScaleApply || renderScaleBucket == requestedRenderScaleBucket) {
+            return
+        }
+        val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
+        val remainingTransformMs = (TRANSFORM_ACTIVE_WINDOW_MS - elapsedMs).coerceAtLeast(0L)
+        val delayMs = maxOf(STABLE_RENDER_SCALE_DELAY_MS, remainingTransformMs + SETTLE_INVALIDATE_MARGIN_MS)
+        pendingStableRenderScaleApply = true
+        postDelayed(stableRenderScaleApplyRunnable, delayMs)
     }
 
     private fun cancelSettleInvalidate() {
@@ -308,6 +743,165 @@ class HistoryCanvasView @JvmOverloads constructor(
         }
         removeCallbacks(settleInvalidateRunnable)
         pendingSettleInvalidate = false
+    }
+
+    private fun scheduleSnapshotInvalidate() {
+        if (shouldDeferSnapshotInvalidate()) {
+            scheduleSettleInvalidateIfNeeded()
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val elapsedMs = now - lastSnapshotInvalidateUptimeMs
+        if (elapsedMs >= SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS) {
+            cancelSnapshotInvalidate()
+            lastSnapshotInvalidateUptimeMs = now
+            postInvalidateOnAnimation()
+            return
+        }
+        if (pendingSnapshotInvalidate) {
+            return
+        }
+        pendingSnapshotInvalidate = true
+        postDelayed(snapshotInvalidateRunnable, SNAPSHOT_INVALIDATE_MIN_INTERVAL_MS - elapsedMs)
+    }
+
+    private fun cancelSnapshotInvalidate() {
+        if (!pendingSnapshotInvalidate) {
+            return
+        }
+        removeCallbacks(snapshotInvalidateRunnable)
+        pendingSnapshotInvalidate = false
+    }
+
+    private fun cancelStableRenderScaleApply() {
+        if (!pendingStableRenderScaleApply) {
+            return
+        }
+        removeCallbacks(stableRenderScaleApplyRunnable)
+        pendingStableRenderScaleApply = false
+    }
+
+    private fun shouldHoldStableRenderScale(): Boolean {
+        return isInteracting || isEffectivelyInteracting()
+    }
+
+    private fun isPdfZoomingOutActive(): Boolean {
+        if (!isEffectivelyInteracting()) {
+            return false
+        }
+        val currentScale = viewportTransform.safeScale.coerceAtLeast(0.001f)
+        return currentScale + PDF_ZOOM_SCALE_EPSILON < renderScaleBucket
+    }
+
+    private fun resolvePdfHighQualityAllowedPages(
+        effectiveInteracting: Boolean,
+        pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
+    ): Set<Int> {
+        if (effectiveInteracting || isFastScrolling || pdfZoomingOutActive || viewportScaleUnsettled) {
+            return emptySet()
+        }
+        val layout = pageLayout ?: return emptySet()
+        val currentViewportRect = viewportRect ?: return emptySet()
+        val viewportCenterY = currentViewportRect.centerY()
+        return layout.visiblePageSpecs(currentViewportRect)
+            .mapNotNull { pageSpec ->
+                val pageRect = layout.pageRect(pageSpec)
+                val overlapHeight = (kotlin.math.min(pageRect.bottom, currentViewportRect.bottom) - kotlin.math.max(pageRect.top, currentViewportRect.top)).coerceAtLeast(0f)
+                val centerDistance = when {
+                    viewportCenterY < pageRect.top -> pageRect.top - viewportCenterY
+                    viewportCenterY > pageRect.bottom -> viewportCenterY - pageRect.bottom
+                    else -> 0f
+                }
+                PdfHighQualityPageCandidate(
+                    pageIndex = pageSpec.index,
+                    centerDistance = centerDistance,
+                    overlapHeight = overlapHeight,
+                    centerOffset = kotlin.math.abs(pageRect.centerY() - viewportCenterY),
+                )
+            }
+            .sortedWith(
+                compareBy<PdfHighQualityPageCandidate> { it.centerDistance }
+                    .thenByDescending { it.overlapHeight }
+                    .thenBy { it.centerOffset }
+            )
+            .mapTo(linkedSetOf()) { it.pageIndex }
+    }
+
+    private fun logPdfRenderStateIfNeeded(
+        liveViewportScale: Float,
+        renderScaleBucket: Float,
+        stableRenderScale: Float,
+        viewportGeneration: Long,
+        isInteracting: Boolean,
+        isFastScrolling: Boolean,
+        preferLowQualityPdf: Boolean,
+        pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
+        pdfHighQualityAllowedPages: Set<Int>,
+    ) {
+        if (!BuildConfig.DEBUG || !ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+            return
+        }
+        val signature = listOf(
+            liveViewportScale,
+            renderScaleBucket,
+            stableRenderScale,
+            viewportGeneration,
+            isInteracting,
+            isFastScrolling,
+            preferLowQualityPdf,
+            pdfZoomingOutActive,
+            viewportScaleUnsettled,
+            pdfHighQualityAllowedPages.joinToString(","),
+            viewportRect?.toDebugRectString().orEmpty(),
+        ).joinToString("|")
+        if (lastLoggedPdfRenderStateSignature == signature) {
+            return
+        }
+        lastLoggedPdfRenderStateSignature = signature
+        Log.d(
+            "HistoryCanvasView",
+            "pdfState liveViewportScale=$liveViewportScale renderScaleBucket=$renderScaleBucket stableRenderScale=$stableRenderScale viewportGeneration=$viewportGeneration isInteracting=$isInteracting isFastScrolling=$isFastScrolling preferLowQualityPdf=$preferLowQualityPdf pdfZoomingOutActive=$pdfZoomingOutActive viewportScaleUnsettled=$viewportScaleUnsettled allowedHighQualityPages=$pdfHighQualityAllowedPages viewportRect=${viewportRect?.toDebugRectString()}"
+        )
+    }
+
+    private fun RectF.toDebugRectString(): String {
+        return "[${left.roundToInt()},${top.roundToInt()},${right.roundToInt()},${bottom.roundToInt()}]"
+    }
+
+    private fun shouldDeferSnapshotInvalidate(): Boolean {
+        return isInteracting || isEffectivelyInteracting()
+    }
+
+    private fun isViewportScaleUnsettled(): Boolean {
+        return kotlin.math.abs(viewportTransform.safeScale - renderScaleBucket) > VIEWPORT_SCALE_UNSETTLED_EPSILON
+    }
+
+    private fun updateScrollState(nextViewportRect: RectF?) {
+        val now = SystemClock.uptimeMillis()
+        val previousRect = lastViewportRectSample
+        val previousSampleTime = lastViewportRectSampleUptimeMs
+        lastViewportRectSample = nextViewportRect?.let { RectF(it) }
+        lastViewportRectSampleUptimeMs = now
+
+        if (nextViewportRect == null || previousRect == null || previousSampleTime <= 0L) {
+            scrollVelocityY = 0f
+            scrollDirection = ScrollDirection.None
+            isFastScrolling = false
+            return
+        }
+
+        val deltaMs = (now - previousSampleTime).coerceAtLeast(1L)
+        val deltaCenterY = nextViewportRect.centerY() - previousRect.centerY()
+        val velocity = (deltaCenterY / deltaMs.toFloat()) * 1000f
+        scrollVelocityY = velocity
+        scrollDirection = when {
+            kotlin.math.abs(deltaCenterY) < 0.5f -> ScrollDirection.None
+            deltaCenterY > 0f -> ScrollDirection.Down
+            else -> ScrollDirection.Up
+        }
+        isFastScrolling = kotlin.math.abs(velocity) >= FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC
     }
 
     private fun Matrix.toCanvasViewportTransform(fallback: CanvasViewportTransform): CanvasViewportTransform {
@@ -326,5 +920,31 @@ class HistoryCanvasView @JvmOverloads constructor(
             offsetY = translateY,
             invertYAxis = scaleY < 0f
         )
+    }
+
+    private fun samePageLayout(left: PageLayout?, right: PageLayout?): Boolean {
+        if (left === right) {
+            return true
+        }
+        if (left == null || right == null) {
+            return false
+        }
+        return left.renderSignature == right.renderSignature &&
+            left.pageCount == right.pageCount &&
+            left.documentWidthPx == right.documentWidthPx &&
+            left.documentHeightPx == right.documentHeightPx
+    }
+
+    private fun sameRectF(left: RectF?, right: RectF?): Boolean {
+        if (left === right) {
+            return true
+        }
+        if (left == null || right == null) {
+            return false
+        }
+        return left.left == right.left &&
+            left.top == right.top &&
+            left.right == right.right &&
+            left.bottom == right.bottom
     }
 }

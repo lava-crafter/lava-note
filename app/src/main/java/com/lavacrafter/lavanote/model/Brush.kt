@@ -16,7 +16,7 @@ limitations under the License.
 */
 
 
-enum class ToolType { PEN, HIGHLIGHTER, ERASER, LASSO }
+enum class ToolType { PEN, HIGHLIGHTER, ERASER, LASSO, SHAPES }
 
 enum class PenMode(val storageValue: Int) {
     FOUNTAIN_PEN(0),
@@ -31,13 +31,22 @@ enum class PenMode(val storageValue: Int) {
     }
 }
 
+sealed class StrokeStyle {
+    data object Solid : StrokeStyle()
+    data class Dashed(
+        val dashLengthPx: Float,
+        val gapLengthPx: Float,
+    ) : StrokeStyle()
+}
+
 data class Brush(
     val type: ToolType = ToolType.PEN,
     val color: Int,
     val size: Float,
     val alpha: Float = 1.0f,
     val penMode: PenMode = PenMode.FIXED,
-    val epsilon: Float = 0.01f
+    val epsilon: Float = 0.01f,
+    val style: StrokeStyle = StrokeStyle.Solid,
 ) {
     companion object {
         fun createDefault(): Brush {

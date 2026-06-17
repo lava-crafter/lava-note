@@ -21,10 +21,16 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Region
 import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
+import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.documentBounds
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import kotlin.math.ceil
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -38,6 +44,93 @@ import kotlin.math.roundToInt
 private const val DEFAULT_LASSO_TOUCH_TOLERANCE = 12f
 
 fun SelectionBounds.toRectF(): RectF = RectF(left, top, right, bottom)
+
+fun selectionMenuAnchorForBounds(
+    bounds: SelectionBounds?,
+    transform: SelectionTransform,
+    viewportTransform: CanvasViewportTransform
+): Offset? {
+    val currentBounds = bounds ?: return null
+    val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / viewportTransform.safeScale)
+    return viewportTransform.documentToScreen(handlePositions.topRight)
+}
+
+fun imageObjectSelectionBounds(imageObject: ImageObjectData, pageLayout: PageLayout?): SelectionBounds? {
+    val pageTop = pageLayout?.pageTop(imageObject.pageIndex) ?: 0f
+    val pageLeft = pageLayout?.pageSpec(imageObject.pageIndex)?.let { pageLayout.pageLeft(it) } ?: 0f
+    val bounds = imageObject.documentBounds(pageTop, pageLeft)
+    if (bounds.width() <= 0f || bounds.height() <= 0f) {
+        return null
+    }
+    return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+}
+
+fun hitTestImageObject(
+    imageObjects: List<ImageObjectData>,
+    pageLayout: PageLayout?,
+    point: Offset
+): ImageObjectData? {
+    return imageObjects.asReversed().firstOrNull { imageObject ->
+        imageObjectSelectionBounds(imageObject, pageLayout)?.toRectF()?.contains(point.x, point.y) == true
+    }
+}
+
+fun isImageTransformHandle(handle: SelectionHandle): Boolean {
+    return handle == SelectionHandle.MOVE ||
+        handle == SelectionHandle.TOP_LEFT ||
+        handle == SelectionHandle.TOP_RIGHT ||
+        handle == SelectionHandle.BOTTOM_RIGHT ||
+        handle == SelectionHandle.BOTTOM_LEFT
+}
+
+fun transformImageObject(
+    imageObject: ImageObjectData,
+    startBounds: SelectionBounds,
+    transform: SelectionTransform,
+    pageLayout: PageLayout?
+): ImageObjectData {
+    val matrix = buildSelectionMatrix(startBounds, transform)
+    val points = floatArrayOf(
+        startBounds.left, startBounds.top,
+        startBounds.right, startBounds.top,
+        startBounds.right, startBounds.bottom,
+        startBounds.left, startBounds.bottom,
+    )
+    matrix.mapPoints(points)
+    var left = points[0]
+    var top = points[1]
+    var right = points[0]
+    var bottom = points[1]
+    var index = 2
+    while (index < points.size) {
+        val x = points[index]
+        val y = points[index + 1]
+        left = minOf(left, x)
+        top = minOf(top, y)
+        right = maxOf(right, x)
+        bottom = maxOf(bottom, y)
+        index += 2
+    }
+    val width = (right - left).coerceAtLeast(16f)
+    val height = (bottom - top).coerceAtLeast(16f)
+    val center = Offset(left + width * 0.5f, top + height * 0.5f)
+    val targetPage = pageLayout?.pageSpecForCanvasY(center.y)
+    val targetPageIndex = targetPage?.index ?: imageObject.pageIndex
+    val pageTop = targetPage?.topPx ?: pageLayout?.pageTop(targetPageIndex) ?: 0f
+    val layout = pageLayout
+    val pageLeft = when {
+        targetPage != null -> requireNotNull(layout).pageLeft(targetPage)
+        layout != null -> layout.pageSpec(targetPageIndex)?.let { layout.pageLeft(it) } ?: 0f
+        else -> 0f
+    }
+    return imageObject.copy(
+        pageIndex = targetPageIndex,
+        xOnPage = left - pageLeft,
+        yOnPage = top - pageTop,
+        width = width,
+        height = height,
+    )
+}
 
 fun SelectionBounds.centerOffset(): Offset = Offset(centerX, centerY)
 
@@ -98,6 +191,45 @@ fun hitTestSelectionHandle(
     }
 }
 
+fun hitTestSelectionTouchHandle(
+    point: Offset,
+    bounds: SelectionBounds,
+    transform: SelectionTransform,
+    cornerRadius: Float,
+    edgeRadius: Float,
+    rotationRadius: Float,
+    rotationHandleOffset: Float
+): SelectionHandle {
+    val positions = selectionHandlePositions(bounds, transform, rotationHandleOffset)
+    val bodyHit = hitTestSelectionBody(point, bounds, transform)
+
+    if (bodyHit) {
+        return when {
+            distance(point, positions.topLeft) <= cornerRadius -> SelectionHandle.TOP_LEFT
+            distance(point, positions.topRight) <= cornerRadius -> SelectionHandle.TOP_RIGHT
+            distance(point, positions.bottomRight) <= cornerRadius -> SelectionHandle.BOTTOM_RIGHT
+            distance(point, positions.bottomLeft) <= cornerRadius -> SelectionHandle.BOTTOM_LEFT
+            else -> SelectionHandle.MOVE
+        }
+    }
+
+    if (distance(point, positions.topLeft) <= cornerRadius) return SelectionHandle.TOP_LEFT
+    if (distance(point, positions.topRight) <= cornerRadius) return SelectionHandle.TOP_RIGHT
+    if (distance(point, positions.bottomRight) <= cornerRadius) return SelectionHandle.BOTTOM_RIGHT
+    if (distance(point, positions.bottomLeft) <= cornerRadius) return SelectionHandle.BOTTOM_LEFT
+
+    if (distance(point, positions.topCenter) <= edgeRadius && point.y <= positions.topCenter.y) return SelectionHandle.TOP_CENTER
+    if (distance(point, positions.rightCenter) <= edgeRadius && point.x >= positions.rightCenter.x) return SelectionHandle.RIGHT_CENTER
+    if (distance(point, positions.bottomCenter) <= edgeRadius && point.y >= positions.bottomCenter.y) return SelectionHandle.BOTTOM_CENTER
+    if (distance(point, positions.leftCenter) <= edgeRadius && point.x <= positions.leftCenter.x) return SelectionHandle.LEFT_CENTER
+
+    if (distance(point, positions.rotation) <= rotationRadius && point.y <= positions.topCenter.y) {
+        return SelectionHandle.ROTATE
+    }
+
+    return SelectionHandle.NONE
+}
+
 fun hitTestSelectionBody(point: Offset, bounds: SelectionBounds, transform: SelectionTransform): Boolean {
     val matrix = buildSelectionMatrix(bounds, transform)
     val path = buildSelectionPath(bounds, matrix)
@@ -142,14 +274,14 @@ fun buildLassoPath(points: List<Offset>): Path {
     return path
 }
 
-fun strokeSelectionBounds(stroke: Stroke): SelectionBounds? {
-    stroke.bounds?.let { bounds ->
+fun strokeSelectionBounds(stroke: Stroke, pageRect: RectF? = null): SelectionBounds? {
+    StrokeSpaceHelper.strokeBoundsInDocument(stroke, pageRect)?.let { bounds ->
         if (bounds.width() > 0f && bounds.height() > 0f) {
             return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
         }
     }
 
-    val points = stroke.points
+    val points = strokePointsInDocument(stroke, pageRect) ?: return null
     if (points.isNotEmpty()) {
         var left = points[0].x
         var top = points[0].y
@@ -169,9 +301,16 @@ fun strokeSelectionBounds(stroke: Stroke): SelectionBounds? {
 }
 
 fun selectionBoundsFromStrokes(strokes: List<Stroke>): SelectionBounds? {
+    return selectionBoundsFromStrokes(strokes) { null }
+}
+
+fun selectionBoundsFromStrokes(
+    strokes: List<Stroke>,
+    pageRectResolver: (Stroke) -> RectF?,
+): SelectionBounds? {
     var bounds: SelectionBounds? = null
     for (stroke in strokes) {
-        val strokeBounds = strokeSelectionBounds(stroke) ?: continue
+        val strokeBounds = strokeSelectionBounds(stroke, pageRectResolver(stroke)) ?: continue
         bounds = if (bounds == null) {
             strokeBounds
         } else {
@@ -223,25 +362,32 @@ fun selectionBoundsFromStrokeData(strokeData: List<StrokeData>): SelectionBounds
 }
 
 fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>): Boolean {
+    return strokeIntersectsLasso(stroke, lassoPoints, pageRect = null)
+}
+
+fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>, pageRect: RectF?): Boolean {
     if (lassoPoints.isEmpty()) {
         return false
     }
 
-    if (lassoPoints.size < 3) {
-        val result = strokePointsTouchPolyline(stroke.points, lassoPoints, DEFAULT_LASSO_TOUCH_TOLERANCE * 1.5f)
+    val strokePoints = stroke.points
+    val lassoPointsInStrokeSpace = lassoPointsInStrokeSpace(stroke, lassoPoints, pageRect) ?: return false
+
+    if (lassoPointsInStrokeSpace.size < 3) {
+        val result = strokePointsTouchPolyline(strokePoints, lassoPointsInStrokeSpace, DEFAULT_LASSO_TOUCH_TOLERANCE * 1.5f)
         if (result) android.util.Log.d("LassoDebug", "stroke ${stroke.id} intersects (small lasso)")
         return result
     }
 
-    val strokeBounds = strokeSelectionBounds(stroke) ?: return false
-    val lassoBounds = selectionBoundsFromPoints(lassoPoints) ?: return false
+    val strokeBounds = strokeSelectionBoundsInOwnSpace(stroke) ?: return false
+    val lassoBounds = selectionBoundsFromPoints(lassoPointsInStrokeSpace) ?: return false
     if (!RectF.intersects(strokeBounds.toRectF(), lassoBounds.toRectF())) {
         return false
     }
 
-    val path = buildLassoPath(lassoPoints)
+    val path = buildLassoPath(lassoPointsInStrokeSpace)
     val region = regionFromPath(path)
-    val points = stroke.points
+    val points = strokePoints
     if (points.isNotEmpty()) {
         if (points.any { region.contains(it.x.roundToInt(), it.y.roundToInt()) }) {
             android.util.Log.d("LassoDebug", "stroke ${stroke.id} intersects (point in region)")
@@ -262,11 +408,22 @@ fun strokeIntersectsLasso(stroke: Stroke, lassoPoints: List<Offset>): Boolean {
 }
 
 fun transformStroke(stroke: Stroke, matrix: Matrix, strokeManager: StrokeManager): Stroke? {
-    if (stroke.points.isEmpty()) {
+    return transformStroke(stroke, matrix, strokeManager, pageRect = null)
+}
+
+fun transformStroke(
+    stroke: Stroke,
+    matrix: Matrix,
+    strokeManager: StrokeManager,
+    pageRect: RectF?,
+): Stroke? {
+    val sourcePointsInDocument = strokePointsInDocument(stroke, pageRect) ?: if (stroke.points.isEmpty()) {
         return stroke
+    } else {
+        return null
     }
 
-    val mappedPoints = stroke.points.map { point ->
+    val mappedPointsInDocument = sourcePointsInDocument.map { point ->
         val pointArray = floatArrayOf(point.x, point.y)
         matrix.mapPoints(pointArray)
         StrokePoint(
@@ -278,13 +435,82 @@ fun transformStroke(stroke: Stroke, matrix: Matrix, strokeManager: StrokeManager
             orientationRadians = point.orientationRadians
         )
     }
+
+    val mappedPoints = when (stroke.coordinateSpace) {
+        StrokeCoordinateSpace.DocumentGlobal -> mappedPointsInDocument
+        StrokeCoordinateSpace.PageLocal -> {
+            val resolvedPageRect = pageRect ?: return null
+            mappedPointsInDocument.map { point ->
+                point.copy(
+                    x = point.x - resolvedPageRect.left,
+                    y = point.y - resolvedPageRect.top,
+                )
+            }
+        }
+    }
     return strokeManager.buildStrokeFromPoints(
-        stroke.id,
-        stroke.brush,
-        mappedPoints,
-        stroke.pageIndex,
-        stroke.strokeUnitLengthCm
+        strokeId = stroke.id,
+        brush = stroke.brush,
+        points = mappedPoints,
+        pageIndex = stroke.pageIndex,
+        strokeUnitLengthCm = stroke.strokeUnitLengthCm,
+        coordinateSpace = stroke.coordinateSpace,
     )
+}
+
+private fun strokePointsInDocument(stroke: Stroke, pageRect: RectF?): List<StrokePoint>? {
+    return when (stroke.coordinateSpace) {
+        StrokeCoordinateSpace.DocumentGlobal -> stroke.points
+        StrokeCoordinateSpace.PageLocal -> {
+            val resolvedPageRect = pageRect ?: return null
+            stroke.points.map { point ->
+                point.copy(
+                    x = point.x + resolvedPageRect.left,
+                    y = point.y + resolvedPageRect.top,
+                )
+            }
+        }
+    }
+}
+
+private fun strokeSelectionBoundsInOwnSpace(stroke: Stroke): SelectionBounds? {
+    stroke.bounds?.let { bounds ->
+        if (bounds.width() > 0f && bounds.height() > 0f) {
+            return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        }
+    }
+
+    val points = stroke.points
+    if (points.isEmpty()) {
+        return null
+    }
+    var left = points[0].x
+    var top = points[0].y
+    var right = points[0].x
+    var bottom = points[0].y
+    for (index in 1 until points.size) {
+        val point = points[index]
+        left = min(left, point.x)
+        top = min(top, point.y)
+        right = max(right, point.x)
+        bottom = max(bottom, point.y)
+    }
+    return SelectionBounds(left, top, right, bottom)
+}
+
+private fun lassoPointsInStrokeSpace(stroke: Stroke, lassoPoints: List<Offset>, pageRect: RectF?): List<Offset>? {
+    return when (stroke.coordinateSpace) {
+        StrokeCoordinateSpace.DocumentGlobal -> lassoPoints
+        StrokeCoordinateSpace.PageLocal -> {
+            val resolvedPageRect = pageRect ?: return null
+            lassoPoints.map { point ->
+                Offset(
+                    x = point.x - resolvedPageRect.left,
+                    y = point.y - resolvedPageRect.top,
+                )
+            }
+        }
+    }
 }
 
 fun computeSelectionTransform(start: SelectionGestureStart, currentPointer: Offset): SelectionTransform {

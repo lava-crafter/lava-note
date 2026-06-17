@@ -1,0 +1,325 @@
+package com.lavacrafter.notes.canvas
+
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+ */
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import com.lavacrafter.notes.data.BranchNoteMutation
+import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.OpType
+import com.lavacrafter.notes.manager.Stroke
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+
+internal interface PersistenceCallbackDispatcher {
+    fun postDelayed(runnable: Runnable, delayMs: Long)
+
+    fun removeCallbacks(runnable: Runnable)
+}
+
+private class MainThreadPersistenceCallbackDispatcher : PersistenceCallbackDispatcher {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun postDelayed(runnable: Runnable, delayMs: Long) {
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    override fun removeCallbacks(runnable: Runnable) {
+        mainHandler.removeCallbacks(runnable)
+    }
+}
+
+internal class CanvasPersistenceController(
+    private val noteId: Long,
+    private val persistenceScope: CoroutineScope,
+    private val contentRepository: DocumentSource,
+    private val onPreviewPathUpdated: (String?) -> Unit,
+    private val currentBranchId: () -> String,
+    private val currentActiveStrokeId: () -> Int?,
+    private val finishActiveStrokeForCompaction: () -> Stroke?,
+    private val snapshotCurrentStrokes: () -> List<Stroke>,
+    private val callbackDispatcher: PersistenceCallbackDispatcher = MainThreadPersistenceCallbackDispatcher(),
+    private val clock: () -> Long = { SystemClock.uptimeMillis() },
+) {
+    val pendingOperationCount = AtomicInteger(0)
+    val exitNavigationInProgress = AtomicBoolean(false)
+
+    private val persistenceQueue = PersistenceQueue(persistenceScope)
+    private val compactInFlight = AtomicBoolean(false)
+    private val compactJobRef = AtomicReference<Job?>(null)
+    private val schedulingLock = Any()
+    private val pendingAppendMutations = ArrayList<BranchNoteMutation>()
+    private val flushPendingAppendsRunnable = Runnable { flushPendingAppendMutations() }
+    private val autoCompactRunnable = Runnable { runAutoCompactIfEligible() }
+
+    private var appendFlushScheduled = false
+    private var autoCompactScheduled = false
+    private var realtimeInputActive = false
+    private var lastInputActivityUptimeMs = NO_PENDING_ACTIVITY_UPTIME_MS
+
+    fun persistChanges(label: String, block: suspend () -> Unit): Job {
+        return persistenceQueue.enqueue {
+            try {
+                block()
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.e("CanvasScreen", "$label failed", t)
+            }
+        }
+    }
+
+    fun recordPendingOperation() {
+        recordPendingOperations(1)
+    }
+
+    fun recordPendingOperations(count: Int) {
+        if (count <= 0) {
+            return
+        }
+        pendingOperationCount.addAndGet(count)
+    }
+
+    fun persistSelectionMutation(removedIds: List<Int> = emptyList(), addedStrokes: List<Stroke> = emptyList()) {
+        if (removedIds.isEmpty() && addedStrokes.isEmpty()) {
+            return
+        }
+        val branchId = currentBranchId()
+        val mutations = buildList {
+            if (removedIds.isNotEmpty()) {
+                add(BranchNoteMutation(branchId = branchId, type = OpType.REMOVE_MANY, targetIds = removedIds))
+            }
+            addedStrokes.forEach { stroke ->
+                add(BranchNoteMutation(branchId = branchId, type = OpType.ADD, stroke = stroke))
+            }
+        }
+        enqueueAppendMutations(mutations)
+    }
+
+    fun persistStrokeAdded(branchId: String, stroke: Stroke) {
+        enqueueAppendMutations(listOf(BranchNoteMutation(branchId = branchId, type = OpType.ADD, stroke = stroke)))
+    }
+
+    fun persistStrokesRemoved(branchId: String, removedIds: List<Int>) {
+        if (removedIds.isEmpty()) {
+            return
+        }
+        enqueueAppendMutations(listOf(BranchNoteMutation(branchId = branchId, type = OpType.REMOVE_MANY, targetIds = removedIds)))
+    }
+
+    fun setPendingOperationCount(value: Int) {
+        pendingOperationCount.set(value)
+        rescheduleAutoCompact()
+    }
+
+    fun onRealtimeInputStarted() {
+        synchronized(schedulingLock) {
+            realtimeInputActive = true
+            lastInputActivityUptimeMs = clock()
+        }
+        rescheduleAutoCompact()
+    }
+
+    fun onRealtimeInputEnded() {
+        synchronized(schedulingLock) {
+            realtimeInputActive = false
+            lastInputActivityUptimeMs = clock()
+        }
+        rescheduleAutoCompact()
+    }
+
+    fun flush(): Job {
+        flushPendingAppendMutations()
+        return persistenceQueue.flush()
+    }
+
+    suspend fun flushForBranchMutation() {
+        compactNow()?.join()
+        flush().join()
+    }
+
+    fun compactNow(): Job? {
+        callbackDispatcher.removeCallbacks(autoCompactRunnable)
+        synchronized(schedulingLock) {
+            autoCompactScheduled = false
+        }
+        flushPendingAppendMutations()
+        return compactInternal(forceFinishActiveStroke = true)
+    }
+
+    private fun enqueueAppendMutations(mutations: List<BranchNoteMutation>) {
+        if (mutations.isEmpty()) {
+            return
+        }
+        synchronized(schedulingLock) {
+            pendingAppendMutations.addAll(mutations)
+            markInputActivityLocked()
+            pendingOperationCount.addAndGet(mutations.size)
+        }
+        scheduleAppendFlush()
+        rescheduleAutoCompact()
+    }
+
+    private fun scheduleAppendFlush() {
+        val shouldSchedule = synchronized(schedulingLock) {
+            if (appendFlushScheduled) {
+                false
+            } else {
+                appendFlushScheduled = true
+                true
+            }
+        }
+        if (shouldSchedule) {
+            callbackDispatcher.postDelayed(flushPendingAppendsRunnable, APPEND_BATCH_DELAY_MS)
+        }
+    }
+
+    private fun flushPendingAppendMutations() {
+        callbackDispatcher.removeCallbacks(flushPendingAppendsRunnable)
+        val drained = synchronized(schedulingLock) {
+            appendFlushScheduled = false
+            if (pendingAppendMutations.isEmpty()) {
+                emptyList()
+            } else {
+                pendingAppendMutations.toList().also { pendingAppendMutations.clear() }
+            }
+        }
+        if (drained.isEmpty()) {
+            return
+        }
+        persistChanges("append mutations noteId=$noteId count=${drained.size}") {
+            contentRepository.appendMutations(noteId, drained)
+        }
+    }
+
+    private fun runAutoCompactIfEligible() {
+        val resolution = synchronized(schedulingLock) {
+            if (pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
+                autoCompactScheduled = false
+                AutoCompactResolution.NoOp
+            } else if (realtimeInputActive || currentActiveStrokeId() != null) {
+                autoCompactScheduled = true
+                markInputActivityLocked()
+                AutoCompactResolution.Reschedule(AUTO_COMPACT_IDLE_DELAY_MS)
+            } else {
+                val remainingDelayMs = remainingAutoCompactDelayLocked(clock())
+                if (remainingDelayMs > 0L) {
+                    autoCompactScheduled = true
+                    AutoCompactResolution.Reschedule(remainingDelayMs)
+                } else {
+                    autoCompactScheduled = false
+                    AutoCompactResolution.Run
+                }
+            }
+        }
+        when (resolution) {
+            AutoCompactResolution.NoOp -> Unit
+            is AutoCompactResolution.Reschedule -> callbackDispatcher.postDelayed(autoCompactRunnable, resolution.delayMs)
+            AutoCompactResolution.Run -> {
+                flushPendingAppendMutations()
+                compactInternal(forceFinishActiveStroke = false)
+            }
+        }
+    }
+
+    private fun rescheduleAutoCompact() {
+        callbackDispatcher.removeCallbacks(autoCompactRunnable)
+        val delayMs = synchronized(schedulingLock) {
+            if (pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
+                autoCompactScheduled = false
+                null
+            } else {
+                autoCompactScheduled = true
+                remainingAutoCompactDelayLocked(clock())
+            }
+        }
+        if (delayMs != null) {
+            callbackDispatcher.postDelayed(autoCompactRunnable, delayMs)
+        }
+    }
+
+    private fun remainingAutoCompactDelayLocked(nowUptimeMs: Long): Long {
+        val lastActivity = lastInputActivityUptimeMs
+        if (lastActivity == NO_PENDING_ACTIVITY_UPTIME_MS) {
+            return AUTO_COMPACT_IDLE_DELAY_MS
+        }
+        val elapsedMs = (nowUptimeMs - lastActivity).coerceAtLeast(0L)
+        return (AUTO_COMPACT_IDLE_DELAY_MS - elapsedMs).coerceAtLeast(0L)
+    }
+
+    private fun markInputActivityLocked() {
+        lastInputActivityUptimeMs = clock()
+    }
+
+    private fun compactInternal(forceFinishActiveStroke: Boolean): Job? {
+        compactJobRef.get()?.takeIf { it.isActive }?.let { return it }
+        if (!compactInFlight.compareAndSet(false, true)) {
+            return compactJobRef.get()?.takeIf { it.isActive }
+        }
+        if (currentActiveStrokeId() == null && pendingOperationCount.get() == 0) {
+            compactInFlight.set(false)
+            return compactJobRef.get()?.takeIf { it.isActive }
+        }
+
+        val branchId = currentBranchId()
+        val unfinishedStroke = if (forceFinishActiveStroke) finishActiveStrokeForCompaction() else null
+        val currentStrokes = snapshotCurrentStrokes()
+        val job = persistChanges("compact noteId=$noteId") {
+            var compactSucceeded = false
+            try {
+                unfinishedStroke?.let { stroke ->
+                    contentRepository.appendAdd(noteId, branchId, stroke)
+                    recordPendingOperation()
+                }
+                val previewPath = contentRepository.compact(noteId, branchId, currentStrokes)
+                compactSucceeded = true
+                onPreviewPathUpdated(previewPath)
+            } finally {
+                if (compactSucceeded) {
+                    pendingOperationCount.set(0)
+                    synchronized(schedulingLock) {
+                        lastInputActivityUptimeMs = NO_PENDING_ACTIVITY_UPTIME_MS
+                    }
+                }
+                compactInFlight.set(false)
+                rescheduleAutoCompact()
+            }
+        }
+        compactJobRef.set(job)
+        return job
+    }
+
+    private sealed class AutoCompactResolution {
+        object NoOp : AutoCompactResolution()
+
+        data class Reschedule(val delayMs: Long) : AutoCompactResolution()
+
+        object Run : AutoCompactResolution()
+    }
+
+    private companion object {
+        const val APPEND_BATCH_DELAY_MS = 48L
+        const val AUTO_COMPACT_IDLE_DELAY_MS = 192L
+        const val AUTO_COMPACT_THRESHOLD = 50
+        const val NO_PENDING_ACTIVITY_UPTIME_MS = -1L
+    }
+}

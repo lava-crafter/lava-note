@@ -31,6 +31,7 @@ import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 
 interface InkInputBackend {
     val name: String
@@ -44,7 +45,8 @@ interface InkInputBackend {
         brush: Brush,
         pageIndex: Int,
         pageBounds: RectF,
-        strokeUnitLengthCm: Float = androidx.ink.strokes.StrokeInput.NO_STROKE_UNIT_LENGTH
+        strokeUnitLengthCm: Float = androidx.ink.strokes.StrokeInput.NO_STROKE_UNIT_LENGTH,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
     ): Int
     fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int)
     fun finishStroke(id: Int, event: MotionEvent?): Stroke?
@@ -62,17 +64,30 @@ interface InkInputBackend {
         translationY: Float = 0f
     ): Stroke?
 
-    fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int): Stroke?
+    fun buildStrokeFromPoints(
+        strokeId: Int,
+        brush: Brush,
+        points: List<StrokePoint>,
+        pageIndex: Int,
+        strokeUnitLengthCm: Float = androidx.ink.strokes.StrokeInput.NO_STROKE_UNIT_LENGTH,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+    ): Stroke?
     fun buildStrokeFromInkStroke(
         strokeId: Int,
         brush: Brush,
         inkStroke: InkStroke,
         pageIndex: Int,
         points: List<StrokePoint> = emptyList(),
-        strokeUnitLengthCm: Float = androidx.ink.strokes.StrokeInput.NO_STROKE_UNIT_LENGTH
+        strokeUnitLengthCm: Float = androidx.ink.strokes.StrokeInput.NO_STROKE_UNIT_LENGTH,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
     ): Stroke
 
-    fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke
+    fun buildStrokeFromInkStroke(
+        brush: Brush,
+        inkStroke: InkStroke,
+        pageIndex: Int,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+    ): Stroke
 
     fun startInkStroke(
         view: InProgressStrokesView,
@@ -115,9 +130,10 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
         brush: Brush,
         pageIndex: Int,
         pageBounds: RectF,
-        strokeUnitLengthCm: Float
+        strokeUnitLengthCm: Float,
+        coordinateSpace: StrokeCoordinateSpace,
     ): Int {
-        return strokeManager.startStroke(event, brush, pageIndex, pageBounds, strokeUnitLengthCm)
+        return strokeManager.startStroke(event, brush, pageIndex, pageBounds, strokeUnitLengthCm, coordinateSpace)
     }
 
     override fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int) {
@@ -157,8 +173,15 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
         return strokeManager.buildStrokeFromData(strokeData, strokeId, translationX, translationY)
     }
 
-    override fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int): Stroke? {
-        return strokeManager.buildStrokeFromPoints(strokeId, brush, points, pageIndex)
+    override fun buildStrokeFromPoints(
+        strokeId: Int,
+        brush: Brush,
+        points: List<StrokePoint>,
+        pageIndex: Int,
+        strokeUnitLengthCm: Float,
+        coordinateSpace: StrokeCoordinateSpace,
+    ): Stroke? {
+        return strokeManager.buildStrokeFromPoints(strokeId, brush, points, pageIndex, strokeUnitLengthCm, coordinateSpace)
     }
 
     override fun buildStrokeFromInkStroke(
@@ -167,13 +190,19 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
         inkStroke: InkStroke,
         pageIndex: Int,
         points: List<StrokePoint>,
-        strokeUnitLengthCm: Float
+        strokeUnitLengthCm: Float,
+        coordinateSpace: StrokeCoordinateSpace,
     ): Stroke {
-        return strokeManager.buildStrokeFromInkStroke(strokeId, brush, inkStroke, pageIndex, points, strokeUnitLengthCm)
+        return strokeManager.buildStrokeFromInkStroke(strokeId, brush, inkStroke, pageIndex, points, strokeUnitLengthCm, coordinateSpace)
     }
 
-    override fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke {
-        return strokeManager.buildStrokeFromInkStroke(brush, inkStroke, pageIndex)
+    override fun buildStrokeFromInkStroke(
+        brush: Brush,
+        inkStroke: InkStroke,
+        pageIndex: Int,
+        coordinateSpace: StrokeCoordinateSpace,
+    ): Stroke {
+        return strokeManager.buildStrokeFromInkStroke(brush, inkStroke, pageIndex, coordinateSpace)
     }
 
     override fun startInkStroke(
@@ -233,10 +262,12 @@ object InkBackendFactory {
         val activityManager = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memoryClassKb = (activityManager?.memoryClass ?: 256) * 1024
         val cacheSizeKb = (memoryClassKb / HISTORY_CACHE_FRACTION).coerceIn(HISTORY_CACHE_MIN_KB, HISTORY_CACHE_MAX_KB)
-        return TiledInkHistoryRenderer(
-            delegate = AndroidxInkHistoryRenderer(),
-            tileSizePx = HISTORY_TILE_SIZE_PX,
-            maxCacheSizeKb = cacheSizeKb
+        return RenderMemoryCoordinator.registerHistoryRenderer(
+            TiledInkHistoryRenderer(
+                delegate = AndroidxInkHistoryRenderer(),
+                tileSizePx = HISTORY_TILE_SIZE_PX,
+                maxCacheSizeKb = cacheSizeKb
+            )
         )
     }
 }

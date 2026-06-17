@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,30 +61,32 @@ fun HomeScreen(
     val notes by viewModel.notes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val scope = rememberCoroutineScope()
+    val configuration = LocalConfiguration.current
 
     var isSidebarExpanded by remember { mutableStateOf(true) }
-    var drawerOpen by remember { mutableStateOf(false) }
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf<PickerMode>(PickerMode.Move) }
 
     val isCompact = windowWidthSizeClass == WindowWidthSizeClass.Compact
+    val compactDrawerWidth = (configuration.screenWidthDp.dp * 0.9f).coerceAtMost(320.dp)
 
     if (isCompact) {
+        val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
         ModalNavigationDrawer(
-            drawerState = rememberDrawerState(initialValue = DrawerValue.Closed),
+            drawerState = drawerState,
             drawerContent = {
                 ModalDrawerSheet(
-                    modifier = Modifier.width(300.dp),
+                    modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = compactDrawerWidth),
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     AppSidebar(
                         folders = folders,
                         selectedFolderId = selectedFolderId,
                         isExpanded = true,
-                        onFolderSelected = { 
+                        onFolderSelected = {
                             viewModel.selectFolder(it)
-                            drawerOpen = false
+                            scope.launch { drawerState.close() }
                         },
                         onAddFolder = { viewModel.addFolder(it) },
                         onSettingsClick = onNavigateToSettings
@@ -95,7 +98,7 @@ fun HomeScreen(
                 folders = folders,
                 notes = notes,
                 selectedFolderId = selectedFolderId,
-                onToggleSidebar = { drawerOpen = true },
+                onToggleSidebar = { scope.launch { drawerState.open() } },
                 onNavigateToCanvas = onNavigateToCanvas,
                 viewModel = viewModel,
                 scope = scope,
@@ -161,6 +164,9 @@ fun HomeScreenContent(
     folderPickerMode: PickerMode,
     setFolderPickerMode: (PickerMode) -> Unit
 ) {
+    var showCreateNoteDialog by remember { mutableStateOf(false) }
+    var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
+
     Scaffold(
         topBar = {
             LargeTopAppBar(
@@ -186,11 +192,7 @@ fun HomeScreenContent(
         },
         floatingActionButton = {
             FloatingActionButton(onClick = {
-                scope.launch {
-                    viewModel.createNote("New Note", selectedFolderId).collect { noteId ->
-                        onNavigateToCanvas(noteId)
-                    }
-                }
+                showCreateNoteDialog = true
             }) {
                 Icon(Icons.Default.Add, contentDescription = "New Note")
             }
@@ -245,6 +247,10 @@ fun HomeScreenContent(
                         viewModel.duplicateNote(noteForOptions!!)
                         setNoteForOptions(null)
                     },
+                    onRename = {
+                        noteForRename = noteForOptions
+                        setNoteForOptions(null)
+                    },
                     onDelete = {
                         viewModel.deleteNote(noteForOptions!!)
                         setNoteForOptions(null)
@@ -260,6 +266,36 @@ fun HomeScreenContent(
                     onCopy = {
                         setFolderPickerMode(PickerMode.Copy)
                         setShowFolderPicker(true)
+                    }
+                )
+            }
+
+            if (showCreateNoteDialog) {
+                NoteNameDialog(
+                    title = "New Note",
+                    initialName = "New Note",
+                    confirmLabel = "Create",
+                    onDismiss = { showCreateNoteDialog = false },
+                    onConfirm = { noteTitle ->
+                        showCreateNoteDialog = false
+                        scope.launch {
+                            viewModel.createNote(noteTitle, selectedFolderId).collect { noteId ->
+                                onNavigateToCanvas(noteId)
+                            }
+                        }
+                    }
+                )
+            }
+
+            noteForRename?.let { note ->
+                NoteNameDialog(
+                    title = "Rename Note",
+                    initialName = note.title,
+                    confirmLabel = "Rename",
+                    onDismiss = { noteForRename = null },
+                    onConfirm = { noteTitle ->
+                        viewModel.renameNote(note, noteTitle)
+                        noteForRename = null
                     }
                 )
             }
@@ -352,6 +388,7 @@ fun NoteOptionsDialog(
     note: NoteEntity,
     onDismiss: () -> Unit,
     onDuplicate: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit,
     onRestore: () -> Unit,
     onMove: () -> Unit,
@@ -363,6 +400,10 @@ fun NoteOptionsDialog(
         text = {
             Column {
                 if (note.deletedAt == null) {
+                    ListItem(
+                        headlineContent = { Text("Rename") },
+                        modifier = Modifier.clickable { onRename() }
+                    )
                     ListItem(
                         headlineContent = { Text("Duplicate") },
                         modifier = Modifier.clickable { onDuplicate() }
@@ -392,6 +433,43 @@ fun NoteOptionsDialog(
             }
         },
         confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun NoteNameDialog(
+    title: String,
+    initialName: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var noteName by remember(initialName) { mutableStateOf(initialName) }
+    val trimmedName = noteName.trim()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = noteName,
+                onValueChange = { noteName = it },
+                label = { Text("Note name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmedName) },
+                enabled = trimmedName.isNotBlank()
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )

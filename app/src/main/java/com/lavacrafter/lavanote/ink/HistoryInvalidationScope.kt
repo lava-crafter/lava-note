@@ -1,0 +1,49 @@
+package com.lavacrafter.notes.ink
+
+import com.lavacrafter.notes.manager.Stroke
+
+sealed class HistoryInvalidationScope {
+    object None : HistoryInvalidationScope()
+
+    object Full : HistoryInvalidationScope()
+
+    data class StrokeMutation(
+        val addedStrokes: List<Stroke> = emptyList(),
+        val removedStrokes: List<Stroke> = emptyList(),
+    ) : HistoryInvalidationScope()
+
+    fun merge(other: HistoryInvalidationScope): HistoryInvalidationScope {
+        return when {
+            this is None -> other
+            other is None -> this
+            this is Full || other is Full -> Full
+            this is StrokeMutation && other is StrokeMutation -> StrokeMutation(
+                addedStrokes = this.addedStrokes + other.addedStrokes,
+                removedStrokes = this.removedStrokes + other.removedStrokes,
+            )
+            else -> Full
+        }
+    }
+
+    companion object {
+        fun strokeAdded(stroke: Stroke): HistoryInvalidationScope {
+            return StrokeMutation(addedStrokes = listOf(stroke))
+        }
+
+        fun strokesAdded(strokes: List<Stroke>): HistoryInvalidationScope {
+            return if (strokes.isEmpty()) None else StrokeMutation(addedStrokes = strokes)
+        }
+
+        fun strokesRemoved(strokes: List<Stroke>): HistoryInvalidationScope {
+            return if (strokes.isEmpty()) None else StrokeMutation(removedStrokes = strokes)
+        }
+
+        fun strokesReplaced(removed: List<Stroke>, added: List<Stroke>): HistoryInvalidationScope {
+            return if (removed.isEmpty() && added.isEmpty()) {
+                None
+            } else {
+                StrokeMutation(addedStrokes = added, removedStrokes = removed)
+            }
+        }
+    }
+}

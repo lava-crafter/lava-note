@@ -10,6 +10,7 @@ logcat_filtered.txt
 .tmp_*.txt
 logs/
 prompts/
+prompt/
 
 .gradle/
 **/build/

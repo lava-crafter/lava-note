@@ -123,7 +123,6 @@ internal class PdfiumBackend(
         nativeWidthPoints: Int = 0,
         nativeHeightPoints: Int = 0,
     ): Bitmap? {
-        Log.d(TAG, "renderPage: page=$pageIndex widthPx=$widthPx heightPx=$heightPx offsetX=$offsetX offsetY=$offsetY nativeWPoints=$nativeWidthPoints nativeHPoints=$nativeHeightPoints renderScale=$renderScale highQuality=$highQuality")
         val targetWidth: Int = clampDimension(widthPx)
         val targetHeight: Int = clampDimension(heightPx)
         val config: Bitmap.Config = Bitmap.Config.ARGB_8888
@@ -215,7 +214,7 @@ internal class PdfiumBackend(
         //     return renderPage(handle, pageIndex, widthPx / 2, heightPx / 2, false, renderScale, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
         // }
 
-        return if (rendered) immutableCopy(bitmap) else null
+        return if (rendered) bitmap else null
     }
 
     private fun renderBitmapWithMatrix(
@@ -273,7 +272,6 @@ internal class PdfiumBackend(
             methodNames = listOf("renderPageBitmap"),
             argumentVariants = variants,
         )
-        Log.d(TAG, "renderBitmapWithMatrix success=$success")
         return success
     }
 
@@ -319,7 +317,6 @@ internal class PdfiumBackend(
     fun getPageDimensions(handle: PdfiumDocumentHandle, pageIndex: Int): PdfPageDimensions? {
         return try {
             handle.withLockedDocument {
-                Log.d(TAG, "getPageDimensions start page=$pageIndex docClass=${handle.document.javaClass.name}")
                 val page = openPageObject(handle.document, pageIndex)
                 if (page == null) {
                     Log.w(TAG, "openPage failed for page=$pageIndex")
@@ -327,7 +324,6 @@ internal class PdfiumBackend(
                 }
                 try {
                     readOpenPageDimensions(page)?.let { sizeFromPage ->
-                        Log.d(TAG, "getPageDimensions: success via Page methods page=$pageIndex width=${sizeFromPage.width} height=${sizeFromPage.height}")
                         return@withLockedDocument sizeFromPage
                     }
 
@@ -338,7 +334,6 @@ internal class PdfiumBackend(
                         argumentVariants = listOf(listOf(handle.document, pageIndex)),
                     )
                     if (sizeFromCore != null) {
-                        Log.d(TAG, "getPageDimensions: success via Core.getPageSize page=$pageIndex width=${sizeFromCore.width} height=${sizeFromCore.height}")
                         return@withLockedDocument sizeFromCore
                     }
                     
@@ -349,7 +344,6 @@ internal class PdfiumBackend(
                         argumentVariants = listOf(listOf(pageIndex)),
                     )
                     if (sizeFromDoc != null) {
-                        Log.d(TAG, "getPageDimensions: success via Document.getPageSize page=$pageIndex width=${sizeFromDoc.width} height=${sizeFromDoc.height}")
                         return@withLockedDocument sizeFromDoc
                     }
 
@@ -369,7 +363,6 @@ internal class PdfiumBackend(
                         argumentVariants = listOf(listOf(handle.document, pageIndex)),
                     )
                     if (widthCore != null && heightCore != null && widthCore > 0 && heightCore > 0) {
-                        Log.d(TAG, "getPageDimensions: success via Core methods page=$pageIndex width=$widthCore height=$heightCore")
                         return@withLockedDocument PdfPageDimensions(width = widthCore, height = heightCore)
                     }
 
@@ -385,7 +378,6 @@ internal class PdfiumBackend(
                         argumentVariants = listOf(listOf(pageIndex)),
                     )
                     if (widthDoc != null && heightDoc != null && widthDoc > 0 && heightDoc > 0) {
-                        Log.d(TAG, "getPageDimensions: success via Document methods page=$pageIndex width=$widthDoc height=$heightDoc")
                         return@withLockedDocument PdfPageDimensions(width = widthDoc, height = heightDoc)
                     }
 
@@ -426,9 +418,6 @@ internal class PdfiumBackend(
 
     private fun createCore(context: Context): Any {
         val coreClass: Class<*> = Class.forName(PDFIUM_CORE_CLASS)
-        coreClass.methods.forEach { 
-            Log.d(TAG, "PdfiumCore method: ${it.name} params=${it.parameterTypes.joinToString { p -> p.name }}") 
-        }
         val constructor = coreClass.constructors.firstOrNull { candidate ->
             candidate.parameterTypes.size == 1 && Context::class.java.isAssignableFrom(candidate.parameterTypes[0])
         } ?: coreClass.constructors.first()
@@ -440,19 +429,13 @@ internal class PdfiumBackend(
     }
 
     private fun openPageObject(document: Any, pageIndex: Int): Any? {
-        val page = invokeValueBestEffort(
+        return invokeValueBestEffort(
             receiver = document,
             methodNames = listOf("openPage"),
             argumentVariants = listOf(
                 listOf(pageIndex),
             ),
         )
-        if (page != null) {
-            page.javaClass.methods.forEach { 
-                Log.d(TAG, "PdfPage method: ${it.name} params=${it.parameterTypes.joinToString { p -> p.name }}") 
-            }
-        }
-        return page
     }
 
     private fun closePageObject(page: Any): Boolean {
@@ -530,21 +513,6 @@ internal class PdfiumBackend(
         return success
     }
 
-    private fun immutableCopy(bitmap: Bitmap): Bitmap {
-        val config: Bitmap.Config = bitmap.config ?: Bitmap.Config.ARGB_8888
-        return try {
-            val copied = bitmap.copy(config, false)
-            if (copied !== bitmap && !bitmap.isRecycled) {
-                bitmap.recycle()
-            }
-            copied
-        } catch (_: OutOfMemoryError) {
-            bitmap
-        } catch (_: Throwable) {
-            bitmap
-        }
-    }
-
     private fun readIntValue(
         receiver: Any,
         methodNames: List<String>,
@@ -602,7 +570,12 @@ internal class PdfiumBackend(
         methodNames: List<String>,
         argumentVariants: List<List<Any?>>,
     ): Any? {
-        val cacheKey = "val:${methodNames.joinToString(",")}:${argumentVariants.hashCode()}"
+        val cacheKey = buildInvocationCacheKey(
+            prefix = "val",
+            receiver = receiver,
+            methodNames = methodNames,
+            argumentVariants = argumentVariants,
+        )
         methodCache[cacheKey]?.let { cached ->
             val cachedArguments = argumentVariants.getOrNull(cached.variantIndex)
             if (cachedArguments != null) {
@@ -645,7 +618,12 @@ internal class PdfiumBackend(
         methodNames: List<String>,
         argumentVariants: List<List<Any?>>,
     ): Boolean {
-        val cacheKey = "void:${methodNames.joinToString(",")}:${argumentVariants.hashCode()}"
+        val cacheKey = buildInvocationCacheKey(
+            prefix = "void",
+            receiver = receiver,
+            methodNames = methodNames,
+            argumentVariants = argumentVariants,
+        )
         methodCache[cacheKey]?.let { cached ->
             val cachedArguments = argumentVariants.getOrNull(cached.variantIndex)
             if (cachedArguments != null) {
@@ -672,14 +650,11 @@ internal class PdfiumBackend(
                     method.invoke(receiver, *arguments.toTypedArray())
                     methodCache[cacheKey] = CachedInvocation(method = method, variantIndex = variantIndex)
                     return true
-                } catch (e: InvocationTargetException) {
-                    Log.w(TAG, "Method ${method.name} threw InvocationTargetException: ${e.targetException}")
+                } catch (_: InvocationTargetException) {
                     continue
-                } catch (e: IllegalAccessException) {
-                    Log.w(TAG, "Method ${method.name} threw IllegalAccessException: ${e.message}")
+                } catch (_: IllegalAccessException) {
                     continue
-                } catch (e: Throwable) {
-                    Log.w(TAG, "Method ${method.name} threw unexpected exception: ${e.message}")
+                } catch (_: Throwable) {
                     continue
                 }
             }
@@ -708,7 +683,6 @@ internal class PdfiumBackend(
                 continue
             }
             if (!parameterType.isAssignableFrom(argument.javaClass) && parameterType.name != argument.javaClass.name) {
-                Log.v(TAG, "isCompatible: Type mismatch at index $index: expected ${parameterType.name}, got ${argument.javaClass.name}")
                 return false
             }
         }
@@ -727,6 +701,20 @@ internal class PdfiumBackend(
             "char" -> argument is Char
             else -> false
         }
+    }
+
+    private fun buildInvocationCacheKey(
+        prefix: String,
+        receiver: Any,
+        methodNames: List<String>,
+        argumentVariants: List<List<Any?>>,
+    ): String {
+        val variantSignature = argumentVariants.joinToString(separator = "|") { arguments ->
+            arguments.joinToString(separator = ",") { argument ->
+                argument?.javaClass?.name ?: "null"
+            }
+        }
+        return "$prefix:${receiver.javaClass.name}:${methodNames.joinToString(",")}:$variantSignature"
     }
 
     private fun clampDimension(value: Int): Int {
