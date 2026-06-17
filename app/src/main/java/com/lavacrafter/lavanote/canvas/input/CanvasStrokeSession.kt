@@ -73,7 +73,7 @@ internal class CanvasStrokeSession(
         committedInkIds = committedInkIds,
         pendingStrokesByInkId = pendingStrokesByInkId,
         pendingFinishedInkIds = pendingFinishedInkIds,
-        onCommitFinishedStroke = { stroke -> commitFinishedStroke(stroke) },
+        onCommitFinishedStroke = { stroke -> commitOrQueueFinishedStroke(stroke) },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
         onHandoffStrokeAdded = onHandoffStrokeAdded,
