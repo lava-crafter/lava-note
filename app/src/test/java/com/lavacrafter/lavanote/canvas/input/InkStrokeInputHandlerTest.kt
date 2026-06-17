@@ -11,6 +11,7 @@ import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.brush.Brush as InkBrush
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.ink.InkInputBackend
@@ -22,6 +23,7 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -151,9 +153,62 @@ class InkStrokeInputHandlerTest {
         assertEquals(0, dispatcher.scheduledTaskCount())
     }
 
+    @Test
+    fun shapesStartStrokeInPageLocalSpace() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val backend = CapturingStartStrokeBackend()
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            currentBrush = { Brush(type = ToolType.SHAPES, color = Color.BLACK, size = 8f) },
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val event = motionEvent(
+            downTimeMs = 0L,
+            eventTimeMs = 0L,
+            action = MotionEvent.ACTION_DOWN,
+            x = 10f,
+            y = 20f,
+        )
+
+        try {
+            try {
+                handler.handleTouchEvent(
+                    inkView = inkView,
+                    event = event,
+                    rawEvent = event,
+                    activePointerId = -1,
+                    actionIndex = 0,
+                    pointerId = 0,
+                    documentEvent = event,
+                    pageGeometry = PageGeometry(
+                        pageIndex = 18119,
+                        visualPageRect = RectF(91f, 15_040_364f, 703f, 15_041_156f),
+                        inputAcceptRect = RectF(86f, 15_040_360f, 707f, 15_041_160f),
+                    ),
+                    eventToDocumentMatrix = Matrix(),
+                    isStylusLikeTool = true,
+                )
+            } catch (_: StopAfterStartStroke) {
+                // Expected: backend stops immediately after startStroke capture.
+            }
+        } finally {
+            event.recycle()
+        }
+
+        val capturedPageBounds = requireNotNull(backend.capturedPageBounds)
+        assertEquals(StrokeCoordinateSpace.PageLocal, backend.capturedCoordinateSpace)
+        assertEquals(0f, capturedPageBounds.left, 0.001f)
+        assertEquals(0f, capturedPageBounds.top, 0.001f)
+        assertEquals(612f, capturedPageBounds.right, 0.001f)
+        assertEquals(792f, capturedPageBounds.bottom, 0.001f)
+        assertNotNull(state.inProgressStrokeId)
+    }
+
     private fun testHandler(
         state: CanvasUiState,
         backend: InkInputBackend,
+        currentBrush: () -> Brush = { Brush(type = ToolType.HIGHLIGHTER, color = Color.YELLOW, size = 10f) },
         callbackDispatcher: InkStrokeInputCallbackDispatcher = TestInkStrokeInputCallbackDispatcher(),
         clock: () -> Long = { 0L },
         commitPendingStrokeOnce: (InProgressStrokeId, StrokeCommitSource) -> Boolean = { _: InProgressStrokeId, _: StrokeCommitSource -> false },
@@ -165,7 +220,7 @@ class InkStrokeInputHandlerTest {
     ): InkStrokeInputHandler {
         return InkStrokeInputHandler(
             state = state,
-            currentBrush = { Brush(type = ToolType.HIGHLIGHTER, color = Color.YELLOW, size = 10f) },
+            currentBrush = currentBrush,
             currentStrokeUnitLengthCm = { 0.01f },
             displayRefreshRate = { 60f },
             isSamsungSpenLike = { false },

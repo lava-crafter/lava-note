@@ -84,6 +84,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarUiState
 import com.lavacrafter.notes.canvas.rememberCanvasSession
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
+import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
 import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.ink.*
@@ -546,6 +547,14 @@ fun CanvasScreen(
         )
     }
     val viewportTransformState = rememberUpdatedState(viewportTransform)
+    val selectionPageRectForIndex: (Int) -> android.graphics.RectF? = { pageIndex ->
+        StrokeSpaceHelper.resolvePageRect(
+            pageIndex = pageIndex,
+            pageLayout = viewportController.currentPageLayout(),
+            canvasDimensions = canvasConfig.dimensions,
+            canvasConfig = canvasConfig,
+        )
+    }
 
     val selectionSession = rememberCanvasSelectionSession(
         noteId = noteId,
@@ -564,9 +573,17 @@ fun CanvasScreen(
         viewportTransformProvider = { viewportTransform },
         selectedToolTypeProvider = { selectedToolType },
         selectionSessionController = selectionSessionController,
-        strokeIntersectsLasso = ::strokeIntersectsLasso,
+        strokeIntersectsLasso = { stroke, lassoPoints ->
+            strokeIntersectsLasso(
+                stroke = stroke,
+                lassoPoints = lassoPoints,
+                pageRect = selectionPageRectForIndex(stroke.pageIndex),
+            )
+        },
         selectionBoundsFromStrokeDataProvider = ::selectionBoundsFromStrokeData,
-        selectionBoundsFromStrokesProvider = ::selectionBoundsFromStrokes,
+        selectionBoundsFromStrokesProvider = { strokes ->
+            selectionBoundsFromStrokes(strokes) { stroke -> selectionPageRectForIndex(stroke.pageIndex) }
+        },
         selectedStrokesProvider = {
             synchronized(drawingData.lock) {
                 drawingData.strokes.filter { it.id in strokeSelectionState.selectedStrokeIds.toSet() }
@@ -587,7 +604,14 @@ fun CanvasScreen(
         imageTransformStartObjectProvider = { imageTransformStartObject },
         replaceImageObject = ::replaceImageObject,
         historyRedrawScheduler = session.historyRedrawScheduler,
-        transformStroke = { stroke, matrix -> transformStroke(stroke, matrix, strokeManager) },
+        transformStroke = { stroke, matrix ->
+            transformStroke(
+                stroke = stroke,
+                matrix = matrix,
+                strokeManager = strokeManager,
+                pageRect = selectionPageRectForIndex(stroke.pageIndex),
+            )
+        },
         buildStrokeFromData = { strokeData, translationX, translationY ->
             inkBackend.buildStrokeFromData(
                 strokeData = strokeData,

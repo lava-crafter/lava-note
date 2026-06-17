@@ -600,8 +600,8 @@ internal class InkStrokeInputHandler(
 
     private fun resolveCoordinateSpace(brush: Brush): StrokeCoordinateSpace {
         return when (brush.type) {
-            ToolType.PEN, ToolType.HIGHLIGHTER -> StrokeCoordinateSpace.PageLocal
-            ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> StrokeCoordinateSpace.DocumentGlobal
+            ToolType.PEN, ToolType.HIGHLIGHTER, ToolType.SHAPES -> StrokeCoordinateSpace.PageLocal
+            ToolType.ERASER, ToolType.LASSO -> StrokeCoordinateSpace.DocumentGlobal
         }
     }
 
