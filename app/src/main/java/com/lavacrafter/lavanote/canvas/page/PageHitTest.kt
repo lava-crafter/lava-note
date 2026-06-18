@@ -59,7 +59,7 @@ internal fun resolveStrokePageIndex(
     if (strokeBounds != null) {
         var bestPageIndex = fallbackPageIndex
         var bestOverlap = 0f
-        layout.orderedPageSpecs().forEach { pageSpec ->
+        layout.pageSpecsOverlappingVerticalRange(strokeBounds.top, strokeBounds.bottom).forEach { pageSpec ->
             val overlapTop = maxOf(strokeBounds.top, pageSpec.topPx)
             val overlapBottom = minOf(strokeBounds.bottom, pageSpec.bottomPx)
             val overlap = (overlapBottom - overlapTop).coerceAtLeast(0f)

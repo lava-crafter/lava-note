@@ -1,12 +1,18 @@
 package com.lavacrafter.notes.model
 
+import android.graphics.RectF
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class PageLayoutTest {
     @Test
     fun centersNarrowPdfPagesWithinDocumentWidth() {
@@ -56,5 +62,34 @@ class PageLayoutTest {
 
         assertNull(layout.pageSpecForCanvasPoint(50f, pageY))
         assertSame(pdfPage, layout.pageSpecForCanvasPoint(layout.pageLeft(pdfPage) + 24f, pageY))
+    }
+
+    @Test
+    fun returnsOnlyPagesIntersectingViewport() {
+        val layout = PageLayout.build(
+            pageContents = emptyList(),
+            defaultPageWidthPx = 100f,
+            defaultPageHeightPx = 100f,
+            pageGapPx = 10f,
+            minimumPageCount = 5,
+        )
+
+        val visible = layout.visiblePageSpecs(RectF(0f, 95f, 100f, 225f)).map { it.index }
+
+        assertEquals(listOf(0, 1, 2), visible)
+    }
+
+    @Test
+    fun nearestPageSpecUsesGapNeighbors() {
+        val layout = PageLayout.build(
+            pageContents = emptyList(),
+            defaultPageWidthPx = 100f,
+            defaultPageHeightPx = 100f,
+            pageGapPx = 20f,
+            minimumPageCount = 2,
+        )
+
+        assertEquals(0, layout.nearestPageSpecForCanvasY(105f)?.index)
+        assertEquals(1, layout.nearestPageSpecForCanvasY(115f)?.index)
     }
 }

@@ -20,22 +20,18 @@ import android.graphics.Matrix
 import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.manager.Stroke
-import java.util.concurrent.atomic.AtomicInteger
 
 internal class CanvasEraserController(
     private val state: StrokeInputState,
     private val eraseStrokesAt: (Float, Float, Float, Int) -> List<Stroke>,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
-    private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
-    private val recordPendingOperation: () -> Unit,
-    private val compactNow: () -> kotlinx.coroutines.Job?,
+    private val eraserSizeProvider: () -> Float,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val currentBranchIdProvider: () -> String,
-    private val noteId: Long,
-    private val contentRepository: DocumentSource,
-    private val pendingOperationCount: AtomicInteger,
+    private val persistRemovedStrokeIds: (String, List<Int>) -> Unit,
 ) {
     fun updateCursorState(
         event: MotionEvent,
@@ -67,15 +63,20 @@ internal class CanvasEraserController(
         pointerId: Int,
         eventToDocumentMatrix: Matrix,
         currentScale: Float,
-        pageSpecIndex: Int,
-        pageBounds: RectF,
+        pageGeometry: PageGeometry,
         documentEvent: MotionEvent,
     ): Boolean {
         state.activePointerId = pointerId
         state.activeStrokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
-        state.activeStrokePageIndex = pageSpecIndex
-        state.activeStrokePageBounds = pageBounds
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, pageSpecIndex)
+        state.activeStrokePageIndex = pageGeometry.pageIndex
+        state.activeStrokePageBounds = RectF(pageGeometry.visualPageRect)
+        state.activeStrokeInputBounds = RectF(pageGeometry.inputAcceptRect)
+        val removedStrokes = eraseStrokesAt(
+            documentEvent.getX(actionIndex),
+            documentEvent.getY(actionIndex),
+            EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+            pageGeometry.pageIndex,
+        )
         handleRemovedStrokes(removedStrokes)
         return true
     }
@@ -86,7 +87,12 @@ internal class CanvasEraserController(
         currentScale: Float,
         documentEvent: MotionEvent,
     ): Boolean {
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), 20f / currentScale, eraserPageIndex)
+        val removedStrokes = eraseStrokesAt(
+            documentEvent.getX(pointerIndex),
+            documentEvent.getY(pointerIndex),
+            EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+            eraserPageIndex,
+        )
         handleRemovedStrokes(removedStrokes)
         return true
     }
@@ -104,6 +110,7 @@ internal class CanvasEraserController(
         state.activePointerId = -1
         state.activeStrokePageIndex = null
         state.activeStrokePageBounds = null
+        state.activeStrokeInputBounds = null
         state.activeStrokeEventToDocumentMatrix = null
         state.activePredictionSession = null
 
@@ -114,17 +121,15 @@ internal class CanvasEraserController(
         if (removedStrokes.isEmpty()) {
             return
         }
-        historyRedrawBridge.onStrokesErased()
+        historyRedrawScheduler.flushNow(
+            reason = "strokes-erased",
+            invalidationScope = HistoryInvalidationScope.strokesRemoved(removedStrokes),
+        )
         persistRemovedStrokes(removedStrokes)
     }
 
     private fun persistRemovedStrokes(removedStrokes: List<Stroke>) {
         val removedIds = removedStrokes.map { it.id }
-        val branchId = currentBranchIdProvider()
-        persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
-            contentRepository.appendRemoveMany(noteId, branchId, removedIds)
-            recordPendingOperation()
-            if (pendingOperationCount.get() >= 50) compactNow()
-        }
+        persistRemovedStrokeIds(currentBranchIdProvider(), removedIds)
     }
 }

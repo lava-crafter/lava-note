@@ -51,6 +51,7 @@ internal class CanvasPageController(
         )
         documentState.pageContents.clear()
         documentState.pageContents.addAll(updatedPageContents)
+        documentState.bumpLayoutRevision()
 
         val updatedLayout = viewportController.currentPageLayout() ?: return
         viewportController.persistCanvasMetrics()

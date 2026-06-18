@@ -1,263 +1,94 @@
 # Storage Format
 
-This document describes the long-term storage model for lava_note.
+This document describes the current on-disk storage layout and the nearby target shape.
 
-Goals:
-
-- stable persistence
-- large document scalability
-- backward compatibility
-- efficient migrations
-- PDF annotation support
-- future synchronization support
-
-## Storage layers
-
-Recommended structure:
+## Current layers
 
 ```text
 Room metadata
- -> protobuf payloads
- -> runtime decoded objects
+ -> note-local files
+ -> protobuf / kotlinx.serialization payloads
 ```
 
-Room stores indexed/queryable metadata.
+Room currently stores note/folder metadata. Heavy note content stays in the note directory owned by `NoteContentFileStore`.
 
-Large payloads such as strokes or annotation pages should use protobuf blobs.
-
-## Room schema
-
-## NoteEntity
+## Current note directory layout
 
 ```text
-noteId
-createdAt
-updatedAt
-title
-noteType
-viewportState
+notes/<noteId>/
+  branches.bin
+  page_content.bin
+  math_snapshot.bin
+  preview.png
+  pdf/
+  images/
+  branches/<branchId>/
+    snapshot.bin
+    operation.bin
+    image_objects.bin
 ```
 
-`noteType` examples:
+Rules:
 
-- free_canvas
-- pdf_annotation
+- `page_content.bin` is the source of truth for per-page document metadata.
+- `pdf/` holds imported PDF assets.
+- `images/` is a shared asset pool for imported images.
+- branch-local stroke and image placement live under `branches/<branchId>/`.
 
-## PdfDocumentEntity
+## Page content payload
 
-```text
-documentId
-sourceUri
-localCopyPath
-fingerprint
-pageCount
-createdAt
-updatedAt
-```
+`page_content.bin` stores `PageContentSnapshot` / `PageContentData` entries.
 
-## PdfAnnotationSetEntity
+Current fields:
 
 ```text
-annotationSetId
-documentId
-name
-visible
-active
-createdAt
-updatedAt
-```
-
-## PageEntity
-
-Represents a logical annotation page.
-
-```text
-pageId
-ownerId
-ownerType
 pageIndex
-payloadPath
-updatedAt
+type
+sourcePath
+sourcePageIndex
+sourcePageWidth
+sourcePageHeight
 ```
 
-`ownerType`:
+`type` is currently:
 
-- note
-- pdf_annotation_set
+- `STANDARD`
+- `PDF`
 
-`payloadPath` points to protobuf payload storage.
+## Branch payloads
 
-## StrokeEntity (optional future normalization)
+Branch metadata lives in `branches.bin` and the per-branch payloads live in `branches/<branchId>/`.
 
-A future optimization may split heavy pages into chunked stroke storage.
+Current payloads:
 
-## Protobuf schema
+- `snapshot.bin` → ink branch snapshot
+- `operation.bin` → ink branch operation log
+- `image_objects.bin` → branch-local image placements
 
-Recommended direction:
+## Current Room metadata
 
-```protobuf
-message StrokePoint {
-  float x = 1;
-  float y = 2;
-  float pressure = 3;
-  float tilt = 4;
-  int64 time = 5;
-}
+The app currently uses note/folder tables rather than a dedicated PDF document table.
 
-message Stroke {
-  string stroke_id = 1;
-  repeated StrokePoint points = 2;
-  int32 color = 3;
-  float width = 4;
-  float opacity = 5;
-  string brush_type = 6;
-}
+Important note fields:
 
-message Shape {
-  string shape_id = 1;
-  string type = 2;
-}
+- `title`
+- `folderId`
+- `deletedAt`
+- `previewPath`
+- `canvasWidth`
+- `canvasHeight`
+- `canvasPageHeight`
 
-message AnnotationPagePayload {
-  repeated Stroke strokes = 1;
-  repeated Shape shapes = 2;
-}
-```
+## Serialization rules
 
-Important rules:
+- keep payloads backward compatible
+- preserve unknown fields where applicable
+- prefer additive changes
+- avoid reusing field ids or semantic meanings
 
-- preserve unknown protobuf fields
-- avoid reusing field numbers
-- append new optional fields instead of breaking old fields
+## Target PDF model
 
-## Coordinate systems
-
-## Free-canvas coordinate system
-
-Recommended:
-
-```text
-origin: top-left
-x: right positive
-y: down positive
-unit: logical canvas units
-```
-
-Coordinates should remain independent from screen DPI.
-
-Viewport transforms convert:
-
-```text
-canvas space <-> screen space
-```
-
-## PDF page coordinate system
-
-PDF annotation coordinates should be normalized to page space.
-
-Recommended:
-
-```text
-origin: top-left of PDF page
-x/y normalized to page dimensions
-```
-
-Benefits:
-
-- stable across zoom levels
-- stable across device sizes
-- easier export/import
-
-Recommended normalized format:
-
-```text
-0.0 -> 1.0 range per page axis
-```
-
-Alternative:
-
-store PDF-native point units.
-
-Whichever approach is used, it must remain stable across renders.
-
-## Object identity
-
-Every persisted object should have a stable UUID.
-
-Examples:
-
-- strokeId
-- shapeId
-- textBoxId
-- annotationSetId
-
-This is important for:
-
-- undo/redo
-- synchronization
-- selection
-- incremental saves
-
-## Versioning strategy
-
-## Database versioning
-
-Use Room migrations.
-
-Rules:
-
-1. Never silently destroy user notes.
-2. Prefer additive migrations.
-3. Avoid giant monolithic tables.
-4. Keep metadata separate from heavy payloads.
-
-## Payload versioning
-
-Each protobuf payload should contain:
-
-```text
-payloadVersion
-```
-
-This allows:
-
-- independent payload upgrades
-- lazy migration
-- partial rebuilds
-
-## Migration strategy
-
-Recommended order:
-
-1. migrate metadata tables
-2. validate payload versions
-3. lazily migrate heavy payloads when opened
-
-Large documents should not require full eager migration during app startup.
-
-## Backward compatibility
-
-Requirements:
-
-- old notes should continue loading
-- unknown fields should be preserved
-- future versions should tolerate missing optional fields
-
-Rules:
-
-1. never reuse protobuf field ids
-2. never change semantic meaning of an existing field
-3. prefer adding optional fields
-4. preserve unknown protobuf fields whenever possible
-
-## Future synchronization considerations
-
-The storage model should support future sync.
-
-Recommended future properties:
-
-- append-friendly history
-- page-level incremental updates
+`docs/pdf-annotation-model.md` describes the future PDF-specific model. It is still a target design; the current code base has not introduced `PdfDocumentEntity` / `PdfAnnotationSetEntity` yet.
 - object-level UUIDs
 - conflict resolution at object granularity
 

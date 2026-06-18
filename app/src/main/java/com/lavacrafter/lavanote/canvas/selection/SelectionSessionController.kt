@@ -49,6 +49,7 @@ internal data class DeletedStrokeSelectionResult(
 
 internal data class StrokeTransformCommitResult(
     val removedIds: List<Int>,
+    val removedStrokes: List<Stroke>,
     val transformedStrokes: List<Stroke>,
     val bounds: SelectionBounds,
 )
@@ -174,6 +175,7 @@ internal class SelectionSessionController(
         selectionController.setSelection(bounds)
         return StrokeTransformCommitResult(
             removedIds = sourceStrokes.map { it.id },
+            removedStrokes = sourceStrokes,
             transformedStrokes = transformedStrokes,
             bounds = bounds,
         )

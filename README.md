@@ -16,80 +16,40 @@ limitations under the License.
 
 # lava_note
 
-Lava Note is a Jetpack Compose whiteboard and PDF annotation app focused on low-latency handwriting, stylus prediction, large-document support, and future extensibility.
-
-## Current focus
-
-Primary areas under active development:
-
-- low-latency handwriting
-- motion prediction
-- large PDF support
-- multi-annotation-set PDF workflows
-- shape recognition
-- scalable rendering architecture
+Lava Note is a Jetpack Compose note app for handwriting, PDF annotation, math editing, and large-document navigation.
 
 ## Requirements
 
-1. Install JDK 17.
-2. Install Android SDK with SDK 34+.
-3. Configure `local.properties` with `sdk.dir`.
-4. Use the Gradle wrapper via `./gradlew`.
+1. JDK 17
+2. Android SDK 36
+3. `local.properties` with `sdk.dir`
+4. Gradle wrapper: `./gradlew`
 
-## Debug builds
-
-Debug builds should work even if release signing files are missing.
-
-Optional release signing files:
-
-```text
-~/.android/release-signing.properties
-~/.android/my-release-key.jks
-```
-
-These are only required for signed release builds.
-
-## Build commands
-
-### Debug APK
+## Build
 
 ```bash
 ./gradlew assembleDebug
-```
-
-### Release APK
-
-```bash
 ./gradlew assembleRelease
 ```
 
-The debug APK is generated at:
+Debug APK:
 
 ```text
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Architecture overview
+Release signing is optional; the app still builds without the files under `~/.android/`.
 
-The project is evolving toward separated systems for:
+## Current scope
 
-- input collection
-- ink rendering
-- PDF rendering
-- tools
-- undo/redo history
-- persistence
-- performance testing
-
-See:
-
-- `docs/architecture.md`
-- `docs/storage-format.md`
-- `docs/pdf-annotation-model.md`
+- low-latency ink input with prediction
+- PDF import and annotation
+- floating toolbar customization
+- shape recognition
+- math page / math editor
+- branch-based note storage
 
 ## Rendering model
-
-The rendering pipeline is separated into:
 
 ```text
 PDF/page background
@@ -99,37 +59,39 @@ PDF/page background
  -> prediction overlay
 ```
 
-Predicted strokes are transient and are never written into history or storage.
+Predicted strokes are transient and are never written into storage.
 
-## PDF support
+## Current code layout
 
-The long-term PDF model supports:
+The app is still a single `:app` module, but most code already lives in separated packages under:
 
-- large PDF rendering
-- cached page/tile rendering
-- multiple annotation sets per PDF
-- fast annotation layer switching
-- future flattened export
+- `canvas/*`
+- `data/*`
+- `math/*`
+- `shape/*`
+- `ui/toolbar/*`
+- `ui/system/*`
 
-## Tool roadmap
+See `docs/architecture.md` for the target split and `storage.md` for the current file layout.
 
-Planned or in-progress tools:
+## Tooling
+
+Current toolbar actions include:
 
 - pen
-- pencil
 - highlighter
 - eraser
-- lasso select
-- shape auto-recognition
-- forced shape mode
-- ruler
-- dashed lines
-- tabs
-- PDF annotation set switcher
+- lasso
+- shapes
+- add page
+- PDF import
+- math page
+- math editor
+- undo / redo
 
 See `docs/tools.md`.
 
-## Performance goals
+## Performance
 
 Target workloads:
 
@@ -137,23 +99,20 @@ Target workloads:
 - 1000-page PDFs
 - 50k+ stroke notes
 
-Performance targets and methodology are documented in:
+See `docs/performance.md` and `docs/testing.md`.
 
-- `docs/performance.md`
-- `docs/testing.md`
+## Notes
 
-## Development notes
-
-- `CanvasScreen` has already moved state, controllers, and UI layers into `canvas/*`; input routing and final coordinator cleanup are still in progress.
-- Undo/redo is moving toward a command-based architecture.
-- PDF rendering and annotation rendering should remain independent.
-- Heavy note payloads should use protobuf-backed storage.
+- `CanvasScreen` is still the main coordinator, but canvas state and layers are already split out.
+- Current storage uses `page_content.bin`, `branches.bin`, branch snapshots, `math_snapshot.bin`, `preview.png`, `pdf/`, and `images/`.
+- PDF rendering and annotation rendering should stay independent.
 
 ## Documentation index
 
 - `docs/architecture.md`
-- `docs/pdf-annotation-model.md`
-- `docs/performance.md`
-- `docs/tools.md`
 - `docs/storage-format.md`
+- `docs/pdf-annotation-model.md`
+- `docs/tools.md`
+- `docs/performance.md`
 - `docs/testing.md`
+- `storage.md`

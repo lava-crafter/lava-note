@@ -41,7 +41,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.selectionMenuAnchorForBounds
 import com.lavacrafter.notes.transformImageObject
 
@@ -59,7 +59,7 @@ internal class CanvasSelectionOverlayController(
     private val selectionController: SelectionController,
     private val selectionUiController: CanvasSelectionController,
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val selectionOverlayViewProvider: () -> SelectionOverlayView?,
     private val selectedStrokesProvider: () -> List<Stroke>,
     private val selectionMenuVisibleProvider: () -> Boolean,
@@ -180,7 +180,7 @@ internal class CanvasSelectionOverlayController(
             replaceImageObject(updatedImage)
             selectionController.selectionBounds = imageObjectSelectionBounds(updatedImage, currentPageLayoutProvider())
             selectionController.transform = SelectionTransform()
-            historyRedrawBridge.onSelectionMutated()
+            historyRedrawScheduler.requestRedraw("selection-mutated")
         } else {
             selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
         }

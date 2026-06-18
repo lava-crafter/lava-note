@@ -17,10 +17,11 @@ limitations under the License.
 */
 
 import com.lavacrafter.notes.canvas.CanvasUiState
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.ToolType
@@ -48,7 +49,7 @@ internal class ShapeStrokeController(
     private val drawingData: DrawingData,
     private val strokeManager: StrokeManager,
     private val historyController: CanvasHistoryController,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val shapeRecognitionScope: CoroutineScope,
     private val selectedShapeModeProvider: () -> ShapeToolMode,
     private val noteContentFileStoreProvider: () -> NoteContentFileStore?,
@@ -65,7 +66,8 @@ internal class ShapeStrokeController(
             brush = firstStroke.brush.copy(type = ToolType.PEN),
             points = result.points,
             pageIndex = firstStroke.pageIndex,
-            strokeUnitLengthCm = firstStroke.strokeUnitLengthCm
+            strokeUnitLengthCm = firstStroke.strokeUnitLengthCm,
+            coordinateSpace = firstStroke.coordinateSpace,
         ) ?: firstStroke.copy(brush = firstStroke.brush.copy(type = ToolType.PEN), points = result.points)
         return RegularizedShapeStroke(
             recognizedType = result.type,
@@ -102,9 +104,16 @@ internal class ShapeStrokeController(
             outputStroke = recognizedStroke,
         )
         if (recognizedStroke != null) {
+            historyRedrawScheduler.requestRedraw(
+                reason = "shape-source-strokes-removed",
+                invalidationScope = HistoryInvalidationScope.strokesRemoved(strokesToRecognize),
+            )
             commitFinishedStroke(recognizedStroke)
         } else {
-            historyRedrawBridge.requestRedraw(reason = "shape-recognition-failed")
+            historyRedrawScheduler.requestRedraw(
+                reason = "shape-recognition-failed",
+                invalidationScope = HistoryInvalidationScope.strokesRemoved(strokesToRecognize),
+            )
         }
     }
 
@@ -135,7 +144,10 @@ internal class ShapeStrokeController(
         synchronized(drawingData.lock) {
             drawingData.strokes.add(stroke)
         }
-        historyRedrawBridge.onStrokesCommitted()
+        historyRedrawScheduler.requestRedraw(
+            reason = "shape-queued-stroke",
+            invalidationScope = HistoryInvalidationScope.strokeAdded(stroke),
+        )
         scheduleRecognition()
     }
 

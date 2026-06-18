@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -28,6 +29,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -67,11 +69,12 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
+import com.lavacrafter.notes.canvas.input.EraserRadius
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.InkBranchMeta
@@ -94,6 +97,7 @@ import kotlinx.coroutines.withContext
 internal data class CanvasOverlayUiState(
     val pageLayout: PageLayout?,
     val pageCount: Int,
+    val viewportTransform: CanvasViewportTransform,
     val viewportScale: Float,
     val offsetX: Float,
     val offsetY: Float,
@@ -121,6 +125,7 @@ internal data class CanvasOverlayUiState(
         fun from(
             pageLayout: PageLayout?,
             pageCount: Int,
+            viewportTransform: CanvasViewportTransform,
             viewportScale: Float,
             offsetX: Float,
             offsetY: Float,
@@ -146,6 +151,7 @@ internal data class CanvasOverlayUiState(
             return CanvasOverlayUiState(
                 pageLayout = pageLayout,
                 pageCount = pageCount,
+                viewportTransform = viewportTransform,
                 viewportScale = viewportScale,
                 offsetX = offsetX,
                 offsetY = offsetY,
@@ -193,9 +199,8 @@ internal fun BoxScope.CanvasOverlayLayer(
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
+    val viewportTransform = state.viewportTransform
     val viewportScale = state.viewportScale
-    val offsetX = state.offsetX
-    val offsetY = state.offsetY
     val isEraserActive = state.isEraserActive
     val cursorPosition = state.cursorPosition
     val eraserSize = state.eraserSize
@@ -217,48 +222,50 @@ internal fun BoxScope.CanvasOverlayLayer(
     val noteContentFileStore = state.noteContentFileStore
     var sidebarMode by remember { mutableStateOf(CanvasSidebarMode.Pages) }
 
-    if (pageLayout != null && pageCount > 0) {
-        ComposeCanvas(
+    if (pageLayout != null && pageCount > 0 && fastScrollVisible) {
+        val density = LocalDensity.current
+        BoxWithConstraints(
             modifier = Modifier
+                .align(Alignment.BottomEnd)
                 .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = viewportScale,
-                    scaleY = viewportScale,
-                    translationX = offsetX,
-                    translationY = offsetY,
-                    transformOrigin = TransformOrigin(0f, 0f)
-                )
         ) {
-            val textPaint = android.graphics.Paint().apply {
-                isAntiAlias = true
-                color = android.graphics.Color.argb(210, 50, 50, 50)
-                textAlign = android.graphics.Paint.Align.RIGHT
-                textSize = (15f / viewportScale).coerceAtLeast(8f)
-            }
-            val totalPages = pageCount.coerceAtLeast(1)
-            pageLayout.pageSpecs.forEach { spec ->
-                val label = "${spec.index + 1}/$totalPages"
-                val x = pageLayout.pageLeft(spec) + spec.widthPx - (14f / viewportScale)
-                val y = spec.bottomPx - (12f / viewportScale)
-                drawContext.canvas.nativeCanvas.drawText(label, x, y, textPaint)
+            val viewportWidthPx = with(density) { maxWidth.toPx() }
+            val viewportHeightPx = with(density) { maxHeight.toPx() }
+            val currentPageLabel = currentPageLabel(
+                pageLayout = pageLayout,
+                pageCount = pageCount,
+                viewportTransform = viewportTransform,
+                viewportScale = viewportScale,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+            )
+            if (currentPageLabel != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 28.dp, bottom = 28.dp)
+                        .background(ComposeColor(0xCC303030), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = currentPageLabel,
+                        color = ComposeColor.White,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
         }
     }
 
     if (isEraserActive && cursorPosition != null) {
+        val screenCursorRadius = EraserRadius.screenRadiusPx(eraserSize = eraserSize)
+        val screenCursorCenter = viewportTransform.documentToScreen(cursorPosition)
         ComposeCanvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = viewportScale,
-                    scaleY = viewportScale,
-                    translationX = offsetX,
-                    translationY = offsetY,
-                    transformOrigin = TransformOrigin(0f, 0f)
-                )
+            modifier = Modifier.fillMaxSize()
         ) {
-            drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = eraserSize / 2, center = cursorPosition)
-            drawCircle(color = ComposeColor.Black, radius = eraserSize / 2, center = cursorPosition, style = ComposeStroke(width = 1.dp.toPx() / viewportScale))
+            drawCircle(color = ComposeColor.White.copy(alpha = 0.5f), radius = screenCursorRadius, center = screenCursorCenter)
+            drawCircle(color = ComposeColor.Black, radius = screenCursorRadius, center = screenCursorCenter, style = ComposeStroke(width = 1.dp.toPx()))
         }
     }
 
@@ -350,6 +357,35 @@ internal fun BoxScope.CanvasOverlayLayer(
     ) {
         Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
     }
+}
+
+private fun currentPageLabel(
+    pageLayout: PageLayout,
+    pageCount: Int,
+    viewportTransform: CanvasViewportTransform,
+    viewportScale: Float,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+): String? {
+    val safeScale = viewportScale.coerceAtLeast(0.001f)
+    val visibleDocumentRect = RectF(
+        viewportTransform.screenOriginDocumentX.toFloat(),
+        viewportTransform.screenOriginDocumentY.toFloat(),
+        (viewportTransform.screenOriginDocumentX + viewportWidthPx / safeScale).toFloat(),
+        (viewportTransform.screenOriginDocumentY + viewportHeightPx / safeScale).toFloat(),
+    )
+    val visiblePages = pageLayout.visiblePageSpecs(visibleDocumentRect)
+    if (visiblePages.isEmpty()) {
+        return null
+    }
+    val currentPage = visiblePages.maxByOrNull { spec ->
+        val pageLeft = pageLayout.pageLeft(spec)
+        val pageRight = pageLeft + spec.widthPx
+        val overlapWidth = (pageRight.coerceAtMost(visibleDocumentRect.right) - pageLeft.coerceAtLeast(visibleDocumentRect.left)).coerceAtLeast(0f)
+        val overlapHeight = (spec.bottomPx.coerceAtMost(visibleDocumentRect.bottom) - spec.topPx.coerceAtLeast(visibleDocumentRect.top)).coerceAtLeast(0f)
+        overlapWidth * overlapHeight
+    } ?: return null
+    return "${currentPage.index + 1}/${pageCount.coerceAtLeast(1)}"
 }
 
 @Composable

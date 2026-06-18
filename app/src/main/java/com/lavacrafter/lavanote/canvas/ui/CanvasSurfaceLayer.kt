@@ -16,8 +16,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import android.graphics.Color
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Rect as AndroidRect
+import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
 import androidx.compose.foundation.layout.BoxScope
@@ -27,9 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.viewinterop.AndroidView
+import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
+import com.lavacrafter.notes.HistoryCanvasRenderInputs
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
 import com.lavacrafter.notes.SelectionOverlayView
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -44,6 +49,7 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.math.CanvasMathState
+import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskPath
 
 internal data class CanvasSurfaceContentState(
     val drawingData: DrawingData,
@@ -147,8 +153,10 @@ internal data class CanvasSurfaceCallbacks(
     val onAppliedLoadVersionChange: (Int) -> Unit,
     val onRequestHistoryRedraw: (reason: String, immediate: Boolean) -> Unit,
     val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
+    val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
     val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
+    val onFinishedStrokeHandoffOverlayCreated: (FinishedStrokeHandoffOverlayView?) -> Unit,
     val onLowLatencyHostCreated: (LowLatencyInProgressStrokesHost?) -> Unit,
     val onInProgressViewCreated: (InProgressStrokesView?) -> Unit,
     val onLowLatencyTouchEvent: (InProgressStrokesView, MotionEvent) -> Boolean,
@@ -228,45 +236,56 @@ internal fun BoxScope.CanvasSurfaceLayer(
         modifier = modifier,
         factory = { ctx ->
             HistoryCanvasView(ctx).apply {
-                initData(contentState.drawingData)
-                this.canvasConfig = contentState.canvasConfig
-                this.canvasDimensions = contentState.canvasDimensions
-                this.viewportRect = renderState.viewportRect
-                this.pageLayout = contentState.pageLayout
-                this.pageGapPx = contentState.canvasPageGapPx
-                this.noteId = contentState.noteId
-                this.pageContents = contentState.pageContents
-                this.imageObjects = contentState.imageObjects
-                this.noteContentFileStore = contentState.noteContentFileStore
+                externalInvalidationDisabled = true
+                applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
                 callbacks.onHistoryCanvasViewCreated(this)
             }
         },
         update = { view ->
-            view.scaleX = 1f
-            view.scaleY = 1f
-            view.translationX = 0f
-            view.translationY = 0f
-            view.pivotX = 0f
-            view.pivotY = 0f
-            view.setViewportTransform(renderState.viewportTransform)
-            view.setRenderScaleBucket(renderState.viewportTransform.safeScale)
-            view.canvasConfig = contentState.canvasConfig
-            view.canvasDimensions = contentState.canvasDimensions
-            view.viewportRect = renderState.viewportRect
-            view.pageLayout = contentState.pageLayout
-            view.pageGapPx = contentState.canvasPageGapPx
-            view.noteId = contentState.noteId
-            view.pageContents = contentState.pageContents
-            view.imageObjects = contentState.imageObjects
-            view.noteContentFileStore = contentState.noteContentFileStore
+            view.externalInvalidationDisabled = true
+            view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
+            view.setViewportTransformPresentation(null)
+            view.setInteracting(renderState.isTransforming)
+            val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
             if (renderState.appliedLoadVersion != renderState.loadVersion) {
                 callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
                 callbacks.onRequestHistoryRedraw("surface-load-version", true)
-            } else if (!renderState.isTransforming) {
-                view.invalidate()
+            } else if (changed) {
+                callbacks.onRequestHistoryRedraw("surface-state", false)
             }
-            view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             callbacks.onHistoryCanvasViewCreated(view)
+        }
+    )
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            FinishedStrokeHandoffOverlayView(ctx).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                isClickable = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                viewportTransform = renderState.viewportTransform
+                viewportRect = renderState.viewportRect
+                pageLayout = contentState.pageLayout
+                onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
+                callbacks.onFinishedStrokeHandoffOverlayCreated(this)
+            }
+        },
+        update = { view ->
+            view.onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
+            if (renderState.isTransforming) {
+                view.setViewportTransformPresentation(renderState.viewportTransform)
+                callbacks.onFinishedStrokeHandoffOverlayCreated(view)
+                return@AndroidView
+            }
+
+            view.setViewportTransformPresentation(null)
+            view.viewportTransform = renderState.viewportTransform
+            view.viewportRect = renderState.viewportRect
+            view.pageLayout = contentState.pageLayout
+            callbacks.onFinishedStrokeHandoffOverlayCreated(view)
         }
     )
 
@@ -292,18 +311,29 @@ internal fun BoxScope.CanvasSurfaceLayer(
             },
             update = { host ->
                 val inkView = host.inProgressView
-                val screenClipRect = renderState.inProgressStrokeClipBounds
-                host.setClipRect(screenClipRect)
-                inkView.clipBounds = screenClipRect
-                inkView.maskPath = screenClipRect?.let {
-                    android.graphics.Path().apply {
-                        fillType = android.graphics.Path.FillType.EVEN_ODD
-                        addRect(0f, 0f, host.width.toFloat(), host.height.toFloat(), android.graphics.Path.Direction.CW)
-                        addRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat(), android.graphics.Path.Direction.CW)
-                    }
-                }
-                callbacksState.value.onDrainFinishedInkCleanupQueue(inkView)
+                val requestedClipRect = renderState.inProgressStrokeClipBounds
                 val shouldBeVisible = renderState.inProgressOverlayVisible
+                val previousClipRect = inkView.clipBounds?.let(::AndroidRect)
+                val outsideHost = requestedClipRect != null && (
+                    requestedClipRect.right <= 0 ||
+                        requestedClipRect.bottom <= 0 ||
+                        requestedClipRect.left >= host.width ||
+                        requestedClipRect.top >= host.height
+                    )
+                val invalidClip = shouldBeVisible && requestedClipRect != null && (requestedClipRect.isEmpty || outsideHost)
+                if (invalidClip && !host.lastClipStateInvalid) {
+                    Log.w(
+                        LONG_NOTE_INK_EXPERIMENT_TAG,
+                        "clipUpdate invalid: clip=$requestedClipRect host=${host.width}x${host.height} empty=${requestedClipRect.isEmpty} outsideHost=$outsideHost"
+                    )
+                }
+                host.lastClipStateInvalid = invalidClip
+                val appliedClipRect = if (shouldBeVisible && !invalidClip) requestedClipRect else null
+                if (!sameRect(previousClipRect, appliedClipRect)) {
+                    host.setClipRect(appliedClipRect)
+                }
+                inkView.clipBounds = appliedClipRect
+                inkView.maskPath = appliedClipRect.toInProgressStrokeMaskPath(host.width, host.height)
                 host.visibility = android.view.View.VISIBLE
                 host.alpha = if (shouldBeVisible) 1f else 0f
                 inkView.visibility = android.view.View.VISIBLE
@@ -320,6 +350,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
         factory = { ctx ->
             SelectionOverlayView(ctx).apply {
                 setBackgroundColor(Color.TRANSPARENT)
+                setViewportTransform(renderState.viewportTransform)
                 visibility = android.view.View.GONE
                 isClickable = true
                 isFocusable = false
@@ -337,11 +368,43 @@ internal fun BoxScope.CanvasSurfaceLayer(
             overlayView.translationY = 0f
             overlayView.pivotX = 0f
             overlayView.pivotY = 0f
+            overlayView.setViewportTransform(renderState.viewportTransform)
             overlayView.isClickable = lassoActive
             if (lassoActive && overlayView.visibility != android.view.View.VISIBLE) {
                 overlayView.visibility = android.view.View.VISIBLE
             }
             overlayView.bringToFront()
+            callbacks.onSelectionOverlayViewCreated(overlayView)
         }
+    )
+}
+
+private fun sameRect(left: AndroidRect?, right: AndroidRect?): Boolean {
+    if (left == null || right == null) {
+        return left == null && right == null
+    }
+    return left.left == right.left &&
+        left.top == right.top &&
+        left.right == right.right &&
+        left.bottom == right.bottom
+}
+
+private fun historyCanvasRenderInputs(
+    contentState: CanvasSurfaceContentState,
+    renderState: CanvasSurfaceRenderState,
+): HistoryCanvasRenderInputs {
+    return HistoryCanvasRenderInputs(
+        drawingData = contentState.drawingData,
+        canvasConfig = contentState.canvasConfig,
+        canvasDimensions = contentState.canvasDimensions,
+        viewportTransform = renderState.viewportTransform,
+        renderScaleBucket = renderState.viewportTransform.safeScale,
+        viewportRect = renderState.viewportRect,
+        pageLayout = contentState.pageLayout,
+        pageGapPx = contentState.canvasPageGapPx,
+        noteId = contentState.noteId,
+        pageContents = contentState.pageContents,
+        imageObjects = contentState.imageObjects,
+        noteContentFileStore = contentState.noteContentFileStore,
     )
 }

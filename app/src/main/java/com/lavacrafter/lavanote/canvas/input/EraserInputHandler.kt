@@ -21,15 +21,14 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.CanvasUiState
-import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.manager.StrokePredictionSession
 import com.lavacrafter.notes.manager.Stroke
-import com.lavacrafter.notes.model.PageSpec
-import java.util.concurrent.atomic.AtomicInteger
 
 internal class EraserInputHandler(
     private val state: CanvasUiState,
     private val eraseStrokesAt: (Float, Float, Float, Int) -> List<Stroke>,
+    private val eraserSizeProvider: () -> Float,
     private val onActivePredictionSessionChanged: (StrokePredictionSession?) -> Unit,
     private val onCursorPositionChanged: (Offset?) -> Unit,
     private val onIsEraserActiveChanged: (Boolean) -> Unit,
@@ -37,13 +36,8 @@ internal class EraserInputHandler(
     private val onActiveStrokePageIndexChanged: (Int?) -> Unit,
     private val onActiveStrokePageBoundsChanged: (RectF?) -> Unit,
     private val onActiveStrokeEventToDocumentMatrixChanged: (Matrix?) -> Unit,
-    private val persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
-    private val recordPendingOperation: () -> Unit,
-    private val compactNow: () -> kotlinx.coroutines.Job?,
     private val currentBranchIdProvider: () -> String,
-    private val noteId: Long,
-    private val contentRepository: DocumentSource,
-    private val pendingOperationCount: AtomicInteger,
+    private val persistRemovedStrokeIds: (String, List<Int>) -> Unit,
 ) {
     fun updateCursorState(
         event: MotionEvent,
@@ -76,23 +70,22 @@ internal class EraserInputHandler(
         pointerId: Int,
         eventToDocumentMatrix: Matrix,
         currentScale: Float,
-        pageSpec: PageSpec?,
+        pageGeometry: PageGeometry?,
         documentEvent: MotionEvent,
     ): Boolean {
-        val resolvedPageSpec = pageSpec ?: run { documentEvent.recycle(); return false }
+        val resolvedPageGeometry = pageGeometry ?: run { documentEvent.recycle(); return false }
         onActivePointerIdChanged(pointerId)
         onActiveStrokeEventToDocumentMatrixChanged(Matrix().apply { set(eventToDocumentMatrix) })
-        onActiveStrokePageIndexChanged(resolvedPageSpec.index)
-        onActiveStrokePageBoundsChanged(RectF(0f, resolvedPageSpec.topPx, resolvedPageSpec.widthPx, resolvedPageSpec.bottomPx))
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex), 20f / currentScale, resolvedPageSpec.index)
+        onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
+        onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
+        val removedStrokes = eraseStrokesAt(
+            documentEvent.getX(actionIndex),
+            documentEvent.getY(actionIndex),
+            EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+            resolvedPageGeometry.pageIndex,
+        )
         if (removedStrokes.isNotEmpty()) {
-            val removedIds = removedStrokes.map { it.id }
-            val branchId = currentBranchIdProvider()
-            persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
-                contentRepository.appendRemoveMany(noteId, branchId, removedIds)
-                recordPendingOperation()
-                if (pendingOperationCount.get() >= 50) compactNow()
-            }
+            persistRemovedStrokeIds(currentBranchIdProvider(), removedStrokes.map { it.id })
         }
         return true
     }
@@ -103,15 +96,14 @@ internal class EraserInputHandler(
         currentScale: Float,
         documentEvent: MotionEvent,
     ): Boolean {
-        val removedStrokes = eraseStrokesAt(documentEvent.getX(pointerIndex), documentEvent.getY(pointerIndex), 20f / currentScale, eraserPageIndex)
+        val removedStrokes = eraseStrokesAt(
+            documentEvent.getX(pointerIndex),
+            documentEvent.getY(pointerIndex),
+            EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+            eraserPageIndex,
+        )
         if (removedStrokes.isNotEmpty()) {
-            val removedIds = removedStrokes.map { it.id }
-            val branchId = currentBranchIdProvider()
-            persistChanges("appendRemoveMany noteId=$noteId ids=${removedIds.size}") {
-                contentRepository.appendRemoveMany(noteId, branchId, removedIds)
-                recordPendingOperation()
-                if (pendingOperationCount.get() >= 50) compactNow()
-            }
+            persistRemovedStrokeIds(currentBranchIdProvider(), removedStrokes.map { it.id })
         }
         return true
     }

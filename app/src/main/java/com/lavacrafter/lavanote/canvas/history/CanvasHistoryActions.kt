@@ -17,21 +17,27 @@ limitations under the License.
 */
 
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 
 internal class CanvasHistoryActions(
     private val historyController: CanvasHistoryController,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val flushPendingShapeStrokes: (String) -> Unit,
     private val setSelectedImageObjectId: (Long?) -> Unit,
     private val persistSelectionMutation: (List<Int>, List<Stroke>) -> Unit,
     private val persistImageObjects: () -> Unit,
     private val setSelectionMenuVisible: (Boolean) -> Unit,
     private val rebuildSelectionFromCurrentStrokes: () -> Unit,
+    private val clearFinishedStrokeHandoffOverlay: () -> Unit,
 ) {
     fun performUndo() {
         flushPendingShapeStrokes("undo")
         val result = historyController.performUndo() ?: return
-        historyRedrawBridge.onSelectionMutated()
+        clearFinishedStrokeHandoffOverlay()
+        historyRedrawScheduler.flushNow(
+            reason = "undo",
+            invalidationScope = invalidationScopeForHistoryMutation(result),
+        )
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)
         }
@@ -48,7 +54,11 @@ internal class CanvasHistoryActions(
     fun performRedo() {
         flushPendingShapeStrokes("redo")
         val result = historyController.performRedo() ?: return
-        historyRedrawBridge.onSelectionMutated()
+        clearFinishedStrokeHandoffOverlay()
+        historyRedrawScheduler.flushNow(
+            reason = "redo",
+            invalidationScope = invalidationScopeForHistoryMutation(result),
+        )
         if (result.clearSelectedImage) {
             setSelectedImageObjectId(null)
         }
@@ -60,5 +70,16 @@ internal class CanvasHistoryActions(
         }
         setSelectionMenuVisible(false)
         rebuildSelectionFromCurrentStrokes()
+    }
+
+    private fun invalidationScopeForHistoryMutation(result: HistoryMutationResult): HistoryInvalidationScope {
+        return if (result.removedStrokes.isNotEmpty() || result.addedStrokes.isNotEmpty()) {
+            HistoryInvalidationScope.strokesReplaced(
+                removed = result.removedStrokes,
+                added = result.addedStrokes,
+            )
+        } else {
+            HistoryInvalidationScope.Full
+        }
     }
 }

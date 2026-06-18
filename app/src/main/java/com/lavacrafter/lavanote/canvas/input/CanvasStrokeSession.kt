@@ -1,22 +1,25 @@
 package com.lavacrafter.notes.canvas.input
 
+import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.compose.runtime.Stable
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.CanvasUiState
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
+import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
+import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
-import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.shape.ShapeToolMode
 import kotlinx.coroutines.CoroutineScope
 
@@ -34,46 +37,48 @@ internal class CanvasStrokeSession(
     state: CanvasUiState,
     drawingData: DrawingData,
     historyController: CanvasHistoryController,
-    historyRedrawBridge: CanvasHistoryRedrawBridge,
+    val historyRedrawScheduler: HistoryRedrawScheduler,
     currentBrushProvider: () -> Brush,
+    eraserSizeProvider: () -> Float,
     currentStrokeUnitLengthCmProvider: () -> Float,
     currentBranchIdProvider: () -> String,
-    contentRepository: DocumentSource,
-    pendingOperationCount: java.util.concurrent.atomic.AtomicInteger,
-    persistChanges: (String, suspend () -> Unit) -> kotlinx.coroutines.Job,
-    recordPendingOperation: () -> Unit,
-    compactNow: () -> kotlinx.coroutines.Job?,
+    persistStrokeAdded: (String, Stroke) -> Unit,
+    persistRemovedStrokeIds: (String, List<Int>) -> Unit,
+    onRealtimeInputStarted: () -> Unit,
+    onRealtimeInputEnded: () -> Unit,
     strokeManager: StrokeManager,
     noteContentFileStoreProvider: () -> NoteContentFileStore?,
+    pageLayoutProvider: () -> PageLayout?,
     selectedShapeModeProvider: () -> ShapeToolMode,
     onRefreshInProgressOverlayVisibility: () -> Unit,
     displayRefreshRateProvider: () -> Float,
     isSamsungSpenLike: (MotionEvent) -> Boolean,
     viewportProvider: () -> com.lavacrafter.notes.model.CanvasViewportTransform,
     onLowLatencyHostRender: () -> Unit,
+    onHandoffStrokeAdded: (Stroke) -> Boolean,
+    onHandoffStrokeRemoveRequested: (Set<Int>) -> Unit,
+    scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
 ) {
     val strokeController: CanvasStrokeController = CanvasStrokeController(
-        noteId = noteId,
         state = state,
         drawingData = drawingData,
         historyController = historyController,
-        historyRedrawBridge = historyRedrawBridge,
+        historyRedrawScheduler = historyRedrawScheduler,
         currentBrushProvider = currentBrushProvider,
         currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
         currentBranchIdProvider = currentBranchIdProvider,
-        contentRepository = contentRepository,
-        pendingOperationCount = pendingOperationCount,
-        persistChanges = persistChanges,
-        recordPendingOperation = recordPendingOperation,
-        compactNow = compactNow,
+        persistStrokeAdded = persistStrokeAdded,
         inProgressInkBrushes = inProgressInkBrushes,
         committedInkIds = committedInkIds,
         pendingStrokesByInkId = pendingStrokesByInkId,
         pendingFinishedInkIds = pendingFinishedInkIds,
-        onCommitFinishedStroke = { stroke -> commitFinishedStroke(stroke) },
+        onCommitFinishedStroke = { stroke -> commitOrQueueFinishedStroke(stroke) },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
+        onHandoffStrokeAdded = onHandoffStrokeAdded,
+        onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
+        scheduleAfterNextFrame = scheduleAfterNextFrame,
         inkBackend = inkBackend,
     )
 
@@ -84,7 +89,7 @@ internal class CanvasStrokeSession(
         drawingData = drawingData,
         strokeManager = strokeManager,
         historyController = historyController,
-        historyRedrawBridge = historyRedrawBridge,
+        historyRedrawScheduler = historyRedrawScheduler,
         shapeRecognitionScope = shapeRecognitionScope,
         selectedShapeModeProvider = selectedShapeModeProvider,
         noteContentFileStoreProvider = noteContentFileStoreProvider,
@@ -97,13 +102,22 @@ internal class CanvasStrokeSession(
         displayRefreshRate = displayRefreshRateProvider,
         currentBrush = currentBrushProvider,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
-        commitPendingStrokeOnce = { inkId -> commitPendingStrokeOnce(inkId) },
+        commitPendingStrokeOnce = { inkId, source -> commitPendingStrokeOnce(inkId, source) },
+        queueCommittedPendingStrokeHandoff = { inkView, inkId, cleanupEvent ->
+            queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent)
+        },
+        commitPendingStrokeAfterSdkUnavailable = { inkView, inkId, cleanupEvent ->
+            commitPendingStrokeAfterSdkUnavailable(inkView, inkId, cleanupEvent)
+        },
         commitAndDrainFinishedSdkStrokes = { inkView, finishedStrokes ->
             commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
         },
         commitOrQueueFinishedStroke = { stroke -> commitOrQueueFinishedStroke(stroke) },
         onUpdateTouchNavigationTracking = touchNavigationController::updateTouchNavigationTracking,
+        onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
+        onRealtimeInputStarted = onRealtimeInputStarted,
+        onRealtimeInputEnded = onRealtimeInputEnded,
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,
         inProgressInkBrushes = inProgressInkBrushes,
@@ -115,16 +129,29 @@ internal class CanvasStrokeSession(
     val eraserController: CanvasEraserController = CanvasEraserController(
         state = strokeInputState,
         eraseStrokesAt = { x, y, radius, pageIndex ->
-            com.lavacrafter.notes.canvas.eraseStrokesAt(x, y, radius, pageIndex, drawingData, historyController)
+            com.lavacrafter.notes.canvas.eraseStrokesAt(
+                x = x,
+                y = y,
+                radius = radius,
+                pageIndex = pageIndex,
+                drawingData = drawingData,
+                historyController = historyController,
+            ) { index ->
+                when {
+                    state.activeStrokePageIndex == index && state.activeStrokePageBounds != null -> {
+                        RectF(state.activeStrokePageBounds)
+                    }
+                    else -> StrokeSpaceHelper.resolvePageRect(
+                        pageIndex = index,
+                        pageLayout = pageLayoutProvider(),
+                    )
+                }
+            }
         },
-        historyRedrawBridge = historyRedrawBridge,
-        persistChanges = persistChanges,
-        recordPendingOperation = recordPendingOperation,
-        compactNow = compactNow,
+        eraserSizeProvider = eraserSizeProvider,
+        historyRedrawScheduler = historyRedrawScheduler,
         currentBranchIdProvider = currentBranchIdProvider,
-        noteId = noteId,
-        contentRepository = contentRepository,
-        pendingOperationCount = pendingOperationCount,
+        persistRemovedStrokeIds = persistRemovedStrokeIds,
     )
 
     init {
@@ -154,8 +181,45 @@ internal class CanvasStrokeSession(
         return strokeController.commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
     }
 
-    fun commitPendingStrokeOnce(inkId: InProgressStrokeId): Boolean {
-        return strokeController.commitPendingStrokeOnce(inkId)
+    fun onHistoryStrokeIdsRendered(
+        inkView: InProgressStrokesView?,
+        renderedStrokeIds: Set<Int>,
+    ) {
+        strokeController.onHistoryStrokeIdsRendered(inkView, renderedStrokeIds)
+    }
+
+    fun onHandoffOverlayStrokeIdsRendered(
+        inkView: InProgressStrokesView?,
+        renderedStrokeIds: Set<Int>,
+    ) {
+        strokeController.onHandoffOverlayStrokeIdsRendered(inkView, renderedStrokeIds)
+    }
+
+    fun clearHandoffState() {
+        strokeController.clearHandoffState()
+    }
+
+    fun commitPendingStrokeOnce(
+        inkId: InProgressStrokeId,
+        source: StrokeCommitSource = StrokeCommitSource.PendingFallback,
+    ): Boolean {
+        return strokeController.commitPendingStrokeOnce(inkId, source)
+    }
+
+    fun queueCommittedPendingStrokeHandoff(
+        inkView: InProgressStrokesView,
+        inkId: InProgressStrokeId,
+        cleanupEvent: MotionEvent?,
+    ): Boolean {
+        return strokeController.queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent)
+    }
+
+    fun commitPendingStrokeAfterSdkUnavailable(
+        inkView: InProgressStrokesView,
+        inkId: InProgressStrokeId,
+        cleanupEvent: MotionEvent?,
+    ): Boolean {
+        return strokeController.commitPendingStrokeAfterSdkUnavailable(inkView, inkId, cleanupEvent)
     }
 
     fun finishActiveStrokeForCompaction(): Stroke? {
@@ -167,6 +231,12 @@ internal class CanvasStrokeSession(
         isStylusLikeToolType: (Int) -> Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
         onApplyTouchNavigationGesture: (MotionEvent) -> Boolean,
+        cancelViewportFling: () -> Unit,
+        onTouchNavigationInteractionStart: () -> Unit,
+        onTouchNavigationInteractionEnd: () -> Unit,
+        canStartViewportFling: () -> Boolean,
+        startViewportFling: (Float, Float) -> Unit,
+        onRealtimeInkInputActivity: () -> Unit,
     ): LowLatencyTouchDispatcher {
         return LowLatencyTouchDispatcher(
             state = strokeInputState,
@@ -175,6 +245,12 @@ internal class CanvasStrokeSession(
             environment = environment,
             touchNavigationController = touchNavigationController,
             onApplyTouchNavigationGesture = onApplyTouchNavigationGesture,
+            cancelViewportFling = cancelViewportFling,
+            onTouchNavigationInteractionStart = onTouchNavigationInteractionStart,
+            onTouchNavigationInteractionEnd = onTouchNavigationInteractionEnd,
+            canStartViewportFling = canStartViewportFling,
+            startViewportFling = startViewportFling,
+            onRealtimeInkInputActivity = onRealtimeInkInputActivity,
             strokeInputController = strokeInputController,
             eraserController = eraserController,
         )

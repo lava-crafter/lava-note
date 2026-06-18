@@ -36,6 +36,7 @@ import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.PenMode
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -123,7 +124,8 @@ class StrokeManager {
             penMode = penModeCode,
             epsilon = stroke.brush.epsilon,
             strokeUnitLengthCm = stroke.strokeUnitLengthCm,
-            pageIndex = stroke.pageIndex
+            pageIndex = stroke.pageIndex,
+            coordinateSpace = stroke.coordinateSpace,
         )
     }
 
@@ -176,7 +178,8 @@ class StrokeManager {
             brush = brush,
             points = points,
             pageIndex = strokeData.pageIndex,
-            strokeUnitLengthCm = strokeData.strokeUnitLengthCm
+            strokeUnitLengthCm = strokeData.strokeUnitLengthCm,
+            coordinateSpace = strokeData.coordinateSpace,
         )
         if (rebuiltStroke == null) {
             Log.w(TAG, "buildStrokeFromData dropped strokeId=$strokeId points=${strokeData.points.size} pageIndex=${strokeData.pageIndex}")
@@ -198,7 +201,8 @@ class StrokeManager {
         brush: Brush,
         pageIndex: Int,
         pageBounds: RectF,
-        strokeUnitLengthCm: Float
+        strokeUnitLengthCm: Float,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
     ): Int {
         val id = nextId.getAndIncrement()
         val pointerIndex = event.actionIndex
@@ -242,6 +246,7 @@ class StrokeManager {
             pageIndex = pageIndex,
             pageBounds = pageBounds,
             strokeUnitLengthCm = strokeUnitLengthCm,
+            coordinateSpace = coordinateSpace,
             inProgressStroke = inProgressStroke,
             points = mutableListOf(
                 createStrokePoint(initialSample)
@@ -281,7 +286,7 @@ class StrokeManager {
             if (sample.x < data.pageBounds.left || sample.x > data.pageBounds.right || sample.y < data.pageBounds.top || sample.y >= data.pageBounds.bottom) {
                 continue
             }
-            if (lastSample == sample) {
+            if (lastSample.hasSamePositionAndElapsedTime(sample)) {
                 continue
             }
             inputBatch.add(createStrokeInput(sample, toolType, data.strokeUnitLengthCm))
@@ -311,7 +316,7 @@ class StrokeManager {
             }
             return
         }
-        if (lastSample != currentSample) {
+        if (!lastSample.hasSamePositionAndElapsedTime(currentSample)) {
             inputBatch.add(createStrokeInput(currentSample, toolType, data.strokeUnitLengthCm))
             addedCount++
             data.points.add(createStrokePoint(currentSample))
@@ -321,7 +326,9 @@ class StrokeManager {
 
         if (addedCount > 0) {
             inProgressStroke.enqueueInputs(inputBatch, MutableStrokeInputBatch())
-            lastInputByStroke[id] = lastSample
+            if (lastSample != null) {
+                lastInputByStroke[id] = lastSample
+            }
             if (filterState != null) {
                 filterStateByStroke[id] = filterState
             }
@@ -341,7 +348,8 @@ class StrokeManager {
         inkStroke: InkStroke,
         pageIndex: Int,
         points: List<StrokePoint> = emptyList(),
-        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
+        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
     ): Stroke {
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = box?.let { RectF(it.xMin, it.yMin, it.xMax, it.yMax) }
@@ -354,12 +362,18 @@ class StrokeManager {
             bounds = bounds,
             points = points,
             pageIndex = pageIndex,
-            strokeUnitLengthCm = strokeUnitLengthCm
+            strokeUnitLengthCm = strokeUnitLengthCm,
+            coordinateSpace = coordinateSpace,
         )
     }
 
-    fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int): Stroke {
-        return buildStrokeFromInkStroke(allocateStrokeId(), brush, inkStroke, pageIndex)
+    fun buildStrokeFromInkStroke(
+        brush: Brush,
+        inkStroke: InkStroke,
+        pageIndex: Int,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+    ): Stroke {
+        return buildStrokeFromInkStroke(allocateStrokeId(), brush, inkStroke, pageIndex, coordinateSpace = coordinateSpace)
     }
 
     fun buildStrokeFromPoints(
@@ -367,7 +381,8 @@ class StrokeManager {
         brush: Brush,
         points: List<StrokePoint>,
         pageIndex: Int,
-        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
+        strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
     ): Stroke? {
         if (points.isEmpty()) {
             Log.w(TAG, "buildStrokeFromPoints empty strokeId=$strokeId pageIndex=$pageIndex")
@@ -451,7 +466,8 @@ class StrokeManager {
             bounds = bounds,
             points = sanitizedPoints,
             pageIndex = pageIndex,
-            strokeUnitLengthCm = strokeUnitLengthCm
+            strokeUnitLengthCm = strokeUnitLengthCm,
+            coordinateSpace = coordinateSpace,
         )
     }
 
@@ -471,17 +487,19 @@ class StrokeManager {
         
         // 转换为不可变的 InkStroke
         val inkStroke = data.inProgressStroke.toImmutable()
+        val strokePoints = data.points
         
         // 计算边界
         val box = inkStroke.shape.computeBoundingBox() ?: return Stroke(
             id = id,
             brush = data.brush,
             inkStroke = inkStroke,
-            geomData = extractMeshFromInkStroke(inkStroke),
+            geomData = null,
             bounds = null,
-            points = data.points.toList(),
+            points = strokePoints,
             pageIndex = data.pageIndex,
-            strokeUnitLengthCm = data.strokeUnitLengthCm
+            strokeUnitLengthCm = data.strokeUnitLengthCm,
+            coordinateSpace = data.coordinateSpace,
         )
         val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
 
@@ -489,11 +507,12 @@ class StrokeManager {
             id = id,
             brush = data.brush,
             inkStroke = inkStroke,
-            geomData = extractMeshFromInkStroke(inkStroke),
+            geomData = null,
             bounds = bounds,
-            points = data.points.toList(),
+            points = strokePoints,
             pageIndex = data.pageIndex,
-            strokeUnitLengthCm = data.strokeUnitLengthCm
+            strokeUnitLengthCm = data.strokeUnitLengthCm,
+            coordinateSpace = data.coordinateSpace,
         )
     }
 
@@ -683,8 +702,8 @@ class StrokeManager {
             filteredPressure = raw.pressure.coerceIn(0f, 1f)
             velocity = 0f
         } else {
-            filteredX = previousState.x * (1f - POSITION_SMOOTHING) + raw.x * POSITION_SMOOTHING
-            filteredY = previousState.y * (1f - POSITION_SMOOTHING) + raw.y * POSITION_SMOOTHING
+            filteredX = raw.x
+            filteredY = raw.y
             filteredPressure = previousState.pressure * (1f - PRESSURE_SMOOTHING) + raw.pressure.coerceIn(0f, 1f) * PRESSURE_SMOOTHING
             val dtMs = (raw.elapsedTimeMillis - previousState.elapsedTimeMillis).coerceAtLeast(1L)
             velocity = (hypot(filteredX - previousState.x, filteredY - previousState.y) / dtMs).coerceAtMost(MAX_VELOCITY)
@@ -760,6 +779,7 @@ data class InProgressStrokeData(
     val pageIndex: Int,
     val pageBounds: RectF,
     val strokeUnitLengthCm: Float,
+    val coordinateSpace: StrokeCoordinateSpace,
     val inProgressStroke: InProgressStroke,
     val points: MutableList<StrokePoint>
 )
@@ -778,6 +798,13 @@ private data class ProcessedInputSample(
     val filterState: StrokeFilterState
 )
 
+private fun InputSample?.hasSamePositionAndElapsedTime(other: InputSample): Boolean {
+    if (this == null) {
+        return false
+    }
+    return x == other.x && y == other.y && elapsedTimeMillis == other.elapsedTimeMillis
+}
+
 private data class StrokeFilterState(
     val x: Float,
     val y: Float,
@@ -794,7 +821,8 @@ data class Stroke(
     val bounds: RectF? = null,
     val points: List<StrokePoint> = emptyList(),
     val pageIndex: Int,
-    val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH
+    val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
+    val coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
 )
 
 data class StrokePoint(

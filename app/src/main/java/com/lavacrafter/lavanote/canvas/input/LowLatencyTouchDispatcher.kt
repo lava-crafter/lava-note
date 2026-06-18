@@ -17,11 +17,19 @@ limitations under the License.
 */
 
 import android.graphics.RectF
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.Velocity
 import androidx.ink.authoring.InProgressStrokesView
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
+import com.lavacrafter.notes.canvas.viewport.toScreenClipBounds
 import com.lavacrafter.notes.model.ToolType
+
+private const val EXPECTED_MOVE_DROP_REASON = "outsideInputBounds"
 
 internal class LowLatencyTouchDispatcher(
     private val state: StrokeInputState,
@@ -30,6 +38,12 @@ internal class LowLatencyTouchDispatcher(
     private val environment: CanvasInputEnvironment,
     private val touchNavigationController: TouchNavigationController,
     private val onApplyTouchNavigationGesture: (MotionEvent) -> Boolean,
+    private val cancelViewportFling: () -> Unit,
+    private val onTouchNavigationInteractionStart: () -> Unit,
+    private val onTouchNavigationInteractionEnd: () -> Unit,
+    private val canStartViewportFling: () -> Boolean,
+    private val startViewportFling: (Float, Float) -> Unit,
+    private val onRealtimeInkInputActivity: () -> Unit,
     private val strokeInputController: CanvasStrokeInputController,
     private val eraserController: CanvasEraserController,
 ) {
@@ -50,52 +64,61 @@ internal class LowLatencyTouchDispatcher(
         val isActivePointerStylus = if (activePointerId != -1) {
             val idx = event.findPointerIndex(activePointerId)
             if (idx != -1) isStylusLikeToolType(event.getToolType(idx)) else false
-        } else false
+        } else {
+            false
+        }
+
+        if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
+            cancelViewportFling()
+            cancelTouchNavigationInteractionIfActive()
+        }
 
         if (isStylusOnlyNavigationCandidate && !isStylusLikeTool && !isActivePointerStylus) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN,
                 MotionEvent.ACTION_POINTER_DOWN -> {
-                    touchNavigationController.updateTouchNavigationTracking(touchNavigationController.touchNavigationPoints(event, false))
+                    beginTouchNavigationInteractionIfNeeded()
+                    touchNavigationController.onNavigationPointersChanged(event)
                     return true
                 }
+
                 MotionEvent.ACTION_MOVE -> if (state.touchNavigationActive) {
-                    onApplyTouchNavigationGesture(event)
+                    val wasActive = state.touchNavigationActive
+                    if (onApplyTouchNavigationGesture(event)) {
+                        touchNavigationController.recordNavigationMotion(event)
+                    } else {
+                        touchNavigationController.cancelTouchNavigation()
+                        if (wasActive) {
+                            onTouchNavigationInteractionEnd()
+                        }
+                    }
                     return true
                 }
+
                 MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_POINTER_UP -> if (state.touchNavigationActive) {
-                    touchNavigationController.updateTouchNavigationTracking(touchNavigationController.touchNavigationPoints(event, true))
+                    val wasActive = state.touchNavigationActive
+                    val flingVelocity = touchNavigationController.finishNavigation(event, excludeActionIndex = true)
+                    if (wasActive && !state.touchNavigationActive) {
+                        completeTouchNavigationInteraction(flingVelocity)
+                    }
                     return true
                 }
+
                 MotionEvent.ACTION_CANCEL -> if (state.touchNavigationActive) {
-                    touchNavigationController.updateTouchNavigationTracking(emptyList())
+                    cancelTouchNavigationInteractionIfActive()
                     return true
                 }
             }
         }
 
         if (environment.selectedToolType() == ToolType.LASSO) {
-            state.activePredictionSession = null
-            state.inProgressInkId = null
-            state.inProgressStrokeId = null
-            state.activeStrokePageIndex = null
-            state.activeStrokePageBounds = null
-            state.activePointerId = -1
-            state.activeStrokeEventToDocumentMatrix = null
-            state.inProgressOverlayVisible = false
+            clearActiveStrokeState()
             return false
         }
 
         if (rawEvent.pointerCount >= 2 && !isStylusLikeTool && !isActivePointerStylus) {
-            state.activePredictionSession = null
-            state.inProgressInkId = null
-            state.inProgressStrokeId = null
-            state.activeStrokePageIndex = null
-            state.activeStrokePageBounds = null
-            state.activePointerId = -1
-            state.activeStrokeEventToDocumentMatrix = null
-            state.inProgressOverlayVisible = false
+            clearActiveStrokeState()
             return false
         }
 
@@ -107,7 +130,10 @@ internal class LowLatencyTouchDispatcher(
         val documentPoint = Offset(documentEvent.getX(actionIndex), documentEvent.getY(actionIndex))
         val isSideButtonPressed = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
         val effectivelyEraser = environment.selectedToolType() == ToolType.ERASER || isSideButtonPressed
-        val pageSpec = environment.resolvePageSpecForPoint(documentPoint)
+        val pageGeometry = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> environment.resolvePageGeometryForDocumentPoint(documentPoint)
+            else -> null
+        }
 
         eraserController.updateCursorState(
             event = event,
@@ -121,46 +147,225 @@ internal class LowLatencyTouchDispatcher(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (state.inProgressInkId == null) {
+                    logInputDown(rawEvent, actionIndex, documentPoint, pageGeometry, viewport)
                     if (effectivelyEraser) {
-                        val spec = pageSpec ?: return false
-                        eraserController.handleDown(actionIndex, pointerId, eventToDocumentMatrix, currentScale, spec.index, RectF(0f, spec.topPx, spec.widthPx, spec.bottomPx), documentEvent)
+                        val resolvedPageGeometry = pageGeometry ?: return false.also { documentEvent.recycle() }
+                        eraserController.handleDown(
+                            actionIndex = actionIndex,
+                            pointerId = pointerId,
+                            eventToDocumentMatrix = eventToDocumentMatrix,
+                            currentScale = currentScale,
+                            pageGeometry = resolvedPageGeometry,
+                            documentEvent = documentEvent,
+                        )
                     } else {
-                        strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                        onRealtimeInkInputActivity()
+                        strokeInputController.handleTouchEvent(
+                            inkView = inkView,
+                            event = event,
+                            rawEvent = rawEvent,
+                            activePointerId = activePointerId,
+                            actionIndex = actionIndex,
+                            pointerId = pointerId,
+                            documentEvent = documentEvent,
+                            pageGeometry = pageGeometry,
+                            eventToDocumentMatrix = eventToDocumentMatrix,
+                            isStylusLikeTool = isStylusLikeTool,
+                        )
                     }
                 }
             }
+
             MotionEvent.ACTION_MOVE -> {
                 if (activePointerId != -1) {
                     val pointerIndex = event.findPointerIndex(activePointerId)
-                    if (pointerIndex != -1) {
+                    if (pointerIndex == -1) {
+                        logInputMoveDropped(
+                            reason = "invalidPointerIndex",
+                            strokeId = state.inProgressStrokeId,
+                            pageIndex = state.activeStrokePageIndex,
+                            sampleX = null,
+                            sampleY = null,
+                            bounds = state.activeStrokeInputBounds,
+                        )
+                    } else {
+                        val activeSampleX = documentEvent.getX(pointerIndex)
+                        val activeSampleY = documentEvent.getY(pointerIndex)
+                        if (!effectivelyEraser && state.inProgressStrokeId == null) {
+                            logInputMoveDropped(
+                                reason = "activeStrokeIdNull",
+                                strokeId = null,
+                                pageIndex = state.activeStrokePageIndex,
+                                sampleX = activeSampleX,
+                                sampleY = activeSampleY,
+                                bounds = state.activeStrokeInputBounds,
+                            )
+                        }
+                        val activeInputBounds = state.activeStrokeInputBounds
+                        if (activeInputBounds != null && !activeInputBounds.contains(activeSampleX, activeSampleY)) {
+                            logInputMoveDropped(
+                                reason = EXPECTED_MOVE_DROP_REASON,
+                                strokeId = state.inProgressStrokeId,
+                                pageIndex = state.activeStrokePageIndex,
+                                sampleX = activeSampleX,
+                                sampleY = activeSampleY,
+                                bounds = activeInputBounds,
+                            )
+                            documentEvent.recycle()
+                            return true
+                        }
                         if (effectivelyEraser) {
-                            val eraserPageIndex = state.activeStrokePageIndex ?: return false
+                            val eraserPageIndex = state.activeStrokePageIndex ?: return false.also { documentEvent.recycle() }
                             eraserController.handleMove(pointerIndex, eraserPageIndex, currentScale, documentEvent)
                         } else {
-                            strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                            onRealtimeInkInputActivity()
+                            strokeInputController.handleTouchEvent(
+                                inkView = inkView,
+                                event = event,
+                                rawEvent = rawEvent,
+                                activePointerId = activePointerId,
+                                actionIndex = actionIndex,
+                                pointerId = pointerId,
+                                documentEvent = documentEvent,
+                                pageGeometry = null,
+                                eventToDocumentMatrix = eventToDocumentMatrix,
+                                isStylusLikeTool = isStylusLikeTool,
+                            )
                         }
                     }
                 }
             }
+
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (pointerId == activePointerId) {
                     if (effectivelyEraser) {
                         eraserController.handleUpOrCancel()
                     } else {
-                        strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                        onRealtimeInkInputActivity()
+                        strokeInputController.handleTouchEvent(
+                            inkView = inkView,
+                            event = event,
+                            rawEvent = rawEvent,
+                            activePointerId = activePointerId,
+                            actionIndex = actionIndex,
+                            pointerId = pointerId,
+                            documentEvent = documentEvent,
+                            pageGeometry = null,
+                            eventToDocumentMatrix = eventToDocumentMatrix,
+                            isStylusLikeTool = isStylusLikeTool,
+                        )
                     }
                 }
             }
+
             MotionEvent.ACTION_CANCEL -> {
                 if (effectivelyEraser) {
                     eraserController.handleUpOrCancel()
                 } else {
-                    strokeInputController.handleTouchEvent(inkView, event, rawEvent, activePointerId, actionIndex, pointerId, documentEvent, pageSpec, eventToDocumentMatrix, isStylusLikeTool)
+                    onRealtimeInkInputActivity()
+                    strokeInputController.handleTouchEvent(
+                        inkView = inkView,
+                        event = event,
+                        rawEvent = rawEvent,
+                        activePointerId = activePointerId,
+                        actionIndex = actionIndex,
+                        pointerId = pointerId,
+                        documentEvent = documentEvent,
+                        pageGeometry = null,
+                        eventToDocumentMatrix = eventToDocumentMatrix,
+                        isStylusLikeTool = isStylusLikeTool,
+                    )
                 }
             }
+
             else -> handled = false
         }
 
-        documentEvent.recycle(); return handled
+        documentEvent.recycle()
+        return handled
+    }
+
+    private fun logInputDown(
+        rawEvent: MotionEvent,
+        actionIndex: Int,
+        documentPoint: Offset,
+        pageGeometry: PageGeometry?,
+        viewport: com.lavacrafter.notes.model.CanvasViewportTransform,
+    ) {
+        if (!ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+            return
+        }
+        val visualPageRect = pageGeometry?.visualPageRect
+        val inputAcceptRect = pageGeometry?.inputAcceptRect
+        val screenClipRect = visualPageRect?.toScreenClipBounds(viewport)
+        Log.d(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "inputDown: raw=(${rawEvent.getX(actionIndex)},${rawEvent.getY(actionIndex)}) doc=(${documentPoint.x},${documentPoint.y}) pageIndex=${pageGeometry?.pageIndex} visualPageRect=$visualPageRect inputAcceptRect=$inputAcceptRect clip=$screenClipRect scale=${viewport.safeScale} offset=(${viewport.offsetX},${viewport.offsetY})"
+        )
+    }
+
+    private fun logInputMoveDropped(
+        reason: String,
+        strokeId: Int?,
+        pageIndex: Int?,
+        sampleX: Float?,
+        sampleY: Float?,
+        bounds: RectF?,
+    ) {
+        val sample = if (sampleX != null && sampleY != null) {
+            "($sampleX,$sampleY)"
+        } else {
+            "null"
+        }
+        if (reason == EXPECTED_MOVE_DROP_REASON) {
+            if (ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+                Log.d(
+                    LONG_NOTE_INK_EXPERIMENT_TAG,
+                    "inputMoveDropped: reason=$reason strokeId=$strokeId pageIndex=$pageIndex sample=$sample bounds=$bounds"
+                )
+            }
+            return
+        }
+        Log.w(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "inputMoveDropped: reason=$reason strokeId=$strokeId pageIndex=$pageIndex sample=$sample bounds=$bounds"
+        )
+    }
+
+    private fun clearActiveStrokeState() {
+        state.activePredictionSession = null
+        state.inProgressInkId = null
+        state.inProgressStrokeId = null
+        state.activeStrokePageIndex = null
+        state.activeStrokePageBounds = null
+        state.activeStrokeCoordinateSpace = null
+        state.activeStrokeInputBounds = null
+        state.inProgressStrokeClipBounds = null
+        state.activePointerId = -1
+        state.activeStrokeEventToDocumentMatrix = null
+        state.inProgressOverlayVisible = false
+    }
+
+    private fun beginTouchNavigationInteractionIfNeeded() {
+        if (state.touchNavigationActive) {
+            return
+        }
+        cancelViewportFling()
+        onTouchNavigationInteractionStart()
+    }
+
+    private fun cancelTouchNavigationInteractionIfActive() {
+        if (!state.touchNavigationActive) {
+            return
+        }
+        touchNavigationController.cancelTouchNavigation()
+        onTouchNavigationInteractionEnd()
+    }
+
+    private fun completeTouchNavigationInteraction(flingVelocity: Velocity?) {
+        onTouchNavigationInteractionEnd()
+        if (flingVelocity != null && canStartViewportFling()) {
+            startViewportFling(flingVelocity.x, flingVelocity.y)
+        }
     }
 }

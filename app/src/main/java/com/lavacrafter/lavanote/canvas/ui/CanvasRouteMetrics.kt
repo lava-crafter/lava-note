@@ -34,8 +34,8 @@ internal data class CanvasRouteMetrics(
             viewportWidth: Float,
             viewportHeight: Float,
             pageLayout: PageLayout?,
-            offsetX: Float,
-            offsetY: Float,
+            screenOriginDocumentX: Double,
+            screenOriginDocumentY: Double,
             viewportScale: Float,
             currentCanvasScale: Float,
             topAnchorY: Float,
@@ -45,14 +45,16 @@ internal data class CanvasRouteMetrics(
                 ?.coerceAtLeast(0.1f)
                 ?: 1f
             val pageCount = pageLayout?.pageCount ?: 0
-            val currentPageIndex = pageLayout?.pageIndexForViewport(
-                offsetY = offsetY,
-                scale = currentCanvasScale,
-                viewportHeightPx = viewportHeight,
-                topInsetPx = topAnchorY,
-            ) ?: 0
             val safeScale = viewportScale.coerceAtLeast(0.001f)
-            val invScale = 1f / safeScale
+            val visibleWidth = viewportWidth / safeScale
+            val visibleHeight = viewportHeight / safeScale
+            val viewportRect = RectF(
+                screenOriginDocumentX.toFloat(),
+                screenOriginDocumentY.toFloat(),
+                (screenOriginDocumentX + visibleWidth.toDouble()).toFloat(),
+                (screenOriginDocumentY + visibleHeight.toDouble()).toFloat(),
+            )
+            val currentPageIndex = pageLayout?.nearestPageSpecForCanvasY(viewportRect.centerY())?.index ?: 0
             return CanvasRouteMetrics(
                 viewportWidth = viewportWidth,
                 viewportHeight = viewportHeight,
@@ -61,12 +63,7 @@ internal data class CanvasRouteMetrics(
                 pageCount = pageCount,
                 currentPageIndex = currentPageIndex,
                 currentScale = currentCanvasScale,
-                viewportRect = RectF(
-                    -offsetX * invScale,
-                    -offsetY * invScale,
-                    (-offsetX + viewportWidth) * invScale,
-                    (-offsetY + viewportHeight) * invScale,
-                ),
+                viewportRect = viewportRect,
             )
         }
     }

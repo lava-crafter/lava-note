@@ -65,7 +65,13 @@ fun resolveStrokePredictionProfile(
     }
 
     val predictionHorizonMs = if (isSamsungSpenLike) {
-        (basePredictionMs - 1).coerceAtLeast(4)
+        val samsungHorizonReductionMs = when (bucket) {
+            60 -> 2
+            90 -> 3
+            120 -> 5
+            else -> 5
+        }
+        (basePredictionMs - samsungHorizonReductionMs).coerceAtLeast(4)
     } else {
         basePredictionMs
     }

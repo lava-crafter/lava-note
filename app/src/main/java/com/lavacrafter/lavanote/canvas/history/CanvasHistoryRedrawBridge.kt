@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.canvas.logCanvasDebug
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 
 internal class CanvasHistoryRedrawBridge(
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
@@ -16,25 +17,34 @@ internal class CanvasHistoryRedrawBridge(
 
     @Volatile
     private var pendingReason: String? = null
+    private var pendingInvalidationScope: HistoryInvalidationScope? = null
 
-    fun requestRedraw(reason: String = "unspecified", immediate: Boolean = false) {
+    fun requestRedraw(
+        reason: String = "unspecified",
+        immediate: Boolean = false,
+        invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full,
+    ) {
         if (immediate) {
-            synchronized(this) {
-                pendingReason = reason
+            val scopeToRun = synchronized(this) {
+                val pendingScope = pendingInvalidationScope ?: HistoryInvalidationScope.None
+                pendingReason = null
+                pendingInvalidationScope = null
                 redrawScheduled = false
                 mainHandler.removeCallbacks(redrawRunnable)
+                pendingScope.merge(invalidationScope)
             }
             logCanvasDebug("CanvasHistoryRedrawBridge") { "requestRedraw immediate reason=$reason" }
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                runRedraw(reason)
+                runRedraw(reason, scopeToRun)
             } else {
-                mainHandler.post { runRedraw(reason) }
+                mainHandler.post { runRedraw(reason, scopeToRun) }
             }
             return
         }
 
         val shouldSchedule = synchronized(this) {
             pendingReason = reason
+            pendingInvalidationScope = mergeScope(pendingInvalidationScope, invalidationScope)
             if (redrawScheduled) {
                 false
             } else {
@@ -49,7 +59,7 @@ internal class CanvasHistoryRedrawBridge(
     }
 
     fun onStrokesCommitted() {
-        requestRedraw(reason = "strokes-committed", immediate = true)
+        requestRedraw(reason = "strokes-committed")
     }
 
     fun onStrokesErased() {
@@ -61,16 +71,27 @@ internal class CanvasHistoryRedrawBridge(
     }
 
     private fun runPendingRedraw() {
-        val reason = synchronized(this) {
+        val pending = synchronized(this) {
             redrawScheduled = false
-            pendingReason.also { pendingReason = null }
-        } ?: "unspecified"
-        runRedraw(reason)
+            val reason = pendingReason ?: "unspecified"
+            val scope = pendingInvalidationScope ?: HistoryInvalidationScope.Full
+            pendingReason = null
+            pendingInvalidationScope = null
+            reason to scope
+        }
+        runRedraw(pending.first, pending.second)
     }
 
-    private fun runRedraw(reason: String) {
+    private fun runRedraw(reason: String, invalidationScope: HistoryInvalidationScope) {
         val historyCanvasView = historyCanvasViewProvider() ?: return
         logCanvasDebug("CanvasHistoryRedrawBridge") { "rebuildHistory reason=$reason" }
-        historyCanvasView.rebuildHistory()
+        historyCanvasView.rebuildHistory(invalidationScope)
+    }
+
+    private fun mergeScope(
+        left: HistoryInvalidationScope?,
+        right: HistoryInvalidationScope,
+    ): HistoryInvalidationScope {
+        return left?.merge(right) ?: right
     }
 }

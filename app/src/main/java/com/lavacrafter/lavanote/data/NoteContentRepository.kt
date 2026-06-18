@@ -343,7 +343,7 @@ class NoteContentRepository(
                 "imported_pdf_${UUID.randomUUID()}"
             }
             val safeFileName = if (sourceFileName.endsWith(".pdf", ignoreCase = true)) sourceFileName else "$sourceFileName.pdf"
-            val targetFileName = safeFileName.sanitizeFileName()
+            val targetFileName = pdfAssetsDir.uniqueFileName(safeFileName.sanitizeFileName().ifBlank { "imported.pdf" })
             val targetFile = File(pdfAssetsDir, targetFileName)
 
             try {
@@ -510,6 +510,41 @@ class NoteContentRepository(
             mutexFor(noteId).withLock {
                 val branchId = branchStore.activeBranchId(noteId)
                 strokeBranchStore.appendAdd(noteId, branchId, stroke)
+            }
+        }
+    }
+
+    override suspend fun appendMutations(noteId: Long, mutations: List<BranchNoteMutation>) {
+        if (mutations.isEmpty()) {
+            return
+        }
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                val groupedOperations = ArrayList<Pair<String, MutableList<NoteOperation>>>()
+                mutations.forEach { mutation ->
+                    val operation = when (mutation.type) {
+                        OpType.ADD -> {
+                            val stroke = mutation.stroke ?: return@forEach
+                            val strokeData = strokeManager.toStrokeData(stroke)
+                            if (strokeData.points.isEmpty()) {
+                                android.util.Log.w(TAG, "appendMutations skipped empty points noteId=$noteId branchId=${mutation.branchId} strokeId=${stroke.id}")
+                                return@forEach
+                            }
+                            NoteOperation(type = OpType.ADD, stroke = strokeData)
+                        }
+                        OpType.REMOVE_MANY -> NoteOperation(type = OpType.REMOVE_MANY, targetIds = mutation.targetIds)
+                        OpType.CLEAR -> NoteOperation(type = OpType.CLEAR)
+                    }
+                    val bucket = groupedOperations.lastOrNull()?.takeIf { it.first == mutation.branchId }?.second
+                    if (bucket != null) {
+                        bucket += operation
+                    } else {
+                        groupedOperations += mutation.branchId to mutableListOf(operation)
+                    }
+                }
+                groupedOperations.forEach { (branchId, operations) ->
+                    strokeBranchStore.appendOperations(noteId, branchId, operations)
+                }
             }
         }
     }
@@ -687,6 +722,20 @@ class NoteContentRepository(
 
 private fun String.sanitizeFileName(): String {
     return replace(Regex("[^A-Za-z0-9._-]"), "_")
+}
+
+private fun File.uniqueFileName(preferredName: String): String {
+    val safeName = preferredName.ifBlank { "imported.pdf" }
+    val dotIndex = safeName.lastIndexOf('.').takeIf { it > 0 }
+    val baseName = dotIndex?.let { safeName.substring(0, it) } ?: safeName
+    val extension = dotIndex?.let { safeName.substring(it) }.orEmpty()
+    var candidate = safeName
+    var suffix = 1
+    while (File(this, candidate).exists()) {
+        candidate = "$baseName-$suffix$extension"
+        suffix += 1
+    }
+    return candidate
 }
 
 internal fun normalizedSupportedImageExtension(extension: String?): String? {

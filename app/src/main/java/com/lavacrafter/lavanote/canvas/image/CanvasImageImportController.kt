@@ -18,8 +18,8 @@ limitations under the License.
 
 import android.net.Uri
 import com.lavacrafter.notes.canvas.CanvasDocumentState
-import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.ImageObjectData
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +34,7 @@ internal class CanvasImageImportController(
     private val documentState: CanvasDocumentState,
     private val historyController: CanvasHistoryController,
     private val historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
-    private val historyRedrawBridge: CanvasHistoryRedrawBridge,
+    private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val currentBranchIdProvider: () -> String,
     private val flushPersistence: suspend () -> Unit,
     private val scope: CoroutineScope,
@@ -67,11 +67,12 @@ internal class CanvasImageImportController(
 
                 if (documentState.activeInkBranchId == branchId) {
                     documentState.imageObjects.add(result.imageObject)
+                    documentState.bumpLayoutRevision()
                     synchronized(documentState.drawingData.lock) {
                         historyController.addUndoAction(com.lavacrafter.notes.data.HistoryAction.AddImageObject(result.imageObject))
                         historyController.clearRedo()
                     }
-                    historyRedrawBridge.onSelectionMutated()
+                    historyRedrawScheduler.requestRedraw("selection-mutated")
                     onImported(result.imageObject)
                 }
             } catch (throwable: Throwable) {

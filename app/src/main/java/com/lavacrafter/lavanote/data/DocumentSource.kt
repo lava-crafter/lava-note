@@ -112,6 +112,16 @@ interface DocumentSource {
 
     suspend fun appendAdd(noteId: Long, stroke: Stroke)
 
+    suspend fun appendMutations(noteId: Long, mutations: List<BranchNoteMutation>) {
+        mutations.forEach { mutation ->
+            when (mutation.type) {
+                OpType.ADD -> mutation.stroke?.let { stroke -> appendAdd(noteId, mutation.branchId, stroke) }
+                OpType.REMOVE_MANY -> appendRemoveMany(noteId, mutation.branchId, mutation.targetIds)
+                OpType.CLEAR -> appendClear(noteId, mutation.branchId)
+            }
+        }
+    }
+
     suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
         appendAdd(noteId, stroke)
     }

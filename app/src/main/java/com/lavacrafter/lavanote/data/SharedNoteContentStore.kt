@@ -71,7 +71,11 @@ class SharedNoteContentStore(
         noteId: Long,
         pageContents: List<PageContentData>,
     ): List<PageContentData> {
-        if (pageContents.none { it.type == PageContentType.PDF && !it.sourcePath.isNullOrBlank() }) {
+        val pdfEntries = pageContents.filter { it.type == PageContentType.PDF && !it.sourcePath.isNullOrBlank() }
+        if (pdfEntries.isEmpty()) {
+            return pageContents
+        }
+        if (pdfEntries.all { it.sourcePageWidth > 0f && it.sourcePageHeight > 0f }) {
             return pageContents
         }
 
@@ -80,6 +84,9 @@ class SharedNoteContentStore(
         var changed = false
         val refreshed = pageContents.map { entry ->
             if (entry.type != PageContentType.PDF || entry.sourcePath.isNullOrBlank()) {
+                return@map entry
+            }
+            if (entry.sourcePageWidth > 0f && entry.sourcePageHeight > 0f) {
                 return@map entry
             }
 

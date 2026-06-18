@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 
 @Stable
 internal class CanvasFastScrollState(
@@ -41,16 +42,22 @@ internal class CanvasFastScrollState(
     private var lastScrollSampleOffsetY by lastScrollSampleOffsetYState
 
     fun scrollProgress(
-        offsetY: Float,
+        viewportTopDocument: Double,
         documentHeightPx: Float?,
         currentScale: Float,
         viewportHeight: Float,
         topAnchorY: Float,
     ): Float {
         val documentHeight = documentHeightPx?.coerceAtLeast(0f) ?: return 0f
-        val visibleHeightPx = (viewportHeight - topAnchorY).coerceAtLeast(1f)
-        val scrollRangePx = (documentHeight * currentScale - visibleHeightPx).coerceAtLeast(0f)
-        return if (scrollRangePx <= 0f) 0f else ((topAnchorY - offsetY) / scrollRangePx).coerceIn(0f, 1f)
+        val safeScale = currentScale.coerceAtLeast(0.001f)
+        val minDocumentTop = -topAnchorY.toDouble() / safeScale.toDouble()
+        val maxDocumentTop = documentHeight.toDouble() - viewportHeight.toDouble() / safeScale.toDouble()
+        val documentRange = (maxDocumentTop - minDocumentTop).coerceAtLeast(0.0)
+        return if (documentRange <= 0.0) {
+            0f
+        } else {
+            ((viewportTopDocument - minDocumentTop) / documentRange).toFloat().coerceIn(0f, 1f)
+        }
     }
 
     fun updateVisibility(offsetY: Float, isTransforming: Boolean, flingActive: Boolean, nowMs: Long = SystemClock.uptimeMillis()) {
@@ -113,28 +120,32 @@ internal class CanvasFastScrollState(
 
     fun applyProgress(
         progress: Float,
-        currentOffsetX: Float,
         currentScale: Float,
         viewportWidth: Float,
         viewportHeight: Float,
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
         viewportController: CanvasViewportController,
-        setOffsets: (Offset) -> Unit,
+        applyViewportPosition: (PreciseViewportPosition) -> Unit,
         nowMs: Long = SystemClock.uptimeMillis(),
     ) {
-        onProgressChange(
+        viewportController.positionForFastScrollProgress(
             progress = progress,
-            currentOffsetX = currentOffsetX,
             currentScale = currentScale,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight,
             toolbarHeightPx = toolbarHeightPx,
             canvasTopGapPx = canvasTopGapPx,
-            resolveOffset = viewportController::offsetForFastScrollProgress,
-            setOffsets = setOffsets,
-            nowMs = nowMs,
-        )
+        )?.let { position ->
+            visible = true
+            applyViewportPosition(position)
+            updateVisibility(
+                offsetY = PreciseViewport.offsetY(position),
+                isTransforming = false,
+                flingActive = true,
+                nowMs = nowMs,
+            )
+        }
     }
 
     fun onPageSelected(
@@ -161,30 +172,26 @@ internal class CanvasFastScrollState(
 
     fun applyPageSelection(
         pageIndex: Int,
-        currentOffsetX: Float,
         currentScale: Float,
         viewportWidth: Float,
         viewportHeight: Float,
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
         viewportController: CanvasViewportController,
-        setOffsets: (Offset) -> Unit,
+        applyViewportPosition: (PreciseViewportPosition) -> Unit,
         onPageSelectedCallback: () -> Unit = {},
     ) {
-        this.onPageSelected(
+        viewportController.positionForPageIndex(
             pageIndex = pageIndex,
-            currentOffsetX = currentOffsetX,
             currentScale = currentScale,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight,
             toolbarHeightPx = toolbarHeightPx,
             canvasTopGapPx = canvasTopGapPx,
-            resolveOffset = viewportController::offsetForPageIndex,
-            setOffsets = {
-                setOffsets(it)
+        )?.let { position ->
+            applyViewportPosition(position)
                 onPageSelectedCallback()
-            },
-        )
+        }
     }
 }
 

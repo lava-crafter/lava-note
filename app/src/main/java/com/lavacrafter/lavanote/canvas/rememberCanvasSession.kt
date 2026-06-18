@@ -26,6 +26,7 @@ import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.CanvasLoadController
+import com.lavacrafter.notes.canvas.history.CoalescingHistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
@@ -47,6 +48,7 @@ import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.MathEditorOperation
@@ -83,6 +85,9 @@ internal fun rememberCanvasSession(
     }
     val historyRedrawBridge = remember(noteId, historyCanvasViewProvider) {
         CanvasHistoryRedrawBridge(historyCanvasViewProvider)
+    }
+    val historyRedrawScheduler = remember(noteId, historyRedrawBridge) {
+        CoalescingHistoryRedrawScheduler(historyRedrawBridge)
     }
     val brushController = remember(noteId, appPreferences, brushState) {
         CanvasBrushController(state = brushState, appPreferences = appPreferences)
@@ -135,7 +140,7 @@ internal fun rememberCanvasSession(
             contentRepository = contentRepository,
             documentState = documentState,
             historyController = historyController,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = historyRedrawScheduler,
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             persistenceController = persistenceController,
@@ -150,20 +155,22 @@ internal fun rememberCanvasSession(
             viewportScroller = viewportScroller,
             defaultCanvasConfigProvider = { canvasConfig },
             canvasPageGapPxProvider = { canvasPageGapPx },
-            pageContentsProvider = { documentState.pageContents.toList() },
-            imageObjectsProvider = { documentState.imageObjects.toList() },
-            mathWidgetsProvider = { documentState.mathWidgets.toList() },
+            pageContentsProvider = { documentState.pageContents },
+            imageObjectsProvider = { documentState.imageObjects },
+            mathWidgetsProvider = { documentState.mathWidgets },
+            layoutRevisionProvider = { documentState.layoutRevision },
             strokePageCountProvider = {
-                synchronized(documentState.drawingData.lock) {
-                    (documentState.drawingData.strokes.maxOfOrNull { it.pageIndex } ?: -1) + 1
-                }
+                documentState.drawingData.maxPageIndex() + 1
             },
             noteDao = noteDao,
             persistChanges = persistenceController::persistChanges,
             historyCanvasViewProvider = historyCanvasViewProvider,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = historyRedrawScheduler,
             onViewportFlingFinished = {
-                historyRedrawBridge.requestRedraw(reason = "viewport-fling-finished")
+                historyRedrawScheduler.requestRedraw(
+                    reason = "viewport-fling-finished",
+                    invalidationScope = HistoryInvalidationScope.None,
+                )
             },
         )
     }
@@ -176,27 +183,27 @@ internal fun rememberCanvasSession(
             persistChanges = persistenceController::persistChanges,
         )
     }
-    val inkBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawBridge, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
+    val inkBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
         InkBranchController(
             noteId = noteId,
             contentRepository = contentRepository,
             documentState = documentState,
             historyController = historyController,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = historyRedrawScheduler,
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             persistenceController = persistenceController,
             historyCanvasViewProvider = historyCanvasViewProvider,
         )
     }
-    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, persistenceController, scope) {
+    val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, historyRedrawScheduler, persistenceController, scope) {
         CanvasImageImportController(
             noteId = noteId,
             contentRepository = contentRepository,
             documentState = documentState,
             historyController = historyController,
             historyCanvasViewProvider = historyCanvasViewProvider,
-            historyRedrawBridge = historyRedrawBridge,
+            historyRedrawScheduler = historyRedrawScheduler,
             currentBranchIdProvider = { documentState.activeInkBranchId },
             flushPersistence = { persistenceController.flushForBranchMutation() },
             scope = scope,
@@ -251,6 +258,7 @@ internal fun rememberCanvasSession(
         imageSelectionController = imageSelectionController,
         selectionSessionController = selectionSessionController,
         brushController = brushController,
+        historyRedrawScheduler = historyRedrawScheduler,
         pdfImportController = pdfImportController,
         dialogState = dialogState,
         persistenceController = persistenceController,

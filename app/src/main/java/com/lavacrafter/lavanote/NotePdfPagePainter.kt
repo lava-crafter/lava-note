@@ -92,13 +92,11 @@ internal class NotePdfPagePainter(context: Context) {
                     noteId = noteId,
                     drawingData = drawingData,
                     pageLayout = pageLayout,
+                    pageSpec = pageSpec,
                     canvasConfig = canvasConfig,
                     pageContents = pageContents,
                     imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
-                    pageTop = pageSpec.topPx,
-                    pageWidth = pageSpec.widthPx,
-                    pageHeight = pageSpec.heightPx,
                 )
             } finally {
                 if (layerSaveCount >= 0) {
@@ -161,29 +159,28 @@ internal class NotePdfPagePainter(context: Context) {
         noteId: Long,
         drawingData: DrawingData,
         pageLayout: PageLayout,
+        pageSpec: PageSpec,
         canvasConfig: CanvasConfig,
         pageContents: List<PageContentData>,
         imageObjects: List<ImageObjectData>,
         noteContentFileStore: NoteContentFileStore?,
-        pageTop: Float,
-        pageWidth: Float,
-        pageHeight: Float,
     ) {
+        val pageRect = pageLayout.pageRect(pageSpec)
         inkRenderer.render(
             canvas = canvas,
             state = InkHistoryRenderState(
                 drawingData = drawingData,
                 hiddenStrokeIds = emptySet(),
                 canvasConfig = canvasConfig,
-                canvasDimensions = Size(pageWidth.roundToInt().coerceAtLeast(1), pageHeight.roundToInt().coerceAtLeast(1)),
+                canvasDimensions = Size(pageSpec.widthPx.roundToInt().coerceAtLeast(1), pageSpec.heightPx.roundToInt().coerceAtLeast(1)),
                 pageLayout = pageLayout,
                 pageGapPx = pageLayout.pageGapPx,
                 viewportTransform = CanvasViewportTransform(
                     scale = 1f,
-                    offsetX = 0f,
-                    offsetY = -pageTop,
+                    offsetX = -pageRect.left,
+                    offsetY = -pageRect.top,
                 ),
-                viewportRect = RectF(0f, pageTop, pageWidth, pageTop + pageHeight),
+                viewportRect = RectF(pageRect),
                 contentRevision = drawingData.contentRevision,
                 noteId = noteId,
                 pageContents = pageContents,
