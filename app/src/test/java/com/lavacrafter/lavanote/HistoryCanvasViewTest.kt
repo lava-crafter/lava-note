@@ -222,6 +222,7 @@ class HistoryCanvasViewTest {
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
         return HistoryCanvasRenderInputs(
             drawingData = drawingData,
+            allowInteractiveTileMissRenders = false,
             canvasConfig = CanvasConfig(),
             canvasDimensions = Size(100, 100),
             viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),

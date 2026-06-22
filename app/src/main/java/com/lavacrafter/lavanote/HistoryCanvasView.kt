@@ -45,6 +45,7 @@ import kotlin.math.roundToInt
 
 data class HistoryCanvasRenderInputs(
     val drawingData: DrawingData,
+    val allowInteractiveTileMissRenders: Boolean,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size?,
     val viewportTransform: CanvasViewportTransform,
@@ -141,6 +142,7 @@ class HistoryCanvasView : View {
     private var lastViewportRectSampleUptimeMs: Long = 0L
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var applyingRenderInputs: Boolean = false
+    private var allowInteractiveTileMissRenders: Boolean = false
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
@@ -275,6 +277,10 @@ class HistoryCanvasView : View {
         try {
             if (drawingData !== inputs.drawingData) {
                 drawingData = inputs.drawingData
+                changed = true
+            }
+            if (allowInteractiveTileMissRenders != inputs.allowInteractiveTileMissRenders) {
+                allowInteractiveTileMissRenders = inputs.allowInteractiveTileMissRenders
                 changed = true
             }
             if (viewportTransform != inputs.viewportTransform) {
@@ -448,6 +454,7 @@ class HistoryCanvasView : View {
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
+            allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
             canvasConfig = canvasConfig,
             canvasDimensions = canvasDimensions,
             pageLayout = pageLayout,
@@ -548,6 +555,7 @@ class HistoryCanvasView : View {
             InkHistoryRenderState(
                 drawingData = currentDrawingData,
                 hiddenStrokeIds = hiddenStrokeIds,
+                allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
                 canvasConfig = canvasConfig,
                 canvasDimensions = canvasDimensions,
                 pageLayout = pageLayout,

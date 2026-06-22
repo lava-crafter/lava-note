@@ -395,6 +395,7 @@ private fun historyCanvasRenderInputs(
 ): HistoryCanvasRenderInputs {
     return HistoryCanvasRenderInputs(
         drawingData = contentState.drawingData,
+        allowInteractiveTileMissRenders = renderState.selectedToolType.allowsInteractiveTileMissRenders(),
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
         viewportTransform = renderState.viewportTransform,
@@ -407,4 +408,14 @@ private fun historyCanvasRenderInputs(
         imageObjects = contentState.imageObjects,
         noteContentFileStore = contentState.noteContentFileStore,
     )
+}
+
+private fun ToolType.allowsInteractiveTileMissRenders(): Boolean {
+    return when (this) {
+        ToolType.PEN,
+        ToolType.HIGHLIGHTER,
+        ToolType.ERASER,
+        ToolType.SHAPES -> true
+        ToolType.LASSO -> false
+    }
 }

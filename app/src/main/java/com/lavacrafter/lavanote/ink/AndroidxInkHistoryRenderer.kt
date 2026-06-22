@@ -39,6 +39,7 @@ import com.lavacrafter.notes.model.StrokeCoordinateSpace
 data class InkHistoryRenderState(
     val drawingData: DrawingData?,
     val hiddenStrokeIds: Set<Int>,
+    val allowInteractiveTileMissRenders: Boolean = false,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size? = null,
     val pageLayout: PageLayout?,

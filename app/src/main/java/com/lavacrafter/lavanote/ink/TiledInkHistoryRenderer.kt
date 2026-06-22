@@ -543,7 +543,13 @@ class TiledInkHistoryRenderer(
     }
 
     private fun shouldUseCachedTilesOnly(state: InkHistoryRenderState): Boolean {
-        return state.deferCacheMisses || state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive || state.viewportScaleUnsettled
+        if (state.deferCacheMisses || state.isFastScrolling) {
+            return true
+        }
+        if (!state.allowInteractiveTileMissRenders) {
+            return state.isInteracting || state.pdfZoomingOutActive || state.viewportScaleUnsettled
+        }
+        return false
     }
 
     private fun shouldRenderPriorityTile(state: InkHistoryRenderState, tileStrokeIds: Set<Int>): Boolean {

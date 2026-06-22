@@ -138,14 +138,111 @@ class TiledInkHistoryRendererTest {
         assertEquals(0, delegate.appendCallCount)
     }
 
+    @Test
+    fun interactingCacheMissWithoutAllowFlagDoesNotSynchronouslyRender() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                isInteracting = true,
+            ),
+        )
+
+        assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
+    }
+
+    @Test
+    fun interactingCacheMissWithAllowFlagRendersTiles() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                isInteracting = true,
+                allowInteractiveTileMissRenders = true,
+            ),
+        )
+
+        assertEquals(2, delegate.renderedViewportRects.size)
+    }
+
+    @Test
+    fun deferCacheMissesStillDoesNotRenderWithAllowFlag() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                isInteracting = true,
+                allowInteractiveTileMissRenders = true,
+                deferCacheMisses = true,
+            ),
+        )
+
+        assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
+    }
+
+    @Test
+    fun fastScrollingStillDoesNotRenderWithAllowFlag() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                allowInteractiveTileMissRenders = true,
+                isFastScrolling = true,
+            ),
+        )
+
+        assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
+    }
+
     private fun renderState(
         contentRevision: Long,
         tracker: HistoryDirtyRegionTracker,
         appendMutation: HistoryTileAppendMutation? = null,
+        allowInteractiveTileMissRenders: Boolean = false,
+        isInteracting: Boolean = false,
+        isFastScrolling: Boolean = false,
+        deferCacheMisses: Boolean = false,
     ): InkHistoryRenderState {
         return InkHistoryRenderState(
             drawingData = null,
             hiddenStrokeIds = emptySet(),
+            allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
             canvasConfig = CanvasConfig(),
             canvasDimensions = Size(200, 100),
             pageLayout = null,
@@ -153,8 +250,11 @@ class TiledInkHistoryRendererTest {
             viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
             renderScaleBucket = 1f,
             viewportRect = RectF(0f, 0f, 200f, 100f),
+            isInteracting = isInteracting,
+            isFastScrolling = isFastScrolling,
             contentRevision = contentRevision,
             pageBackgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication()),
+            deferCacheMisses = deferCacheMisses,
             historyTileInvalidation = tracker,
             historyTileAppendMutation = appendMutation,
         )
