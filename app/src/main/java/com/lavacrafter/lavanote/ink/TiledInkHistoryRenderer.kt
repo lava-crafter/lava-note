@@ -40,6 +40,11 @@ class TiledInkHistoryRenderer(
     maxCacheSizeKb: Int,
     private val scaleBucketStep: Float = 0.125f
 ) : InkHistoryRenderer {
+    internal data class VisibleTileDrawParams(
+        val sourceRect: Rect,
+        val destinationRect: RectF,
+    )
+
     private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private val imageObjectRenderer = ImageObjectRenderer()
 
@@ -184,10 +189,16 @@ class TiledInkHistoryRenderer(
                 continue
             }
             val renderDocumentRect = paddedRenderDocumentRect(tile.documentRect, documentBounds, scaleBucket)
+            val sourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, obtained.snapshot.bitmap)
+            val drawParams = visibleTileDrawParams(
+                sourceRect = sourceRect,
+                destinationRect = tile.screenRect,
+                visibleBounds = RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat()),
+            ) ?: continue
             canvas.drawBitmap(
                 obtained.snapshot.bitmap,
-                coreSourceRect(tile.documentRect, renderDocumentRect, obtained.snapshot.bitmap),
-                tile.screenRect,
+                drawParams.sourceRect,
+                drawParams.destinationRect,
                 bitmapPaint,
             )
             if (!obtained.currentForRequestedKey) {
@@ -599,6 +610,46 @@ class TiledInkHistoryRenderer(
         val right = ((coreDocumentRect.right - renderDocumentRect.left) * scaleX).roundToInt().coerceIn(left + 1, bitmap.width)
         val bottom = ((coreDocumentRect.bottom - renderDocumentRect.top) * scaleY).roundToInt().coerceIn(top + 1, bitmap.height)
         return Rect(left, top, right, bottom)
+    }
+
+    internal fun visibleTileDrawParams(
+        sourceRect: Rect,
+        destinationRect: RectF,
+        visibleBounds: RectF,
+    ): VisibleTileDrawParams? {
+        val fullWidth = destinationRect.width()
+        val fullHeight = destinationRect.height()
+        if (fullWidth <= 0f || fullHeight <= 0f) {
+            return null
+        }
+
+        val clippedDestinationRect = RectF(destinationRect)
+        if (!clippedDestinationRect.intersect(visibleBounds)) {
+            return null
+        }
+        if (clippedDestinationRect == destinationRect) {
+            return VisibleTileDrawParams(sourceRect = Rect(sourceRect), destinationRect = clippedDestinationRect)
+        }
+
+        val sourceWidth = sourceRect.width().toFloat().coerceAtLeast(1f)
+        val sourceHeight = sourceRect.height().toFloat().coerceAtLeast(1f)
+        val left = (sourceRect.left + ((clippedDestinationRect.left - destinationRect.left) / fullWidth) * sourceWidth)
+            .roundToInt()
+            .coerceIn(sourceRect.left, sourceRect.right - 1)
+        val top = (sourceRect.top + ((clippedDestinationRect.top - destinationRect.top) / fullHeight) * sourceHeight)
+            .roundToInt()
+            .coerceIn(sourceRect.top, sourceRect.bottom - 1)
+        val right = (sourceRect.left + ((clippedDestinationRect.right - destinationRect.left) / fullWidth) * sourceWidth)
+            .roundToInt()
+            .coerceIn(left + 1, sourceRect.right)
+        val bottom = (sourceRect.top + ((clippedDestinationRect.bottom - destinationRect.top) / fullHeight) * sourceHeight)
+            .roundToInt()
+            .coerceIn(top + 1, sourceRect.bottom)
+
+        return VisibleTileDrawParams(
+            sourceRect = Rect(left, top, right, bottom),
+            destinationRect = clippedDestinationRect,
+        )
     }
 
     private fun renderTileBitmap(

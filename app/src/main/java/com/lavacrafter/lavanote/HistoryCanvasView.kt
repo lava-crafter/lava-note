@@ -18,7 +18,9 @@ limitations under the License.
 
 import android.content.Context
 import android.content.ComponentCallbacks2
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.PorterDuff
 import android.os.SystemClock
 import android.graphics.RectF
 import android.util.Log
@@ -522,6 +524,7 @@ class HistoryCanvasView : View {
 
     override fun onDraw(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
+        clearOutsideDocumentBounds(canvas)
         val currentDrawingData = drawingData
         val currentRevision = currentDrawingData?.contentRevision ?: 0L
         if (currentRevision != lastLoggedContentRevision) {
@@ -598,6 +601,54 @@ class HistoryCanvasView : View {
             scheduleSettleInvalidateIfNeeded()
         } else {
             cancelSettleInvalidate()
+        }
+    }
+
+    private fun clearOutsideDocumentBounds(canvas: android.graphics.Canvas) {
+        val documentBounds = resolveDocumentBounds() ?: return
+        val screenDocumentBounds = RectF(documentBounds)
+        viewportTransform.documentToScreenMatrix().mapRect(screenDocumentBounds)
+        val viewBounds = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        if (viewBounds.isEmpty) {
+            return
+        }
+
+        val visibleDocumentBounds = RectF(screenDocumentBounds)
+        if (visibleDocumentBounds.isEmpty || !visibleDocumentBounds.intersect(viewBounds)) {
+            clearRect(canvas, viewBounds)
+            return
+        }
+
+        clearRect(canvas, viewBounds.left, viewBounds.top, viewBounds.right, visibleDocumentBounds.top)
+        clearRect(canvas, viewBounds.left, visibleDocumentBounds.bottom, viewBounds.right, viewBounds.bottom)
+        clearRect(canvas, viewBounds.left, visibleDocumentBounds.top, visibleDocumentBounds.left, visibleDocumentBounds.bottom)
+        clearRect(canvas, visibleDocumentBounds.right, visibleDocumentBounds.top, viewBounds.right, visibleDocumentBounds.bottom)
+    }
+
+    private fun resolveDocumentBounds(): RectF? {
+        val currentPageLayout = pageLayout
+        if (currentPageLayout != null) {
+            return RectF(0f, 0f, currentPageLayout.documentWidthPx, currentPageLayout.documentHeightPx)
+        }
+
+        val dimensions = canvasDimensions ?: canvasConfig.dimensions ?: return null
+        return RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
+    }
+
+    private fun clearRect(canvas: android.graphics.Canvas, rect: RectF) {
+        clearRect(canvas, rect.left, rect.top, rect.right, rect.bottom)
+    }
+
+    private fun clearRect(canvas: android.graphics.Canvas, left: Float, top: Float, right: Float, bottom: Float) {
+        if (left >= right || top >= bottom) {
+            return
+        }
+        val saveCount = canvas.save()
+        try {
+            canvas.clipRect(left, top, right, bottom)
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        } finally {
+            canvas.restoreToCount(saveCount)
         }
     }
 

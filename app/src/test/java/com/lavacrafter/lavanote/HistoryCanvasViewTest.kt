@@ -1,6 +1,9 @@
 package com.lavacrafter.notes
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.util.Size
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
@@ -30,6 +33,55 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class HistoryCanvasViewTest {
+    @Test
+    fun drawClearsOnlyOutsideDocumentBoundsWhenRendererDrawsNothing() {
+        val events = mutableListOf<String>()
+        val clearRects = mutableListOf<RectF>()
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer {
+                events += "render"
+            }
+        )
+        view.canvasDimensions = Size(2, 4)
+        view.setViewportTransform(CanvasViewportTransform(scale = 1f, offsetX = 2f, offsetY = 0f))
+        view.layout(0, 0, 4, 4)
+
+        val canvas = RecordingCanvas(
+            bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888),
+            events = events,
+            clearRects = clearRects,
+        )
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+
+        assertEquals(listOf(RectF(0f, 0f, 2f, 4f)), clearRects)
+        assertEquals(listOf("clear", "render"), events)
+    }
+
+    @Test
+    fun drawDoesNotClearInsideDocumentBoundsWhenDocumentFillsView() {
+        val events = mutableListOf<String>()
+        val clearRects = mutableListOf<RectF>()
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer {
+                events += "render"
+            }
+        )
+        view.canvasDimensions = Size(4, 4)
+        view.layout(0, 0, 4, 4)
+
+        val canvas = RecordingCanvas(
+            bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888),
+            events = events,
+            clearRects = clearRects,
+        )
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+
+        assertTrue(clearRects.isEmpty())
+        assertEquals(listOf("render"), events)
+    }
+
     @Test
     fun applyRenderInputsReportsChangesWithoutInvalidating() {
         val view = testHistoryCanvasView()
@@ -237,10 +289,10 @@ class HistoryCanvasViewTest {
         )
     }
 
-    private fun testHistoryCanvasView(): HistoryCanvasView {
+    private fun testHistoryCanvasView(historyRenderer: InkHistoryRenderer = FakeHistoryRenderer()): HistoryCanvasView {
         return HistoryCanvasView(
             context = RuntimeEnvironment.getApplication(),
-            historyRenderer = FakeHistoryRenderer(),
+            historyRenderer = historyRenderer,
         )
     }
 
@@ -248,6 +300,13 @@ class HistoryCanvasViewTest {
         target.javaClass.getDeclaredMethod(methodName).apply {
             isAccessible = true
             invoke(target)
+        }
+    }
+
+    private fun invokePrivate(target: Any, methodName: String, parameterType: Class<*>, argument: Any?) {
+        target.javaClass.getDeclaredMethod(methodName, parameterType).apply {
+            isAccessible = true
+            invoke(target, argument)
         }
     }
 
@@ -319,12 +378,34 @@ class HistoryCanvasViewTest {
         return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
     }
 
-    private class FakeHistoryRenderer : InkHistoryRenderer {
+    private class RecordingCanvas(
+        bitmap: Bitmap,
+        private val events: MutableList<String>,
+        private val clearRects: MutableList<RectF>,
+    ) : Canvas(bitmap) {
+        override fun clipRect(left: Float, top: Float, right: Float, bottom: Float): Boolean {
+            clearRects += RectF(left, top, right, bottom)
+            return super.clipRect(left, top, right, bottom)
+        }
+
+        override fun drawColor(color: Int, mode: PorterDuff.Mode) {
+            if (color == Color.TRANSPARENT && mode == PorterDuff.Mode.CLEAR) {
+                events += "clear"
+            }
+            super.drawColor(color, mode)
+        }
+    }
+
+    private class FakeHistoryRenderer(
+        private val onRender: (() -> Unit)? = null,
+    ) : InkHistoryRenderer {
         override fun render(
             canvas: Canvas,
             state: InkHistoryRenderState,
             strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
-        ) = Unit
+        ) {
+            onRender?.invoke()
+        }
     }
 
 }

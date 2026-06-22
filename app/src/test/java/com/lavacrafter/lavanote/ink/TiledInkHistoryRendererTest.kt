@@ -2,6 +2,8 @@ package com.lavacrafter.notes.ink
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Size
 import com.lavacrafter.notes.manager.Stroke
@@ -21,6 +23,37 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class TiledInkHistoryRendererTest {
+    @Test
+    fun oversizedTileDrawsAreClippedToVisibleCanvasBounds() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                canvasDimensions = Size(155, 40),
+                viewportTransform = CanvasViewportTransform(scale = 10f, offsetX = -750f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                viewportRect = RectF(75f, 0f, 115f, 40f),
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                DrawBitmapCall(src = Rect(75, 0, 100, 40), dst = RectF(0f, 0f, 250f, 400f)),
+                DrawBitmapCall(src = Rect(32, 0, 47, 40), dst = RectF(250f, 0f, 400f, 400f)),
+            ),
+            canvas.drawBitmapCalls,
+        )
+    }
+
     @Test
     fun rerenderRebuildsOnlyVisibleDirtyTile() {
         val delegate = CountingHistoryRenderer()
@@ -286,18 +319,22 @@ class TiledInkHistoryRendererTest {
         deferCacheMisses: Boolean = false,
         pdfZoomingOutActive: Boolean = false,
         viewportScaleUnsettled: Boolean = false,
+        canvasDimensions: Size = Size(200, 100),
+        viewportTransform: CanvasViewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+        renderScaleBucket: Float = 1f,
+        viewportRect: RectF = RectF(0f, 0f, 200f, 100f),
     ): InkHistoryRenderState {
         return InkHistoryRenderState(
             drawingData = null,
             hiddenStrokeIds = emptySet(),
             allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
             canvasConfig = CanvasConfig(),
-            canvasDimensions = Size(200, 100),
+            canvasDimensions = canvasDimensions,
             pageLayout = null,
             pageGapPx = 0f,
-            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
-            renderScaleBucket = 1f,
-            viewportRect = RectF(0f, 0f, 200f, 100f),
+            viewportTransform = viewportTransform,
+            renderScaleBucket = renderScaleBucket,
+            viewportRect = RectF(viewportRect),
             isInteracting = isInteracting,
             isFastScrolling = isFastScrolling,
             contentRevision = contentRevision,
@@ -356,6 +393,24 @@ class TiledInkHistoryRendererTest {
         ): Set<Int> {
             appendCallCount += 1
             return strokes.mapTo(linkedSetOf()) { it.id }
+        }
+    }
+
+    private data class DrawBitmapCall(
+        val src: Rect,
+        val dst: RectF,
+    )
+
+    private class RecordingBitmapCanvas(
+        bitmap: Bitmap,
+    ) : Canvas(bitmap) {
+        val drawBitmapCalls = ArrayList<DrawBitmapCall>()
+
+        override fun drawBitmap(bitmap: Bitmap, src: Rect?, dst: RectF, paint: Paint?) {
+            if (src != null) {
+                drawBitmapCalls += DrawBitmapCall(src = Rect(src), dst = RectF(dst))
+            }
+            super.drawBitmap(bitmap, src, dst, paint)
         }
     }
 }
