@@ -156,6 +156,8 @@ class TiledInkHistoryRenderer(
         }
         val requiredVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
         val renderedVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
+        val skippedTiles = ArrayList<HistoryRenderTile>()
+        val staleTiles = ArrayList<HistoryRenderTile>()
         var prioritySynchronousTiles = 0
 
         for (tile in visibleTiles) {
@@ -178,6 +180,7 @@ class TiledInkHistoryRenderer(
                 prioritySynchronousTiles += 1
             }
             if (obtained == null) {
+                skippedTiles += tile
                 continue
             }
             val renderDocumentRect = paddedRenderDocumentRect(tile.documentRect, documentBounds, scaleBucket)
@@ -187,6 +190,9 @@ class TiledInkHistoryRenderer(
                 tile.screenRect,
                 bitmapPaint,
             )
+            if (!obtained.currentForRequestedKey) {
+                staleTiles += tile
+            }
             if (obtained.currentForRequestedKey) {
                 obtained.snapshot.renderedStrokeIds.forEach { strokeId ->
                     if (strokeId in tileStrokeIds) {
@@ -195,6 +201,15 @@ class TiledInkHistoryRenderer(
                 }
             }
         }
+        logViewportTileAnomalies(
+            canvas = canvas,
+            state = renderState,
+            visibleTiles = visibleTiles,
+            skippedTiles = skippedTiles,
+            staleTiles = staleTiles,
+            useCachedTilesOnly = useCachedTilesOnly,
+            scaleBucket = scaleBucket,
+        )
         val fullyRenderedStrokeIds = renderedVisibleTileCountByStrokeId
             .filter { (strokeId, renderedTileCount) -> renderedTileCount >= (requiredVisibleTileCountByStrokeId[strokeId] ?: Int.MAX_VALUE) }
             .keys
@@ -428,6 +443,9 @@ class TiledInkHistoryRenderer(
                     }
                 }
             }
+            logHistoryTile(
+                "historyTile: cacheMissSkip ${tileSummary(tile)} stateRevision=${state.contentRevision} renderScaleBucket=$scaleBucket interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} deferCacheMisses=${state.deferCacheMisses} allowSync=$allowSynchronousRender"
+            )
             return null
         }
 
@@ -546,8 +564,11 @@ class TiledInkHistoryRenderer(
         if (state.deferCacheMisses || state.isFastScrolling) {
             return true
         }
+        if (state.pdfZoomingOutActive || state.viewportScaleUnsettled) {
+            return true
+        }
         if (!state.allowInteractiveTileMissRenders) {
-            return state.isInteracting || state.pdfZoomingOutActive || state.viewportScaleUnsettled
+            return state.isInteracting
         }
         return false
     }
@@ -648,6 +669,30 @@ class TiledInkHistoryRenderer(
         if (ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
             Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message)
         }
+    }
+
+    private fun logViewportTileAnomalies(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        visibleTiles: List<HistoryRenderTile>,
+        skippedTiles: List<HistoryRenderTile>,
+        staleTiles: List<HistoryRenderTile>,
+        useCachedTilesOnly: Boolean,
+        scaleBucket: Float,
+    ) {
+        if (skippedTiles.isEmpty() && staleTiles.isEmpty()) {
+            return
+        }
+        val leftEdgeSkipped = skippedTiles.filter { it.screenRect.intersectsVerticalEdge(0f) }
+        val rightEdgeSkipped = skippedTiles.filter { it.screenRect.intersectsVerticalEdge(canvas.width.toFloat()) }
+        val leftEdgeStale = staleTiles.filter { it.screenRect.intersectsVerticalEdge(0f) }
+        val rightEdgeStale = staleTiles.filter { it.screenRect.intersectsVerticalEdge(canvas.width.toFloat()) }
+        val visibleRangeSummary = visibleTiles.tileRangeSummary()
+        val skippedSummary = skippedTiles.take(4).joinToString(" | ") { tileSummary(it) }
+        val staleSummary = staleTiles.take(4).joinToString(" | ") { tileSummary(it) }
+        logHistoryTile(
+            "historyViewportTiles: visible=${visibleTiles.size} range=$visibleRangeSummary skipped=${skippedTiles.size} stale=${staleTiles.size} leftSkipped=${leftEdgeSkipped.size} rightSkipped=${rightEdgeSkipped.size} leftStale=${leftEdgeStale.size} rightStale=${rightEdgeStale.size} cacheOnly=$useCachedTilesOnly interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} deferCacheMisses=${state.deferCacheMisses} renderScaleBucket=$scaleBucket viewportRect=${state.viewportRect} skippedTiles=$skippedSummary staleTiles=$staleSummary"
+        )
     }
 
     private fun buildTileKey(
@@ -784,5 +829,20 @@ class TiledInkHistoryRenderer(
 
     private fun tileSummary(tile: HistoryRenderTile): String {
         return "tile=(${tile.tileX},${tile.tileY}) docRect=${tile.documentRect} screenRect=${tile.screenRect} origin=(${tile.tileOriginDocumentX},${tile.tileOriginDocumentY})"
+    }
+
+    private fun RectF.intersectsVerticalEdge(edgeX: Float): Boolean {
+        return left <= edgeX && right >= edgeX
+    }
+
+    private fun List<HistoryRenderTile>.tileRangeSummary(): String {
+        if (isEmpty()) {
+            return "empty"
+        }
+        val minTileX = minOf { it.tileX }
+        val maxTileX = maxOf { it.tileX }
+        val minTileY = minOf { it.tileY }
+        val maxTileY = maxOf { it.tileY }
+        return "x=$minTileX..$maxTileX,y=$minTileY..$maxTileY"
     }
 }

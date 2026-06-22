@@ -230,6 +230,52 @@ class TiledInkHistoryRendererTest {
         assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
     }
 
+    @Test
+    fun zoomingOutStillDoesNotRenderWithAllowFlag() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                allowInteractiveTileMissRenders = true,
+                pdfZoomingOutActive = true,
+            ),
+        )
+
+        assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
+    }
+
+    @Test
+    fun viewportScaleUnsettledStillDoesNotRenderWithAllowFlag() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                allowInteractiveTileMissRenders = true,
+                viewportScaleUnsettled = true,
+            ),
+        )
+
+        assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
+    }
+
     private fun renderState(
         contentRevision: Long,
         tracker: HistoryDirtyRegionTracker,
@@ -238,6 +284,8 @@ class TiledInkHistoryRendererTest {
         isInteracting: Boolean = false,
         isFastScrolling: Boolean = false,
         deferCacheMisses: Boolean = false,
+        pdfZoomingOutActive: Boolean = false,
+        viewportScaleUnsettled: Boolean = false,
     ): InkHistoryRenderState {
         return InkHistoryRenderState(
             drawingData = null,
@@ -254,6 +302,8 @@ class TiledInkHistoryRendererTest {
             isFastScrolling = isFastScrolling,
             contentRevision = contentRevision,
             pageBackgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication()),
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
             deferCacheMisses = deferCacheMisses,
             historyTileInvalidation = tracker,
             historyTileAppendMutation = appendMutation,
