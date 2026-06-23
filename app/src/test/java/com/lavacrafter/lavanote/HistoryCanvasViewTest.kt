@@ -34,7 +34,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class HistoryCanvasViewTest {
     @Test
-    fun drawClearsOnlyOutsideDocumentBoundsWhenRendererDrawsNothing() {
+    fun drawClearsFullViewBoundsWhenRendererDrawsNothing() {
         val events = mutableListOf<String>()
         val clearRects = mutableListOf<RectF>()
         val view = testHistoryCanvasView(
@@ -54,12 +54,12 @@ class HistoryCanvasViewTest {
 
         invokePrivate(view, "onDraw", Canvas::class.java, canvas)
 
-        assertEquals(listOf(RectF(0f, 0f, 2f, 4f)), clearRects)
+        assertEquals(listOf(RectF(0f, 0f, 4f, 4f)), clearRects)
         assertEquals(listOf("clear", "render"), events)
     }
 
     @Test
-    fun drawDoesNotClearInsideDocumentBoundsWhenDocumentFillsView() {
+    fun drawClearsFullViewBoundsWhenDocumentFillsView() {
         val events = mutableListOf<String>()
         val clearRects = mutableListOf<RectF>()
         val view = testHistoryCanvasView(
@@ -78,8 +78,8 @@ class HistoryCanvasViewTest {
 
         invokePrivate(view, "onDraw", Canvas::class.java, canvas)
 
-        assertTrue(clearRects.isEmpty())
-        assertEquals(listOf("render"), events)
+        assertEquals(listOf(RectF(0f, 0f, 4f, 4f)), clearRects)
+        assertEquals(listOf("clear", "render"), events)
     }
 
     @Test

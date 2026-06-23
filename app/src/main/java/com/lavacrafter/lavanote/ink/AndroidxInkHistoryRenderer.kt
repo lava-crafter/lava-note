@@ -69,6 +69,8 @@ data class InkHistoryRenderState(
     val onCacheMissDeferred: (() -> Unit)? = null,
     val onPdfHighQualityCatchUpNeeded: (() -> Unit)? = null,
     val onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null,
+    val historyFrameId: Long = 0L,
+    val onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     val historyTileInvalidation: HistoryTileInvalidation? = null,
     val historyTileAppendMutation: HistoryTileAppendMutation? = null,
 ) {
@@ -76,6 +78,22 @@ data class InkHistoryRenderState(
         pageContents.associateBy(PageContentData::pageIndex)
     }
 }
+
+data class HistoryTileFrameDiagnostics(
+    val frameId: Long,
+    val visibleTileCount: Int,
+    val visibleTileRange: String,
+    val renderedCurrentCount: Int,
+    val exactHitCount: Int,
+    val cacheMissSkipCount: Int,
+    val staleResultCount: Int,
+    val skippedTileCount: Int,
+    val staleTileCount: Int,
+    val interacting: Boolean,
+    val scaleUnsettled: Boolean,
+    val zoomOut: Boolean,
+    val viewportRect: RectF?,
+)
 
 data class HistoryTileAppendMutation(
     val addedStrokes: List<Stroke>,

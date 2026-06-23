@@ -14,6 +14,7 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -47,10 +48,33 @@ class TiledInkHistoryRendererTest {
 
         assertEquals(
             listOf(
-                DrawBitmapCall(src = Rect(75, 0, 100, 40), dst = RectF(0f, 0f, 250f, 400f)),
-                DrawBitmapCall(src = Rect(32, 0, 47, 40), dst = RectF(250f, 0f, 400f, 400f)),
+                DrawBitmapCall(src = Rect(0, 0, 100, 40), dst = RectF(-750f, 0f, 250f, 400f)),
+                DrawBitmapCall(src = Rect(32, 0, 87, 40), dst = RectF(250f, 0f, 800f, 400f)),
             ),
             canvas.drawBitmapCalls,
+        )
+    }
+
+    @Test
+    fun visibleTileDrawParamsKeepsOriginalSourceAndDestinationForPartiallyVisibleTiles() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        val params = renderer.visibleTileDrawParams(
+            sourceRect = Rect(32, 0, 87, 40),
+            destinationRect = RectF(250f, 0f, 800f, 400f),
+            visibleBounds = RectF(0f, 0f, 400f, 400f),
+        )
+
+        assertEquals(
+            TiledInkHistoryRenderer.VisibleTileDrawParams(
+                sourceRect = Rect(32, 0, 87, 40),
+                destinationRect = RectF(250f, 0f, 800f, 400f),
+            ),
+            params,
         )
     }
 
@@ -309,6 +333,34 @@ class TiledInkHistoryRendererTest {
         assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
     }
 
+    @Test
+    fun renderPublishesFrameDiagnostics() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                historyFrameId = 42L,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertNotNull(diagnostics)
+        assertEquals(42L, diagnostics?.frameId)
+        assertEquals(2, diagnostics?.visibleTileCount)
+        assertEquals(2, diagnostics?.renderedCurrentCount)
+        assertEquals(0, diagnostics?.cacheMissSkipCount)
+    }
+
     private fun renderState(
         contentRevision: Long,
         tracker: HistoryDirtyRegionTracker,
@@ -323,6 +375,8 @@ class TiledInkHistoryRendererTest {
         viewportTransform: CanvasViewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
         renderScaleBucket: Float = 1f,
         viewportRect: RectF = RectF(0f, 0f, 200f, 100f),
+        historyFrameId: Long = 0L,
+        onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     ): InkHistoryRenderState {
         return InkHistoryRenderState(
             drawingData = null,
@@ -342,6 +396,8 @@ class TiledInkHistoryRendererTest {
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
             deferCacheMisses = deferCacheMisses,
+            historyFrameId = historyFrameId,
+            onHistoryTileFrameDiagnostics = onHistoryTileFrameDiagnostics,
             historyTileInvalidation = tracker,
             historyTileAppendMutation = appendMutation,
         )

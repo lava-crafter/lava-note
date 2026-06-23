@@ -20,6 +20,7 @@ import android.content.Context
 import android.content.ComponentCallbacks2
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.os.SystemClock
 import android.graphics.RectF
@@ -37,6 +38,7 @@ import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.HistoryTileAppendMutation
+import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.ScrollDirection
 import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
@@ -143,6 +145,8 @@ class HistoryCanvasView : View {
     private var lastViewportRectSample: RectF? = null
     private var lastViewportRectSampleUptimeMs: Long = 0L
     private var lastLoggedPdfRenderStateSignature: String? = null
+    private var historyFrameId: Long = 0L
+    private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
     private var applyingRenderInputs: Boolean = false
     private var allowInteractiveTileMissRenders: Boolean = false
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
@@ -254,6 +258,15 @@ class HistoryCanvasView : View {
         }
 
     var onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null
+
+    private val historyDebugTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 28f
+    }
+    private val historyDebugBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(180, 0, 0, 0)
+        style = Paint.Style.FILL
+    }
 
     init {
         setWillNotDraw(false)
@@ -524,7 +537,8 @@ class HistoryCanvasView : View {
 
     override fun onDraw(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
-        clearOutsideDocumentBounds(canvas)
+        clearViewBounds(canvas)
+        historyFrameId += 1L
         val currentDrawingData = drawingData
         val currentRevision = currentDrawingData?.contentRevision ?: 0L
         if (currentRevision != lastLoggedContentRevision) {
@@ -552,6 +566,10 @@ class HistoryCanvasView : View {
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
             pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
+        )
+        latestHistoryTileDiagnostics = null
+        logHistoryFrame(
+            "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket viewportRect=$viewportRect"
         )
         historyRenderer.render(
             canvas,
@@ -585,9 +603,16 @@ class HistoryCanvasView : View {
                 onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
                 onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
                 onRenderedStrokeIds = onRenderedStrokeIds,
+                historyFrameId = historyFrameId,
+                onHistoryTileFrameDiagnostics = { latestHistoryTileDiagnostics = it },
                 historyTileInvalidation = historyDirtyRegionTracker,
                 historyTileAppendMutation = resolveHistoryTileAppendMutation(currentRevision),
             )
+        )
+        drawHistoryDebugOverlay(
+            canvas = canvas,
+            interacting = effectiveInteracting,
+            viewportScaleUnsettled = viewportScaleUnsettled,
         )
         if (canCommitHistoryInvalidationScopeAfterDraw(
                 effectiveInteracting = effectiveInteracting,
@@ -604,35 +629,41 @@ class HistoryCanvasView : View {
         }
     }
 
-    private fun clearOutsideDocumentBounds(canvas: android.graphics.Canvas) {
-        val documentBounds = resolveDocumentBounds() ?: return
-        val screenDocumentBounds = RectF(documentBounds)
-        viewportTransform.documentToScreenMatrix().mapRect(screenDocumentBounds)
-        val viewBounds = RectF(0f, 0f, width.toFloat(), height.toFloat())
-        if (viewBounds.isEmpty) {
-            return
-        }
-
-        val visibleDocumentBounds = RectF(screenDocumentBounds)
-        if (visibleDocumentBounds.isEmpty || !visibleDocumentBounds.intersect(viewBounds)) {
-            clearRect(canvas, viewBounds)
-            return
-        }
-
-        clearRect(canvas, viewBounds.left, viewBounds.top, viewBounds.right, visibleDocumentBounds.top)
-        clearRect(canvas, viewBounds.left, visibleDocumentBounds.bottom, viewBounds.right, viewBounds.bottom)
-        clearRect(canvas, viewBounds.left, visibleDocumentBounds.top, visibleDocumentBounds.left, visibleDocumentBounds.bottom)
-        clearRect(canvas, visibleDocumentBounds.right, visibleDocumentBounds.top, viewBounds.right, visibleDocumentBounds.bottom)
+    private fun clearViewBounds(canvas: android.graphics.Canvas) {
+        clearRect(canvas, 0f, 0f, width.toFloat(), height.toFloat())
     }
 
-    private fun resolveDocumentBounds(): RectF? {
-        val currentPageLayout = pageLayout
-        if (currentPageLayout != null) {
-            return RectF(0f, 0f, currentPageLayout.documentWidthPx, currentPageLayout.documentHeightPx)
+    private fun drawHistoryDebugOverlay(
+        canvas: android.graphics.Canvas,
+        interacting: Boolean,
+        viewportScaleUnsettled: Boolean,
+    ) {
+        if (!(BuildConfig.DEBUG && ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS)) {
+            return
         }
-
-        val dimensions = canvasDimensions ?: canvasConfig.dimensions ?: return null
-        return RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
+        val diagnostics = latestHistoryTileDiagnostics
+        val line1 = buildString {
+            append("HF#")
+            append(historyFrameId)
+            append(" I=")
+            append(if (interacting) 1 else 0)
+            append(" U=")
+            append(if (viewportScaleUnsettled) 1 else 0)
+            append(" RB=")
+            append(renderScaleBucket)
+        }
+        val line2 = if (diagnostics != null) {
+            "tiles ${diagnostics.visibleTileRange} v=${diagnostics.visibleTileCount} rc=${diagnostics.renderedCurrentCount} hit=${diagnostics.exactHitCount} skip=${diagnostics.cacheMissSkipCount} stale=${diagnostics.staleResultCount}"
+        } else {
+            "tiles pending"
+        }
+        val padding = 12f
+        val lineHeight = historyDebugTextPaint.fontSpacing
+        val widthPx = maxOf(historyDebugTextPaint.measureText(line1), historyDebugTextPaint.measureText(line2)) + padding * 2f
+        val heightPx = lineHeight * 2f + padding * 2f
+        canvas.drawRect(0f, 0f, widthPx, heightPx, historyDebugBackgroundPaint)
+        canvas.drawText(line1, padding, padding - historyDebugTextPaint.fontMetrics.ascent, historyDebugTextPaint)
+        canvas.drawText(line2, padding, padding - historyDebugTextPaint.fontMetrics.ascent + lineHeight, historyDebugTextPaint)
     }
 
     private fun clearRect(canvas: android.graphics.Canvas, rect: RectF) {
@@ -718,6 +749,12 @@ class HistoryCanvasView : View {
     private fun logDebug(message: String) {
         if (BuildConfig.DEBUG && ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
             Log.d("HistoryCanvasView", message)
+        }
+    }
+
+    private fun logHistoryFrame(message: String) {
+        if (BuildConfig.DEBUG && ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+            Log.d("LongNoteInk", message)
         }
     }
 
