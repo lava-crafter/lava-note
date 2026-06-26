@@ -48,11 +48,18 @@ class TiledInkHistoryRendererTest {
 
         assertEquals(
             listOf(
-                DrawBitmapCall(src = Rect(75, 0, 100, 40), dst = RectF(0f, 0f, 250f, 400f)),
-                DrawBitmapCall(src = Rect(32, 0, 47, 40), dst = RectF(250f, 0f, 400f, 400f)),
+                TransformedDrawBitmapCall(
+                    bitmapLeft = -75f,
+                    bitmapTop = -0f,
+                ),
+                TransformedDrawBitmapCall(
+                    bitmapLeft = -32f,
+                    bitmapTop = -0f,
+                ),
             ),
-            canvas.drawBitmapCalls,
+            canvas.transformedDrawBitmapCalls,
         )
+        assertEquals(emptyList<DrawBitmapCall>(), canvas.drawBitmapCalls)
     }
 
     @Test
@@ -165,6 +172,31 @@ class TiledInkHistoryRendererTest {
             TiledInkHistoryRenderer.VisibleTileDrawParams(
                 sourceRect = Rect(4, 51, 14, 59),
                 destinationRect = RectF(2f, 0f, 12f, 8.4f),
+            ),
+            params,
+        )
+    }
+
+    @Test
+    fun visibleTileBitmapDrawParamsConvertsClippedTileToCanvasTransform() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        val params = renderer.visibleTileBitmapDrawParams(
+            sourceRect = Rect(75, 0, 100, 40),
+            destinationRect = RectF(0f, 0f, 250f, 400f),
+        )
+
+        assertEquals(
+            TiledInkHistoryRenderer.VisibleTileBitmapDrawParams(
+                destinationRect = RectF(0f, 0f, 250f, 400f),
+                bitmapLeft = -75f,
+                bitmapTop = -0f,
+                scaleX = 10f,
+                scaleY = 10f,
             ),
             params,
         )
@@ -549,16 +581,30 @@ class TiledInkHistoryRendererTest {
         val dst: RectF,
     )
 
+    private data class TransformedDrawBitmapCall(
+        val bitmapLeft: Float,
+        val bitmapTop: Float,
+    )
+
     private class RecordingBitmapCanvas(
         bitmap: Bitmap,
     ) : Canvas(bitmap) {
         val drawBitmapCalls = ArrayList<DrawBitmapCall>()
+        val transformedDrawBitmapCalls = ArrayList<TransformedDrawBitmapCall>()
 
         override fun drawBitmap(bitmap: Bitmap, src: Rect?, dst: RectF, paint: Paint?) {
             if (src != null) {
                 drawBitmapCalls += DrawBitmapCall(src = Rect(src), dst = RectF(dst))
             }
             super.drawBitmap(bitmap, src, dst, paint)
+        }
+
+        override fun drawBitmap(bitmap: Bitmap, left: Float, top: Float, paint: Paint?) {
+            transformedDrawBitmapCalls += TransformedDrawBitmapCall(
+                bitmapLeft = left,
+                bitmapTop = top,
+            )
+            super.drawBitmap(bitmap, left, top, paint)
         }
     }
 }

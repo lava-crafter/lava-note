@@ -270,7 +270,9 @@ class HistoryCanvasView : View {
 
     init {
         setWillNotDraw(false)
-        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Software layer avoids unstable edge composition on some GPUs when the
+        // transparent history layer clears and then draws bitmap tiles.
+        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
             scheduleSnapshotInvalidate()
         }

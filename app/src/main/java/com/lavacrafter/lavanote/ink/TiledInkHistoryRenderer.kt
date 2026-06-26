@@ -47,6 +47,14 @@ class TiledInkHistoryRenderer(
         val destinationRect: RectF,
     )
 
+    internal data class VisibleTileBitmapDrawParams(
+        val destinationRect: RectF,
+        val bitmapLeft: Float,
+        val bitmapTop: Float,
+        val scaleX: Float,
+        val scaleY: Float,
+    )
+
     private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private val imageObjectRenderer = ImageObjectRenderer()
 
@@ -211,11 +219,11 @@ class TiledInkHistoryRenderer(
             val saveCount = canvas.save()
             try {
                 canvas.clipRect(visibleBounds)
-                canvas.drawBitmap(
-                    obtained.snapshot.bitmap,
-                    drawParams.sourceRect,
-                    drawParams.destinationRect,
-                    bitmapPaint,
+                drawVisibleTileBitmap(
+                    canvas = canvas,
+                    bitmap = obtained.snapshot.bitmap,
+                    sourceRect = drawParams.sourceRect,
+                    destinationRect = drawParams.destinationRect,
                 )
             } finally {
                 canvas.restoreToCount(saveCount)
@@ -773,6 +781,44 @@ class TiledInkHistoryRenderer(
             sourceRect = Rect(clippedSrcLeft, clippedSrcTop, clippedSrcRight, clippedSrcBottom),
             destinationRect = clippedDestinationRect,
         )
+    }
+
+    internal fun visibleTileBitmapDrawParams(
+        sourceRect: Rect,
+        destinationRect: RectF,
+    ): VisibleTileBitmapDrawParams? {
+        if (sourceRect.isEmpty || destinationRect.width() <= 0f || destinationRect.height() <= 0f) {
+            return null
+        }
+
+        return VisibleTileBitmapDrawParams(
+            destinationRect = RectF(destinationRect),
+            bitmapLeft = -sourceRect.left.toFloat(),
+            bitmapTop = -sourceRect.top.toFloat(),
+            scaleX = destinationRect.width() / sourceRect.width().coerceAtLeast(1).toFloat(),
+            scaleY = destinationRect.height() / sourceRect.height().coerceAtLeast(1).toFloat(),
+        )
+    }
+
+    private fun drawVisibleTileBitmap(
+        canvas: Canvas,
+        bitmap: Bitmap,
+        sourceRect: Rect,
+        destinationRect: RectF,
+    ) {
+        val drawParams = visibleTileBitmapDrawParams(
+            sourceRect = sourceRect,
+            destinationRect = destinationRect,
+        ) ?: return
+        val saveCount = canvas.save()
+        try {
+            canvas.clipRect(drawParams.destinationRect)
+            canvas.translate(drawParams.destinationRect.left, drawParams.destinationRect.top)
+            canvas.scale(drawParams.scaleX, drawParams.scaleY)
+            canvas.drawBitmap(bitmap, drawParams.bitmapLeft, drawParams.bitmapTop, bitmapPaint)
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
     }
 
     private fun renderTileBitmap(
