@@ -57,6 +57,8 @@ data class MathWidgetData(
     val dependency: MathWidgetDependencySpec? = null,
     val pageIndex: Int = 0,
     val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
+    val embedSourceWorkspacePageIndex: Int? = null,
+    val embedSourceWidgetIds: List<Long> = emptyList(),
 )
 
 @Serializable
@@ -165,6 +167,8 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         dependency = dependency,
         pageIndex = pageIndex,
         storageRole = storageRole,
+        embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex,
+        embedSourceWidgetIds = embedSourceWidgetIds,
     )
 }
 
@@ -195,6 +199,8 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         dependency = dependency,
         pageIndex = pageIndex.coerceAtLeast(0),
         storageRole = storageRole,
+        embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex?.coerceAtLeast(0),
+        embedSourceWidgetIds = embedSourceWidgetIds.filter { it > 0L }.distinct(),
     )
 }
 

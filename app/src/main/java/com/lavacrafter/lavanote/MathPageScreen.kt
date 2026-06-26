@@ -114,7 +114,6 @@ import com.lavacrafter.notes.math.createMathPageWidget
 import com.lavacrafter.notes.math.createMathPointWidget
 import com.lavacrafter.notes.math.createMathPointWidgetAt
 import com.lavacrafter.notes.math.createMathFunctionWidget
-import com.lavacrafter.notes.math.collectWorkspaceGeoObjects
 import com.lavacrafter.notes.math.isWorkspaceWidgetForMathPage
 import com.lavacrafter.notes.math.normalizeMathEmbedSelectionRect
 import com.lavacrafter.notes.math.requiresCanvasSelection
@@ -125,7 +124,7 @@ import com.lavacrafter.notes.math.northSouthAngleDegrees
 import com.lavacrafter.notes.math.resolveAngleLengthLineEnd
 import com.lavacrafter.notes.math.shortestAngleDelta
 import com.lavacrafter.notes.math.snapIntegerPointForStylus
-import com.lavacrafter.notes.math.syncEmbedWidgetsWithWorkspace
+import com.lavacrafter.notes.math.syncEmbedWidgetsWithWorkspaceWidgets
 import com.lavacrafter.notes.math.widgetIndexOrNull
 import com.lavacrafter.notes.math.toMathEditorRequest
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -343,9 +342,9 @@ fun MathPageScreen(
                 storageRole = MathWidgetStorageRole.WORKSPACE,
             )
         }
-        val syncedNonWorkspaceWidgets = syncEmbedWidgetsWithWorkspace(
+        val syncedNonWorkspaceWidgets = syncEmbedWidgetsWithWorkspaceWidgets(
             widgets = persistedNonWorkspaceWidgets,
-            workspaceGeoObjects = collectWorkspaceGeoObjects(workspaceWidgets),
+            workspaceWidgets = workspaceWidgets,
         )
         val widgetsSnapshot = workspaceWidgets + syncedNonWorkspaceWidgets
         persistedNonWorkspaceWidgets = syncedNonWorkspaceWidgets
@@ -759,7 +758,6 @@ fun MathPageScreen(
         mathWidgets.addAll(workspaceWidgets)
         selectedWidgetIndex = workspaceWidgets.lastIndex.takeIf { workspaceWidgets.isNotEmpty() }
         refreshOverlay()
-        persistMathWidgets()
     }
 
     BoxWithConstraints(

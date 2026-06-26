@@ -111,15 +111,22 @@ class MainActivity : ComponentActivity() {
                             arguments = listOf(navArgument("noteId") { type = NavType.LongType })
                         ) { backStackEntry ->
                             val noteId = backStackEntry.arguments?.getLong("noteId") ?: return@composable
+                            val pendingMathEmbedInsert by backStackEntry.savedStateHandle
+                                .getStateFlow<MathEmbedInsertPayload?>(MATH_EMBED_RESULT_STATE_KEY, null)
+                                .collectAsState()
+                            val mathRefreshToken by backStackEntry.savedStateHandle
+                                .getStateFlow(MATH_EMBED_REFRESH_TOKEN_STATE_KEY, 0L)
+                                .collectAsState()
                             CanvasScreen(
                                 noteId = noteId,
                                 strokeManager = strokeManager,
                                 contentRepository = contentRepository,
-                                pendingMathEmbedInsert = backStackEntry.savedStateHandle.get<MathEmbedInsertPayload>(MATH_EMBED_RESULT_STATE_KEY),
+                                pendingMathEmbedInsert = pendingMathEmbedInsert,
                                 onConsumePendingMathEmbedInsert = {
+                                    backStackEntry.savedStateHandle[MATH_EMBED_RESULT_STATE_KEY] = null
                                     backStackEntry.savedStateHandle.remove<MathEmbedInsertPayload>(MATH_EMBED_RESULT_STATE_KEY)
                                 },
-                                mathRefreshToken = backStackEntry.savedStateHandle.get<Long>(MATH_EMBED_REFRESH_TOKEN_STATE_KEY) ?: 0L,
+                                mathRefreshToken = mathRefreshToken,
                                 onNavigateToMathPage = { returnTarget ->
                                     backStackEntry.savedStateHandle[MATH_EMBED_RETURN_TARGET_STATE_KEY] = returnTarget
                                     navController.navigate("math/$noteId")

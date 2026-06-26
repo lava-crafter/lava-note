@@ -181,6 +181,31 @@ internal fun BoxScope.CanvasSurfaceLayer(
     val callbacksState = rememberUpdatedState(callbacks)
 
     AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            HistoryCanvasView(ctx).apply {
+                externalInvalidationDisabled = true
+                applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
+                callbacks.onHistoryCanvasViewCreated(this)
+            }
+        },
+        update = { view ->
+            view.externalInvalidationDisabled = true
+            view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
+            view.setViewportTransformPresentation(null)
+            view.setInteracting(renderState.isTransforming)
+            val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
+            if (renderState.appliedLoadVersion != renderState.loadVersion) {
+                callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
+                callbacks.onRequestHistoryRedraw("surface-load-version", true)
+            } else if (changed) {
+                callbacks.onRequestHistoryRedraw("surface-state", false)
+            }
+            callbacks.onHistoryCanvasViewCreated(view)
+        }
+    )
+
+    AndroidView(
         modifier = modifier.pointerInteropFilter { event -> callbacksState.value.onMathOverlayTouchEvent(event) },
         factory = { ctx ->
             MathOverlayView(ctx).apply {
@@ -230,31 +255,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 view.invalidate()
             }
             callbacks.onMathOverlayViewCreated(view)
-        }
-    )
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            HistoryCanvasView(ctx).apply {
-                externalInvalidationDisabled = true
-                applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
-                callbacks.onHistoryCanvasViewCreated(this)
-            }
-        },
-        update = { view ->
-            view.externalInvalidationDisabled = true
-            view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
-            view.setViewportTransformPresentation(null)
-            view.setInteracting(renderState.isTransforming)
-            val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
-            if (renderState.appliedLoadVersion != renderState.loadVersion) {
-                callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
-                callbacks.onRequestHistoryRedraw("surface-load-version", true)
-            } else if (changed) {
-                callbacks.onRequestHistoryRedraw("surface-state", false)
-            }
-            callbacks.onHistoryCanvasViewCreated(view)
         }
     )
 

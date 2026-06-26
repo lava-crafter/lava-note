@@ -54,6 +54,10 @@ class MathWidgetRenderer {
     private val measurementTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pointCoordinateFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pointCoordinateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val embedPlaceholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
     private val expressionCache = object : LinkedHashMap<String, Expression>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Expression>): Boolean {
             return size > 64
@@ -149,6 +153,10 @@ class MathWidgetRenderer {
             if (widget.axisVisible) {
                 drawAxes(canvas, widget, zoom, renderViewport)
             }
+            if (widget.embedSourceMissing) {
+                drawEmbedSourceMissingPlaceholder(canvas, widget, zoom, renderViewport)
+                return
+            }
             widget.geoObjects.forEach { geoObject ->
                 when (geoObject) {
                     is GeoObject.Point -> drawPoint(canvas, geoObject, zoom)
@@ -242,6 +250,24 @@ class MathWidgetRenderer {
                 drawPointCoordinateLabels(canvas, pointCoordinateLabels)
             }
         }
+    }
+
+    private fun drawEmbedSourceMissingPlaceholder(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF) {
+        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
+        val textSize = min(viewport.width(), viewport.height()).coerceAtLeast(1f) * 0.08f
+        embedPlaceholderPaint.style = Paint.Style.STROKE
+        embedPlaceholderPaint.strokeWidth = 2f * strokeScale
+        embedPlaceholderPaint.color = widget.frameColor
+        embedPlaceholderPaint.alpha = 180
+        canvas.drawLine(viewport.left, viewport.top, viewport.right, viewport.bottom, embedPlaceholderPaint)
+        canvas.drawLine(viewport.right, viewport.top, viewport.left, viewport.bottom, embedPlaceholderPaint)
+
+        embedPlaceholderPaint.style = Paint.Style.FILL
+        embedPlaceholderPaint.textSize = textSize.coerceIn(12f * strokeScale, 48f * strokeScale)
+        embedPlaceholderPaint.color = widget.axisColor
+        embedPlaceholderPaint.alpha = 220
+        canvas.drawText("数学源缺失", viewport.centerX(), viewport.centerY(), embedPlaceholderPaint)
+        embedPlaceholderPaint.alpha = 255
     }
 
     private fun drawBackground(canvas: Canvas, widget: MathWidget) {

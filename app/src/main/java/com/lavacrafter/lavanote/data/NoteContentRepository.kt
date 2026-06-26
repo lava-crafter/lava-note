@@ -27,6 +27,8 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.math.drawMathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
+import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.manager.Stroke
@@ -137,7 +139,9 @@ class NoteContentRepository(
         val pageSnapshot = DocumentPageSnapshot(
             pageIndex = pageIndex,
             strokes = result.strokes.filter { it.pageIndex == pageIndex },
-            mathWidgets = result.mathWidgets.filter { it.pageIndex == pageIndex }
+            mathWidgets = result.mathWidgets.filter { widget ->
+                widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(pageIndex)
+            }
         )
         android.util.Log.d(
             TAG,
@@ -146,12 +150,26 @@ class NoteContentRepository(
         pageSnapshot
     }
 
-    override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? {
-        var previewPath: String? = null
-        widgets.groupBy { it.pageIndex }.forEach { (pageIndex, pageWidgets) ->
-            previewPath = saveMathWidgets(noteId, pageIndex, pageWidgets)
+    override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val branchId = branchStore.activeBranchId(noteId)
+            val resolvedWidgets = resolveMathEmbedWidgets(widgets)
+            sharedContentStore.writeMathWidgets(noteId, resolvedWidgets)
+            val strokes = strokeBranchStore.readMergedStrokes(noteId, branchId)
+            android.util.Log.d(
+                TAG,
+                "saveMathWidgets noteId=$noteId branchId=$branchId full=${resolvedWidgets.size} strokesForPreview=${strokes.size}"
+            )
+            try {
+                generatePreview(noteId, strokes, resolvedWidgets)
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.w(TAG, "generatePreview for full math save failed noteId=$noteId branchId=$branchId", t)
+                null
+            }
         }
-        return previewPath
     }
 
     override suspend fun loadMathWidgets(noteId: Long): List<MathWidget> = withContext(Dispatchers.IO) {

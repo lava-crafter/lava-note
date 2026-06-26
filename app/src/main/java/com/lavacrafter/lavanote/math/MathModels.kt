@@ -54,9 +54,9 @@ private const val EXTENDED_LINE_BOUND_LENGTH = 100_000f
 @Serializable
 enum class MathWidgetInteractionMode {
     DIRECT,
-    EMBED,
     LOCKED,
-    FUNCTION
+    FUNCTION,
+    EMBED
 }
 
 @Serializable
@@ -490,6 +490,9 @@ data class MathWidget(
     val dependency: MathWidgetDependencySpec? = null,
     val pageIndex: Int = 0,
     val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
+    val embedSourceWorkspacePageIndex: Int? = null,
+    val embedSourceWidgetIds: List<Long> = emptyList(),
+    val embedSourceMissing: Boolean = false,
 ) {
     fun isEmbedWidget(): Boolean {
         return storageRole == MathWidgetStorageRole.EMBED || interactionMode == MathWidgetInteractionMode.EMBED
@@ -960,6 +963,8 @@ fun MathWidget.bodyRenderCacheKey(renderScale: Float, densityDpi: Int): String {
         append('|')
         append(axisColor)
         append('|')
+        append(embedSourceMissing)
+        append('|')
         append(bodyRenderContentVersion())
         append('|')
         transformValues.forEachIndexed { index, value ->
@@ -988,6 +993,8 @@ fun MathWidget.bodyRenderContentVersion(): Int {
         append(gridColor)
         append('|')
         append(axisColor)
+        append('|')
+        append(embedSourceMissing)
         append('|')
         geoObjects.forEach { geoObject ->
             append(geoObject.hashCode())

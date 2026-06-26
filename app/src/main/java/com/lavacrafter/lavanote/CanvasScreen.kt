@@ -468,8 +468,8 @@ fun CanvasScreen(
             noteLoading = false
         }
     }
-    LaunchedEffect(noteId, mathRefreshToken, noteLoading) {
-        if (mathRefreshToken == 0L || noteLoading) {
+    LaunchedEffect(noteId, mathRefreshToken, noteLoading, pendingMathEmbedInsert) {
+        if (mathRefreshToken == 0L || noteLoading || pendingMathEmbedInsert != null) {
             return@LaunchedEffect
         }
         val refreshedMathWidgets = try {
@@ -869,25 +869,30 @@ fun CanvasScreen(
             }
             val layout = pageLayout ?: return@LaunchedEffect
             val notePageRect = layout.pageRect(payload.returnTarget.notePageIndex) ?: return@LaunchedEffect
-            val embedBounds = computeDefaultMathEmbedBounds(
-                selectedRectInMathCoordinates = payload.selectedRect(),
-                notePageRect = notePageRect,
-                visibleDocumentRect = viewportRect,
-                viewportCenterInDocument = payload.returnTarget.viewportCenterInDocument(),
-            )
-            val workspaceWidgets = documentState.mathWidgets.filter { it.isWorkspaceWidgetForMathPage() }
-            val embedWidget = buildMathEmbedWidget(
-                workspaceWidgets = workspaceWidgets,
-                selectedRectInMathCoordinates = payload.selectedRect(),
-                notePageIndex = payload.returnTarget.notePageIndex,
-                boundsInDocument = embedBounds,
-            )
-            mathController.addMathWidgets(listOf(embedWidget))
-            val insertedWidgets = mathController.currentMathPageWidgets()
-            selectedMathWidgetIndex = insertedWidgets.indexOfFirst { it.id == embedWidget.id }.takeIf { it >= 0 }
-            mathOverlayBridge.onWidgetsChanged()
-            persistMathWidgets()
-            onConsumePendingMathEmbedInsert()
+            try {
+                val latestWidgets = contentRepository.loadMathWidgets(noteId)
+                val upsertResult = upsertMathEmbedWidget(
+                    widgets = latestWidgets,
+                    payload = payload,
+                    notePageRect = notePageRect,
+                    visibleDocumentRect = viewportRect,
+                )
+                val previewPath = contentRepository.saveMathWidgets(noteId, upsertResult.widgets)
+                onPreviewPathUpdated(previewPath)
+                documentState.replaceMathWidgets(upsertResult.widgets)
+                val insertedWidgets = mathController.currentMathPageWidgets()
+                selectedMathWidgetIndex = insertedWidgets
+                    .indexOfFirst { it.id == upsertResult.selectedWidgetId }
+                    .takeIf { it >= 0 }
+                mathOverlayBridge.onWidgetsChanged()
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.e("CanvasScreen", "upsert math embed failed noteId=$noteId", t)
+            } finally {
+                onConsumePendingMathEmbedInsert()
+            }
         }
 
         fun setMathSelectionPreview(previewWidgetIndex: Int?) {

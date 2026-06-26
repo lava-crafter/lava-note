@@ -8,6 +8,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -15,21 +17,16 @@ class MathContentModelsCompatibilityTest {
 
     @Test
     fun oldSnapshotWithoutStorageRole_decodesWithLegacyDefault() {
-        val legacyBytes = ProtoBuf.encodeToByteArray(
-            LegacyMathSnapshot.serializer(),
-            LegacyMathSnapshot(
-                widgets = listOf(
-                    LegacyMathWidgetData(
-                        id = 42L,
-                        bounds = RectSnapshot(10f, 20f, 30f, 40f),
-                        contentViewport = RectSnapshot(-5f, -6f, 5f, 6f),
-                        transform = MatrixSnapshot.identity(),
-                        geoObjects = emptyList(),
-                        interactionMode = MathWidgetInteractionMode.LOCKED,
-                        measurementDisplayMode = MathMeasurementDisplayMode.OFF,
-                        pageIndex = 3,
-                    ),
-                ),
+        val legacyBytes = encodeLegacySnapshot(
+            LegacyMathWidgetData(
+                id = 42L,
+                bounds = RectSnapshot(10f, 20f, 30f, 40f),
+                contentViewport = RectSnapshot(-5f, -6f, 5f, 6f),
+                transform = MatrixSnapshot.identity(),
+                geoObjects = emptyList(),
+                interactionMode = LegacyMathWidgetInteractionMode.LOCKED,
+                measurementDisplayMode = MathMeasurementDisplayMode.OFF,
+                pageIndex = 3,
             ),
         )
 
@@ -39,7 +36,38 @@ class MathContentModelsCompatibilityTest {
         assertEquals(42L, widget.id)
         assertEquals(3, widget.pageIndex)
         assertEquals(MathWidgetStorageRole.LEGACY, widget.storageRole)
+        assertEquals(MathWidgetInteractionMode.LOCKED, widget.interactionMode)
         assertNotNull(widget.contentViewport)
+        assertNull(widget.embedSourceWorkspacePageIndex)
+        assertTrue(widget.embedSourceWidgetIds.isEmpty())
+    }
+
+    @Test
+    fun oldSnapshotInteractionModeOrdinals_decodeToSameModes() {
+        val legacyBytes = encodeLegacySnapshot(
+            LegacyMathWidgetData(
+                id = 101L,
+                bounds = RectSnapshot(0f, 0f, 100f, 100f),
+                interactionMode = LegacyMathWidgetInteractionMode.LOCKED,
+            ),
+            LegacyMathWidgetData(
+                id = 102L,
+                bounds = RectSnapshot(0f, 0f, 100f, 100f),
+                interactionMode = LegacyMathWidgetInteractionMode.FUNCTION,
+            ),
+        )
+
+        val decoded = ProtoBuf.decodeFromByteArray(MathSnapshot.serializer(), legacyBytes)
+
+        assertEquals(MathWidgetInteractionMode.LOCKED, decoded.widgets[0].interactionMode)
+        assertEquals(MathWidgetInteractionMode.FUNCTION, decoded.widgets[1].interactionMode)
+    }
+
+    private fun encodeLegacySnapshot(vararg widgets: LegacyMathWidgetData): ByteArray {
+        return ProtoBuf.encodeToByteArray(
+            LegacyMathSnapshot.serializer(),
+            LegacyMathSnapshot(widgets = widgets.toList()),
+        )
     }
 
     @Serializable
@@ -66,8 +94,15 @@ class MathContentModelsCompatibilityTest {
         val label: String? = null,
         val showMeasurements: Boolean = true,
         val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
-        val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
+        val interactionMode: LegacyMathWidgetInteractionMode = LegacyMathWidgetInteractionMode.DIRECT,
         val dependency: com.lavacrafter.notes.math.MathWidgetDependencySpec? = null,
         val pageIndex: Int = 0,
     )
+
+    @Serializable
+    private enum class LegacyMathWidgetInteractionMode {
+        DIRECT,
+        LOCKED,
+        FUNCTION,
+    }
 }
