@@ -717,17 +717,61 @@ class TiledInkHistoryRenderer(
         destinationRect: RectF,
         visibleBounds: RectF,
     ): VisibleTileDrawParams? {
+        if (sourceRect.isEmpty) {
+            return null
+        }
+
         if (destinationRect.width() <= 0f || destinationRect.height() <= 0f) {
             return null
         }
 
-        if (!intersects(destinationRect, visibleBounds)) {
+        val clippedDestinationRect = RectF(destinationRect)
+        if (!clippedDestinationRect.intersect(visibleBounds) ||
+            clippedDestinationRect.width() <= 0f ||
+            clippedDestinationRect.height() <= 0f
+        ) {
             return null
         }
 
+        fun clipSourceAxis(
+            srcStart: Int,
+            srcEnd: Int,
+            dstStart: Float,
+            dstEnd: Float,
+            clippedDstStart: Float,
+            clippedDstEnd: Float,
+        ): Pair<Int, Int> {
+            val srcSize = srcEnd - srcStart
+            val dstSize = (dstEnd - dstStart).coerceAtLeast(0.001f)
+            val clippedSrcStart = (srcStart + ((clippedDstStart - dstStart) / dstSize) * srcSize)
+                .roundToInt()
+                .coerceIn(srcStart, srcEnd - 1)
+            val clippedSrcEnd = (srcEnd - ((dstEnd - clippedDstEnd) / dstSize) * srcSize)
+                .roundToInt()
+                .coerceIn(clippedSrcStart + 1, srcEnd)
+            return clippedSrcStart to clippedSrcEnd
+        }
+
+        val (clippedSrcLeft, clippedSrcRight) = clipSourceAxis(
+            srcStart = sourceRect.left,
+            srcEnd = sourceRect.right,
+            dstStart = destinationRect.left,
+            dstEnd = destinationRect.right,
+            clippedDstStart = clippedDestinationRect.left,
+            clippedDstEnd = clippedDestinationRect.right,
+        )
+        val (clippedSrcTop, clippedSrcBottom) = clipSourceAxis(
+            srcStart = sourceRect.top,
+            srcEnd = sourceRect.bottom,
+            dstStart = destinationRect.top,
+            dstEnd = destinationRect.bottom,
+            clippedDstStart = clippedDestinationRect.top,
+            clippedDstEnd = clippedDestinationRect.bottom,
+        )
+
         return VisibleTileDrawParams(
-            sourceRect = Rect(sourceRect),
-            destinationRect = RectF(destinationRect),
+            sourceRect = Rect(clippedSrcLeft, clippedSrcTop, clippedSrcRight, clippedSrcBottom),
+            destinationRect = clippedDestinationRect,
         )
     }
 

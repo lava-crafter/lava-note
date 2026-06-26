@@ -48,15 +48,15 @@ class TiledInkHistoryRendererTest {
 
         assertEquals(
             listOf(
-                DrawBitmapCall(src = Rect(0, 0, 100, 40), dst = RectF(-750f, 0f, 250f, 400f)),
-                DrawBitmapCall(src = Rect(32, 0, 87, 40), dst = RectF(250f, 0f, 800f, 400f)),
+                DrawBitmapCall(src = Rect(75, 0, 100, 40), dst = RectF(0f, 0f, 250f, 400f)),
+                DrawBitmapCall(src = Rect(32, 0, 47, 40), dst = RectF(250f, 0f, 400f, 400f)),
             ),
             canvas.drawBitmapCalls,
         )
     }
 
     @Test
-    fun visibleTileDrawParamsKeepsOriginalSourceAndDestinationForPartiallyVisibleTiles() {
+    fun visibleTileDrawParamsClipsRightEdgeTilesProportionally() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -71,8 +71,100 @@ class TiledInkHistoryRendererTest {
 
         assertEquals(
             TiledInkHistoryRenderer.VisibleTileDrawParams(
-                sourceRect = Rect(32, 0, 87, 40),
-                destinationRect = RectF(250f, 0f, 800f, 400f),
+                sourceRect = Rect(32, 0, 47, 40),
+                destinationRect = RectF(250f, 0f, 400f, 400f),
+            ),
+            params,
+        )
+    }
+
+    @Test
+    fun visibleTileDrawParamsClipsLeftEdgeTilesProportionally() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        val params = renderer.visibleTileDrawParams(
+            sourceRect = Rect(0, 0, 100, 40),
+            destinationRect = RectF(-750f, 0f, 250f, 400f),
+            visibleBounds = RectF(0f, 0f, 400f, 400f),
+        )
+
+        assertEquals(
+            TiledInkHistoryRenderer.VisibleTileDrawParams(
+                sourceRect = Rect(75, 0, 100, 40),
+                destinationRect = RectF(0f, 0f, 250f, 400f),
+            ),
+            params,
+        )
+    }
+
+    @Test
+    fun visibleTileDrawParamsKeepsFullyVisibleTileUnchanged() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        val params = renderer.visibleTileDrawParams(
+            sourceRect = Rect(5, 7, 45, 57),
+            destinationRect = RectF(10.25f, 20.5f, 50.25f, 70.5f),
+            visibleBounds = RectF(0f, 0f, 100f, 100f),
+        )
+
+        assertEquals(
+            TiledInkHistoryRenderer.VisibleTileDrawParams(
+                sourceRect = Rect(5, 7, 45, 57),
+                destinationRect = RectF(10.25f, 20.5f, 50.25f, 70.5f),
+            ),
+            params,
+        )
+    }
+
+    @Test
+    fun visibleTileDrawParamsClipsFractionalHorizontalEdgesProportionally() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        val params = renderer.visibleTileDrawParams(
+            sourceRect = Rect(10, 4, 20, 14),
+            destinationRect = RectF(-0.6f, 5f, 9.4f, 15f),
+            visibleBounds = RectF(0f, 0f, 8.4f, 20f),
+        )
+
+        assertEquals(
+            TiledInkHistoryRenderer.VisibleTileDrawParams(
+                sourceRect = Rect(11, 4, 19, 14),
+                destinationRect = RectF(0f, 5f, 8.4f, 15f),
+            ),
+            params,
+        )
+    }
+
+    @Test
+    fun visibleTileDrawParamsClipsVerticalEdgesProportionallyAndNonEmpty() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        val params = renderer.visibleTileDrawParams(
+            sourceRect = Rect(4, 50, 14, 60),
+            destinationRect = RectF(2f, -0.6f, 12f, 9.4f),
+            visibleBounds = RectF(0f, 0f, 20f, 8.4f),
+        )
+
+        assertEquals(
+            TiledInkHistoryRenderer.VisibleTileDrawParams(
+                sourceRect = Rect(4, 51, 14, 59),
+                destinationRect = RectF(2f, 0f, 12f, 8.4f),
             ),
             params,
         )
