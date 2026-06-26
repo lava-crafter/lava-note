@@ -83,12 +83,12 @@ class PreciseViewportTest {
             screenOriginDocumentX = 123.25,
             screenOriginDocumentY = 456.5,
         )
-        val point = floatArrayOf(8f, 12f)
+        val point = androidx.compose.ui.geometry.Offset(8f, 12f)
 
-        transform.screenToDocumentMatrix().mapPoints(point)
+        val mapped = transform.screenToDocument(point)
 
-        assertEquals(125.25f, point[0], 0.0001f)
-        assertEquals(459.5f, point[1], 0.0001f)
+        assertEquals(125.25f, mapped.x, 0.0001f)
+        assertEquals(459.5f, mapped.y, 0.0001f)
     }
 
     @Test

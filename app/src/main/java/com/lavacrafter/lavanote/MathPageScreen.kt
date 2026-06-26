@@ -87,6 +87,8 @@ import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathCircleDefinitionMode
 import com.lavacrafter.notes.math.MathCircleSettingsDialog
 import com.lavacrafter.notes.math.GraphOrientation
+import com.lavacrafter.notes.math.MathEmbedInsertPayload
+import com.lavacrafter.notes.math.MathEmbedReturnTarget
 import com.lavacrafter.notes.math.MathEditorDialog
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathEditorRequest
@@ -100,6 +102,7 @@ import com.lavacrafter.notes.math.MathTouchRouter
 import com.lavacrafter.notes.math.MathPointDefinitionMode
 import com.lavacrafter.notes.math.MathWidgetPickTarget
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.applyCanvasSelection
 import com.lavacrafter.notes.math.asPreview
 import com.lavacrafter.notes.math.defaultMathEditorRequest
@@ -111,6 +114,9 @@ import com.lavacrafter.notes.math.createMathPageWidget
 import com.lavacrafter.notes.math.createMathPointWidget
 import com.lavacrafter.notes.math.createMathPointWidgetAt
 import com.lavacrafter.notes.math.createMathFunctionWidget
+import com.lavacrafter.notes.math.collectWorkspaceGeoObjects
+import com.lavacrafter.notes.math.isWorkspaceWidgetForMathPage
+import com.lavacrafter.notes.math.normalizeMathEmbedSelectionRect
 import com.lavacrafter.notes.math.requiresCanvasSelection
 import com.lavacrafter.notes.math.selectionChangedComparedTo
 import com.lavacrafter.notes.math.chooseAdaptiveGridSpacing
@@ -119,6 +125,7 @@ import com.lavacrafter.notes.math.northSouthAngleDegrees
 import com.lavacrafter.notes.math.resolveAngleLengthLineEnd
 import com.lavacrafter.notes.math.shortestAngleDelta
 import com.lavacrafter.notes.math.snapIntegerPointForStylus
+import com.lavacrafter.notes.math.syncEmbedWidgetsWithWorkspace
 import com.lavacrafter.notes.math.widgetIndexOrNull
 import com.lavacrafter.notes.math.toMathEditorRequest
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -213,7 +220,8 @@ private fun normalizeMathWorkspaceWidget(widget: MathWidget): MathWidget {
     return widget.copy(
         backgroundColor = Color.TRANSPARENT,
         gridVisible = false,
-        axisVisible = false
+        axisVisible = false,
+        storageRole = MathWidgetStorageRole.WORKSPACE,
     )
 }
 
@@ -244,6 +252,8 @@ private fun initialMathWorkspaceScale(viewportWidth: Float, viewportHeight: Floa
 fun MathPageScreen(
     noteId: Long,
     contentRepository: DocumentSource,
+    returnTarget: MathEmbedReturnTarget?,
+    onConfirmEmbedSelection: (MathEmbedInsertPayload) -> Unit,
     onNavigateBack: () -> Unit,
     onPreviewPathUpdated: (String?) -> Unit
 ) {
@@ -256,6 +266,7 @@ fun MathPageScreen(
     val mathPageIndex = 0
     val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
+    var persistedNonWorkspaceWidgets by remember(noteId) { mutableStateOf<List<MathWidget>>(emptyList()) }
     var selectedWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var scale by remember(noteId) { mutableStateOf(-1f) }
@@ -276,6 +287,9 @@ fun MathPageScreen(
     var circleRadiusPreviewPinned by remember(noteId) { mutableStateOf(false) }
     var circleThirdPointPreviewPinned by remember(noteId) { mutableStateOf(false) }
     var angleLinePreviewPinned by remember(noteId) { mutableStateOf(false) }
+    var embedSelectionModeEnabled by remember(noteId) { mutableStateOf(false) }
+    var embedSelectionStartMathPoint by remember(noteId) { mutableStateOf<Offset?>(null) }
+    var embedSelectionCurrentMathPoint by remember(noteId) { mutableStateOf<Offset?>(null) }
     var mathEditorRequest by remember(noteId) {
         mutableStateOf(defaultMathEditorRequest(MathEditorOperation.FUNCTION, Offset.Zero, null, emptyList()))
     }
@@ -306,11 +320,38 @@ fun MathPageScreen(
     }
     val viewportTransformState = rememberUpdatedState(viewportTransform)
 
+    fun currentEmbedSelectionRect(): RectF? {
+        val start = embedSelectionStartMathPoint ?: return null
+        val end = embedSelectionCurrentMathPoint ?: return null
+        val rect = normalizeMathEmbedSelectionRect(start, end)
+        return rect.takeIf { it.width() > 1e-3f && it.height() > 1e-3f }
+    }
+
+    fun resetEmbedSelectionState(keepMode: Boolean = false) {
+        embedSelectionStartMathPoint = null
+        embedSelectionCurrentMathPoint = null
+        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+        if (!keepMode) {
+            embedSelectionModeEnabled = false
+        }
+    }
+
     fun persistMathWidgets() {
-        val widgetsSnapshot = mathWidgets.toList()
+        val workspaceWidgets = mathWidgets.map { widget ->
+            normalizeMathWorkspaceWidget(widget).copy(
+                pageIndex = mathPageIndex,
+                storageRole = MathWidgetStorageRole.WORKSPACE,
+            )
+        }
+        val syncedNonWorkspaceWidgets = syncEmbedWidgetsWithWorkspace(
+            widgets = persistedNonWorkspaceWidgets,
+            workspaceGeoObjects = collectWorkspaceGeoObjects(workspaceWidgets),
+        )
+        val widgetsSnapshot = workspaceWidgets + syncedNonWorkspaceWidgets
+        persistedNonWorkspaceWidgets = syncedNonWorkspaceWidgets
         persistenceScope.launch {
             try {
-                val previewPath = contentRepository.saveMathWidgets(noteId, mathPageIndex, widgetsSnapshot)
+                val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
                 onPreviewPathUpdated(previewPath)
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
@@ -394,7 +435,7 @@ fun MathPageScreen(
     }
 
     fun addMathWidget(widget: MathWidget) {
-        mathWidgets.add(widget)
+        mathWidgets.add(normalizeMathWorkspaceWidget(widget).copy(pageIndex = mathPageIndex))
         selectedWidgetIndex = mathWidgets.lastIndex
         refreshOverlay()
         persistMathWidgets()
@@ -404,13 +445,14 @@ fun MathPageScreen(
         if (index !in mathWidgets.indices) {
             return
         }
-        mathWidgets[index] = updater(mathWidgets[index])
+        mathWidgets[index] = normalizeMathWorkspaceWidget(updater(mathWidgets[index])).copy(pageIndex = mathPageIndex)
         selectedWidgetIndex = index
         refreshOverlay()
         persistMathWidgets()
     }
 
     fun openMathEditor(operation: MathEditorOperation) {
+        resetEmbedSelectionState()
         mathEditorOperation = operation
         mathEditorRequest = defaultMathEditorRequest(operation, Offset.Zero, selectedWidgetIndex, mathWidgets.toList())
         stylusPointPreviewPinned = false
@@ -430,6 +472,7 @@ fun MathPageScreen(
     }
 
     fun openPointSettings(widgetIndex: Int) {
+        resetEmbedSelectionState()
         if (!mathWidgets.getOrNull(widgetIndex).isPointWidget()) {
             return
         }
@@ -452,6 +495,7 @@ fun MathPageScreen(
     }
 
     fun openLineSettings(widgetIndex: Int) {
+        resetEmbedSelectionState()
         if (!mathWidgets.getOrNull(widgetIndex).isLineWidget()) {
             return
         }
@@ -474,6 +518,7 @@ fun MathPageScreen(
     }
 
     fun openCircleSettings(widgetIndex: Int) {
+        resetEmbedSelectionState()
         if (!mathWidgets.getOrNull(widgetIndex).isCircleWidget()) {
             return
         }
@@ -496,6 +541,7 @@ fun MathPageScreen(
     }
 
     fun openFunctionSettings(widgetIndex: Int) {
+        resetEmbedSelectionState()
         if (!mathWidgets.getOrNull(widgetIndex).isFunctionWidget()) {
             return
         }
@@ -574,6 +620,7 @@ fun MathPageScreen(
     }
 
     fun openMathEditorForWidget(widgetIndex: Int) {
+        resetEmbedSelectionState()
         val widget = mathWidgets.getOrNull(widgetIndex) ?: return
         if (widget.geoObjects.isEmpty()) {
             return
@@ -605,7 +652,10 @@ fun MathPageScreen(
                     val pageIndices = mathWidgets.indices.filter { mathWidgets[it].pageIndex == mathPageIndex }
                     val targetIndex = pageIndices.getOrNull(pageLocalIndex)
                     if (targetIndex != null) {
-                        mathWidgets[targetIndex] = updater(mathWidgets[targetIndex]).copy(pageIndex = mathPageIndex)
+                        mathWidgets[targetIndex] = updater(mathWidgets[targetIndex]).copy(
+                            pageIndex = mathPageIndex,
+                            storageRole = MathWidgetStorageRole.WORKSPACE,
+                        )
                     }
                 },
                 screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
@@ -687,18 +737,27 @@ fun MathPageScreen(
 
     LaunchedEffect(noteId) {
         val result = try {
-            contentRepository.loadPage(noteId, mathPageIndex)
+            contentRepository.loadNote(noteId)
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
             }
             android.util.Log.e("MathPageScreen", "loadNote failed noteId=$noteId", t)
-            com.lavacrafter.notes.data.DocumentPageSnapshot(pageIndex = mathPageIndex, strokes = emptyList(), mathWidgets = emptyList())
+            com.lavacrafter.notes.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
         }
 
+        persistedNonWorkspaceWidgets = result.mathWidgets.filterNot { it.isWorkspaceWidgetForMathPage() }
         mathWidgets.clear()
-        mathWidgets.addAll(result.mathWidgets.map { normalizeMathWorkspaceWidget(it).copy(pageIndex = mathPageIndex) })
-        selectedWidgetIndex = result.mathWidgets.lastIndex.takeIf { result.mathWidgets.isNotEmpty() }
+        val workspaceWidgets = result.mathWidgets
+            .filter { it.isWorkspaceWidgetForMathPage() }
+            .map {
+                normalizeMathWorkspaceWidget(it).copy(
+                    pageIndex = mathPageIndex,
+                    storageRole = MathWidgetStorageRole.WORKSPACE,
+                )
+            }
+        mathWidgets.addAll(workspaceWidgets)
+        selectedWidgetIndex = workspaceWidgets.lastIndex.takeIf { workspaceWidgets.isNotEmpty() }
         refreshOverlay()
         persistMathWidgets()
     }
@@ -757,6 +816,41 @@ fun MathPageScreen(
             val isDirectMathTool = isFingerTool || isStylusTool || isMouseTool
             val isHoverEvent = event.actionMasked == MotionEvent.ACTION_HOVER_ENTER || event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_EXIT
             val isPlacementSelection = showMathEditor && mathEditorRequest.requiresCanvasSelection()
+            if (embedSelectionModeEnabled) {
+                if (!isDirectMathTool || event.pointerCount != 1 || isHoverEvent) {
+                    return true
+                }
+                val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+                val documentPoint = viewportTransformState.value.screenToDocument(screenPoint)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        gestureMode = MathGestureMode.NONE
+                        activePanPointerId = event.getPointerId(actionIndex)
+                        embedSelectionStartMathPoint = documentPoint
+                        embedSelectionCurrentMathPoint = documentPoint
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val pointerIndex = event.findPointerIndex(activePanPointerId).takeIf { it != -1 } ?: actionIndex
+                        if (pointerIndex != -1) {
+                            embedSelectionCurrentMathPoint = viewportTransformState.value.screenToDocument(
+                                Offset(event.getX(pointerIndex), event.getY(pointerIndex)),
+                            )
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                        embedSelectionCurrentMathPoint = documentPoint
+                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                        return true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                        resetEmbedSelectionState(keepMode = true)
+                        return true
+                    }
+                }
+            }
             if (
                 !showMathEditor &&
                 pointSettingsWidgetIndex == null &&
@@ -1107,6 +1201,32 @@ fun MathPageScreen(
                     mathToolbarAction("线段", Icons.Default.HorizontalRule) { openMathEditor(MathEditorOperation.LINE) }
                     mathToolbarAction("圆", Icons.Default.Circle) { openMathEditor(MathEditorOperation.CIRCLE) }
                     mathToolbarAction("函数", Icons.Default.Functions) { openMathEditor(MathEditorOperation.FUNCTION) }
+                    FilledTonalButton(
+                        onClick = {
+                            showMathEditor = false
+                            stylusPointPreviewPinned = false
+                            circleRadiusPreviewPinned = false
+                            circleThirdPointPreviewPinned = false
+                            angleLinePreviewPinned = false
+                            setMathSelectionPreview(null)
+                            pointSettingsWidgetIndex = null
+                            pointSettingsPreviewWidget = null
+                            lineSettingsWidgetIndex = null
+                            lineSettingsPreviewWidget = null
+                            circleSettingsWidgetIndex = null
+                            circleSettingsPreviewWidget = null
+                            functionSettingsWidgetIndex = null
+                            functionSettingsPreviewWidget = null
+                            embedSelectionModeEnabled = true
+                            resetEmbedSelectionState(keepMode = true)
+                        },
+                        enabled = returnTarget != null,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
+                        Icon(imageVector = Icons.Default.ZoomIn, contentDescription = "嵌入", modifier = Modifier.padding(end = 8.dp))
+                        Text("嵌入")
+                    }
                     Box {
                         FilledTonalButton(
                             onClick = { axisMenuExpanded = true },
@@ -1239,6 +1359,69 @@ fun MathPageScreen(
                     }
                 }
 
+                if (embedSelectionModeEnabled) {
+                    Canvas(modifier = Modifier.fillMaxSize().zIndex(1f)) {
+                        currentEmbedSelectionRect()?.let { selectionRect ->
+                            val topLeft = viewportTransformState.value.documentToScreen(Offset(selectionRect.left, selectionRect.top))
+                            val bottomRight = viewportTransformState.value.documentToScreen(Offset(selectionRect.right, selectionRect.bottom))
+                            drawRect(
+                                color = ComposeColor(0x3342A5F5),
+                                topLeft = Offset(min(topLeft.x, bottomRight.x), min(topLeft.y, bottomRight.y)),
+                                size = Size(abs(bottomRight.x - topLeft.x), abs(bottomRight.y - topLeft.y)),
+                            )
+                            drawRect(
+                                color = ComposeColor(0xFF1E88E5),
+                                topLeft = Offset(min(topLeft.x, bottomRight.x), min(topLeft.y, bottomRight.y)),
+                                size = Size(abs(bottomRight.x - topLeft.x), abs(bottomRight.y - topLeft.y)),
+                                style = Stroke(width = 2.dp.toPx()),
+                            )
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 24.dp)
+                            .zIndex(2f),
+                        tonalElevation = 6.dp,
+                        shadowElevation = 2.dp,
+                        shape = MaterialTheme.shapes.large,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Button(
+                                onClick = {
+                                    val selectionRect = currentEmbedSelectionRect()
+                                    val target = returnTarget
+                                    if (selectionRect != null && target != null) {
+                                        onConfirmEmbedSelection(
+                                            MathEmbedInsertPayload(
+                                                returnTarget = target,
+                                                selectedRectLeft = selectionRect.left,
+                                                selectedRectTop = selectionRect.top,
+                                                selectedRectRight = selectionRect.right,
+                                                selectedRectBottom = selectionRect.bottom,
+                                            ),
+                                        )
+                                        resetEmbedSelectionState()
+                                    }
+                                },
+                                enabled = currentEmbedSelectionRect() != null && returnTarget != null,
+                            ) {
+                                Text("确认")
+                            }
+                            FilledTonalButton(onClick = { resetEmbedSelectionState(keepMode = true) }) {
+                                Text("重选")
+                            }
+                            FilledTonalButton(onClick = { resetEmbedSelectionState() }) {
+                                Text("取消")
+                            }
+                        }
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1316,13 +1499,14 @@ fun MathPageScreen(
                 onCreateWidgets = { newWidgets ->
                     if (newWidgets.isNotEmpty()) {
                         val normalizedWidgets = if (mathEditorOperation == MathEditorOperation.NEW_PAGE) {
-                            newWidgets
+                            newWidgets.map { it.copy(storageRole = MathWidgetStorageRole.WORKSPACE) }
                         } else {
                             newWidgets.map { widget ->
                                 widget.copy(
                                     backgroundColor = Color.TRANSPARENT,
                                     gridVisible = false,
-                                    axisVisible = false
+                                    axisVisible = false,
+                                    storageRole = MathWidgetStorageRole.WORKSPACE,
                                 )
                             }
                         }

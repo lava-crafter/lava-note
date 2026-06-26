@@ -25,6 +25,7 @@ import com.lavacrafter.notes.math.LineRepresentation
 import com.lavacrafter.notes.math.MathMeasurementDisplayMode
 import com.lavacrafter.notes.math.MathWidgetDependencySpec
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
+import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.MathWidget
 import kotlinx.serialization.Serializable
 
@@ -54,7 +55,8 @@ data class MathWidgetData(
     val measurementDisplayMode: MathMeasurementDisplayMode = MathMeasurementDisplayMode.HOVER_TAP_ONLY,
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     val dependency: MathWidgetDependencySpec? = null,
-    val pageIndex: Int = 0
+    val pageIndex: Int = 0,
+    val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
 )
 
 @Serializable
@@ -161,7 +163,8 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         measurementDisplayMode = measurementDisplayMode,
         interactionMode = interactionMode,
         dependency = dependency,
-        pageIndex = pageIndex
+        pageIndex = pageIndex,
+        storageRole = storageRole,
     )
 }
 
@@ -190,7 +193,8 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         showMeasurements = showMeasurements,
         interactionMode = interactionMode,
         dependency = dependency,
-        pageIndex = pageIndex.coerceAtLeast(0)
+        pageIndex = pageIndex.coerceAtLeast(0),
+        storageRole = storageRole,
     )
 }
 

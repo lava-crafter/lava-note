@@ -54,8 +54,17 @@ private const val EXTENDED_LINE_BOUND_LENGTH = 100_000f
 @Serializable
 enum class MathWidgetInteractionMode {
     DIRECT,
+    EMBED,
     LOCKED,
     FUNCTION
+}
+
+@Serializable
+enum class MathWidgetStorageRole {
+    LEGACY,
+    WORKSPACE,
+    NOTE_PAGE,
+    EMBED,
 }
 
 @Serializable
@@ -479,8 +488,21 @@ data class MathWidget(
     val showMeasurements: Boolean = true,
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     val dependency: MathWidgetDependencySpec? = null,
-    val pageIndex: Int = 0
+    val pageIndex: Int = 0,
+    val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
 ) {
+    fun isEmbedWidget(): Boolean {
+        return storageRole == MathWidgetStorageRole.EMBED || interactionMode == MathWidgetInteractionMode.EMBED
+    }
+
+    fun supportsFrameEditing(): Boolean {
+        return isEmbedWidget() || (interactionMode == MathWidgetInteractionMode.DIRECT && geoObjects.isEmpty())
+    }
+
+    fun supportsFrameRotation(): Boolean {
+        return interactionMode == MathWidgetInteractionMode.DIRECT && geoObjects.isEmpty()
+    }
+
     fun contentViewportOrDefault(): RectF {
         val viewport = contentViewport
         if (viewport != null && viewport.width() > 0f && viewport.height() > 0f) {
@@ -580,15 +602,12 @@ data class MathWidget(
     }
 
     fun hitTestFrameHandle(point: Offset, handleRadiusPx: Float, rotationHandleOffset: Float): MathWidgetFrameHandle {
-        if (interactionMode != MathWidgetInteractionMode.DIRECT) {
-            return MathWidgetFrameHandle.NONE
-        }
-        if (geoObjects.isNotEmpty()) {
+        if (!supportsFrameEditing()) {
             return MathWidgetFrameHandle.NONE
         }
         val positions = frameHandlePositions(rotationHandleOffset)
         return when {
-            distance(point, positions.rotation) <= handleRadiusPx -> MathWidgetFrameHandle.ROTATE
+            supportsFrameRotation() && distance(point, positions.rotation) <= handleRadiusPx -> MathWidgetFrameHandle.ROTATE
             distance(point, positions.topLeft) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_LEFT
             distance(point, positions.topCenter) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_CENTER
             distance(point, positions.topRight) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_RIGHT
@@ -620,6 +639,9 @@ data class MathWidget(
     }
 
     fun hitTestPointObject(point: Offset, hitRadiusPx: Float): Boolean {
+        if (isEmbedWidget()) {
+            return false
+        }
         geoObjects.forEach { geoObject ->
             if (geoObject is GeoObject.Point) {
                 val documentPoint = contentToDocument(Offset(geoObject.x, geoObject.y))
@@ -632,6 +654,9 @@ data class MathWidget(
     }
 
     fun hitTestGeometry(point: Offset, hitRadiusPx: Float): MathWidgetPickTarget? {
+        if (isEmbedWidget() && bounds.contains(point.x, point.y)) {
+            return MathWidgetPickTarget.Widget(widgetId = id)
+        }
         if (geoObjects.isEmpty()) {
             return if (hitTestBody(point)) {
                 MathWidgetPickTarget.Widget(widgetId = id)

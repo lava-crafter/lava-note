@@ -19,6 +19,11 @@ import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetRenderer
+import com.lavacrafter.notes.math.drawMathWidget
+import com.lavacrafter.notes.math.isRenderableOnMainNote
+import com.lavacrafter.notes.math.matchesCanvasNotePage
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -35,6 +40,7 @@ internal class NotePdfPagePainter(context: Context) {
     private val applicationContext = context.applicationContext
     private val inkRenderer = AndroidxInkHistoryRenderer()
     private val imageObjectRenderer = ImageObjectRenderer()
+    private val mathWidgetRenderer = MathWidgetRenderer()
     private val pdfiumBackend = PdfiumBackend(applicationContext)
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
@@ -46,6 +52,7 @@ internal class NotePdfPagePainter(context: Context) {
         canvas: Canvas,
         noteId: Long,
         drawingData: DrawingData,
+        mathWidgets: List<MathWidget>,
         pageLayout: PageLayout,
         pageSpec: PageSpec,
         canvasConfig: CanvasConfig,
@@ -97,6 +104,12 @@ internal class NotePdfPagePainter(context: Context) {
                     pageContents = pageContents,
                     imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
+                )
+                drawMathWidgets(
+                    canvas = canvas,
+                    pageLayout = pageLayout,
+                    pageSpec = pageSpec,
+                    mathWidgets = mathWidgets,
                 )
             } finally {
                 if (layerSaveCount >= 0) {
@@ -219,6 +232,37 @@ internal class NotePdfPagePainter(context: Context) {
                     fileStore = noteContentFileStore,
                     pageTopPx = pageTop,
                     scale = 1f,
+                )
+            }
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
+    }
+
+    private fun drawMathWidgets(
+        canvas: Canvas,
+        pageLayout: PageLayout,
+        pageSpec: PageSpec,
+        mathWidgets: List<MathWidget>,
+    ) {
+        val pageWidgets = mathWidgets.filter { widget ->
+            widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(pageSpec.index)
+        }
+        if (pageWidgets.isEmpty()) {
+            return
+        }
+        val pageRect = pageLayout.pageRect(pageSpec)
+        val visibleRect = RectF(pageRect)
+        val saveCount = canvas.save()
+        try {
+            canvas.translate(-pageRect.left, -pageRect.top)
+            canvas.clipRect(visibleRect)
+            pageWidgets.forEach { widget ->
+                canvas.drawMathWidget(
+                    widget = widget,
+                    viewport = visibleRect,
+                    zoom = 1f,
+                    renderer = mathWidgetRenderer,
                 )
             }
         } finally {

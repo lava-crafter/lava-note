@@ -267,11 +267,25 @@ class MathWidgetRenderer {
         framePaint.color = if (selected) widget.axisColor else widget.frameColor
         canvas.drawRect(bounds, framePaint)
 
-        if (selected && widget.interactionMode == MathWidgetInteractionMode.DIRECT) {
+        if (selected && widget.supportsFrameEditing()) {
             val positions = widget.frameHandlePositions(rotationHandleOffset = 32f * strokeScale)
             val handleRadius = 7f * strokeScale
-            canvas.drawLine(positions.topCenter.x, positions.topCenter.y, positions.rotation.x, positions.rotation.y, framePaint)
-            drawHandle(canvas, positions.rotation, handleRadius * 0.95f, strokeScale)
+            listOf(
+                positions.topLeft,
+                positions.topCenter,
+                positions.topRight,
+                positions.rightCenter,
+                positions.bottomRight,
+                positions.bottomCenter,
+                positions.bottomLeft,
+                positions.leftCenter,
+            ).forEach { position ->
+                drawHandle(canvas, position, handleRadius, strokeScale)
+            }
+            if (widget.supportsFrameRotation()) {
+                canvas.drawLine(positions.topCenter.x, positions.topCenter.y, positions.rotation.x, positions.rotation.y, framePaint)
+                drawHandle(canvas, positions.rotation, handleRadius * 0.95f, strokeScale)
+            }
         }
     }
 

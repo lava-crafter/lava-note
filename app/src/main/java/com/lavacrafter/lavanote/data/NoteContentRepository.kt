@@ -26,6 +26,7 @@ import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.math.drawMathWidget
+import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.manager.Stroke
@@ -151,6 +152,12 @@ class NoteContentRepository(
             previewPath = saveMathWidgets(noteId, pageIndex, pageWidgets)
         }
         return previewPath
+    }
+
+    override suspend fun loadMathWidgets(noteId: Long): List<MathWidget> = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            sharedContentStore.readMathWidgets(noteId)
+        }
     }
 
     override fun noteContentFileStore(): NoteContentFileStore = fileStore
@@ -626,7 +633,8 @@ class NoteContentRepository(
     }
 
     private fun generatePreview(noteId: Long, strokes: List<Stroke>, mathWidgets: List<MathWidget> = emptyList()): String? {
-        if (strokes.isEmpty() && mathWidgets.isEmpty()) {
+        val previewMathWidgets = mathWidgets.filter { it.isRenderableOnMainNote() }
+        if (strokes.isEmpty() && previewMathWidgets.isEmpty()) {
             android.util.Log.d(TAG, "generatePreview skipped noteId=$noteId no strokes/math")
             return null
         }
@@ -662,7 +670,7 @@ class NoteContentRepository(
             }
         }
 
-        mathWidgets.forEach { widget ->
+        previewMathWidgets.forEach { widget ->
             val widgetBounds = widget.bounds
             if (widgetBounds.width() > 0f && widgetBounds.height() > 0f) {
                 if (!hasBounds) {
@@ -677,7 +685,7 @@ class NoteContentRepository(
         if (!hasBounds || bounds.width() <= 0f || bounds.height() <= 0f) {
             android.util.Log.w(
                 TAG,
-                "generatePreview skipped noteId=$noteId invalid bounds strokes=${strokes.size} math=${mathWidgets.size} bounds=$bounds"
+                "generatePreview skipped noteId=$noteId invalid bounds strokes=${strokes.size} math=${previewMathWidgets.size} bounds=$bounds"
             )
             return null
         }
@@ -696,10 +704,10 @@ class NoteContentRepository(
             StrokePreviewRenderer.drawStroke(canvas, stroke)
         }
 
-        if (mathWidgets.isNotEmpty()) {
+        if (previewMathWidgets.isNotEmpty()) {
             val previewViewport = android.graphics.RectF(bounds)
             val mathRenderer = mathWidgetRenderer
-            mathWidgets.forEach { widget ->
+            previewMathWidgets.forEach { widget ->
                 canvas.drawMathWidget(widget, previewViewport, zoom = 1f, renderer = mathRenderer)
             }
         }
@@ -713,7 +721,7 @@ class NoteContentRepository(
         }
         android.util.Log.d(
             TAG,
-            "generatePreview success noteId=$noteId path=${previewFile.absolutePath} bytes=${previewFile.length()} strokes=${strokes.size} math=${mathWidgets.size} bounds=$bounds"
+            "generatePreview success noteId=$noteId path=${previewFile.absolutePath} bytes=${previewFile.length()} strokes=${strokes.size} math=${previewMathWidgets.size} bounds=$bounds"
         )
         bitmap.recycle()
         return previewFile.absolutePath

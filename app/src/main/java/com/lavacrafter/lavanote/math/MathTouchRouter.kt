@@ -181,7 +181,7 @@ class MathTouchRouter(
                 moveMathWidgetAnchor(widget, activeAnchorHit!!, delta)
             }
             activeFrameHandle == MathWidgetFrameHandle.MOVE -> {
-                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                if (!widget.supportsFrameEditing()) {
                     return true
                 }
                 hasMoved = true
@@ -190,7 +190,7 @@ class MathTouchRouter(
                 moveMathWidgetBy(widget, delta)
             }
             activeFrameHandle == MathWidgetFrameHandle.ROTATE -> {
-                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                if (!widget.supportsFrameRotation()) {
                     return true
                 }
                 hasMoved = true
@@ -199,7 +199,7 @@ class MathTouchRouter(
                 rotated
             }
             activeFrameHandle != MathWidgetFrameHandle.NONE -> {
-                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                if (!widget.supportsFrameEditing()) {
                     return true
                 }
                 hasMoved = true
@@ -268,7 +268,7 @@ class MathTouchRouter(
                 return widgetIndex to when (geometryTarget) {
                     is MathWidgetPickTarget.PointOnLine -> MathWidgetFrameHandle.NONE to null
                     is MathWidgetPickTarget.Widget -> {
-                        if (widget.geoObjects.isEmpty()) {
+                        if (widget.isEmbedWidget() || widget.geoObjects.isEmpty()) {
                             MathWidgetFrameHandle.MOVE to null
                         } else {
                             MathWidgetFrameHandle.NONE to null

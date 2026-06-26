@@ -5,8 +5,10 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
 import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.math.nextMathWidgetId
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
@@ -206,11 +208,26 @@ class SharedNoteContentStore(
             fileStore.mathSnapshotFile(noteId),
             MathSnapshot(
                 widgets = mathWidgets.map { widget ->
-                    if (widget.pageIndex >= insertedPageStart) {
-                        widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
-                    } else {
-                        widget
-                    }.toSnapshot()
+                    val shiftedWidget = when (widget.storageRole) {
+                        MathWidgetStorageRole.WORKSPACE -> widget
+                        MathWidgetStorageRole.NOTE_PAGE,
+                        MathWidgetStorageRole.EMBED -> {
+                            val storedInsertStart = notePageIndexToStoredMathPageIndex(insertedPageStart)
+                            if (widget.pageIndex >= storedInsertStart) {
+                                widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
+                            } else {
+                                widget
+                            }
+                        }
+                        MathWidgetStorageRole.LEGACY -> {
+                            if (widget.pageIndex >= insertedPageStart) {
+                                widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
+                            } else {
+                                widget
+                            }
+                        }
+                    }
+                    shiftedWidget.toSnapshot()
                 },
             ),
         )

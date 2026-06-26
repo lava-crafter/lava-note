@@ -155,6 +155,7 @@ internal data class CanvasSurfaceCallbacks(
     val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
     val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
+    val onMathOverlayTouchEvent: (MotionEvent) -> Boolean,
     val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
     val onFinishedStrokeHandoffOverlayCreated: (FinishedStrokeHandoffOverlayView?) -> Unit,
     val onLowLatencyHostCreated: (LowLatencyInProgressStrokesHost?) -> Unit,
@@ -180,7 +181,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
     val callbacksState = rememberUpdatedState(callbacks)
 
     AndroidView(
-        modifier = modifier,
+        modifier = modifier.pointerInteropFilter { event -> callbacksState.value.onMathOverlayTouchEvent(event) },
         factory = { ctx ->
             MathOverlayView(ctx).apply {
                 setBackgroundColor(Color.TRANSPARENT)

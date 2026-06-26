@@ -70,6 +70,7 @@ class NotePdfExporter(
                         canvas = page.canvas,
                         noteId = noteId,
                         drawingData = drawingData,
+                        mathWidgets = mathWidgets,
                         pageLayout = pageLayout,
                         pageSpec = pageSpec,
                         canvasConfig = canvasConfig,

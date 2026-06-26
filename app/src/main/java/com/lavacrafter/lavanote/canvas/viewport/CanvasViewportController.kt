@@ -27,6 +27,7 @@ import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.math.notePageIndexForCanvas
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
@@ -104,7 +105,7 @@ internal class CanvasViewportController(
             1,
             (pageContents.maxOfOrNull { it.pageIndex } ?: -1) + 1,
             (imageObjects.maxOfOrNull { it.pageIndex } ?: -1) + 1,
-            (mathWidgets.maxOfOrNull { it.pageIndex } ?: -1) + 1,
+            (mathWidgets.mapNotNull { it.notePageIndexForCanvas() }.maxOrNull() ?: -1) + 1,
             strokePageCount
         )
         val cacheKey = PageLayoutCacheKey(
