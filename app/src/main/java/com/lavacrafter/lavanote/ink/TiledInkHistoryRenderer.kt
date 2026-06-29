@@ -143,7 +143,7 @@ class TiledInkHistoryRenderer(
             return
         }
 
-        val documentBounds = resolveDocumentBounds(state) ?: run {
+        val documentBounds = state.resolveHistoryDocumentBounds() ?: run {
             delegate.render(canvas, state, strokeDrawer)
             return
         }
@@ -154,7 +154,7 @@ class TiledInkHistoryRenderer(
         }
 
         val scaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
-        val useCachedTilesOnly = shouldUseCachedTilesOnly(state)
+        val useCachedTilesOnly = state.shouldUseCachedHistoryTilesOnly()
         val settled = !(state.isInteracting || state.viewportScaleUnsettled || state.deferCacheMisses)
         val visibleTiles = HistoryTileGeometry.planVisibleTiles(
             visibleDocumentRect = clippedVisibleDocumentRect,
@@ -305,7 +305,7 @@ class TiledInkHistoryRenderer(
             return
         }
 
-        val documentBounds = resolveDocumentBounds(state) ?: return
+        val documentBounds = state.resolveHistoryDocumentBounds() ?: return
         renderPageLocal(canvas, state, documentBounds, visibleDocumentRect) { pageRectLocal, visibleRectLocal ->
             state.pageBackgroundRenderer.renderPage(
                 canvas = canvas,
@@ -346,7 +346,7 @@ class TiledInkHistoryRenderer(
             return
         }
 
-        val documentBounds = resolveDocumentBounds(state) ?: return
+        val documentBounds = state.resolveHistoryDocumentBounds() ?: return
         renderPageLocal(canvas, state, documentBounds, visibleDocumentRect) { pageRectLocal, visibleRectLocal ->
             val saveCount = canvas.save()
             try {
@@ -407,7 +407,7 @@ class TiledInkHistoryRenderer(
 
     override fun prefetch(state: InkHistoryRenderState) {
         val visibleDocumentRect = state.viewportRect ?: return
-        val documentBounds = resolveDocumentBounds(state) ?: return
+        val documentBounds = state.resolveHistoryDocumentBounds() ?: return
 
         val clippedVisibleDocumentRect = RectF(visibleDocumentRect)
         if (!clippedVisibleDocumentRect.intersect(documentBounds)) {
@@ -633,19 +633,6 @@ class TiledInkHistoryRenderer(
         } else {
             snapshot.contentRevision == state.contentRevision
         }
-    }
-
-    private fun shouldUseCachedTilesOnly(state: InkHistoryRenderState): Boolean {
-        if (state.deferCacheMisses || state.isFastScrolling) {
-            return true
-        }
-        if (state.pdfZoomingOutActive || state.viewportScaleUnsettled) {
-            return true
-        }
-        if (!state.allowInteractiveTileMissRenders) {
-            return state.isInteracting
-        }
-        return false
     }
 
     private fun shouldRenderPriorityTile(state: InkHistoryRenderState, tileStrokeIds: Set<Int>): Boolean {
@@ -978,16 +965,6 @@ class TiledInkHistoryRenderer(
     private fun bucketScale(scale: Float): Float {
         val stepped = ceil(scale / scaleBucketStep).toInt().coerceAtLeast(1) * scaleBucketStep
         return stepped.coerceAtLeast(scaleBucketStep)
-    }
-
-    private fun resolveDocumentBounds(state: InkHistoryRenderState): RectF? {
-        val pageLayout = state.pageLayout
-        if (pageLayout != null) {
-            return RectF(0f, 0f, pageLayout.documentWidthPx, pageLayout.documentHeightPx)
-        }
-
-        val dimensions = state.canvasDimensions ?: state.canvasConfig.dimensions ?: return null
-        return RectF(0f, 0f, dimensions.width.toFloat(), dimensions.height.toFloat())
     }
 
     private fun resolvePageRect(state: InkHistoryRenderState, stroke: Stroke): RectF? {

@@ -28,6 +28,7 @@ import android.util.Log
 import android.util.AttributeSet
 import android.util.Size
 import android.view.View
+import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -41,6 +42,8 @@ import com.lavacrafter.notes.ink.HistoryTileAppendMutation
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.ScrollDirection
+import com.lavacrafter.notes.ink.maySkipCacheMissHistoryTiles
+import com.lavacrafter.notes.ink.resolveVisibleHistoryContentRects
 import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -270,9 +273,6 @@ class HistoryCanvasView : View {
 
     init {
         setWillNotDraw(false)
-        // Software layer avoids unstable edge composition on some GPUs when the
-        // transparent history layer clears and then draws bitmap tiles.
-        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
             scheduleSnapshotInvalidate()
         }
@@ -539,7 +539,6 @@ class HistoryCanvasView : View {
 
     override fun onDraw(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
-        clearViewBounds(canvas)
         historyFrameId += 1L
         val currentDrawingData = drawingData
         val currentRevision = currentDrawingData?.contentRevision ?: 0L
@@ -570,47 +569,46 @@ class HistoryCanvasView : View {
             pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
         )
         latestHistoryTileDiagnostics = null
+        val historyRenderState = InkHistoryRenderState(
+            drawingData = currentDrawingData,
+            hiddenStrokeIds = hiddenStrokeIds,
+            allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
+            canvasConfig = canvasConfig,
+            canvasDimensions = canvasDimensions,
+            pageLayout = pageLayout,
+            pageGapPx = pageGapPx,
+            viewportTransform = viewportTransform,
+            renderScaleBucket = renderScaleBucket,
+            viewportRect = this.viewportRect,
+            isInteracting = effectiveInteracting,
+            scrollVelocityY = scrollVelocityY,
+            scrollDirection = scrollDirection,
+            isFastScrolling = isFastScrolling,
+            stableRenderScale = renderScaleBucket,
+            viewportGeneration = viewportGeneration,
+            contentRevision = currentRevision,
+            noteId = noteId,
+            pageContents = pageContents,
+            imageObjects = imageObjects,
+            noteContentFileStore = noteContentFileStore,
+            pageBackgroundRenderer = pageBackgroundRenderer,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+            pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
+            deferCacheMisses = isRealtimeInputActive(),
+            onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
+            onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
+            onRenderedStrokeIds = onRenderedStrokeIds,
+            historyFrameId = historyFrameId,
+            onHistoryTileFrameDiagnostics = { latestHistoryTileDiagnostics = it },
+            historyTileInvalidation = historyDirtyRegionTracker,
+            historyTileAppendMutation = resolveHistoryTileAppendMutation(currentRevision),
+        )
+        clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
             "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket viewportRect=$viewportRect"
         )
-        historyRenderer.render(
-            canvas,
-            InkHistoryRenderState(
-                drawingData = currentDrawingData,
-                hiddenStrokeIds = hiddenStrokeIds,
-                allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
-                canvasConfig = canvasConfig,
-                canvasDimensions = canvasDimensions,
-                pageLayout = pageLayout,
-                pageGapPx = pageGapPx,
-                viewportTransform = viewportTransform,
-                renderScaleBucket = renderScaleBucket,
-                viewportRect = this.viewportRect,
-                isInteracting = effectiveInteracting,
-                scrollVelocityY = scrollVelocityY,
-                scrollDirection = scrollDirection,
-                isFastScrolling = isFastScrolling,
-                stableRenderScale = renderScaleBucket,
-                viewportGeneration = viewportGeneration,
-                contentRevision = currentRevision,
-                noteId = noteId,
-                pageContents = pageContents,
-                imageObjects = imageObjects,
-                noteContentFileStore = noteContentFileStore,
-                pageBackgroundRenderer = pageBackgroundRenderer,
-                pdfZoomingOutActive = pdfZoomingOutActive,
-                viewportScaleUnsettled = viewportScaleUnsettled,
-                pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
-                deferCacheMisses = isRealtimeInputActive(),
-                onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
-                onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
-                onRenderedStrokeIds = onRenderedStrokeIds,
-                historyFrameId = historyFrameId,
-                onHistoryTileFrameDiagnostics = { latestHistoryTileDiagnostics = it },
-                historyTileInvalidation = historyDirtyRegionTracker,
-                historyTileAppendMutation = resolveHistoryTileAppendMutation(currentRevision),
-            )
-        )
+        historyRenderer.render(canvas, historyRenderState)
         drawHistoryDebugOverlay(
             canvas = canvas,
             interacting = effectiveInteracting,
@@ -633,6 +631,48 @@ class HistoryCanvasView : View {
 
     private fun clearViewBounds(canvas: android.graphics.Canvas) {
         clearRect(canvas, 0f, 0f, width.toFloat(), height.toFloat())
+    }
+
+    private fun clearBeforeHistoryRender(canvas: android.graphics.Canvas, state: InkHistoryRenderState) {
+        if (!state.maySkipCacheMissHistoryTiles()) {
+            clearViewBounds(canvas)
+            return
+        }
+        clearCacheOnlyHistoryMargins(canvas, state)
+    }
+
+    private fun clearCacheOnlyHistoryMargins(canvas: android.graphics.Canvas, state: InkHistoryRenderState) {
+        val viewBounds = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        val visibleContentRects = state.resolveVisibleHistoryContentRects()
+            .map { rect -> documentRectToViewRect(state, rect) }
+            .mapNotNull { rect ->
+                RectF(rect).takeIf { it.intersect(viewBounds) }
+            }
+            .sortedBy { it.top }
+        if (visibleContentRects.isEmpty()) {
+            clearViewBounds(canvas)
+            return
+        }
+
+        var clearedThroughBottom = viewBounds.top
+        visibleContentRects.forEach { rect ->
+            clearRect(canvas, viewBounds.left, clearedThroughBottom, viewBounds.right, rect.top)
+            clearRect(canvas, viewBounds.left, rect.top, rect.left, rect.bottom)
+            clearRect(canvas, rect.right, rect.top, viewBounds.right, rect.bottom)
+            clearedThroughBottom = maxOf(clearedThroughBottom, rect.bottom)
+        }
+        clearRect(canvas, viewBounds.left, clearedThroughBottom, viewBounds.right, viewBounds.bottom)
+    }
+
+    private fun documentRectToViewRect(state: InkHistoryRenderState, documentRect: RectF): RectF {
+        val topLeft = state.viewportTransform.documentToScreen(Offset(documentRect.left, documentRect.top))
+        val bottomRight = state.viewportTransform.documentToScreen(Offset(documentRect.right, documentRect.bottom))
+        return RectF(
+            minOf(topLeft.x, bottomRight.x),
+            minOf(topLeft.y, bottomRight.y),
+            maxOf(topLeft.x, bottomRight.x),
+            maxOf(topLeft.y, bottomRight.y),
+        )
     }
 
     private fun drawHistoryDebugOverlay(
