@@ -16,6 +16,8 @@ limitations under the License.
 */
 
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -24,12 +26,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -83,6 +87,16 @@ private fun SettingsMainScreen(
     var showPaperDialog by remember { mutableStateOf(false) }
     var showColorPicker by remember { mutableStateOf(false) }
     var canvasDropdownExpanded by remember { mutableStateOf(false) }
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        viewModel.exportNoteLibrary(uri)
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        viewModel.importNoteLibrary(uri)
+    }
 
     Scaffold(
         topBar = {
@@ -159,6 +173,43 @@ private fun SettingsMainScreen(
                         icon = Icons.Default.Tune,
                         onClick = onNavigateToToolbarCustomization
                     )
+                }
+            }
+
+            item {
+                SettingsGroup(title = "Backup") {
+                    SettingsClickableItem(
+                        title = "Export Note Library",
+                        description = "Create a .zip backup of notes and folders",
+                        icon = Icons.Default.Download,
+                        enabled = !uiState.isBackupBusy,
+                        onClick = { exportBackupLauncher.launch(viewModel.suggestedBackupFileName()) }
+                    )
+
+                    SettingsClickableItem(
+                        title = "Import Note Library",
+                        description = "Add notes and folders from a .zip backup",
+                        icon = Icons.Default.Upload,
+                        enabled = !uiState.isBackupBusy,
+                        onClick = { importBackupLauncher.launch(arrayOf("application/zip")) }
+                    )
+
+                    if (uiState.isBackupBusy) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    uiState.backupStatusMessage?.let { message ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -253,13 +304,14 @@ fun SettingsClickableItem(
     title: String,
     description: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(description) },
         leadingContent = { Icon(icon, contentDescription = null) },
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick)
     )
 }
 
