@@ -27,7 +27,6 @@ import android.content.ComponentCallbacks2
 import android.util.Log
 import android.util.LruCache
 import com.lavacrafter.notes.BuildConfig
-import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.PageContentType
@@ -164,6 +163,9 @@ class TiledInkHistoryRenderer(
             tileSizePx = tileSizePx,
             snapToPixels = settled,
         )
+        debugHistoryTileLog {
+            "historyTileRenderPass: frame=${state.historyFrameId} visible=${visibleTiles.size} range=${visibleTiles.tileRangeSummary()} interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} useCachedTilesOnly=$useCachedTilesOnly settled=$settled renderScaleBucket=$scaleBucket viewportRect=$clippedVisibleDocumentRect"
+        }
         val drawBackgroundOutsideTiles = state.hasPdfBackground() || state.imageObjects.isNotEmpty()
         val backgroundRenderState = if (drawBackgroundOutsideTiles) {
             drawVisiblePageBackgrounds(canvas, state, clippedVisibleDocumentRect)
@@ -193,6 +195,9 @@ class TiledInkHistoryRenderer(
             val priorityTile = useCachedTilesOnly &&
                 prioritySynchronousTiles < MAX_PRIORITY_SYNCHRONOUS_TILES &&
                 shouldRenderPriorityTile(renderState, tileStrokeIds)
+            debugHistoryTileLog {
+                "historyTilePlan: frame=${state.historyFrameId} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile useCachedTilesOnly=$useCachedTilesOnly settled=$settled"
+            }
             val obtained = obtainTileBitmap(
                 state = renderState,
                 tile = tile,
@@ -206,6 +211,9 @@ class TiledInkHistoryRenderer(
                 prioritySynchronousTiles += 1
             }
             if (obtained == null) {
+                debugHistoryTileLog {
+                    "historyTileDrawSkip: frame=${state.historyFrameId} ${tileSummary(tile)} reason=cacheMissSkip useCachedTilesOnly=$useCachedTilesOnly priorityTile=$priorityTile"
+                }
                 skippedTiles += tile
                 continue
             }
@@ -227,6 +235,9 @@ class TiledInkHistoryRenderer(
                 )
             } finally {
                 canvas.restoreToCount(saveCount)
+            }
+            debugHistoryTileLog {
+                "historyTileDraw: frame=${state.historyFrameId} ${tileSummary(tile)} current=${obtained.currentForRequestedKey} renderedStrokeCount=${obtained.snapshot.renderedStrokeIds.size} sourceRect=$sourceRect destinationRect=${drawParams.destinationRect} visibleBounds=$visibleBounds"
             }
             if (!obtained.currentForRequestedKey) {
                 staleTiles += tile
@@ -423,8 +434,14 @@ class TiledInkHistoryRenderer(
             tileSizePx = tileSizePx,
             snapToPixels = false,
         )
+        debugHistoryTileLog {
+            "historyTilePrefetchPass: frame=${state.historyFrameId} visible=${visibleTiles.size} range=${visibleTiles.tileRangeSummary()} renderScaleBucket=$scaleBucket viewportRect=$clippedVisibleDocumentRect"
+        }
 
         for (tile in visibleTiles) {
+            debugHistoryTileLog {
+                "historyTilePrefetch: frame=${state.historyFrameId} ${tileSummary(tile)}"
+            }
             obtainTileBitmap(
                 state = state,
                 tile = tile,
@@ -872,14 +889,20 @@ class TiledInkHistoryRenderer(
     }
 
     private fun logHistoryTile(message: String) {
-        if (BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+        if (BuildConfig.DEBUG) {
             Log.d("LongNoteInk", message)
         }
     }
 
     private fun logStrokeQueryMetrics(message: String) {
-        if (ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+        if (BuildConfig.DEBUG) {
             Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message)
+        }
+    }
+
+    private inline fun debugHistoryTileLog(crossinline message: () -> String) {
+        if (BuildConfig.DEBUG) {
+            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message())
         }
     }
 

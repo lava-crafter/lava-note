@@ -29,6 +29,7 @@ import android.util.AttributeSet
 import android.util.Size
 import android.view.View
 import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -789,13 +790,13 @@ class HistoryCanvasView : View {
     }
 
     private fun logDebug(message: String) {
-        if (BuildConfig.DEBUG && ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+        if (BuildConfig.DEBUG) {
             Log.d("HistoryCanvasView", message)
         }
     }
 
     private fun logHistoryFrame(message: String) {
-        if (BuildConfig.DEBUG && ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+        if (BuildConfig.DEBUG) {
             Log.d("LongNoteInk", message)
         }
     }
@@ -978,7 +979,7 @@ class HistoryCanvasView : View {
         viewportScaleUnsettled: Boolean,
         pdfHighQualityAllowedPages: Set<Int>,
     ) {
-        if (!BuildConfig.DEBUG || !ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+        if (!BuildConfig.DEBUG) {
             return
         }
         val signature = listOf(
@@ -1027,6 +1028,9 @@ class HistoryCanvasView : View {
             scrollVelocityY = 0f
             scrollDirection = ScrollDirection.None
             isFastScrolling = false
+            logDebug(
+                "historyScrollState: frame=$historyFrameId rect=${nextViewportRect?.toDebugRectString()} prevRect=${previousRect?.toDebugRectString()} deltaMs=init velocityY=$scrollVelocityY direction=$scrollDirection fastScroll=$isFastScrolling"
+            )
             return
         }
 
@@ -1040,6 +1044,9 @@ class HistoryCanvasView : View {
             else -> ScrollDirection.Up
         }
         isFastScrolling = kotlin.math.abs(velocity) >= FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC
+        logDebug(
+            "historyScrollState: frame=$historyFrameId rect=${nextViewportRect.toDebugRectString()} prevRect=${previousRect.toDebugRectString()} deltaMs=$deltaMs velocityY=$scrollVelocityY direction=$scrollDirection fastScroll=$isFastScrolling"
+        )
     }
 
     private fun Matrix.toCanvasViewportTransform(fallback: CanvasViewportTransform): CanvasViewportTransform {
