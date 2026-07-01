@@ -91,9 +91,14 @@ class HistoryCanvasView : View {
         defStyleAttr: Int = 0,
         historyRenderer: InkHistoryRenderer,
         pageBackgroundRenderer: PageBackgroundRenderer = PageBackgroundRenderer(context),
+        forceSoftwareHistoryLayerOverride: Boolean? = null,
     ) : super(context, attrs, defStyleAttr) {
         this.historyRenderer = historyRenderer
         this.pageBackgroundRenderer = pageBackgroundRenderer
+        if (forceSoftwareHistoryLayerOverride == true) {
+            setLayerType(LAYER_TYPE_SOFTWARE, null)
+            logDebug("historyLayerFallback: enabled override=true")
+        }
     }
 
     private data class PdfHighQualityPageCandidate(

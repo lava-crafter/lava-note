@@ -15,6 +15,7 @@ import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -25,14 +26,14 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class TiledInkHistoryRendererTest {
     @Test
-    fun oversizedTileDrawsAreClippedToVisibleCanvasBounds() {
+    fun oversizedTileDrawsUseTranslatedBitmapPlacementAndTileClip() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
             tileSizePx = 100,
             maxCacheSizeKb = 1024,
         )
-        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888))
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888))
 
         renderer.render(
             canvas = canvas,
@@ -40,7 +41,7 @@ class TiledInkHistoryRendererTest {
                 contentRevision = 0L,
                 tracker = HistoryDirtyRegionTracker(),
                 canvasDimensions = Size(155, 40),
-                viewportTransform = CanvasViewportTransform(scale = 10f, offsetX = -750f, offsetY = 0f),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -75f, offsetY = 0f),
                 renderScaleBucket = 1f,
                 viewportRect = RectF(75f, 0f, 115f, 40f),
             ),
@@ -48,22 +49,107 @@ class TiledInkHistoryRendererTest {
 
         assertEquals(
             listOf(
-                TransformedDrawBitmapCall(
-                    bitmapLeft = -75f,
-                    bitmapTop = -0f,
+                BitmapPlacementCall(
+                    destinationRect = RectF(-75f, 0f, 29f, 40f),
+                    bitmapWidth = 104,
+                    bitmapHeight = 40,
+                    filtered = false,
                 ),
-                TransformedDrawBitmapCall(
-                    bitmapLeft = -32f,
-                    bitmapTop = -0f,
+                BitmapPlacementCall(
+                    destinationRect = RectF(21f, 0f, 80f, 40f),
+                    bitmapWidth = 59,
+                    bitmapHeight = 40,
+                    filtered = false,
                 ),
             ),
-            canvas.transformedDrawBitmapCalls,
+            canvas.bitmapPlacementCalls,
         )
-        assertEquals(emptyList<DrawBitmapCall>(), canvas.drawBitmapCalls)
+        assertEquals(
+            listOf(
+                RectF(0f, 0f, 29f, 40f),
+                RectF(21f, 0f, 40f, 40f),
+            ),
+            canvas.clipRectCalls,
+        )
+        assertEquals(emptyList<DrawBitmapCall>(), canvas.srcDstDrawBitmapCalls)
     }
 
     @Test
-    fun visibleTileDrawParamsClipsRightEdgeTilesProportionally() {
+    fun fullyVisibleTileDrawUsesTranslatedBitmapPlacementWithFilteringEnabled() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 40, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                canvasDimensions = Size(100, 40),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                viewportRect = RectF(0f, 0f, 100f, 40f),
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                BitmapPlacementCall(
+                    destinationRect = RectF(0f, 0f, 100f, 40f),
+                    bitmapWidth = 100,
+                    bitmapHeight = 40,
+                    filtered = true,
+                ),
+            ),
+            canvas.bitmapPlacementCalls,
+        )
+        assertEquals(listOf(RectF(0f, 0f, 100f, 40f)), canvas.clipRectCalls)
+        assertEquals(emptyList<DrawBitmapCall>(), canvas.srcDstDrawBitmapCalls)
+    }
+
+    @Test
+    fun scaledTileDrawUsesCoreBitmapWithoutPaddingOffset() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 80, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                canvasDimensions = Size(100, 40),
+                viewportTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                viewportRect = RectF(0f, 0f, 100f, 40f),
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                BitmapPlacementCall(
+                    destinationRect = RectF(0f, 0f, 100f, 40f),
+                    bitmapWidth = 100,
+                    bitmapHeight = 40,
+                    filtered = true,
+                ),
+            ),
+            canvas.bitmapPlacementCalls,
+        )
+        assertEquals(listOf(RectF(0f, 0f, 200f, 80f)), canvas.clipRectCalls)
+        assertEquals(emptyList<DrawBitmapCall>(), canvas.srcDstDrawBitmapCalls)
+    }
+
+    @Test
+    fun visibleTileDrawParamsKeepsRightEdgeTilesUncroppedAndUnfiltered() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -71,22 +157,21 @@ class TiledInkHistoryRendererTest {
         )
 
         val params = renderer.visibleTileDrawParams(
-            sourceRect = Rect(32, 0, 87, 40),
             destinationRect = RectF(250f, 0f, 800f, 400f),
             visibleBounds = RectF(0f, 0f, 400f, 400f),
         )
 
         assertEquals(
             TiledInkHistoryRenderer.VisibleTileDrawParams(
-                sourceRect = Rect(32, 0, 47, 40),
-                destinationRect = RectF(250f, 0f, 400f, 400f),
+                destinationRect = RectF(250f, 0f, 800f, 400f),
+                filtered = false,
             ),
             params,
         )
     }
 
     @Test
-    fun visibleTileDrawParamsClipsLeftEdgeTilesProportionally() {
+    fun visibleTileDrawParamsKeepsLeftEdgeTilesUncroppedAndUnfiltered() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -94,15 +179,14 @@ class TiledInkHistoryRendererTest {
         )
 
         val params = renderer.visibleTileDrawParams(
-            sourceRect = Rect(0, 0, 100, 40),
             destinationRect = RectF(-750f, 0f, 250f, 400f),
             visibleBounds = RectF(0f, 0f, 400f, 400f),
         )
 
         assertEquals(
             TiledInkHistoryRenderer.VisibleTileDrawParams(
-                sourceRect = Rect(75, 0, 100, 40),
-                destinationRect = RectF(0f, 0f, 250f, 400f),
+                destinationRect = RectF(-750f, 0f, 250f, 400f),
+                filtered = false,
             ),
             params,
         )
@@ -117,22 +201,21 @@ class TiledInkHistoryRendererTest {
         )
 
         val params = renderer.visibleTileDrawParams(
-            sourceRect = Rect(5, 7, 45, 57),
             destinationRect = RectF(10.25f, 20.5f, 50.25f, 70.5f),
             visibleBounds = RectF(0f, 0f, 100f, 100f),
         )
 
         assertEquals(
             TiledInkHistoryRenderer.VisibleTileDrawParams(
-                sourceRect = Rect(5, 7, 45, 57),
                 destinationRect = RectF(10.25f, 20.5f, 50.25f, 70.5f),
+                filtered = true,
             ),
             params,
         )
     }
 
     @Test
-    fun visibleTileDrawParamsClipsFractionalHorizontalEdgesProportionally() {
+    fun visibleTileDrawParamsKeepsFractionalHorizontalEdgesUncroppedAndUnfiltered() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -140,22 +223,21 @@ class TiledInkHistoryRendererTest {
         )
 
         val params = renderer.visibleTileDrawParams(
-            sourceRect = Rect(10, 4, 20, 14),
             destinationRect = RectF(-0.6f, 5f, 9.4f, 15f),
             visibleBounds = RectF(0f, 0f, 8.4f, 20f),
         )
 
         assertEquals(
             TiledInkHistoryRenderer.VisibleTileDrawParams(
-                sourceRect = Rect(11, 4, 19, 14),
-                destinationRect = RectF(0f, 5f, 8.4f, 15f),
+                destinationRect = RectF(-0.6f, 5f, 9.4f, 15f),
+                filtered = false,
             ),
             params,
         )
     }
 
     @Test
-    fun visibleTileDrawParamsClipsVerticalEdgesProportionallyAndNonEmpty() {
+    fun visibleTileDrawParamsKeepsFractionalRightEdgeUncroppedAndUnfiltered() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -163,43 +245,77 @@ class TiledInkHistoryRendererTest {
         )
 
         val params = renderer.visibleTileDrawParams(
-            sourceRect = Rect(4, 50, 14, 60),
-            destinationRect = RectF(2f, -0.6f, 12f, 9.4f),
-            visibleBounds = RectF(0f, 0f, 20f, 8.4f),
+            destinationRect = RectF(2f, 5f, 12f, 15f),
+            visibleBounds = RectF(0f, 0f, 10.6f, 20f),
         )
 
         assertEquals(
             TiledInkHistoryRenderer.VisibleTileDrawParams(
-                sourceRect = Rect(4, 51, 14, 59),
-                destinationRect = RectF(2f, 0f, 12f, 8.4f),
+                destinationRect = RectF(2f, 5f, 12f, 15f),
+                filtered = false,
             ),
             params,
         )
     }
 
     @Test
-    fun visibleTileBitmapDrawParamsConvertsClippedTileToCanvasTransform() {
+    fun visibleTileDrawParamsKeepsTinyClippedSliceUncroppedAndUnfiltered() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
             maxCacheSizeKb = 1024,
         )
 
-        val params = renderer.visibleTileBitmapDrawParams(
-            sourceRect = Rect(75, 0, 100, 40),
-            destinationRect = RectF(0f, 0f, 250f, 400f),
+        val params = renderer.visibleTileDrawParams(
+            destinationRect = RectF(-100f, 5f, 100f, 15f),
+            visibleBounds = RectF(0f, 0f, 1f, 20f),
         )
 
         assertEquals(
-            TiledInkHistoryRenderer.VisibleTileBitmapDrawParams(
-                destinationRect = RectF(0f, 0f, 250f, 400f),
-                bitmapLeft = -75f,
-                bitmapTop = -0f,
-                scaleX = 10f,
-                scaleY = 10f,
+            TiledInkHistoryRenderer.VisibleTileDrawParams(
+                destinationRect = RectF(-100f, 5f, 100f, 15f),
+                filtered = false,
             ),
             params,
         )
+    }
+
+    @Test
+    fun visibleTileDrawParamsKeepsVerticalEdgesUncroppedAndUnfiltered() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        val params = renderer.visibleTileDrawParams(
+            destinationRect = RectF(2f, -0.6f, 12f, 9.4f),
+            visibleBounds = RectF(0f, 0f, 20f, 8.4f),
+        )
+
+        assertEquals(
+            TiledInkHistoryRenderer.VisibleTileDrawParams(
+                destinationRect = RectF(2f, -0.6f, 12f, 9.4f),
+                filtered = false,
+            ),
+            params,
+        )
+    }
+
+    @Test
+    fun visibleTileDrawParamsSkipsNonIntersectingTiles() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        val params = renderer.visibleTileDrawParams(
+            destinationRect = RectF(20f, 5f, 30f, 15f),
+            visibleBounds = RectF(0f, 0f, 10f, 20f),
+        )
+
+        assertNull(params)
     }
 
     @Test
@@ -579,32 +695,47 @@ class TiledInkHistoryRendererTest {
     private data class DrawBitmapCall(
         val src: Rect,
         val dst: RectF,
+        val filtered: Boolean,
     )
 
-    private data class TransformedDrawBitmapCall(
-        val bitmapLeft: Float,
-        val bitmapTop: Float,
+    private data class BitmapPlacementCall(
+        val destinationRect: RectF,
+        val bitmapWidth: Int,
+        val bitmapHeight: Int,
+        val filtered: Boolean,
     )
 
     private class RecordingBitmapCanvas(
         bitmap: Bitmap,
     ) : Canvas(bitmap) {
-        val drawBitmapCalls = ArrayList<DrawBitmapCall>()
-        val transformedDrawBitmapCalls = ArrayList<TransformedDrawBitmapCall>()
+        val srcDstDrawBitmapCalls = ArrayList<DrawBitmapCall>()
+        val bitmapPlacementCalls = ArrayList<BitmapPlacementCall>()
+        val clipRectCalls = ArrayList<RectF>()
 
         override fun drawBitmap(bitmap: Bitmap, src: Rect?, dst: RectF, paint: Paint?) {
             if (src != null) {
-                drawBitmapCalls += DrawBitmapCall(src = Rect(src), dst = RectF(dst))
+                srcDstDrawBitmapCalls += DrawBitmapCall(
+                    src = Rect(src),
+                    dst = RectF(dst),
+                    filtered = paint?.isFilterBitmap == true,
+                )
             }
             super.drawBitmap(bitmap, src, dst, paint)
         }
 
         override fun drawBitmap(bitmap: Bitmap, left: Float, top: Float, paint: Paint?) {
-            transformedDrawBitmapCalls += TransformedDrawBitmapCall(
-                bitmapLeft = left,
-                bitmapTop = top,
+            bitmapPlacementCalls += BitmapPlacementCall(
+                destinationRect = RectF(left, top, left + bitmap.width, top + bitmap.height),
+                bitmapWidth = bitmap.width,
+                bitmapHeight = bitmap.height,
+                filtered = paint?.isFilterBitmap == true,
             )
             super.drawBitmap(bitmap, left, top, paint)
+        }
+
+        override fun clipRect(rect: RectF): Boolean {
+            clipRectCalls += RectF(rect)
+            return super.clipRect(rect)
         }
     }
 }
