@@ -27,11 +27,14 @@ import android.content.ComponentCallbacks2
 import android.util.Log
 import android.util.LruCache
 import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.canvas.DISABLE_HISTORY_TILE_BITMAP_SAMPLING_FOR_DEBUG
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.SNAP_HISTORY_TILE_DESTINATION_RECTS_TO_INTEGER_PIXELS_FOR_DEBUG
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.manager.Stroke
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -46,16 +49,12 @@ class TiledInkHistoryRenderer(
         val destinationRect: RectF,
     )
 
-    internal data class VisibleTileBitmapDrawParams(
-        val destinationRect: RectF,
-        val bitmapLeft: Float,
-        val bitmapTop: Float,
-        val scaleX: Float,
-        val scaleY: Float,
-    )
-
     private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
     private val imageObjectRenderer = ImageObjectRenderer()
+    private val historyTileBitmapSamplingOverrideEnabled =
+        BuildConfig.DEBUG && DISABLE_HISTORY_TILE_BITMAP_SAMPLING_FOR_DEBUG
+    private val historyTileDestinationRectSnapOverrideEnabled =
+        BuildConfig.DEBUG && SNAP_HISTORY_TILE_DESTINATION_RECTS_TO_INTEGER_PIXELS_FOR_DEBUG
 
     private companion object {
         private const val TILE_RENDER_PADDING_PX = 32
@@ -111,10 +110,7 @@ class TiledInkHistoryRenderer(
         var staleResultCount: Int = 0,
     )
 
-    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-        isFilterBitmap = true
-        isAntiAlias = true
-    }
+    private val bitmapPaint = createBitmapPaint()
     private val latestTileKeyByFallbackKey = LinkedHashMap<TileFallbackKey, TileKey>()
     private val cache = object : LruCache<TileKey, TileSnapshot>(maxCacheSizeKb) {
         override fun sizeOf(key: TileKey, value: TileSnapshot): Int {
@@ -128,6 +124,15 @@ class TiledInkHistoryRenderer(
             if (oldValue.bitmap !== newValue?.bitmap && !oldValue.bitmap.isRecycled) {
                 bitmapPool.recycle(oldValue.bitmap)
             }
+        }
+    }
+
+    init {
+        if (historyTileBitmapSamplingOverrideEnabled) {
+            logHistoryTile("historyTileBitmapSamplingOverride: filter=false antiAlias=false")
+        }
+        if (historyTileDestinationRectSnapOverrideEnabled) {
+            logHistoryTile("historyTileDestinationRectSnapOverride: integer-pixel destination rects enabled")
         }
     }
 
@@ -787,41 +792,43 @@ class TiledInkHistoryRenderer(
         )
     }
 
-    internal fun visibleTileBitmapDrawParams(
-        sourceRect: Rect,
-        destinationRect: RectF,
-    ): VisibleTileBitmapDrawParams? {
-        if (sourceRect.isEmpty || destinationRect.width() <= 0f || destinationRect.height() <= 0f) {
-            return null
-        }
-
-        return VisibleTileBitmapDrawParams(
-            destinationRect = RectF(destinationRect),
-            bitmapLeft = -sourceRect.left.toFloat(),
-            bitmapTop = -sourceRect.top.toFloat(),
-            scaleX = destinationRect.width() / sourceRect.width().coerceAtLeast(1).toFloat(),
-            scaleY = destinationRect.height() / sourceRect.height().coerceAtLeast(1).toFloat(),
-        )
-    }
-
     private fun drawVisibleTileBitmap(
         canvas: Canvas,
         bitmap: Bitmap,
         sourceRect: Rect,
         destinationRect: RectF,
     ) {
-        val drawParams = visibleTileBitmapDrawParams(
-            sourceRect = sourceRect,
-            destinationRect = destinationRect,
-        ) ?: return
-        val saveCount = canvas.save()
-        try {
-            canvas.clipRect(drawParams.destinationRect)
-            canvas.translate(drawParams.destinationRect.left, drawParams.destinationRect.top)
-            canvas.scale(drawParams.scaleX, drawParams.scaleY)
-            canvas.drawBitmap(bitmap, drawParams.bitmapLeft, drawParams.bitmapTop, bitmapPaint)
-        } finally {
-            canvas.restoreToCount(saveCount)
+        if (sourceRect.isEmpty || destinationRect.width() <= 0f || destinationRect.height() <= 0f) {
+            return
+        }
+        val drawDestinationRect = if (historyTileDestinationRectSnapOverrideEnabled) {
+            snappedDestinationRectToIntegerPixels(destinationRect)
+        } else {
+            destinationRect
+        }
+        canvas.drawBitmap(bitmap, sourceRect, drawDestinationRect, bitmapPaint)
+    }
+
+    internal fun snappedDestinationRectToIntegerPixels(destinationRect: RectF): RectF {
+        return RectF(
+            floor(destinationRect.left.toDouble()).toFloat(),
+            floor(destinationRect.top.toDouble()).toFloat(),
+            ceil(destinationRect.right.toDouble()).toFloat(),
+            ceil(destinationRect.bottom.toDouble()).toFloat(),
+        )
+    }
+
+    private fun createBitmapPaint(): Paint {
+        return if (historyTileBitmapSamplingOverrideEnabled) {
+            Paint().apply {
+                isFilterBitmap = false
+                isAntiAlias = false
+            }
+        } else {
+            Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                isFilterBitmap = true
+                isAntiAlias = true
+            }
         }
     }
 

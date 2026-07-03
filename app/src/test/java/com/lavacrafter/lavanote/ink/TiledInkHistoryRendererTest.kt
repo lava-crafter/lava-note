@@ -48,18 +48,18 @@ class TiledInkHistoryRendererTest {
 
         assertEquals(
             listOf(
-                TransformedDrawBitmapCall(
-                    bitmapLeft = -75f,
-                    bitmapTop = -0f,
+                DrawBitmapCall(
+                    src = Rect(75, 0, 100, 40),
+                    dst = RectF(0f, 0f, 250f, 400f),
                 ),
-                TransformedDrawBitmapCall(
-                    bitmapLeft = -32f,
-                    bitmapTop = -0f,
+                DrawBitmapCall(
+                    src = Rect(32, 0, 47, 40),
+                    dst = RectF(250f, 0f, 400f, 400f),
                 ),
             ),
-            canvas.transformedDrawBitmapCalls,
+            canvas.drawBitmapCalls,
         )
-        assertEquals(emptyList<DrawBitmapCall>(), canvas.drawBitmapCalls)
+        assertEquals(emptyList<TransformedDrawBitmapCall>(), canvas.transformedDrawBitmapCalls)
     }
 
     @Test
@@ -178,28 +178,18 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun visibleTileBitmapDrawParamsConvertsClippedTileToCanvasTransform() {
+    fun snappedDestinationRectToIntegerPixelsUsesIntegerBoundsAndPreservesNonEmptyRect() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
             maxCacheSizeKb = 1024,
         )
 
-        val params = renderer.visibleTileBitmapDrawParams(
-            sourceRect = Rect(75, 0, 100, 40),
-            destinationRect = RectF(0f, 0f, 250f, 400f),
+        val snapped = renderer.snappedDestinationRectToIntegerPixels(
+            RectF(10.4f, 20.4f, 10.49f, 20.49f),
         )
 
-        assertEquals(
-            TiledInkHistoryRenderer.VisibleTileBitmapDrawParams(
-                destinationRect = RectF(0f, 0f, 250f, 400f),
-                bitmapLeft = -75f,
-                bitmapTop = -0f,
-                scaleX = 10f,
-                scaleY = 10f,
-            ),
-            params,
-        )
+        assertEquals(RectF(10f, 20f, 11f, 21f), snapped)
     }
 
     @Test

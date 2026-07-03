@@ -46,6 +46,8 @@ import com.lavacrafter.notes.ink.ScrollDirection
 import com.lavacrafter.notes.ink.maySkipCacheMissHistoryTiles
 import com.lavacrafter.notes.ink.resolveVisibleHistoryContentRects
 import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+import com.lavacrafter.notes.canvas.FORCE_HISTORY_CANVAS_SOFTWARE_LAYER_FOR_DEBUG
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -274,6 +276,10 @@ class HistoryCanvasView : View {
 
     init {
         setWillNotDraw(false)
+        if (BuildConfig.DEBUG && FORCE_HISTORY_CANVAS_SOFTWARE_LAYER_FOR_DEBUG) {
+            setLayerType(LAYER_TYPE_SOFTWARE, null)
+            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "HistoryCanvasView forcing software layer")
+        }
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
             scheduleSnapshotInvalidate()
         }
