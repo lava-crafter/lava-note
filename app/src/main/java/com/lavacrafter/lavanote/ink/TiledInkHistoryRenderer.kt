@@ -42,8 +42,16 @@ class TiledInkHistoryRenderer(
     private val scaleBucketStep: Float = 0.125f
 ) : InkHistoryRenderer {
     internal data class VisibleTileDrawParams(
+        val sourceRect: Rect,
         val destinationRect: RectF,
-        val filtered: Boolean,
+    )
+
+    internal data class VisibleTileBitmapDrawParams(
+        val destinationRect: RectF,
+        val bitmapLeft: Float,
+        val bitmapTop: Float,
+        val scaleX: Float,
+        val scaleY: Float,
     )
 
     private val bitmapPool = BitmapPool(maxCacheSizeKb * 1024 * 2) // Pool size 2x cache size
@@ -81,8 +89,7 @@ class TiledInkHistoryRenderer(
     )
 
     private data class TileSnapshot(
-        val renderBitmap: Bitmap,
-        val displayBitmap: Bitmap,
+        val bitmap: Bitmap,
         val renderedStrokeIds: Set<Int>,
         val contentRevision: Long,
     )
@@ -108,21 +115,19 @@ class TiledInkHistoryRenderer(
         isFilterBitmap = true
         isAntiAlias = true
     }
-    private val clippedBitmapPaint = Paint(bitmapPaint).apply {
-        isFilterBitmap = false
-    }
     private val latestTileKeyByFallbackKey = LinkedHashMap<TileFallbackKey, TileKey>()
     private val cache = object : LruCache<TileKey, TileSnapshot>(maxCacheSizeKb) {
         override fun sizeOf(key: TileKey, value: TileSnapshot): Int {
-            return (value.renderBitmap.allocationByteCount + value.displayBitmap.allocationByteCount) / 1024
+            return value.bitmap.allocationByteCount / 1024
         }
 
         override fun entryRemoved(evicted: Boolean, key: TileKey, oldValue: TileSnapshot, newValue: TileSnapshot?) {
             if (latestTileKeyByFallbackKey[key.fallbackKey] == key) {
                 latestTileKeyByFallbackKey.remove(key.fallbackKey)
             }
-            recycleSnapshotBitmap(oldValue.renderBitmap, newValue)
-            recycleSnapshotBitmap(oldValue.displayBitmap, newValue)
+            if (oldValue.bitmap !== newValue?.bitmap && !oldValue.bitmap.isRecycled) {
+                bitmapPool.recycle(oldValue.bitmap)
+            }
         }
     }
 
@@ -213,25 +218,26 @@ class TiledInkHistoryRenderer(
                 continue
             }
             val renderDocumentRect = paddedRenderDocumentRect(tile.documentRect, documentBounds, scaleBucket)
-            val coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, obtained.snapshot.renderBitmap)
-            val displaySourceRect = guardedBitmapSourceRect(obtained.snapshot.renderBitmap, coreSourceRect)
+            val sourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, obtained.snapshot.bitmap)
             val drawParams = visibleTileDrawParams(
-                destinationRect = guardedDestinationRect(
-                    coreDestinationRect = tile.screenRect,
-                    coreSourceRect = coreSourceRect,
-                    displaySourceRect = displaySourceRect,
-                ),
+                sourceRect = sourceRect,
+                destinationRect = tile.screenRect,
                 visibleBounds = visibleBounds,
             ) ?: continue
-            drawVisibleTileBitmap(
-                canvas = canvas,
-                bitmap = obtained.snapshot.displayBitmap,
-                destinationRect = drawParams.destinationRect,
-                visibleBounds = visibleBounds,
-                filtered = drawParams.filtered,
-            )
+            val saveCount = canvas.save()
+            try {
+                canvas.clipRect(visibleBounds)
+                drawVisibleTileBitmap(
+                    canvas = canvas,
+                    bitmap = obtained.snapshot.bitmap,
+                    sourceRect = drawParams.sourceRect,
+                    destinationRect = drawParams.destinationRect,
+                )
+            } finally {
+                canvas.restoreToCount(saveCount)
+            }
             debugHistoryTileLog {
-                "historyTileDraw: frame=${state.historyFrameId} ${tileSummary(tile)} current=${obtained.currentForRequestedKey} renderedStrokeCount=${obtained.snapshot.renderedStrokeIds.size} renderBitmap=${obtained.snapshot.renderBitmap.width}x${obtained.snapshot.renderBitmap.height} displayBitmap=${obtained.snapshot.displayBitmap.width}x${obtained.snapshot.displayBitmap.height} destinationRect=${drawParams.destinationRect} filtered=${drawParams.filtered} visibleBounds=$visibleBounds"
+                "historyTileDraw: frame=${state.historyFrameId} ${tileSummary(tile)} current=${obtained.currentForRequestedKey} renderedStrokeCount=${obtained.snapshot.renderedStrokeIds.size} sourceRect=$sourceRect destinationRect=${drawParams.destinationRect} visibleBounds=$visibleBounds"
             }
             if (!obtained.currentForRequestedKey) {
                 staleTiles += tile
@@ -597,8 +603,7 @@ class TiledInkHistoryRenderer(
                 mode = "appendAdvanceRevision",
             )
         }
-        val coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, snapshot.renderBitmap)
-        val snapshotCanvas = Canvas(snapshot.renderBitmap)
+        val snapshotCanvas = Canvas(snapshot.bitmap)
         val renderedStrokeIds = tileStrokeAppender.appendTileLocalStrokes(
             canvas = snapshotCanvas,
             state = state.copy(
@@ -615,17 +620,11 @@ class TiledInkHistoryRenderer(
         )
         clearBitmapOutsideCoreSourceRect(
             canvas = snapshotCanvas,
-            bitmap = snapshot.renderBitmap,
-            coreSourceRect = coreSourceRect,
-        )
-        val displayBitmap = syncDisplayBitmap(
-            renderBitmap = snapshot.renderBitmap,
-            coreSourceRect = coreSourceRect,
-            existingDisplayBitmap = snapshot.displayBitmap,
+            bitmap = snapshot.bitmap,
+            coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, snapshot.bitmap),
         )
         return TileSnapshotUpdate(
             snapshot = snapshot.copy(
-                displayBitmap = displayBitmap,
                 renderedStrokeIds = snapshot.renderedStrokeIds + renderedStrokeIds,
                 contentRevision = state.contentRevision,
             ),
@@ -685,7 +684,18 @@ class TiledInkHistoryRenderer(
         if (bitmap.width <= 0 || bitmap.height <= 0) {
             return
         }
-        val keepRect = guardedBitmapSourceRect(bitmap, coreSourceRect)
+        val keepRect = Rect(
+            (coreSourceRect.left - TILE_SOURCE_EDGE_GUARD_PX).coerceIn(0, bitmap.width),
+            (coreSourceRect.top - TILE_SOURCE_EDGE_GUARD_PX).coerceIn(0, bitmap.height),
+            (coreSourceRect.right + TILE_SOURCE_EDGE_GUARD_PX).coerceIn(0, bitmap.width),
+            (coreSourceRect.bottom + TILE_SOURCE_EDGE_GUARD_PX).coerceIn(0, bitmap.height),
+        )
+        if (keepRect.right < keepRect.left) {
+            keepRect.right = keepRect.left
+        }
+        if (keepRect.bottom < keepRect.top) {
+            keepRect.bottom = keepRect.top
+        }
 
         if (keepRect.left > 0) {
             clearBitmapBand(canvas, 0, 0, keepRect.left, bitmap.height)
@@ -699,40 +709,6 @@ class TiledInkHistoryRenderer(
         if (keepRect.bottom < bitmap.height) {
             clearBitmapBand(canvas, 0, keepRect.bottom, bitmap.width, bitmap.height)
         }
-    }
-
-    private fun guardedBitmapSourceRect(bitmap: Bitmap, coreSourceRect: Rect): Rect {
-        val keepRect = Rect(
-            (coreSourceRect.left - TILE_SOURCE_EDGE_GUARD_PX).coerceIn(0, bitmap.width),
-            (coreSourceRect.top - TILE_SOURCE_EDGE_GUARD_PX).coerceIn(0, bitmap.height),
-            (coreSourceRect.right + TILE_SOURCE_EDGE_GUARD_PX).coerceIn(0, bitmap.width),
-            (coreSourceRect.bottom + TILE_SOURCE_EDGE_GUARD_PX).coerceIn(0, bitmap.height),
-        )
-        if (keepRect.right < keepRect.left) {
-            keepRect.right = keepRect.left
-        }
-        if (keepRect.bottom < keepRect.top) {
-            keepRect.bottom = keepRect.top
-        }
-        return keepRect
-    }
-
-    private fun guardedDestinationRect(
-        coreDestinationRect: RectF,
-        coreSourceRect: Rect,
-        displaySourceRect: Rect,
-    ): RectF {
-        if (coreSourceRect.isEmpty || coreDestinationRect.width() <= 0f || coreDestinationRect.height() <= 0f) {
-            return RectF(coreDestinationRect)
-        }
-        val scaleX = coreDestinationRect.width() / coreSourceRect.width().coerceAtLeast(1).toFloat()
-        val scaleY = coreDestinationRect.height() / coreSourceRect.height().coerceAtLeast(1).toFloat()
-        return RectF(
-            coreDestinationRect.left - (coreSourceRect.left - displaySourceRect.left) * scaleX,
-            coreDestinationRect.top - (coreSourceRect.top - displaySourceRect.top) * scaleY,
-            coreDestinationRect.right + (displaySourceRect.right - coreSourceRect.right) * scaleX,
-            coreDestinationRect.bottom + (displaySourceRect.bottom - coreSourceRect.bottom) * scaleY,
-        )
     }
 
     private fun clearBitmapBand(canvas: Canvas, left: Int, top: Int, right: Int, bottom: Int) {
@@ -749,37 +725,16 @@ class TiledInkHistoryRenderer(
     }
 
     internal fun visibleTileDrawParams(
+        sourceRect: Rect,
         destinationRect: RectF,
         visibleBounds: RectF,
     ): VisibleTileDrawParams? {
+        if (sourceRect.isEmpty) {
+            return null
+        }
+
         if (destinationRect.width() <= 0f || destinationRect.height() <= 0f) {
             return null
-        }
-
-        val intersectsVisibleBounds = RectF(destinationRect).intersect(visibleBounds)
-        if (!intersectsVisibleBounds) {
-            return null
-        }
-        val fullyVisible = destinationRect.left >= visibleBounds.left &&
-            destinationRect.top >= visibleBounds.top &&
-            destinationRect.right <= visibleBounds.right &&
-            destinationRect.bottom <= visibleBounds.bottom
-
-        return VisibleTileDrawParams(
-            destinationRect = RectF(destinationRect),
-            filtered = fullyVisible,
-        )
-    }
-
-    private fun drawVisibleTileBitmap(
-        canvas: Canvas,
-        bitmap: Bitmap,
-        destinationRect: RectF,
-        visibleBounds: RectF,
-        filtered: Boolean,
-    ) {
-        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0 || destinationRect.width() <= 0f || destinationRect.height() <= 0f) {
-            return
         }
 
         val clippedDestinationRect = RectF(destinationRect)
@@ -787,22 +742,84 @@ class TiledInkHistoryRenderer(
             clippedDestinationRect.width() <= 0f ||
             clippedDestinationRect.height() <= 0f
         ) {
-            return
+            return null
         }
 
-        val scaleX = destinationRect.width() / bitmap.width.toFloat().coerceAtLeast(1f)
-        val scaleY = destinationRect.height() / bitmap.height.toFloat().coerceAtLeast(1f)
-        val directPlacement = kotlin.math.abs(scaleX - 1f) < 0.0001f && kotlin.math.abs(scaleY - 1f) < 0.0001f
+        fun clipSourceAxis(
+            srcStart: Int,
+            srcEnd: Int,
+            dstStart: Float,
+            dstEnd: Float,
+            clippedDstStart: Float,
+            clippedDstEnd: Float,
+        ): Pair<Int, Int> {
+            val srcSize = srcEnd - srcStart
+            val dstSize = (dstEnd - dstStart).coerceAtLeast(0.001f)
+            val clippedSrcStart = (srcStart + ((clippedDstStart - dstStart) / dstSize) * srcSize)
+                .roundToInt()
+                .coerceIn(srcStart, srcEnd - 1)
+            val clippedSrcEnd = (srcEnd - ((dstEnd - clippedDstEnd) / dstSize) * srcSize)
+                .roundToInt()
+                .coerceIn(clippedSrcStart + 1, srcEnd)
+            return clippedSrcStart to clippedSrcEnd
+        }
+
+        val (clippedSrcLeft, clippedSrcRight) = clipSourceAxis(
+            srcStart = sourceRect.left,
+            srcEnd = sourceRect.right,
+            dstStart = destinationRect.left,
+            dstEnd = destinationRect.right,
+            clippedDstStart = clippedDestinationRect.left,
+            clippedDstEnd = clippedDestinationRect.right,
+        )
+        val (clippedSrcTop, clippedSrcBottom) = clipSourceAxis(
+            srcStart = sourceRect.top,
+            srcEnd = sourceRect.bottom,
+            dstStart = destinationRect.top,
+            dstEnd = destinationRect.bottom,
+            clippedDstStart = clippedDestinationRect.top,
+            clippedDstEnd = clippedDestinationRect.bottom,
+        )
+
+        return VisibleTileDrawParams(
+            sourceRect = Rect(clippedSrcLeft, clippedSrcTop, clippedSrcRight, clippedSrcBottom),
+            destinationRect = clippedDestinationRect,
+        )
+    }
+
+    internal fun visibleTileBitmapDrawParams(
+        sourceRect: Rect,
+        destinationRect: RectF,
+    ): VisibleTileBitmapDrawParams? {
+        if (sourceRect.isEmpty || destinationRect.width() <= 0f || destinationRect.height() <= 0f) {
+            return null
+        }
+
+        return VisibleTileBitmapDrawParams(
+            destinationRect = RectF(destinationRect),
+            bitmapLeft = -sourceRect.left.toFloat(),
+            bitmapTop = -sourceRect.top.toFloat(),
+            scaleX = destinationRect.width() / sourceRect.width().coerceAtLeast(1).toFloat(),
+            scaleY = destinationRect.height() / sourceRect.height().coerceAtLeast(1).toFloat(),
+        )
+    }
+
+    private fun drawVisibleTileBitmap(
+        canvas: Canvas,
+        bitmap: Bitmap,
+        sourceRect: Rect,
+        destinationRect: RectF,
+    ) {
+        val drawParams = visibleTileBitmapDrawParams(
+            sourceRect = sourceRect,
+            destinationRect = destinationRect,
+        ) ?: return
         val saveCount = canvas.save()
         try {
-            canvas.clipRect(clippedDestinationRect)
-            if (directPlacement) {
-                canvas.drawBitmap(bitmap, destinationRect.left, destinationRect.top, if (filtered) bitmapPaint else clippedBitmapPaint)
-            } else {
-                canvas.translate(destinationRect.left, destinationRect.top)
-                canvas.scale(scaleX, scaleY)
-                canvas.drawBitmap(bitmap, 0f, 0f, if (filtered) bitmapPaint else clippedBitmapPaint)
-            }
+            canvas.clipRect(drawParams.destinationRect)
+            canvas.translate(drawParams.destinationRect.left, drawParams.destinationRect.top)
+            canvas.scale(drawParams.scaleX, drawParams.scaleY)
+            canvas.drawBitmap(bitmap, drawParams.bitmapLeft, drawParams.bitmapTop, bitmapPaint)
         } finally {
             canvas.restoreToCount(saveCount)
         }
@@ -818,8 +835,8 @@ class TiledInkHistoryRenderer(
     ): TileSnapshot {
         val renderWidthPx = max(1, (renderDocumentRect.width() * scaleBucket).roundToInt())
         val renderHeightPx = max(1, (renderDocumentRect.height() * scaleBucket).roundToInt())
-        val renderBitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
-        val tileCanvas = Canvas(renderBitmap)
+        val bitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
+        val tileCanvas = Canvas(bitmap)
         val tileLocalRenderer = delegate as? TileLocalInkHistoryRenderer
         val renderedStrokeIds = if (tileLocalRenderer != null) {
             tileLocalRenderer.renderTileLocal(
@@ -858,72 +875,17 @@ class TiledInkHistoryRenderer(
             )
             renderedIds
         }
-        val coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, renderBitmap)
         clearBitmapOutsideCoreSourceRect(
             canvas = tileCanvas,
-            bitmap = renderBitmap,
-            coreSourceRect = coreSourceRect,
-        )
-        val displayBitmap = syncDisplayBitmap(
-            renderBitmap = renderBitmap,
-            coreSourceRect = coreSourceRect,
+            bitmap = bitmap,
+            coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, bitmap),
         )
 
         return TileSnapshot(
-            renderBitmap = renderBitmap,
-            displayBitmap = displayBitmap,
+            bitmap = bitmap,
             renderedStrokeIds = renderedStrokeIds,
             contentRevision = state.contentRevision,
         )
-    }
-
-    private fun recycleSnapshotBitmap(bitmap: Bitmap, newValue: TileSnapshot?) {
-        if (bitmap === newValue?.renderBitmap || bitmap === newValue?.displayBitmap || bitmap.isRecycled) {
-            return
-        }
-        bitmapPool.recycle(bitmap)
-    }
-
-    private fun syncDisplayBitmap(
-        renderBitmap: Bitmap,
-        coreSourceRect: Rect,
-        existingDisplayBitmap: Bitmap? = null,
-    ): Bitmap {
-        val displaySourceRect = guardedBitmapSourceRect(renderBitmap, coreSourceRect)
-        val displayWidth = displaySourceRect.width().coerceAtLeast(1)
-        val displayHeight = displaySourceRect.height().coerceAtLeast(1)
-        val displayBitmap = if (
-            existingDisplayBitmap != null &&
-            !existingDisplayBitmap.isRecycled &&
-            existingDisplayBitmap.width == displayWidth &&
-            existingDisplayBitmap.height == displayHeight
-        ) {
-            existingDisplayBitmap.eraseColor(Color.TRANSPARENT)
-            existingDisplayBitmap
-        } else {
-            if (
-                existingDisplayBitmap != null &&
-                existingDisplayBitmap !== renderBitmap &&
-                !existingDisplayBitmap.isRecycled
-            ) {
-                bitmapPool.recycle(existingDisplayBitmap)
-            }
-            bitmapPool.obtain(displayWidth, displayHeight, Bitmap.Config.ARGB_8888)
-        }
-        val displayCanvas = Canvas(displayBitmap)
-        val saveCount = displayCanvas.save()
-        try {
-            displayCanvas.clipRect(0, 0, displayWidth, displayHeight)
-            displayCanvas.drawBitmap(
-                renderBitmap,
-                -displaySourceRect.left.toFloat(),
-                -displaySourceRect.top.toFloat(),
-                clippedBitmapPaint,
-            )
-        } finally {
-            displayCanvas.restoreToCount(saveCount)
-        }
-        return displayBitmap
     }
 
     private fun logHistoryTile(message: String) {

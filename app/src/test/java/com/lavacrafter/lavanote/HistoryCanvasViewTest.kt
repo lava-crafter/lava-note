@@ -45,13 +45,6 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun samsungFallbackForcesSoftwareLayerWhenEnabled() {
-        val view = testHistoryCanvasView(forceSoftwareHistoryLayerOverride = true)
-
-        assertEquals(View.LAYER_TYPE_SOFTWARE, view.layerType)
-    }
-
-    @Test
     fun drawClearsFullViewBoundsWhenRendererDrawsNothing() {
         val events = mutableListOf<String>()
         val clearRects = mutableListOf<RectF>()
@@ -412,14 +405,10 @@ class HistoryCanvasViewTest {
         )
     }
 
-    private fun testHistoryCanvasView(
-        historyRenderer: InkHistoryRenderer = FakeHistoryRenderer(),
-        forceSoftwareHistoryLayerOverride: Boolean? = null,
-    ): HistoryCanvasView {
+    private fun testHistoryCanvasView(historyRenderer: InkHistoryRenderer = FakeHistoryRenderer()): HistoryCanvasView {
         return HistoryCanvasView(
             context = RuntimeEnvironment.getApplication(),
             historyRenderer = historyRenderer,
-            forceSoftwareHistoryLayerOverride = forceSoftwareHistoryLayerOverride,
         )
     }
 
