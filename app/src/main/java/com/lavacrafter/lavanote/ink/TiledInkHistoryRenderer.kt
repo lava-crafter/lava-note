@@ -269,7 +269,7 @@ class TiledInkHistoryRenderer(
                     tile.screenRect.right,
                     tile.screenRect.bottom,
                 )
-                "historyTileDrawTrace: frame=${state.historyFrameId} class=${drawClassification(obtained)} ${tileSummary(tile)} bitmap=${bitmapSummary(obtained.snapshot.bitmap)} snapshotRevision=${obtained.snapshot.contentRevision} stateRevision=${state.contentRevision} sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect} fullyVisible=$fullyVisible clipped=${!fullyVisible} visibleBounds=$visibleBounds"
+                "historyTileDrawTrace: frame=${state.historyFrameId} class=${drawClassification(obtained)} ${tileSummary(tile)} bitmap=${bitmapSummary(obtained.snapshot.bitmap)} bitmapFp=${bitmapFingerprint(obtained.snapshot.bitmap)} snapshotRevision=${obtained.snapshot.contentRevision} stateRevision=${state.contentRevision} sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect} fullyVisible=$fullyVisible clipped=${!fullyVisible} visibleBounds=$visibleBounds"
             }
             if (!obtained.currentForRequestedKey) {
                 staleTiles += tile
@@ -533,7 +533,7 @@ class TiledInkHistoryRenderer(
                     diagnostics.exactHitCount += 1
                     logHistoryTile("frame=${state.historyFrameId} historyTile: exactHit ${tileSummary(tile)} revision=${it.contentRevision}")
                     historyTileExperimentLog {
-                        "historyTileCacheHit: frame=${state.historyFrameId} path=exactHit scope=requestedKey ${tileSummary(tile)} key=${tileKeySummary(key)} bitmap=${bitmapSummary(it.bitmap)} snapshotRevision=${it.contentRevision} stateRevision=${state.contentRevision}"
+                        "historyTileCacheHit: frame=${state.historyFrameId} path=exactHit scope=requestedKey ${tileSummary(tile)} key=${tileKeySummary(key)} bitmap=${bitmapSummary(it.bitmap)} bitmapFp=${bitmapFingerprint(it.bitmap)} snapshotRevision=${it.contentRevision} stateRevision=${state.contentRevision}"
                     }
                     return ObtainedTileSnapshot(
                         snapshot = it,
@@ -556,7 +556,7 @@ class TiledInkHistoryRenderer(
                         "frame=${state.historyFrameId} historyTile: dirtyFallback ${tileSummary(tile)} stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
                     )
                     historyTileExperimentLog {
-                        "historyTileCacheHit: frame=${state.historyFrameId} path=dirtyFallback scope=requestedKey ${tileSummary(tile)} key=${tileKeySummary(key)} bitmap=${bitmapSummary(staleSnapshot.bitmap)} snapshotRevision=${staleSnapshot.contentRevision} stateRevision=${state.contentRevision}"
+                        "historyTileCacheHit: frame=${state.historyFrameId} path=dirtyFallback scope=requestedKey ${tileSummary(tile)} key=${tileKeySummary(key)} bitmap=${bitmapSummary(staleSnapshot.bitmap)} bitmapFp=${bitmapFingerprint(staleSnapshot.bitmap)} snapshotRevision=${staleSnapshot.contentRevision} stateRevision=${state.contentRevision}"
                     }
                     return ObtainedTileSnapshot(
                         snapshot = staleSnapshot,
@@ -572,7 +572,7 @@ class TiledInkHistoryRenderer(
                             "frame=${state.historyFrameId} historyTile: staleFallback ${tileSummary(tile)} stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
                         )
                         historyTileExperimentLog {
-                            "historyTileCacheHit: frame=${state.historyFrameId} path=staleFallback scope=fallbackKey ${tileSummary(tile)} requestedKey=${tileKeySummary(key)} fallbackKey=${tileKeySummary(latestTileKey)} bitmap=${bitmapSummary(staleSnapshot.bitmap)} snapshotRevision=${staleSnapshot.contentRevision} stateRevision=${state.contentRevision}"
+                            "historyTileCacheHit: frame=${state.historyFrameId} path=staleFallback scope=fallbackKey ${tileSummary(tile)} requestedKey=${tileKeySummary(key)} fallbackKey=${tileKeySummary(latestTileKey)} bitmap=${bitmapSummary(staleSnapshot.bitmap)} bitmapFp=${bitmapFingerprint(staleSnapshot.bitmap)} snapshotRevision=${staleSnapshot.contentRevision} stateRevision=${state.contentRevision}"
                         }
                         return ObtainedTileSnapshot(
                             snapshot = staleSnapshot,
@@ -607,7 +607,7 @@ class TiledInkHistoryRenderer(
                     latestTileKeyByFallbackKey[key.fallbackKey] = key
                 }
                 historyTileExperimentLog {
-                    "historyTileCachePut: frame=${state.historyFrameId} path=${updatedSnapshot.mode} ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} new=${bitmapSummary(updatedSnapshot.snapshot.bitmap)} snapshotRevision=${updatedSnapshot.snapshot.contentRevision} stateRevision=${state.contentRevision}"
+                    "historyTileCachePut: frame=${state.historyFrameId} path=${updatedSnapshot.mode} ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} oldFp=${bitmapFingerprintOrNone(replacedSnapshot?.bitmap)} new=${bitmapSummary(updatedSnapshot.snapshot.bitmap)} newFp=${bitmapFingerprint(updatedSnapshot.snapshot.bitmap)} snapshotRevision=${updatedSnapshot.snapshot.contentRevision} stateRevision=${state.contentRevision}"
                 }
                 state.historyTileInvalidation?.onTileRendered(
                     tileX = tile.tileX,
@@ -635,7 +635,7 @@ class TiledInkHistoryRenderer(
             latestTileKeyByFallbackKey[key.fallbackKey] = key
         }
         historyTileExperimentLog {
-            "historyTileCachePut: frame=${state.historyFrameId} path=renderedCurrent ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} new=${bitmapSummary(tileSnapshot.bitmap)} snapshotRevision=${tileSnapshot.contentRevision} stateRevision=${state.contentRevision}"
+            "historyTileCachePut: frame=${state.historyFrameId} path=renderedCurrent ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} oldFp=${bitmapFingerprintOrNone(replacedSnapshot?.bitmap)} new=${bitmapSummary(tileSnapshot.bitmap)} newFp=${bitmapFingerprint(tileSnapshot.bitmap)} snapshotRevision=${tileSnapshot.contentRevision} stateRevision=${state.contentRevision}"
         }
         state.historyTileInvalidation?.onTileRendered(
             tileX = tile.tileX,
@@ -715,7 +715,7 @@ class TiledInkHistoryRenderer(
                 traceContext = "frame=${state.historyFrameId} path=$mode ${tileSummary(tile)} priorBitmap=${bitmapSummary(snapshot.bitmap)} candidateStrokeCount=${candidateStrokes.size} renderedStrokeCount=${renderedStrokeIds.size}",
             )
             historyTileExperimentLog {
-                "historyTileAppend: frame=${state.historyFrameId} path=$mode ${tileSummary(tile)} sourceBitmap=${bitmapSummary(snapshot.bitmap)} publishedBitmap=${bitmapSummary(publishedBitmap)} snapshotRevision=${snapshot.contentRevision} stateRevision=${state.contentRevision} candidateStrokeCount=${candidateStrokes.size} renderedStrokeCount=${renderedStrokeIds.size}"
+                "historyTileAppend: frame=${state.historyFrameId} path=$mode ${tileSummary(tile)} sourceBitmap=${bitmapSummary(snapshot.bitmap)} sourceFp=${bitmapFingerprint(snapshot.bitmap)} publishedBitmap=${bitmapSummary(publishedBitmap)} publishedFp=${bitmapFingerprint(publishedBitmap)} snapshotRevision=${snapshot.contentRevision} stateRevision=${state.contentRevision} candidateStrokeCount=${candidateStrokes.size} renderedStrokeCount=${renderedStrokeIds.size}"
             }
             return TileSnapshotUpdate(
                 snapshot = snapshot.copy(
@@ -938,7 +938,7 @@ class TiledInkHistoryRenderer(
         copyBitmap(source = source, target = publishedBitmap)
         publishedBitmap.prepareToDraw()
         historyTileExperimentLog {
-            "historyTilePublish: $traceContext sourceBitmap=${bitmapSummary(source)} publishedBitmap=${bitmapSummary(publishedBitmap)}"
+            "historyTilePublish: $traceContext sourceBitmap=${bitmapSummary(source)} sourceFp=${bitmapFingerprint(source)} publishedBitmap=${bitmapSummary(publishedBitmap)} publishedFp=${bitmapFingerprint(publishedBitmap)}"
         }
         return publishedBitmap
     }
@@ -1044,6 +1044,47 @@ class TiledInkHistoryRenderer(
     private fun bitmapSummary(bitmap: Bitmap): String {
         val allocationBytes = runCatching { bitmap.allocationByteCount }.getOrDefault(-1)
         return "bmp#${System.identityHashCode(bitmap)} ${bitmap.width}x${bitmap.height}/${bitmap.config ?: "null"} alloc=$allocationBytes"
+    }
+
+    private fun bitmapFingerprint(bitmap: Bitmap): String {
+        val generationId = runCatching { bitmap.generationId }.getOrDefault(-1)
+        if (bitmap.isRecycled) {
+            return "g=$generationId/s=recycled/a=?"
+        }
+        if (bitmap.width <= 0 || bitmap.height <= 0) {
+            return "g=$generationId/s=empty/a=0/0"
+        }
+        val sampleXs = listOf(0, bitmap.width / 3, (bitmap.width * 2) / 3, bitmap.width - 1)
+            .map { it.coerceIn(0, bitmap.width - 1) }
+            .distinct()
+        val sampleYs = listOf(0, bitmap.height / 3, (bitmap.height * 2) / 3, bitmap.height - 1)
+            .map { it.coerceIn(0, bitmap.height - 1) }
+            .distinct()
+        var hash = 0x811C9DC5.toInt()
+        var transparentCount = 0
+        var sampleCount = 0
+        for (sampleY in sampleYs) {
+            for (sampleX in sampleXs) {
+                val pixel = runCatching { bitmap.getPixel(sampleX, sampleY) }
+                    .getOrElse {
+                        return "g=$generationId/s=err/a=?"
+                    }
+                hash = (hash xor pixel) * 16777619
+                if (Color.alpha(pixel) == 0) {
+                    transparentCount += 1
+                }
+                sampleCount += 1
+            }
+        }
+        return "g=$generationId/s=${unsignedHex(hash)}/a=$transparentCount/$sampleCount"
+    }
+
+    private fun bitmapFingerprintOrNone(bitmap: Bitmap?): String {
+        return bitmap?.let(::bitmapFingerprint) ?: "none"
+    }
+
+    private fun unsignedHex(value: Int): String {
+        return java.lang.Long.toHexString(value.toLong() and 0xffffffffL).padStart(8, '0')
     }
 
     private fun tileKeySummary(key: TileKey): String {
