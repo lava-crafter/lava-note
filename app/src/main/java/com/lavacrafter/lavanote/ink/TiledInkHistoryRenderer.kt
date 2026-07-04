@@ -28,6 +28,7 @@ import android.util.Log
 import android.util.LruCache
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.canvas.DISABLE_HISTORY_TILE_BITMAP_SAMPLING_FOR_DEBUG
+import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.SNAP_HISTORY_TILE_DESTINATION_RECTS_TO_INTEGER_PIXELS_FOR_DEBUG
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
@@ -55,6 +56,8 @@ class TiledInkHistoryRenderer(
         BuildConfig.DEBUG && DISABLE_HISTORY_TILE_BITMAP_SAMPLING_FOR_DEBUG
     private val historyTileDestinationRectSnapOverrideEnabled =
         BuildConfig.DEBUG && SNAP_HISTORY_TILE_DESTINATION_RECTS_TO_INTEGER_PIXELS_FOR_DEBUG
+    private val historyTileExperimentLogsEnabled =
+        BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 
     private companion object {
         private const val TILE_RENDER_PADDING_PX = 32
@@ -96,6 +99,8 @@ class TiledInkHistoryRenderer(
     private data class ObtainedTileSnapshot(
         val snapshot: TileSnapshot,
         val currentForRequestedKey: Boolean,
+        val pathClassification: String,
+        val publishedBitmapScope: String,
     )
 
     private data class TileSnapshotUpdate(
@@ -120,6 +125,9 @@ class TiledInkHistoryRenderer(
         override fun entryRemoved(evicted: Boolean, key: TileKey, oldValue: TileSnapshot, newValue: TileSnapshot?) {
             if (latestTileKeyByFallbackKey[key.fallbackKey] == key) {
                 latestTileKeyByFallbackKey.remove(key.fallbackKey)
+            }
+            historyTileExperimentLog {
+                "historyTileCacheEntryRemoved: evicted=$evicted key=${tileKeySummary(key)} old=${bitmapSummary(oldValue.bitmap)} oldRevision=${oldValue.contentRevision} new=${newValue?.bitmap?.let(::bitmapSummary) ?: "none"} recycleToPool=${oldValue.bitmap !== newValue?.bitmap && !oldValue.bitmap.isRecycled}"
             }
             if (oldValue.bitmap !== newValue?.bitmap && !oldValue.bitmap.isRecycled) {
                 bitmapPool.recycle(oldValue.bitmap)
@@ -227,19 +235,10 @@ class TiledInkHistoryRenderer(
             val drawParams = when {
                 sourceRect.isEmpty || tile.screenRect.width() <= 0f || tile.screenRect.height() <= 0f -> null
                 !RectF.intersects(tile.screenRect, visibleBounds) -> null
-                visibleBounds.contains(
-                    tile.screenRect.left,
-                    tile.screenRect.top,
-                    tile.screenRect.right,
-                    tile.screenRect.bottom,
-                ) -> visibleTileDrawParams(
+                else -> visibleTileDrawParams(
                     sourceRect = sourceRect,
                     destinationRect = tile.screenRect,
                     visibleBounds = visibleBounds,
-                )
-                else -> VisibleTileDrawParams(
-                    sourceRect = Rect(sourceRect),
-                    destinationRect = RectF(tile.screenRect),
                 )
             } ?: continue
             val saveCount = canvas.save()
@@ -255,7 +254,22 @@ class TiledInkHistoryRenderer(
                 canvas.restoreToCount(saveCount)
             }
             debugHistoryTileLog {
-                "historyTileDraw: frame=${state.historyFrameId} ${tileSummary(tile)} current=${obtained.currentForRequestedKey} renderedStrokeCount=${obtained.snapshot.renderedStrokeIds.size} sourceRect=$sourceRect destinationRect=${drawParams.destinationRect} visibleBounds=$visibleBounds"
+                val fullyVisible = visibleBounds.contains(
+                    tile.screenRect.left,
+                    tile.screenRect.top,
+                    tile.screenRect.right,
+                    tile.screenRect.bottom,
+                )
+                "historyTileDraw: frame=${state.historyFrameId} class=${drawClassification(obtained)} ${tileSummary(tile)} bitmap=${bitmapSummary(obtained.snapshot.bitmap)} snapshotRevision=${obtained.snapshot.contentRevision} stateRevision=${state.contentRevision} renderedStrokeCount=${obtained.snapshot.renderedStrokeIds.size} sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect} fullyVisible=$fullyVisible clipped=${!fullyVisible} visibleBounds=$visibleBounds"
+            }
+            historyTileExperimentLog {
+                val fullyVisible = visibleBounds.contains(
+                    tile.screenRect.left,
+                    tile.screenRect.top,
+                    tile.screenRect.right,
+                    tile.screenRect.bottom,
+                )
+                "historyTileDrawTrace: frame=${state.historyFrameId} class=${drawClassification(obtained)} ${tileSummary(tile)} bitmap=${bitmapSummary(obtained.snapshot.bitmap)} snapshotRevision=${obtained.snapshot.contentRevision} stateRevision=${state.contentRevision} sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect} fullyVisible=$fullyVisible clipped=${!fullyVisible} visibleBounds=$visibleBounds"
             }
             if (!obtained.currentForRequestedKey) {
                 staleTiles += tile
@@ -518,7 +532,15 @@ class TiledInkHistoryRenderer(
                 if (isSnapshotCurrentForTile(state, tile, scaleBucket, it)) {
                     diagnostics.exactHitCount += 1
                     logHistoryTile("frame=${state.historyFrameId} historyTile: exactHit ${tileSummary(tile)} revision=${it.contentRevision}")
-                    return ObtainedTileSnapshot(snapshot = it, currentForRequestedKey = true)
+                    historyTileExperimentLog {
+                        "historyTileCacheHit: frame=${state.historyFrameId} path=exactHit scope=requestedKey ${tileSummary(tile)} key=${tileKeySummary(key)} bitmap=${bitmapSummary(it.bitmap)} snapshotRevision=${it.contentRevision} stateRevision=${state.contentRevision}"
+                    }
+                    return ObtainedTileSnapshot(
+                        snapshot = it,
+                        currentForRequestedKey = true,
+                        pathClassification = "exactHit",
+                        publishedBitmapScope = "requestedKey",
+                    )
                 }
                 staleExactSnapshot = it
             }
@@ -533,7 +555,15 @@ class TiledInkHistoryRenderer(
                     logHistoryTile(
                         "frame=${state.historyFrameId} historyTile: dirtyFallback ${tileSummary(tile)} stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
                     )
-                    return ObtainedTileSnapshot(snapshot = staleSnapshot, currentForRequestedKey = false)
+                    historyTileExperimentLog {
+                        "historyTileCacheHit: frame=${state.historyFrameId} path=dirtyFallback scope=requestedKey ${tileSummary(tile)} key=${tileKeySummary(key)} bitmap=${bitmapSummary(staleSnapshot.bitmap)} snapshotRevision=${staleSnapshot.contentRevision} stateRevision=${state.contentRevision}"
+                    }
+                    return ObtainedTileSnapshot(
+                        snapshot = staleSnapshot,
+                        currentForRequestedKey = false,
+                        pathClassification = "dirtyFallback",
+                        publishedBitmapScope = "requestedKey",
+                    )
                 }
                 latestTileKeyByFallbackKey[key.fallbackKey]?.let { latestTileKey ->
                     cache.get(latestTileKey)?.let { staleSnapshot ->
@@ -541,7 +571,15 @@ class TiledInkHistoryRenderer(
                         logHistoryTile(
                             "frame=${state.historyFrameId} historyTile: staleFallback ${tileSummary(tile)} stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
                         )
-                        return ObtainedTileSnapshot(snapshot = staleSnapshot, currentForRequestedKey = false)
+                        historyTileExperimentLog {
+                            "historyTileCacheHit: frame=${state.historyFrameId} path=staleFallback scope=fallbackKey ${tileSummary(tile)} requestedKey=${tileKeySummary(key)} fallbackKey=${tileKeySummary(latestTileKey)} bitmap=${bitmapSummary(staleSnapshot.bitmap)} snapshotRevision=${staleSnapshot.contentRevision} stateRevision=${state.contentRevision}"
+                        }
+                        return ObtainedTileSnapshot(
+                            snapshot = staleSnapshot,
+                            currentForRequestedKey = false,
+                            pathClassification = "staleFallback",
+                            publishedBitmapScope = "fallbackKey",
+                        )
                     }
                 }
             }
@@ -549,6 +587,9 @@ class TiledInkHistoryRenderer(
             logHistoryTile(
                 "frame=${state.historyFrameId} historyTile: cacheMissSkip ${tileSummary(tile)} stateRevision=${state.contentRevision} renderScaleBucket=$scaleBucket interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} deferCacheMisses=${state.deferCacheMisses} allowSync=$allowSynchronousRender"
             )
+            historyTileExperimentLog {
+                "historyTileCacheMiss: frame=${state.historyFrameId} path=cacheMissSkip ${tileSummary(tile)} key=${tileKeySummary(key)} stateRevision=${state.contentRevision} renderScaleBucket=$scaleBucket interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} deferCacheMisses=${state.deferCacheMisses} allowSync=$allowSynchronousRender"
+            }
             return null
         }
 
@@ -560,9 +601,13 @@ class TiledInkHistoryRenderer(
                 scaleBucket = scaleBucket,
                 snapshot = snapshot,
             )?.let { updatedSnapshot ->
+                var replacedSnapshot: TileSnapshot? = null
                 synchronized(cache) {
-                    cache.put(key, updatedSnapshot.snapshot)
+                    replacedSnapshot = cache.put(key, updatedSnapshot.snapshot)
                     latestTileKeyByFallbackKey[key.fallbackKey] = key
+                }
+                historyTileExperimentLog {
+                    "historyTileCachePut: frame=${state.historyFrameId} path=${updatedSnapshot.mode} ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} new=${bitmapSummary(updatedSnapshot.snapshot.bitmap)} snapshotRevision=${updatedSnapshot.snapshot.contentRevision} stateRevision=${state.contentRevision}"
                 }
                 state.historyTileInvalidation?.onTileRendered(
                     tileX = tile.tileX,
@@ -574,14 +619,23 @@ class TiledInkHistoryRenderer(
                 logHistoryTile(
                     "frame=${state.historyFrameId} historyTile: ${updatedSnapshot.mode} ${tileSummary(tile)} revision=${updatedSnapshot.snapshot.contentRevision} renderedStrokeCount=${updatedSnapshot.snapshot.renderedStrokeIds.size}"
                 )
-                return ObtainedTileSnapshot(snapshot = updatedSnapshot.snapshot, currentForRequestedKey = true)
+                return ObtainedTileSnapshot(
+                    snapshot = updatedSnapshot.snapshot,
+                    currentForRequestedKey = true,
+                    pathClassification = updatedSnapshot.mode,
+                    publishedBitmapScope = "requestedKey",
+                )
             }
         }
 
         val tileSnapshot = renderTileBitmap(state, tile, renderDocumentRect, scaleBucket, key, strokeDrawer)
+        var replacedSnapshot: TileSnapshot? = null
         synchronized(cache) {
-            cache.put(key, tileSnapshot)
+            replacedSnapshot = cache.put(key, tileSnapshot)
             latestTileKeyByFallbackKey[key.fallbackKey] = key
+        }
+        historyTileExperimentLog {
+            "historyTileCachePut: frame=${state.historyFrameId} path=renderedCurrent ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} new=${bitmapSummary(tileSnapshot.bitmap)} snapshotRevision=${tileSnapshot.contentRevision} stateRevision=${state.contentRevision}"
         }
         state.historyTileInvalidation?.onTileRendered(
             tileX = tile.tileX,
@@ -594,7 +648,12 @@ class TiledInkHistoryRenderer(
             "frame=${state.historyFrameId} historyTile: renderedCurrent ${tileSummary(tile)} revision=${tileSnapshot.contentRevision} renderedStrokeCount=${tileSnapshot.renderedStrokeIds.size}"
         )
         diagnostics.renderedCurrentCount += 1
-        return ObtainedTileSnapshot(snapshot = tileSnapshot, currentForRequestedKey = true)
+        return ObtainedTileSnapshot(
+            snapshot = tileSnapshot,
+            currentForRequestedKey = true,
+            pathClassification = "renderedCurrent",
+            publishedBitmapScope = "requestedKey",
+        )
     }
 
     private fun tryAppendToSnapshot(
@@ -615,39 +674,60 @@ class TiledInkHistoryRenderer(
         val candidateStrokes = appendMutation.addedStrokes.filterTo(ArrayList()) { stroke ->
             stroke.id !in snapshot.renderedStrokeIds && strokeIntersectsTile(stroke, renderDocumentRect, resolvePageRect(state, stroke))
         }
-        if (candidateStrokes.isEmpty()) {
-            return TileSnapshotUpdate(
-                snapshot = snapshot.copy(contentRevision = state.contentRevision),
-                mode = "appendAdvanceRevision",
+        val scratchBitmap = bitmapPool.obtain(
+            snapshot.bitmap.width,
+            snapshot.bitmap.height,
+            snapshot.bitmap.config ?: Bitmap.Config.ARGB_8888,
+        )
+        try {
+            copyBitmap(source = snapshot.bitmap, target = scratchBitmap)
+            val snapshotCanvas = Canvas(scratchBitmap)
+            val renderedStrokeIds = if (candidateStrokes.isEmpty()) {
+                emptySet()
+            } else {
+                tileStrokeAppender.appendTileLocalStrokes(
+                    canvas = snapshotCanvas,
+                    state = state.copy(
+                        renderPageBackgrounds = false,
+                        renderImageObjects = false,
+                        onCacheMissDeferred = null,
+                        onRenderedStrokeIds = null,
+                    ),
+                    renderDocumentRect = renderDocumentRect,
+                    tileOriginDocumentX = renderDocumentRect.left.toDouble(),
+                    tileOriginDocumentY = renderDocumentRect.top.toDouble(),
+                    scaleBucket = scaleBucket,
+                    strokes = candidateStrokes,
+                )
+            }
+            clearBitmapOutsideCoreSourceRect(
+                canvas = snapshotCanvas,
+                bitmap = scratchBitmap,
+                coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, scratchBitmap),
             )
+            val mode = when {
+                candidateStrokes.isEmpty() -> "appendAdvanceRevision"
+                renderedStrokeIds.isEmpty() -> "appendNoVisibleStroke"
+                else -> "appendApplied"
+            }
+            val publishedBitmap = publishBitmapForDisplay(
+                source = scratchBitmap,
+                traceContext = "frame=${state.historyFrameId} path=$mode ${tileSummary(tile)} priorBitmap=${bitmapSummary(snapshot.bitmap)} candidateStrokeCount=${candidateStrokes.size} renderedStrokeCount=${renderedStrokeIds.size}",
+            )
+            historyTileExperimentLog {
+                "historyTileAppend: frame=${state.historyFrameId} path=$mode ${tileSummary(tile)} sourceBitmap=${bitmapSummary(snapshot.bitmap)} publishedBitmap=${bitmapSummary(publishedBitmap)} snapshotRevision=${snapshot.contentRevision} stateRevision=${state.contentRevision} candidateStrokeCount=${candidateStrokes.size} renderedStrokeCount=${renderedStrokeIds.size}"
+            }
+            return TileSnapshotUpdate(
+                snapshot = snapshot.copy(
+                    bitmap = publishedBitmap,
+                    renderedStrokeIds = snapshot.renderedStrokeIds + renderedStrokeIds,
+                    contentRevision = state.contentRevision,
+                ),
+                mode = mode,
+            )
+        } finally {
+            bitmapPool.recycle(scratchBitmap)
         }
-        val snapshotCanvas = Canvas(snapshot.bitmap)
-        val renderedStrokeIds = tileStrokeAppender.appendTileLocalStrokes(
-            canvas = snapshotCanvas,
-            state = state.copy(
-                renderPageBackgrounds = false,
-                renderImageObjects = false,
-                onCacheMissDeferred = null,
-                onRenderedStrokeIds = null,
-            ),
-            renderDocumentRect = renderDocumentRect,
-            tileOriginDocumentX = renderDocumentRect.left.toDouble(),
-            tileOriginDocumentY = renderDocumentRect.top.toDouble(),
-            scaleBucket = scaleBucket,
-            strokes = candidateStrokes,
-        )
-        clearBitmapOutsideCoreSourceRect(
-            canvas = snapshotCanvas,
-            bitmap = snapshot.bitmap,
-            coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, snapshot.bitmap),
-        )
-        return TileSnapshotUpdate(
-            snapshot = snapshot.copy(
-                renderedStrokeIds = snapshot.renderedStrokeIds + renderedStrokeIds,
-                contentRevision = state.contentRevision,
-            ),
-            mode = if (renderedStrokeIds.isEmpty()) "appendNoVisibleStroke" else "appendApplied",
-        )
     }
 
     private fun isSnapshotCurrentForTile(
@@ -845,6 +925,24 @@ class TiledInkHistoryRenderer(
         }
     }
 
+    private fun copyBitmap(source: Bitmap, target: Bitmap) {
+        Canvas(target).drawBitmap(source, 0f, 0f, null)
+    }
+
+    private fun publishBitmapForDisplay(source: Bitmap, traceContext: String): Bitmap {
+        val publishedBitmap = bitmapPool.obtain(
+            source.width,
+            source.height,
+            source.config ?: Bitmap.Config.ARGB_8888,
+        )
+        copyBitmap(source = source, target = publishedBitmap)
+        publishedBitmap.prepareToDraw()
+        historyTileExperimentLog {
+            "historyTilePublish: $traceContext sourceBitmap=${bitmapSummary(source)} publishedBitmap=${bitmapSummary(publishedBitmap)}"
+        }
+        return publishedBitmap
+    }
+
     private fun renderTileBitmap(
         state: InkHistoryRenderState,
         tile: HistoryRenderTile,
@@ -855,57 +953,64 @@ class TiledInkHistoryRenderer(
     ): TileSnapshot {
         val renderWidthPx = max(1, (renderDocumentRect.width() * scaleBucket).roundToInt())
         val renderHeightPx = max(1, (renderDocumentRect.height() * scaleBucket).roundToInt())
-        val bitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
-        val tileCanvas = Canvas(bitmap)
-        val tileLocalRenderer = delegate as? TileLocalInkHistoryRenderer
-        val renderedStrokeIds = if (tileLocalRenderer != null) {
-            tileLocalRenderer.renderTileLocal(
+        val scratchBitmap = bitmapPool.obtain(renderWidthPx, renderHeightPx, Bitmap.Config.ARGB_8888)
+        try {
+            val tileCanvas = Canvas(scratchBitmap)
+            val tileLocalRenderer = delegate as? TileLocalInkHistoryRenderer
+            val renderedStrokeIds = if (tileLocalRenderer != null) {
+                tileLocalRenderer.renderTileLocal(
+                    canvas = tileCanvas,
+                    state = state.copy(
+                        onCacheMissDeferred = null,
+                        onRenderedStrokeIds = null,
+                    ),
+                    renderDocumentRect = renderDocumentRect,
+                    tileOriginDocumentX = renderDocumentRect.left.toDouble(),
+                    tileOriginDocumentY = renderDocumentRect.top.toDouble(),
+                    scaleBucket = scaleBucket,
+                    strokeDrawer = strokeDrawer,
+                )
+            } else {
+                val renderedIds = linkedSetOf<Int>()
+                val tileTransform = state.viewportTransform.copy(
+                    scale = scaleBucket,
+                    offsetX = -renderDocumentRect.left * scaleBucket,
+                    offsetY = if (state.viewportTransform.invertYAxis) {
+                        renderDocumentRect.bottom * scaleBucket
+                    } else {
+                        -renderDocumentRect.top * scaleBucket
+                    }
+                )
+
+                delegate.render(
+                    tileCanvas,
+                    state.copy(
+                        viewportTransform = tileTransform,
+                        viewportRect = RectF(renderDocumentRect),
+                        onCacheMissDeferred = null,
+                        onRenderedStrokeIds = { renderedIds += it },
+                    ),
+                    strokeDrawer
+                )
+                renderedIds
+            }
+            clearBitmapOutsideCoreSourceRect(
                 canvas = tileCanvas,
-                state = state.copy(
-                    onCacheMissDeferred = null,
-                    onRenderedStrokeIds = null,
-                ),
-                renderDocumentRect = renderDocumentRect,
-                tileOriginDocumentX = renderDocumentRect.left.toDouble(),
-                tileOriginDocumentY = renderDocumentRect.top.toDouble(),
-                scaleBucket = scaleBucket,
-                strokeDrawer = strokeDrawer,
-            )
-        } else {
-            val renderedIds = linkedSetOf<Int>()
-            val tileTransform = state.viewportTransform.copy(
-                scale = scaleBucket,
-                offsetX = -renderDocumentRect.left * scaleBucket,
-                offsetY = if (state.viewportTransform.invertYAxis) {
-                    renderDocumentRect.bottom * scaleBucket
-                } else {
-                    -renderDocumentRect.top * scaleBucket
-                }
+                bitmap = scratchBitmap,
+                coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, scratchBitmap),
             )
 
-            delegate.render(
-                tileCanvas,
-                state.copy(
-                    viewportTransform = tileTransform,
-                    viewportRect = RectF(renderDocumentRect),
-                    onCacheMissDeferred = null,
-                    onRenderedStrokeIds = { renderedIds += it },
+            return TileSnapshot(
+                bitmap = publishBitmapForDisplay(
+                    source = scratchBitmap,
+                    traceContext = "frame=${state.historyFrameId} path=renderedCurrent ${tileSummary(tile)} key=${tileKeySummary(key)} renderDocumentRect=$renderDocumentRect",
                 ),
-                strokeDrawer
+                renderedStrokeIds = renderedStrokeIds,
+                contentRevision = state.contentRevision,
             )
-            renderedIds
+        } finally {
+            bitmapPool.recycle(scratchBitmap)
         }
-        clearBitmapOutsideCoreSourceRect(
-            canvas = tileCanvas,
-            bitmap = bitmap,
-            coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, bitmap),
-        )
-
-        return TileSnapshot(
-            bitmap = bitmap,
-            renderedStrokeIds = renderedStrokeIds,
-            contentRevision = state.contentRevision,
-        )
     }
 
     private fun logHistoryTile(message: String) {
@@ -920,10 +1025,29 @@ class TiledInkHistoryRenderer(
         }
     }
 
+    private inline fun historyTileExperimentLog(crossinline message: () -> String) {
+        if (historyTileExperimentLogsEnabled) {
+            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message())
+        }
+    }
+
     private inline fun debugHistoryTileLog(crossinline message: () -> String) {
         if (BuildConfig.DEBUG) {
             Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message())
         }
+    }
+
+    private fun drawClassification(obtained: ObtainedTileSnapshot): String {
+        return "${obtained.pathClassification}/${if (obtained.currentForRequestedKey) "current" else "stale"}/${obtained.publishedBitmapScope}"
+    }
+
+    private fun bitmapSummary(bitmap: Bitmap): String {
+        val allocationBytes = runCatching { bitmap.allocationByteCount }.getOrDefault(-1)
+        return "bmp#${System.identityHashCode(bitmap)} ${bitmap.width}x${bitmap.height}/${bitmap.config ?: "null"} alloc=$allocationBytes"
+    }
+
+    private fun tileKeySummary(key: TileKey): String {
+        return "tile=(${key.fallbackKey.tileX},${key.fallbackKey.tileY}) scaleBucket=${Float.fromBits(key.fallbackKey.scaleBucketBits)} render=${Float.fromBits(key.fallbackKey.tileDocWidthBits)}x${Float.fromBits(key.fallbackKey.tileDocHeightBits)}"
     }
 
     private fun logViewportTileAnomalies(

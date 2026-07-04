@@ -15,6 +15,8 @@ import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -25,7 +27,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class TiledInkHistoryRendererTest {
     @Test
-    fun oversizedTileDrawsKeepFullTileExtentsAndRelyOnCanvasClip() {
+    fun oversizedTileDrawsUseClippedSourceAndDestinationRects() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -49,12 +51,12 @@ class TiledInkHistoryRendererTest {
         assertEquals(
             listOf(
                 DrawBitmapCall(
-                    src = Rect(0, 0, 100, 40),
-                    dst = RectF(-750f, 0f, 250f, 400f),
+                    src = Rect(75, 0, 100, 40),
+                    dst = RectF(0f, 0f, 250f, 400f),
                 ),
                 DrawBitmapCall(
-                    src = Rect(32, 0, 87, 40),
-                    dst = RectF(250f, 0f, 800f, 400f),
+                    src = Rect(32, 0, 47, 40),
+                    dst = RectF(250f, 0f, 400f, 400f),
                 ),
             ),
             canvas.drawBitmapCalls,
@@ -201,15 +203,19 @@ class TiledInkHistoryRendererTest {
             maxCacheSizeKb = 1024,
         )
         val tracker = HistoryDirtyRegionTracker()
-        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
 
         renderer.render(
             canvas = canvas,
             state = renderState(contentRevision = 0L, tracker = tracker),
         )
         assertEquals(2, delegate.renderedViewportRects.size)
+        val initialBitmaps = canvas.drawnBitmaps.toList()
+        assertEquals(2, initialBitmaps.size)
 
         delegate.renderedViewportRects.clear()
+        canvas.drawBitmapCalls.clear()
+        canvas.drawnBitmaps.clear()
         tracker.recordDirtyRects(
             dirtyRects = listOf(RectF(0f, 0f, 50f, 50f)),
             contentRevision = 1L,
@@ -221,6 +227,10 @@ class TiledInkHistoryRendererTest {
         )
 
         assertEquals(listOf(RectF(0f, 0f, 132f, 100f)), delegate.renderedViewportRects)
+        val rerenderedBitmaps = canvas.drawnBitmaps.toList()
+        assertEquals(2, rerenderedBitmaps.size)
+        assertNotSame(initialBitmaps[0], rerenderedBitmaps[0])
+        assertSame(initialBitmaps[1], rerenderedBitmaps[1])
     }
 
     @Test
@@ -232,7 +242,7 @@ class TiledInkHistoryRendererTest {
             maxCacheSizeKb = 1024,
         )
         val tracker = HistoryDirtyRegionTracker()
-        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
         val appendedStroke = testStroke(id = 99, bounds = RectF(10f, 10f, 20f, 20f))
 
         renderer.render(
@@ -241,8 +251,12 @@ class TiledInkHistoryRendererTest {
         )
         assertEquals(2, delegate.renderedViewportRects.size)
         assertEquals(0, delegate.appendCallCount)
+        val initialBitmaps = canvas.drawnBitmaps.toList()
+        assertEquals(2, initialBitmaps.size)
 
         delegate.renderedViewportRects.clear()
+        canvas.drawBitmapCalls.clear()
+        canvas.drawnBitmaps.clear()
         tracker.recordDirtyRects(
             dirtyRects = listOf(RectF(0f, 0f, 50f, 50f)),
             contentRevision = 1L,
@@ -262,7 +276,13 @@ class TiledInkHistoryRendererTest {
 
         assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
         assertEquals(1, delegate.appendCallCount)
+        val appendedBitmaps = canvas.drawnBitmaps.toList()
+        assertEquals(2, appendedBitmaps.size)
+        assertNotSame(initialBitmaps[0], appendedBitmaps[0])
+        assertSame(initialBitmaps[1], appendedBitmaps[1])
 
+        canvas.drawBitmapCalls.clear()
+        canvas.drawnBitmaps.clear()
         renderer.render(
             canvas = canvas,
             state = renderState(
@@ -276,6 +296,10 @@ class TiledInkHistoryRendererTest {
         )
 
         assertEquals(1, delegate.appendCallCount)
+        val exactHitBitmaps = canvas.drawnBitmaps.toList()
+        assertEquals(2, exactHitBitmaps.size)
+        assertSame(appendedBitmaps[0], exactHitBitmaps[0])
+        assertSame(appendedBitmaps[1], exactHitBitmaps[1])
     }
 
     @Test
@@ -581,8 +605,10 @@ class TiledInkHistoryRendererTest {
     ) : Canvas(bitmap) {
         val drawBitmapCalls = ArrayList<DrawBitmapCall>()
         val transformedDrawBitmapCalls = ArrayList<TransformedDrawBitmapCall>()
+        val drawnBitmaps = ArrayList<Bitmap>()
 
         override fun drawBitmap(bitmap: Bitmap, src: Rect?, dst: RectF, paint: Paint?) {
+            drawnBitmaps += bitmap
             if (src != null) {
                 drawBitmapCalls += DrawBitmapCall(src = Rect(src), dst = RectF(dst))
             }
