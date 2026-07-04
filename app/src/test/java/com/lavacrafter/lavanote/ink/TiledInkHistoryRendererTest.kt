@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class TiledInkHistoryRendererTest {
     @Test
-    fun oversizedTileDrawsAreClippedToVisibleCanvasBounds() {
+    fun oversizedTileDrawsKeepFullTileExtentsAndRelyOnCanvasClip() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -49,12 +49,12 @@ class TiledInkHistoryRendererTest {
         assertEquals(
             listOf(
                 DrawBitmapCall(
-                    src = Rect(75, 0, 100, 40),
-                    dst = RectF(0f, 0f, 250f, 400f),
+                    src = Rect(0, 0, 100, 40),
+                    dst = RectF(-750f, 0f, 250f, 400f),
                 ),
                 DrawBitmapCall(
-                    src = Rect(32, 0, 47, 40),
-                    dst = RectF(250f, 0f, 400f, 400f),
+                    src = Rect(32, 0, 87, 40),
+                    dst = RectF(250f, 0f, 800f, 400f),
                 ),
             ),
             canvas.drawBitmapCalls,

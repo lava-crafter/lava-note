@@ -224,11 +224,24 @@ class TiledInkHistoryRenderer(
             }
             val renderDocumentRect = paddedRenderDocumentRect(tile.documentRect, documentBounds, scaleBucket)
             val sourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, obtained.snapshot.bitmap)
-            val drawParams = visibleTileDrawParams(
-                sourceRect = sourceRect,
-                destinationRect = tile.screenRect,
-                visibleBounds = visibleBounds,
-            ) ?: continue
+            val drawParams = when {
+                sourceRect.isEmpty || tile.screenRect.width() <= 0f || tile.screenRect.height() <= 0f -> null
+                !RectF.intersects(tile.screenRect, visibleBounds) -> null
+                visibleBounds.contains(
+                    tile.screenRect.left,
+                    tile.screenRect.top,
+                    tile.screenRect.right,
+                    tile.screenRect.bottom,
+                ) -> visibleTileDrawParams(
+                    sourceRect = sourceRect,
+                    destinationRect = tile.screenRect,
+                    visibleBounds = visibleBounds,
+                )
+                else -> VisibleTileDrawParams(
+                    sourceRect = Rect(sourceRect),
+                    destinationRect = RectF(tile.screenRect),
+                )
+            } ?: continue
             val saveCount = canvas.save()
             try {
                 canvas.clipRect(visibleBounds)
