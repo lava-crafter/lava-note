@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.ink
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -13,15 +14,18 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -497,6 +501,177 @@ class TiledInkHistoryRendererTest {
         assertEquals(2, diagnostics?.visibleTileCount)
         assertEquals(2, diagnostics?.renderedCurrentCount)
         assertEquals(0, diagnostics?.cacheMissSkipCount)
+    }
+
+    @Test
+    fun samsungSafeModeUsesImmutableDisplayBitmapsAndRetireQueueDiagnostics() {
+        ShadowLog.clear()
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+            presentationMode = TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 0L, tracker = tracker),
+        )
+
+        assertTrue(canvas.drawnBitmaps.isNotEmpty())
+        assertTrue(canvas.drawnBitmaps.all { !it.isMutable })
+        assertEquals(0, renderer.retiredDisplayBitmapCountForTest())
+
+        canvas.drawBitmapCalls.clear()
+        canvas.drawnBitmaps.clear()
+        tracker.recordDirtyRects(
+            dirtyRects = listOf(RectF(0f, 0f, 50f, 50f)),
+            contentRevision = 1L,
+        )
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 1L, tracker = tracker),
+        )
+
+        assertTrue(canvas.drawnBitmaps.all { !it.isMutable })
+        assertEquals(1, renderer.retiredDisplayBitmapCountForTest())
+
+        canvas.drawBitmapCalls.clear()
+        canvas.drawnBitmaps.clear()
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 1L, tracker = tracker),
+        )
+
+        assertEquals(1, renderer.retiredDisplayBitmapCountForTest())
+
+        repeat(2) {
+            renderer.render(
+                canvas = canvas,
+                state = renderState(contentRevision = 1L, tracker = tracker),
+            )
+        }
+
+        assertEquals(0, renderer.retiredDisplayBitmapCountForTest())
+
+        val experimentLogs = ShadowLog.getLogsForTag(com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG)
+            .map { it.msg }
+        assertTrue(experimentLogs.any { it.contains("historyTilePresentation: phase=render") && it.contains("mode=samsungSafe") })
+        assertTrue(experimentLogs.any { it.contains("historyTilePublish: mode=samsungSafe displayScratchSeparated=true immutableDisplay=true") })
+        assertTrue(experimentLogs.any { it.contains("historyTileRetireQueue: action=enqueue") })
+        assertTrue(experimentLogs.any { it.contains("historyTileRetireQueue: action=drain") })
+        assertFalse(experimentLogs.any { it.contains("historyTilePublish: mode=samsungSafe") && it.contains("publishedMutable=true") })
+    }
+
+    @Test
+    fun samsungSafeModePrefetchDoesNotAdvanceRetireAging() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+            presentationMode = TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 0L, tracker = tracker),
+        )
+        tracker.recordDirtyRects(
+            dirtyRects = listOf(RectF(0f, 0f, 50f, 50f)),
+            contentRevision = 1L,
+        )
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 1L, tracker = tracker),
+        )
+        assertEquals(1, renderer.retiredDisplayBitmapCountForTest())
+
+        repeat(4) {
+            renderer.prefetch(renderState(contentRevision = 1L, tracker = tracker))
+        }
+
+        assertEquals(1, renderer.retiredDisplayBitmapCountForTest())
+    }
+
+    @Test
+    fun samsungSafeModeRetireQueueDoesNotDrainOnNextRenderFrame() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+            presentationMode = TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 0L, tracker = tracker),
+        )
+        tracker.recordDirtyRects(
+            dirtyRects = listOf(RectF(0f, 0f, 50f, 50f)),
+            contentRevision = 1L,
+        )
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 1L, tracker = tracker),
+        )
+        assertEquals(1, renderer.retiredDisplayBitmapCountForTest())
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 1L, tracker = tracker),
+        )
+
+        assertEquals(1, renderer.retiredDisplayBitmapCountForTest())
+    }
+
+    @Test
+    fun runningLowTrimDrainsAgedRetiredDisplayBitmaps() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+            presentationMode = TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 0L, tracker = tracker),
+        )
+        tracker.recordDirtyRects(
+            dirtyRects = listOf(RectF(0f, 0f, 50f, 50f)),
+            contentRevision = 1L,
+        )
+        renderer.render(
+            canvas = canvas,
+            state = renderState(contentRevision = 1L, tracker = tracker),
+        )
+        assertEquals(1, renderer.retiredDisplayBitmapCountForTest())
+
+        repeat(2) {
+            renderer.render(
+                canvas = canvas,
+                state = renderState(contentRevision = 1L, tracker = tracker),
+            )
+        }
+        assertEquals(1, renderer.retiredDisplayBitmapCountForTest())
+
+        renderer.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+
+        assertEquals(0, renderer.retiredDisplayBitmapCountForTest())
     }
 
     private fun renderState(
