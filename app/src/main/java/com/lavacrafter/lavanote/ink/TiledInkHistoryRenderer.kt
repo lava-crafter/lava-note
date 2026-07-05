@@ -170,6 +170,9 @@ class TiledInkHistoryRenderer(
         if (historyTileDestinationRectSnapOverrideEnabled) {
             logHistoryTile("historyTileDestinationRectSnapOverride: integer-pixel destination rects enabled")
         }
+        if (historyTileExperimentLogsEnabled) {
+            logHistoryTile("historyTileBitmapWatermark: baked tile bitmap watermarks enabled")
+        }
     }
 
     override fun render(
@@ -446,6 +449,66 @@ class TiledInkHistoryRenderer(
     private fun historyTileDebugColor(tileX: Int, tileY: Int): Int {
         val hue = ((tileX * 37) + (tileY * 67)).mod(360)
         return Color.HSVToColor(220, floatArrayOf(hue.toFloat(), 0.85f, 1f))
+    }
+
+    private fun drawHistoryTileBitmapWatermark(
+        canvas: Canvas,
+        coreSourceRect: Rect,
+        tile: HistoryRenderTile,
+        contentRevision: Long,
+        pathTag: String,
+    ) {
+        if (coreSourceRect.isEmpty) {
+            return
+        }
+        val left = coreSourceRect.left.toFloat()
+        val top = coreSourceRect.top.toFloat()
+        val right = coreSourceRect.right.toFloat()
+        val bottom = coreSourceRect.bottom.toFloat()
+        val width = right - left
+        val height = bottom - top
+        if (width <= 0f || height <= 0f) {
+            return
+        }
+        val cornerSize = minOf(18f, width / 4f, height / 4f).coerceAtLeast(6f)
+        val color = historyTileDebugColor(tile.tileX, tile.tileY)
+        tileOverlayFillPaint.color = color
+
+        canvas.drawRect(left, top, left + cornerSize, top + cornerSize, tileOverlayFillPaint)
+        canvas.drawRect(right - cornerSize, top, right, top + cornerSize, tileOverlayFillPaint)
+        canvas.drawRect(left, bottom - cornerSize, left + cornerSize, bottom, tileOverlayFillPaint)
+        canvas.drawRect(right - cornerSize, bottom - cornerSize, right, bottom, tileOverlayFillPaint)
+
+        val primaryLabel = "${tile.tileX},${tile.tileY}"
+        val secondaryLabel = "$pathTag${contentRevision % 1000}"
+        val textSize = minOf(16f, width * 0.14f, height * 0.14f).coerceAtLeast(10f)
+        tileOverlayTextPaint.textSize = textSize
+        drawTileBitmapWatermarkLabel(canvas, primaryLabel, left, top, width)
+        drawTileBitmapWatermarkLabel(
+            canvas = canvas,
+            text = secondaryLabel,
+            left = left,
+            top = bottom - (tileOverlayTextPaint.fontSpacing + 6f),
+            maxWidth = width,
+        )
+    }
+
+    private fun drawTileBitmapWatermarkLabel(
+        canvas: Canvas,
+        text: String,
+        left: Float,
+        top: Float,
+        maxWidth: Float,
+    ) {
+        val textWidth = tileOverlayTextPaint.measureText(text)
+        val bgWidth = minOf(maxWidth, textWidth + 8f)
+        val bgHeight = tileOverlayTextPaint.fontSpacing + 4f
+        if (bgWidth <= 4f || bgHeight <= 4f) {
+            return
+        }
+        canvas.drawRect(left, top, left + bgWidth, top + bgHeight, tileOverlayTextBackgroundPaint)
+        val baseline = top + 2f - tileOverlayTextPaint.fontMetrics.ascent
+        canvas.drawText(text, left + 4f, baseline, tileOverlayTextPaint)
     }
 
     private fun drawVisiblePageBackgrounds(
@@ -827,6 +890,15 @@ class TiledInkHistoryRenderer(
                 bitmap = scratchBitmap,
                 coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, scratchBitmap),
             )
+            if (historyTileExperimentLogsEnabled) {
+                drawHistoryTileBitmapWatermark(
+                    canvas = snapshotCanvas,
+                    coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, scratchBitmap),
+                    tile = tile,
+                    contentRevision = state.contentRevision,
+                    pathTag = "A",
+                )
+            }
             val mode = when {
                 candidateStrokes.isEmpty() -> "appendAdvanceRevision"
                 renderedStrokeIds.isEmpty() -> "appendNoVisibleStroke"
@@ -1121,6 +1193,15 @@ class TiledInkHistoryRenderer(
                 bitmap = scratchBitmap,
                 coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, scratchBitmap),
             )
+            if (historyTileExperimentLogsEnabled) {
+                drawHistoryTileBitmapWatermark(
+                    canvas = tileCanvas,
+                    coreSourceRect = coreSourceRect(tile.documentRect, renderDocumentRect, scratchBitmap),
+                    tile = tile,
+                    contentRevision = state.contentRevision,
+                    pathTag = "R",
+                )
+            }
 
             return TileSnapshot(
                 bitmap = publishBitmapForDisplay(
