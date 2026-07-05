@@ -58,6 +58,7 @@ class TiledInkHistoryRenderer(
         BuildConfig.DEBUG && SNAP_HISTORY_TILE_DESTINATION_RECTS_TO_INTEGER_PIXELS_FOR_DEBUG
     private val historyTileExperimentLogsEnabled =
         BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+    private val historyTileVisualOverlayEnabled = historyTileExperimentLogsEnabled
 
     private companion object {
         private const val TILE_RENDER_PADDING_PX = 32
@@ -115,7 +116,34 @@ class TiledInkHistoryRenderer(
         var staleResultCount: Int = 0,
     )
 
+    private data class FrameFingerprintSample(
+        val classification: String,
+        val srcFingerprint: String,
+        val bitmapFingerprint: String,
+        val strokeIdHash: String,
+    )
+
     private val bitmapPaint = createBitmapPaint()
+    private val tileOverlayStrokePaint = Paint().apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        isAntiAlias = true
+    }
+    private val tileOverlayFillPaint = Paint().apply {
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
+    private val tileOverlayTextBackgroundPaint = Paint().apply {
+        style = Paint.Style.FILL
+        color = Color.argb(180, 0, 0, 0)
+        isAntiAlias = true
+    }
+    private val tileOverlayTextPaint = Paint().apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+        textSize = 24f
+        isAntiAlias = true
+    }
     private val latestTileKeyByFallbackKey = LinkedHashMap<TileFallbackKey, TileKey>()
     private val cache = object : LruCache<TileKey, TileSnapshot>(maxCacheSizeKb) {
         override fun sizeOf(key: TileKey, value: TileSnapshot): Int {
@@ -198,6 +226,7 @@ class TiledInkHistoryRenderer(
         val staleTiles = ArrayList<HistoryRenderTile>()
         val visibleBounds = RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat())
         val diagnostics = RenderPassDiagnostics()
+        val frameFingerprintSamples = if (historyTileExperimentLogsEnabled) ArrayList<FrameFingerprintSample>(visibleTiles.size) else null
         var prioritySynchronousTiles = 0
 
         for (tile in visibleTiles) {
@@ -242,6 +271,12 @@ class TiledInkHistoryRenderer(
                 )
             } ?: continue
             val saveCount = canvas.save()
+            val fullyVisible = visibleBounds.contains(
+                tile.screenRect.left,
+                tile.screenRect.top,
+                tile.screenRect.right,
+                tile.screenRect.bottom,
+            )
             try {
                 canvas.clipRect(visibleBounds)
                 drawVisibleTileBitmap(
@@ -250,26 +285,36 @@ class TiledInkHistoryRenderer(
                     sourceRect = drawParams.sourceRect,
                     destinationRect = drawParams.destinationRect,
                 )
+                if (historyTileVisualOverlayEnabled) {
+                    drawHistoryTileVisualOverlay(
+                        canvas = canvas,
+                        tile = tile,
+                        destinationRect = drawParams.destinationRect,
+                        classification = drawClassification(obtained),
+                        fullyVisible = fullyVisible,
+                    )
+                }
             } finally {
                 canvas.restoreToCount(saveCount)
             }
             debugHistoryTileLog {
-                val fullyVisible = visibleBounds.contains(
-                    tile.screenRect.left,
-                    tile.screenRect.top,
-                    tile.screenRect.right,
-                    tile.screenRect.bottom,
-                )
                 "historyTileDraw: frame=${state.historyFrameId} class=${drawClassification(obtained)} ${tileSummary(tile)} bitmap=${bitmapSummary(obtained.snapshot.bitmap)} snapshotRevision=${obtained.snapshot.contentRevision} stateRevision=${state.contentRevision} renderedStrokeCount=${obtained.snapshot.renderedStrokeIds.size} sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect} fullyVisible=$fullyVisible clipped=${!fullyVisible} visibleBounds=$visibleBounds"
             }
             historyTileExperimentLog {
-                val fullyVisible = visibleBounds.contains(
-                    tile.screenRect.left,
-                    tile.screenRect.top,
-                    tile.screenRect.right,
-                    tile.screenRect.bottom,
+                val classification = drawClassification(obtained)
+                val bitmapFp = bitmapFingerprint(obtained.snapshot.bitmap)
+                val srcFp = sourceRectFingerprint(obtained.snapshot.bitmap, drawParams.sourceRect)
+                val srcCoverage = sourceRectCoverageSummary(obtained.snapshot.bitmap, drawParams.sourceRect)
+                val strokeHash = strokeIdHash(tileStrokeIds)
+                frameFingerprintSamples?.add(
+                    FrameFingerprintSample(
+                        classification = classification,
+                        srcFingerprint = srcFp,
+                        bitmapFingerprint = bitmapFp,
+                        strokeIdHash = strokeHash,
+                    )
                 )
-                "historyTileDrawTrace: frame=${state.historyFrameId} class=${drawClassification(obtained)} ${tileSummary(tile)} bitmap=${bitmapSummary(obtained.snapshot.bitmap)} bitmapFp=${bitmapFingerprint(obtained.snapshot.bitmap)} snapshotRevision=${obtained.snapshot.contentRevision} stateRevision=${state.contentRevision} sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect} fullyVisible=$fullyVisible clipped=${!fullyVisible} visibleBounds=$visibleBounds"
+                "historyTileDrawTrace: frame=${state.historyFrameId} class=$classification ${tileSummary(tile)} bitmap=${bitmapSummary(obtained.snapshot.bitmap)} bitmapFp=$bitmapFp srcFp=$srcFp srcCoverage=$srcCoverage strokeIdHash=$strokeHash snapshotRevision=${obtained.snapshot.contentRevision} stateRevision=${state.contentRevision} sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect} fullyVisible=$fullyVisible clipped=${!fullyVisible} visibleBounds=$visibleBounds"
             }
             if (!obtained.currentForRequestedKey) {
                 staleTiles += tile
@@ -315,6 +360,15 @@ class TiledInkHistoryRenderer(
             staleTiles = staleTiles,
             diagnostics = diagnostics,
         )
+        frameFingerprintSamples?.let { samples ->
+            historyTileExperimentLog {
+                buildFrameFingerprintSummary(
+                    frameId = renderState.historyFrameId,
+                    visibleTileCount = visibleTiles.size,
+                    samples = samples,
+                )
+            }
+        }
         val fullyRenderedStrokeIds = renderedVisibleTileCountByStrokeId
             .filter { (strokeId, renderedTileCount) -> renderedTileCount >= (requiredVisibleTileCountByStrokeId[strokeId] ?: Int.MAX_VALUE) }
             .keys
@@ -324,6 +378,74 @@ class TiledInkHistoryRenderer(
             )
             state.onRenderedStrokeIds?.invoke(fullyRenderedStrokeIds)
         }
+    }
+
+    private fun drawHistoryTileVisualOverlay(
+        canvas: Canvas,
+        tile: HistoryRenderTile,
+        destinationRect: RectF,
+        classification: String,
+        fullyVisible: Boolean,
+    ) {
+        if (destinationRect.width() <= 0f || destinationRect.height() <= 0f) {
+            return
+        }
+        val color = historyTileDebugColor(tile.tileX, tile.tileY)
+        tileOverlayStrokePaint.color = color
+        canvas.drawRect(destinationRect, tileOverlayStrokePaint)
+
+        val cornerSize = minOf(destinationRect.width(), destinationRect.height(), 24f)
+        if (cornerSize > 2f) {
+            tileOverlayFillPaint.color = color
+            canvas.drawRect(
+                destinationRect.left,
+                destinationRect.top,
+                destinationRect.left + cornerSize,
+                destinationRect.top + cornerSize,
+                tileOverlayFillPaint,
+            )
+            canvas.drawRect(
+                destinationRect.right - cornerSize,
+                destinationRect.bottom - cornerSize,
+                destinationRect.right,
+                destinationRect.bottom,
+                tileOverlayFillPaint,
+            )
+        }
+
+        val label = buildString {
+            append(tile.tileX)
+            append(',')
+            append(tile.tileY)
+            append(' ')
+            append(if (fullyVisible) 'F' else 'P')
+            append(' ')
+            append(classification.take(1))
+        }
+        val textSize = minOf(24f, destinationRect.height() * 0.16f, destinationRect.width() * 0.12f).coerceAtLeast(12f)
+        tileOverlayTextPaint.textSize = textSize
+        val textWidth = tileOverlayTextPaint.measureText(label)
+        val textHeight = tileOverlayTextPaint.fontSpacing
+        val bgWidth = minOf(destinationRect.width(), textWidth + 12f)
+        val bgHeight = minOf(destinationRect.height(), textHeight + 8f)
+        if (bgWidth > 8f && bgHeight > 8f) {
+            val bgLeft = destinationRect.left
+            val bgTop = destinationRect.top
+            canvas.drawRect(
+                bgLeft,
+                bgTop,
+                bgLeft + bgWidth,
+                bgTop + bgHeight,
+                tileOverlayTextBackgroundPaint,
+            )
+            val baseline = bgTop + 4f - tileOverlayTextPaint.fontMetrics.ascent
+            canvas.drawText(label, bgLeft + 6f, baseline, tileOverlayTextPaint)
+        }
+    }
+
+    private fun historyTileDebugColor(tileX: Int, tileY: Int): Int {
+        val hue = ((tileX * 37) + (tileY * 67)).mod(360)
+        return Color.HSVToColor(220, floatArrayOf(hue.toFloat(), 0.85f, 1f))
     }
 
     private fun drawVisiblePageBackgrounds(
@@ -1079,12 +1201,132 @@ class TiledInkHistoryRenderer(
         return "g=$generationId/s=${unsignedHex(hash)}/a=$transparentCount/$sampleCount"
     }
 
+    private fun sourceRectFingerprint(bitmap: Bitmap, sourceRect: Rect): String {
+        val generationId = runCatching { bitmap.generationId }.getOrDefault(-1)
+        if (bitmap.isRecycled) {
+            return "g=$generationId/sr=recycled/a=?"
+        }
+        if (sourceRect.isEmpty) {
+            return "g=$generationId/sr=empty/a=0/0"
+        }
+        val left = sourceRect.left.coerceIn(0, bitmap.width - 1)
+        val top = sourceRect.top.coerceIn(0, bitmap.height - 1)
+        val right = sourceRect.right.coerceIn(left + 1, bitmap.width)
+        val bottom = sourceRect.bottom.coerceIn(top + 1, bitmap.height)
+        val width = right - left
+        val height = bottom - top
+        val sampleXs = listOf(0, width / 4, width / 2, (width * 3) / 4, width - 1)
+            .map { left + it.coerceIn(0, width - 1) }
+            .distinct()
+        val sampleYs = listOf(0, height / 4, height / 2, (height * 3) / 4, height - 1)
+            .map { top + it.coerceIn(0, height - 1) }
+            .distinct()
+        var hash = 0x811C9DC5.toInt()
+        var transparentCount = 0
+        var sampleCount = 0
+        for (sampleY in sampleYs) {
+            for (sampleX in sampleXs) {
+                val pixel = runCatching { bitmap.getPixel(sampleX, sampleY) }
+                    .getOrElse {
+                        return "g=$generationId/sr=err/a=?"
+                    }
+                hash = (hash xor pixel) * 16777619
+                if (Color.alpha(pixel) == 0) {
+                    transparentCount += 1
+                }
+                sampleCount += 1
+            }
+        }
+        return "g=$generationId/sr=${unsignedHex(hash)}/a=$transparentCount/$sampleCount"
+    }
+
+    private fun sourceRectCoverageSummary(bitmap: Bitmap, sourceRect: Rect): String {
+        if (bitmap.isRecycled) {
+            return "cov=recycled"
+        }
+        if (sourceRect.isEmpty) {
+            return "cov=empty"
+        }
+        val left = sourceRect.left.coerceIn(0, bitmap.width - 1)
+        val top = sourceRect.top.coerceIn(0, bitmap.height - 1)
+        val right = sourceRect.right.coerceIn(left + 1, bitmap.width)
+        val bottom = sourceRect.bottom.coerceIn(top + 1, bitmap.height)
+        var minX = Int.MAX_VALUE
+        var minY = Int.MAX_VALUE
+        var maxX = Int.MIN_VALUE
+        var maxY = Int.MIN_VALUE
+        var opaqueCount = 0
+        val sampleXs = listOf(0, (right - left) / 4, (right - left) / 2, ((right - left) * 3) / 4, right - left - 1)
+            .map { left + it.coerceIn(0, right - left - 1) }
+            .distinct()
+        val sampleYs = listOf(0, (bottom - top) / 4, (bottom - top) / 2, ((bottom - top) * 3) / 4, bottom - top - 1)
+            .map { top + it.coerceIn(0, bottom - top - 1) }
+            .distinct()
+        for (sampleY in sampleYs) {
+            for (sampleX in sampleXs) {
+                val pixel = runCatching { bitmap.getPixel(sampleX, sampleY) }.getOrNull() ?: return "cov=err"
+                if (Color.alpha(pixel) != 0) {
+                    opaqueCount += 1
+                    minX = minOf(minX, sampleX - left)
+                    minY = minOf(minY, sampleY - top)
+                    maxX = maxOf(maxX, sampleX - left)
+                    maxY = maxOf(maxY, sampleY - top)
+                }
+            }
+        }
+        return if (opaqueCount == 0) {
+            "cov=transparent"
+        } else {
+            "cov=l$minX,t$minY,r$maxX,b$maxY,o=$opaqueCount/${sampleXs.size * sampleYs.size}"
+        }
+    }
+
     private fun bitmapFingerprintOrNone(bitmap: Bitmap?): String {
         return bitmap?.let(::bitmapFingerprint) ?: "none"
     }
 
+    private fun strokeIdHash(strokeIds: Set<Int>): String {
+        if (strokeIds.isEmpty()) {
+            return "count=0/h=00000000"
+        }
+        var hash = 0x811C9DC5.toInt()
+        strokeIds.toList().sorted().forEach { strokeId ->
+            hash = (hash xor strokeId) * 16777619
+        }
+        return "count=${strokeIds.size}/h=${unsignedHex(hash)}"
+    }
+
     private fun unsignedHex(value: Int): String {
         return java.lang.Long.toHexString(value.toLong() and 0xffffffffL).padStart(8, '0')
+    }
+
+    private fun buildFrameFingerprintSummary(
+        frameId: Long,
+        visibleTileCount: Int,
+        samples: List<FrameFingerprintSample>,
+    ): String {
+        fun uniqueCount(selector: (FrameFingerprintSample) -> String): Int {
+            return samples.map(selector).toSet().size
+        }
+
+        fun uniqueCountForClass(prefix: String, selector: (FrameFingerprintSample) -> String): Int {
+            return samples.filter { it.classification.startsWith(prefix) }.map(selector).toSet().size
+        }
+
+        fun duplicateSummary(selector: (FrameFingerprintSample) -> String): String {
+            val duplicates = samples.groupingBy(selector).eachCount()
+                .filterValues { it > 1 }
+                .entries
+                .sortedByDescending { it.value }
+                .take(3)
+            return if (duplicates.isEmpty()) {
+                "none"
+            } else {
+                duplicates.joinToString("|") { (key, count) -> "$key*$count" }
+            }
+        }
+
+        return "historyTileFrameFingerprintSummary: frame=$frameId visible=$visibleTileCount samples=${samples.size} srcFpUnique=${uniqueCount { it.srcFingerprint }} bitmapFpUnique=${uniqueCount { it.bitmapFingerprint }} strokeHashUnique=${uniqueCount { it.strokeIdHash }} renderedCurrentSrcFpUnique=${uniqueCountForClass("renderedCurrent") { it.srcFingerprint }} exactHitSrcFpUnique=${uniqueCountForClass("exactHit") { it.srcFingerprint }} duplicateSrcFp=${duplicateSummary { it.srcFingerprint }} duplicateBitmapFp=${duplicateSummary { it.bitmapFingerprint }} duplicateStrokeHash=${duplicateSummary { it.strokeIdHash }}"
     }
 
     private fun tileKeySummary(key: TileKey): String {
