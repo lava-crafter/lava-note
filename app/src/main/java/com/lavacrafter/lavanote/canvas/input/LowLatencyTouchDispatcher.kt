@@ -23,8 +23,8 @@ import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Velocity
 import androidx.ink.authoring.InProgressStrokesView
-import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.viewport.toScreenClipBounds
 import com.lavacrafter.notes.model.ToolType
@@ -292,7 +292,7 @@ internal class LowLatencyTouchDispatcher(
         pageGeometry: PageGeometry?,
         viewport: com.lavacrafter.notes.model.CanvasViewportTransform,
     ) {
-        if (!ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             return
         }
         val visualPageRect = pageGeometry?.visualPageRect
@@ -312,18 +312,19 @@ internal class LowLatencyTouchDispatcher(
         sampleY: Float?,
         bounds: RectF?,
     ) {
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            return
+        }
         val sample = if (sampleX != null && sampleY != null) {
             "($sampleX,$sampleY)"
         } else {
             "null"
         }
         if (reason == EXPECTED_MOVE_DROP_REASON) {
-            if (ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
-                Log.d(
-                    LONG_NOTE_INK_EXPERIMENT_TAG,
-                    "inputMoveDropped: reason=$reason strokeId=$strokeId pageIndex=$pageIndex sample=$sample bounds=$bounds"
-                )
-            }
+            Log.d(
+                LONG_NOTE_INK_EXPERIMENT_TAG,
+                "inputMoveDropped: reason=$reason strokeId=$strokeId pageIndex=$pageIndex sample=$sample bounds=$bounds"
+            )
             return
         }
         Log.w(

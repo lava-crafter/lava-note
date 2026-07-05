@@ -4,7 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 
 internal interface HistoryRedrawScheduler {
@@ -263,7 +263,7 @@ internal class CoalescingHistoryRedrawScheduler(
     }
 
     private fun logDebug(message: String) {
-        if (BuildConfig.DEBUG) {
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             Log.d("LongNoteInk", message)
         }
     }

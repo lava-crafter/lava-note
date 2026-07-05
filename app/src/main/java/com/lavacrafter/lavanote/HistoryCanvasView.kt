@@ -45,9 +45,9 @@ import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.ScrollDirection
 import com.lavacrafter.notes.ink.maySkipCacheMissHistoryTiles
 import com.lavacrafter.notes.ink.resolveVisibleHistoryContentRects
-import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.FORCE_HISTORY_CANVAS_SOFTWARE_LAYER_FOR_DEBUG
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -278,7 +278,9 @@ class HistoryCanvasView : View {
         setWillNotDraw(false)
         if (BuildConfig.DEBUG && FORCE_HISTORY_CANVAS_SOFTWARE_LAYER_FOR_DEBUG) {
             setLayerType(LAYER_TYPE_SOFTWARE, null)
-            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "HistoryCanvasView forcing software layer")
+            if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "HistoryCanvasView forcing software layer")
+            }
         }
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.setOnSnapshotCachedListener {
             scheduleSnapshotInvalidate()
@@ -687,7 +689,7 @@ class HistoryCanvasView : View {
         interacting: Boolean,
         viewportScaleUnsettled: Boolean,
     ) {
-        if (!(BuildConfig.DEBUG && ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS)) {
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             return
         }
         val diagnostics = latestHistoryTileDiagnostics
@@ -796,13 +798,13 @@ class HistoryCanvasView : View {
     }
 
     private fun logDebug(message: String) {
-        if (BuildConfig.DEBUG) {
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             Log.d("HistoryCanvasView", message)
         }
     }
 
     private fun logHistoryFrame(message: String) {
-        if (BuildConfig.DEBUG) {
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             Log.d("LongNoteInk", message)
         }
     }
@@ -985,7 +987,7 @@ class HistoryCanvasView : View {
         viewportScaleUnsettled: Boolean,
         pdfHighQualityAllowedPages: Set<Int>,
     ) {
-        if (!BuildConfig.DEBUG) {
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             return
         }
         val signature = listOf(

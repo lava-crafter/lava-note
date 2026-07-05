@@ -24,8 +24,8 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.BuildConfig
-import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
@@ -496,7 +496,7 @@ internal class CanvasStrokeController(
             return false
         }
 
-        if (BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             Log.d(
                 LONG_NOTE_INK_EXPERIMENT_TAG,
                 "sdkUnavailableFallback: committed inkId=$inkId strokeId=${pendingStroke.id} pageIndex=${pendingStroke.pageIndex} coordinateSpace=${pendingStroke.coordinateSpace} bounds=${pendingStroke.bounds} handoffOverlay=$handoffOverlayOwnsStroke"
@@ -952,7 +952,7 @@ internal class CanvasStrokeController(
         inkView: InProgressStrokesView? = pendingRealtimeCleanupInkView ?: pendingRealtimeRemovalInkView,
         finishedCountOverride: Int? = null,
     ) {
-        if (!ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             return
         }
         val finishedCount = finishedCountOverride ?: inkView?.let { view ->
@@ -965,7 +965,7 @@ internal class CanvasStrokeController(
     }
 
     private fun logHandoffDebug(message: String) {
-        if (BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS) {
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             Log.d("LongNoteInk", message)
         }
     }
@@ -975,7 +975,7 @@ internal class CanvasStrokeController(
         pendingBounds: android.graphics.RectF?,
         sdkBounds: android.graphics.RectF?,
     ) {
-        if ((!(BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS)) || stroke.coordinateSpace != StrokeCoordinateSpace.PageLocal) {
+        if ((!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) || stroke.coordinateSpace != StrokeCoordinateSpace.PageLocal) {
             return
         }
         Log.d(

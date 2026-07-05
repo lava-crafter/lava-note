@@ -28,8 +28,8 @@ import android.util.Log
 import android.util.LruCache
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.canvas.DISABLE_HISTORY_TILE_BITMAP_SAMPLING_FOR_DEBUG
-import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.SNAP_HISTORY_TILE_DESTINATION_RECTS_TO_INTEGER_PIXELS_FOR_DEBUG
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.PageContentType
@@ -81,7 +81,7 @@ class TiledInkHistoryRenderer(
     private val historyTileDestinationRectSnapOverrideEnabled =
         BuildConfig.DEBUG && SNAP_HISTORY_TILE_DESTINATION_RECTS_TO_INTEGER_PIXELS_FOR_DEBUG
     private val historyTileExperimentLogsEnabled =
-        BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+        LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
     private val historyTileVisualOverlayEnabled = historyTileExperimentLogsEnabled
 
     private companion object {
@@ -1398,13 +1398,13 @@ class TiledInkHistoryRenderer(
     }
 
     private fun logHistoryTile(message: String) {
-        if (BuildConfig.DEBUG) {
+        if (historyTileExperimentLogsEnabled) {
             Log.d("LongNoteInk", message)
         }
     }
 
     private fun logStrokeQueryMetrics(message: String) {
-        if (BuildConfig.DEBUG) {
+        if (historyTileExperimentLogsEnabled) {
             Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message)
         }
     }
@@ -1416,7 +1416,7 @@ class TiledInkHistoryRenderer(
     }
 
     private inline fun debugHistoryTileLog(crossinline message: () -> String) {
-        if (BuildConfig.DEBUG) {
+        if (historyTileExperimentLogsEnabled) {
             Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message())
         }
     }

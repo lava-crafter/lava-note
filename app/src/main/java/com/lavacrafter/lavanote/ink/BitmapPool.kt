@@ -18,9 +18,8 @@ limitations under the License.
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.util.Log
-import com.lavacrafter.notes.BuildConfig
-import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import java.util.ArrayDeque
 
 class BitmapPool(private val maxSizeBytes: Int) {
@@ -33,7 +32,7 @@ class BitmapPool(private val maxSizeBytes: Int) {
     private val lock = Any()
     private val pools = HashMap<BitmapPoolKey, ArrayDeque<Bitmap>>()
     private var currentSizeBytes: Int = 0
-    private val experimentLogsEnabled = BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
+    private val experimentLogsEnabled = LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 
     fun currentSizeBytes(): Int = synchronized(lock) { currentSizeBytes }
 
