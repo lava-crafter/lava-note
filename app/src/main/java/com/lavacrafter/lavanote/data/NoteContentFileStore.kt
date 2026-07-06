@@ -19,9 +19,12 @@ limitations under the License.
 import android.content.Context
 import java.io.File
 
-class NoteContentFileStore(private val context: Context) {
+class NoteContentFileStore(
+    private val context: Context,
+    private val notesRootOverride: File? = null,
+) {
     private val notesRoot: File
-        get() = File(context.filesDir, "notes")
+        get() = notesRootOverride ?: File(context.filesDir, "notes")
 
     fun noteDir(noteId: Long): File = File(notesRoot, noteId.toString())
 

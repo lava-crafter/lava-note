@@ -1,8 +1,14 @@
 package com.lavacrafter.notes
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.util.Size
+import android.view.View
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkHistoryRenderState
@@ -18,6 +24,7 @@ import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,6 +37,167 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class HistoryCanvasViewTest {
+    @Test
+    fun defaultLayerTypeIsNotForcedSoftware() {
+        val view = testHistoryCanvasView()
+
+        assertNotEquals(View.LAYER_TYPE_SOFTWARE, view.layerType)
+    }
+
+    @Test
+    fun drawClearsFullViewBoundsWhenRendererDrawsNothing() {
+        val events = mutableListOf<String>()
+        val clearRects = mutableListOf<RectF>()
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer {
+                events += "render"
+            }
+        )
+        view.canvasDimensions = Size(2, 4)
+        view.setViewportTransform(CanvasViewportTransform(scale = 1f, offsetX = 2f, offsetY = 0f))
+        view.layout(0, 0, 4, 4)
+
+        val canvas = RecordingCanvas(
+            bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888),
+            events = events,
+            clearRects = clearRects,
+        )
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+
+        assertEquals(listOf(RectF(0f, 0f, 4f, 4f)), clearRects)
+        assertEquals(listOf("clear", "render"), events)
+    }
+
+    @Test
+    fun drawPreservesContentsDuringCacheOnlyFrameWhenRendererDrawsNothing() {
+        val events = mutableListOf<String>()
+        val clearRects = mutableListOf<RectF>()
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer {
+                events += "render"
+            }
+        )
+        view.canvasDimensions = Size(4, 4)
+        view.viewportRect = RectF(0f, 0f, 4f, 4f)
+        view.setInteracting(true)
+        view.layout(0, 0, 4, 4)
+
+        val canvas = RecordingCanvas(
+            bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888),
+            events = events,
+            clearRects = clearRects,
+        )
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+
+        assertEquals(emptyList<RectF>(), clearRects)
+        assertEquals(listOf("render"), events)
+    }
+
+    @Test
+    fun drawClearsOnlyOverscrolledCacheOnlyMargin() {
+        val events = mutableListOf<String>()
+        val clearRects = mutableListOf<RectF>()
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer {
+                events += "render"
+            }
+        )
+        view.canvasDimensions = Size(4, 4)
+        view.viewportRect = RectF(0f, -1f, 4f, 3f)
+        view.setViewportTransform(CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 1f))
+        view.setInteracting(true)
+        view.layout(0, 0, 4, 4)
+
+        val canvas = RecordingCanvas(
+            bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888),
+            events = events,
+            clearRects = clearRects,
+        )
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+
+        assertEquals(listOf(RectF(0f, 0f, 4f, 1f)), clearRects)
+        assertEquals(listOf("clear", "render"), events)
+    }
+
+    @Test
+    fun drawClearsCacheOnlyMarginsOutsideVisiblePageRect() {
+        val events = mutableListOf<String>()
+        val clearRects = mutableListOf<RectF>()
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer {
+                events += "render"
+            }
+        )
+        view.pageLayout = PageLayout.build(
+            pageContents = listOf(
+                PageContentData(
+                    pageIndex = 0,
+                    type = PageContentType.PDF,
+                    sourcePageWidth = 4f,
+                    sourcePageHeight = 4f,
+                ),
+                PageContentData(
+                    pageIndex = 1,
+                    type = PageContentType.PDF,
+                    sourcePageWidth = 2f,
+                    sourcePageHeight = 4f,
+                ),
+            ),
+            defaultPageWidthPx = 4f,
+            defaultPageHeightPx = 4f,
+            pageGapPx = 1f,
+        )
+        view.canvasDimensions = Size(4, 9)
+        view.viewportRect = RectF(0f, 5f, 4f, 9f)
+        view.setViewportTransform(CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = -5f))
+        view.setInteracting(true)
+        view.layout(0, 0, 4, 4)
+
+        val canvas = RecordingCanvas(
+            bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888),
+            events = events,
+            clearRects = clearRects,
+        )
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+
+        assertEquals(
+            listOf(
+                RectF(0f, 0f, 1f, 4f),
+                RectF(3f, 0f, 4f, 4f),
+            ),
+            clearRects,
+        )
+        assertEquals(listOf("clear", "clear", "render"), events)
+    }
+
+    @Test
+    fun drawClearsFullViewBoundsWhenDocumentFillsView() {
+        val events = mutableListOf<String>()
+        val clearRects = mutableListOf<RectF>()
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer {
+                events += "render"
+            }
+        )
+        view.canvasDimensions = Size(4, 4)
+        view.layout(0, 0, 4, 4)
+
+        val canvas = RecordingCanvas(
+            bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888),
+            events = events,
+            clearRects = clearRects,
+        )
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+
+        assertEquals(listOf(RectF(0f, 0f, 4f, 4f)), clearRects)
+        assertEquals(listOf("clear", "render"), events)
+    }
+
     @Test
     fun applyRenderInputsReportsChangesWithoutInvalidating() {
         val view = testHistoryCanvasView()
@@ -222,6 +390,7 @@ class HistoryCanvasViewTest {
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
         return HistoryCanvasRenderInputs(
             drawingData = drawingData,
+            allowInteractiveTileMissRenders = false,
             canvasConfig = CanvasConfig(),
             canvasDimensions = Size(100, 100),
             viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
@@ -236,10 +405,10 @@ class HistoryCanvasViewTest {
         )
     }
 
-    private fun testHistoryCanvasView(): HistoryCanvasView {
+    private fun testHistoryCanvasView(historyRenderer: InkHistoryRenderer = FakeHistoryRenderer()): HistoryCanvasView {
         return HistoryCanvasView(
             context = RuntimeEnvironment.getApplication(),
-            historyRenderer = FakeHistoryRenderer(),
+            historyRenderer = historyRenderer,
         )
     }
 
@@ -247,6 +416,13 @@ class HistoryCanvasViewTest {
         target.javaClass.getDeclaredMethod(methodName).apply {
             isAccessible = true
             invoke(target)
+        }
+    }
+
+    private fun invokePrivate(target: Any, methodName: String, parameterType: Class<*>, argument: Any?) {
+        target.javaClass.getDeclaredMethod(methodName, parameterType).apply {
+            isAccessible = true
+            invoke(target, argument)
         }
     }
 
@@ -318,12 +494,34 @@ class HistoryCanvasViewTest {
         return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
     }
 
-    private class FakeHistoryRenderer : InkHistoryRenderer {
+    private class RecordingCanvas(
+        bitmap: Bitmap,
+        private val events: MutableList<String>,
+        private val clearRects: MutableList<RectF>,
+    ) : Canvas(bitmap) {
+        override fun clipRect(left: Float, top: Float, right: Float, bottom: Float): Boolean {
+            clearRects += RectF(left, top, right, bottom)
+            return super.clipRect(left, top, right, bottom)
+        }
+
+        override fun drawColor(color: Int, mode: PorterDuff.Mode) {
+            if (color == Color.TRANSPARENT && mode == PorterDuff.Mode.CLEAR) {
+                events += "clear"
+            }
+            super.drawColor(color, mode)
+        }
+    }
+
+    private class FakeHistoryRenderer(
+        private val onRender: (() -> Unit)? = null,
+    ) : InkHistoryRenderer {
         override fun render(
             canvas: Canvas,
             state: InkHistoryRenderState,
             strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
-        ) = Unit
+        ) {
+            onRender?.invoke()
+        }
     }
 
 }

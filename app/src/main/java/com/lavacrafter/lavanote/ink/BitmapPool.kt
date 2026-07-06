@@ -17,6 +17,9 @@ limitations under the License.
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.util.Log
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import java.util.ArrayDeque
 
 class BitmapPool(private val maxSizeBytes: Int) {
@@ -29,6 +32,7 @@ class BitmapPool(private val maxSizeBytes: Int) {
     private val lock = Any()
     private val pools = HashMap<BitmapPoolKey, ArrayDeque<Bitmap>>()
     private var currentSizeBytes: Int = 0
+    private val experimentLogsEnabled = LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 
     fun currentSizeBytes(): Int = synchronized(lock) { currentSizeBytes }
 
@@ -39,13 +43,24 @@ class BitmapPool(private val maxSizeBytes: Int) {
             val pool = pools[key]
             while (pool != null && pool.isNotEmpty()) {
                 val bitmap = pool.removeLast()
-                currentSizeBytes = (currentSizeBytes - bitmapByteSize(bitmap)).coerceAtLeast(0)
+                val bitmapSize = bitmapByteSize(bitmap)
+                currentSizeBytes = (currentSizeBytes - bitmapSize).coerceAtLeast(0)
                 if (!bitmap.isRecycled && bitmap.width == width && bitmap.height == height && bitmap.config == config) {
                     bitmap.eraseColor(Color.TRANSPARENT)
+                    logPool {
+                        "historyBitmapPool.obtain: result=reuse request=${bitmapKeySummary(key)} bitmap=${bitmapSummary(bitmap)} poolBytes=$currentSizeBytes maxBytes=$maxSizeBytes"
+                    }
                     return bitmap
                 }
                 if (!bitmap.isRecycled) {
+                    logPool {
+                        "historyBitmapPool.obtain: result=discardAndRecycle request=${bitmapKeySummary(key)} bitmap=${bitmapSummary(bitmap)} poolBytes=$currentSizeBytes maxBytes=$maxSizeBytes"
+                    }
                     bitmap.recycle()
+                } else {
+                    logPool {
+                        "historyBitmapPool.obtain: result=discardRecycled request=${bitmapKeySummary(key)} bitmap=${bitmapSummary(bitmap)} poolBytes=$currentSizeBytes maxBytes=$maxSizeBytes"
+                    }
                 }
             }
             if (pool != null && pool.isEmpty()) {
@@ -53,11 +68,19 @@ class BitmapPool(private val maxSizeBytes: Int) {
             }
         }
 
-        return Bitmap.createBitmap(width, height, config).also { it.eraseColor(Color.TRANSPARENT) }
+        return Bitmap.createBitmap(width, height, config).also {
+            it.eraseColor(Color.TRANSPARENT)
+            logPool {
+                "historyBitmapPool.obtain: result=new request=${bitmapKeySummary(key)} bitmap=${bitmapSummary(it)} poolBytes=${currentSizeBytes()} maxBytes=$maxSizeBytes"
+            }
+        }
     }
 
     fun recycle(bitmap: Bitmap) {
         if (bitmap.isRecycled || !bitmap.isMutable) {
+            logPool {
+                "historyBitmapPool.recycle: action=drop bitmap=${bitmapSummary(bitmap)} reason=${if (bitmap.isRecycled) "alreadyRecycled" else "immutable"}"
+            }
             return
         }
         val config = bitmap.config ?: Bitmap.Config.ARGB_8888
@@ -66,11 +89,17 @@ class BitmapPool(private val maxSizeBytes: Int) {
 
         synchronized(lock) {
             if (currentSizeBytes + size > maxSizeBytes) {
+                logPool {
+                    "historyBitmapPool.recycle: action=directRecycle request=${bitmapKeySummary(key)} bitmap=${bitmapSummary(bitmap)} reason=poolFull poolBytes=$currentSizeBytes nextSize=${currentSizeBytes + size} maxBytes=$maxSizeBytes"
+                }
                 bitmap.recycle()
                 return
             }
             pools.getOrPut(key) { ArrayDeque() }.addLast(bitmap)
             currentSizeBytes += size
+            logPool {
+                "historyBitmapPool.recycle: action=pool request=${bitmapKeySummary(key)} bitmap=${bitmapSummary(bitmap)} poolBytes=$currentSizeBytes maxBytes=$maxSizeBytes"
+            }
         }
     }
 
@@ -85,6 +114,10 @@ class BitmapPool(private val maxSizeBytes: Int) {
                 return
             }
 
+            logPool {
+                "historyBitmapPool.trim: action=start targetBytes=$normalizedTarget poolBytes=$currentSizeBytes maxBytes=$maxSizeBytes"
+            }
+
             while (currentSizeBytes > normalizedTarget) {
                 val entry = pools.entries
                     .filter { it.value.isNotEmpty() }
@@ -93,6 +126,9 @@ class BitmapPool(private val maxSizeBytes: Int) {
                 val bitmap = entry.value.removeFirst()
                 currentSizeBytes = (currentSizeBytes - bitmapByteSize(bitmap)).coerceAtLeast(0)
                 if (!bitmap.isRecycled) {
+                    logPool {
+                        "historyBitmapPool.recycle: action=directRecycle request=${bitmapKeySummary(entry.key)} bitmap=${bitmapSummary(bitmap)} reason=trim poolBytes=$currentSizeBytes targetBytes=$normalizedTarget"
+                    }
                     bitmap.recycle()
                 }
                 if (entry.value.isEmpty()) {
@@ -104,6 +140,9 @@ class BitmapPool(private val maxSizeBytes: Int) {
 
     fun clear() {
         synchronized(lock) {
+            logPool {
+                "historyBitmapPool.clear: action=start poolBytes=$currentSizeBytes maxBytes=$maxSizeBytes bucketCount=${pools.size}"
+            }
             pools.values.forEach { pool ->
                 pool.forEach { it.recycle() }
             }
@@ -114,5 +153,20 @@ class BitmapPool(private val maxSizeBytes: Int) {
 
     private fun bitmapByteSize(bitmap: Bitmap): Int {
         return bitmap.allocationByteCount
+    }
+
+    private fun logPool(message: () -> String) {
+        if (experimentLogsEnabled) {
+            Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, message())
+        }
+    }
+
+    private fun bitmapSummary(bitmap: Bitmap): String {
+        val allocationBytes = runCatching { bitmap.allocationByteCount }.getOrDefault(-1)
+        return "bmp#${System.identityHashCode(bitmap)} ${bitmap.width}x${bitmap.height}/${bitmap.config ?: "null"} alloc=$allocationBytes recycled=${bitmap.isRecycled}"
+    }
+
+    private fun bitmapKeySummary(key: BitmapPoolKey): String {
+        return "${key.width}x${key.height}/${key.config}"
     }
 }

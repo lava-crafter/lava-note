@@ -17,13 +17,16 @@ limitations under the License.
 
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -37,10 +40,19 @@ data class SettingsUiState(
     val defaultCanvasConfig: CanvasConfig = CanvasConfig(),
     val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
     val accentColor: String = "#6200EE",
+    val isBackupBusy: Boolean = false,
+    val backupStatusMessage: String? = null,
+)
+
+private data class BackupUiState(
+    val isBusy: Boolean = false,
+    val statusMessage: String? = null,
 )
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
     private val appPreferences = AppPreferences(application)
+    private val backupService = NoteLibraryBackupService(application)
+    private val backupUiState = MutableStateFlow(BackupUiState())
 
     val uiState: StateFlow<SettingsUiState> = combine(
         appPreferences.isStylusOnly,
@@ -49,6 +61,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         appPreferences.defaultCanvasConfig,
         appPreferences.toolbarConfig,
         appPreferences.accentColor,
+        backupUiState,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -57,6 +70,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             defaultCanvasConfig = args[3] as CanvasConfig,
             toolbarConfig = args[4] as ToolbarLayoutConfig,
             accentColor = args[5] as String,
+            isBackupBusy = (args[6] as BackupUiState).isBusy,
+            backupStatusMessage = (args[6] as BackupUiState).statusMessage,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -142,9 +157,56 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun suggestedBackupFileName(): String = backupService.suggestedFileName()
+
+    fun exportNoteLibrary(uri: Uri?) {
+        if (uri == null) {
+            backupUiState.value = backupUiState.value.copy(statusMessage = "Export canceled.")
+            return
+        }
+        runBackupOperation(actionLabel = "Export") {
+            val result = backupService.exportTo(uri)
+            "Exported ${result.noteCount} notes and ${result.folderCount} folders."
+        }
+    }
+
+    fun importNoteLibrary(uri: Uri?) {
+        if (uri == null) {
+            backupUiState.value = backupUiState.value.copy(statusMessage = "Import canceled.")
+            return
+        }
+        runBackupOperation(actionLabel = "Import") {
+            val result = backupService.importFrom(uri)
+            "Imported ${result.noteCount} notes and ${result.folderCount} folders."
+        }
+    }
+
     private fun persistToolbarConfig(config: ToolbarLayoutConfig) {
         viewModelScope.launch {
             appPreferences.setToolbarConfig(config.sanitized())
+        }
+    }
+
+    private fun runBackupOperation(
+        actionLabel: String,
+        block: suspend () -> String,
+    ) {
+        if (backupUiState.value.isBusy) {
+            return
+        }
+        viewModelScope.launch {
+            backupUiState.value = BackupUiState(
+                isBusy = true,
+                statusMessage = "$actionLabel in progress...",
+            )
+            backupUiState.value = try {
+                BackupUiState(isBusy = false, statusMessage = block())
+            } catch (throwable: Throwable) {
+                BackupUiState(
+                    isBusy = false,
+                    statusMessage = "$actionLabel failed: ${throwable.message ?: "Unknown error"}",
+                )
+            }
         }
     }
 }

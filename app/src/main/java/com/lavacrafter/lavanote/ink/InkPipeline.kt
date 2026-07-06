@@ -21,6 +21,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.os.Build
 import android.view.MotionEvent
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
@@ -258,6 +259,19 @@ object InkBackendFactory {
         return AndroidxInkBackend(strokeManager)
     }
 
+    internal fun resolveHistoryTilePresentationMode(
+        manufacturer: String?,
+        model: String?,
+    ): TiledInkHistoryRenderer.PresentationMode {
+        val normalizedManufacturer = manufacturer?.trim()?.uppercase()
+        val normalizedModel = model?.trim()?.uppercase()
+        return if (normalizedManufacturer == "SAMSUNG" && normalizedModel == "SM-X730") {
+            TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE
+        } else {
+            TiledInkHistoryRenderer.PresentationMode.LEGACY
+        }
+    }
+
     fun createHistoryRenderer(context: Context): InkHistoryRenderer {
         val activityManager = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memoryClassKb = (activityManager?.memoryClass ?: 256) * 1024
@@ -266,7 +280,11 @@ object InkBackendFactory {
             TiledInkHistoryRenderer(
                 delegate = AndroidxInkHistoryRenderer(),
                 tileSizePx = HISTORY_TILE_SIZE_PX,
-                maxCacheSizeKb = cacheSizeKb
+                maxCacheSizeKb = cacheSizeKb,
+                presentationMode = resolveHistoryTilePresentationMode(
+                    manufacturer = Build.MANUFACTURER,
+                    model = Build.MODEL,
+                ),
             )
         )
     }

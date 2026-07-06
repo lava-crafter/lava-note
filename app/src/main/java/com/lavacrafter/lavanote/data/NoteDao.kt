@@ -36,8 +36,14 @@ interface NoteDao {
     @Query("SELECT * FROM folders ORDER BY name ASC")
     fun getAllFolders(): Flow<List<FolderEntity>>
 
+    @Query("SELECT * FROM folders ORDER BY id ASC")
+    suspend fun getAllFoldersSnapshot(): List<FolderEntity>
+
+    @Query("SELECT * FROM notes ORDER BY id ASC")
+    suspend fun getAllNotesSnapshot(): List<NoteEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertFolder(folder: FolderEntity)
+    suspend fun insertFolder(folder: FolderEntity): Long
 
     @Delete
     suspend fun deleteFolder(folder: FolderEntity)

@@ -22,9 +22,8 @@ import android.util.Log
 import android.util.Size
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
-import com.lavacrafter.notes.BuildConfig
-import com.lavacrafter.notes.canvas.ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
@@ -39,6 +38,7 @@ import com.lavacrafter.notes.model.StrokeCoordinateSpace
 data class InkHistoryRenderState(
     val drawingData: DrawingData?,
     val hiddenStrokeIds: Set<Int>,
+    val allowInteractiveTileMissRenders: Boolean = false,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size? = null,
     val pageLayout: PageLayout?,
@@ -68,6 +68,8 @@ data class InkHistoryRenderState(
     val onCacheMissDeferred: (() -> Unit)? = null,
     val onPdfHighQualityCatchUpNeeded: (() -> Unit)? = null,
     val onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null,
+    val historyFrameId: Long = 0L,
+    val onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     val historyTileInvalidation: HistoryTileInvalidation? = null,
     val historyTileAppendMutation: HistoryTileAppendMutation? = null,
 ) {
@@ -75,6 +77,22 @@ data class InkHistoryRenderState(
         pageContents.associateBy(PageContentData::pageIndex)
     }
 }
+
+data class HistoryTileFrameDiagnostics(
+    val frameId: Long,
+    val visibleTileCount: Int,
+    val visibleTileRange: String,
+    val renderedCurrentCount: Int,
+    val exactHitCount: Int,
+    val cacheMissSkipCount: Int,
+    val staleResultCount: Int,
+    val skippedTileCount: Int,
+    val staleTileCount: Int,
+    val interacting: Boolean,
+    val scaleUnsettled: Boolean,
+    val zoomOut: Boolean,
+    val viewportRect: RectF?,
+)
 
 data class HistoryTileAppendMutation(
     val addedStrokes: List<Stroke>,
@@ -652,7 +670,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
         localDocumentOriginX: Double,
         localDocumentOriginY: Double,
     ) {
-        if ((!(BuildConfig.DEBUG || ENABLE_LONG_NOTE_INK_EXPERIMENT_LOGS)) || stroke.coordinateSpace != StrokeCoordinateSpace.PageLocal) {
+        if ((!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) || stroke.coordinateSpace != StrokeCoordinateSpace.PageLocal) {
             return
         }
         Log.d(
