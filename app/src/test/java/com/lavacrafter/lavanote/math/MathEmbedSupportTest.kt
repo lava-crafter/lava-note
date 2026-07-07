@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,8 +34,8 @@ class MathEmbedSupportTest {
             viewportCenterInDocument = Offset(760f, 1080f),
         )
 
-        assertEquals(390f, bounds.right - bounds.left, 0.001f)
-        assertEquals(195f, bounds.bottom - bounds.top, 0.001f)
+        assertEquals(255f, bounds.right - bounds.left, 0.001f)
+        assertEquals(127.5f, bounds.bottom - bounds.top, 0.001f)
         assertTrue(bounds.left >= 0f)
         assertTrue(bounds.top >= 100f)
         assertTrue(bounds.right <= 800f)
@@ -80,14 +81,15 @@ class MathEmbedSupportTest {
     }
 
     @Test
-    fun workspaceDetection_doesNotTreatLegacyPageZeroAsWorkspace() {
+    fun workspaceDetection_treatsLegacyPageZeroAsWorkspaceForCompatibility() {
         val legacyPageZero = MathWidget(pageIndex = 0, storageRole = MathWidgetStorageRole.LEGACY)
         val workspace = MathWidget(pageIndex = 0, storageRole = MathWidgetStorageRole.WORKSPACE)
 
-        assertFalse(legacyPageZero.isWorkspaceWidgetForMathPage())
+        assertTrue(legacyPageZero.isWorkspaceWidgetForMathPage())
         assertTrue(workspace.isWorkspaceWidgetForMathPage())
-        assertTrue(legacyPageZero.isRenderableOnMainNote())
+        assertFalse(legacyPageZero.isRenderableOnMainNote())
         assertFalse(workspace.isRenderableOnMainNote())
+        assertNull(legacyPageZero.notePageIndexForCanvas())
     }
 
     @Test
@@ -118,6 +120,8 @@ class MathEmbedSupportTest {
         assertEquals(MathWidgetInteractionMode.EMBED, embed.interactionMode)
         assertEquals(notePageIndexToStoredMathPageIndex(1), embed.pageIndex)
         assertSame(workspacePoint, embed.geoObjects.single())
+        assertTrue(embed.gridVisible)
+        assertTrue(embed.axisVisible)
     }
 
     @Test
@@ -151,26 +155,37 @@ class MathEmbedSupportTest {
         assertEquals(existingEmbed.id, result.selectedWidgetId)
         val updatedEmbed = result.widgets.single { it.id == existingEmbed.id }
         assertSame(workspacePoint, updatedEmbed.geoObjects.single())
-        assertEquals(-2f, updatedEmbed.contentViewport!!.left, 0.001f)
-        assertEquals(3f, updatedEmbed.contentViewport!!.right, 0.001f)
+        assertEquals(-2f, updatedEmbed.contentViewport?.left ?: Float.NaN, 0.001f)
+        assertEquals(3f, updatedEmbed.contentViewport?.right ?: Float.NaN, 0.001f)
         assertEquals(existingEmbedBounds.left, updatedEmbed.bounds.left, 0.001f)
         assertEquals(existingEmbedBounds.top, updatedEmbed.bounds.top, 0.001f)
+        assertTrue(updatedEmbed.gridVisible)
+        assertTrue(updatedEmbed.axisVisible)
     }
 
 
     @Test
-    fun syncEmbedWidgetsWithWorkspaceWidgets_usesExplicitSourceIds() {
+    fun syncEmbedWidgetsWithWorkspaceWidgets_usesWorkspacePageScopeForEmbeds() {
         val firstWorkspacePoint = GeoObject.Point(1f, 1f)
         val secondWorkspacePoint = GeoObject.Point(2f, 2f)
+        val thirdWorkspacePoint = GeoObject.Point(3f, 3f)
         val firstWorkspace = MathWidget(
             id = 31L,
             geoObjects = listOf(firstWorkspacePoint),
             storageRole = MathWidgetStorageRole.WORKSPACE,
+            pageIndex = 0,
         )
         val secondWorkspace = MathWidget(
             id = 32L,
             geoObjects = listOf(secondWorkspacePoint),
             storageRole = MathWidgetStorageRole.WORKSPACE,
+            pageIndex = 0,
+        )
+        val thirdWorkspace = MathWidget(
+            id = 34L,
+            geoObjects = listOf(thirdWorkspacePoint),
+            storageRole = MathWidgetStorageRole.WORKSPACE,
+            pageIndex = 1,
         )
         val embed = MathWidget(
             id = 33L,
@@ -178,16 +193,18 @@ class MathEmbedSupportTest {
             storageRole = MathWidgetStorageRole.EMBED,
             interactionMode = MathWidgetInteractionMode.EMBED,
             embedSourceWorkspacePageIndex = 0,
-            embedSourceWidgetIds = listOf(secondWorkspace.id),
+            embedSourceWidgetIds = listOf(999L),
         )
 
         val resolved = syncEmbedWidgetsWithWorkspaceWidgets(
-            widgets = listOf(firstWorkspace, secondWorkspace, embed),
-            workspaceWidgets = listOf(firstWorkspace, secondWorkspace),
+            widgets = listOf(firstWorkspace, secondWorkspace, thirdWorkspace, embed),
+            workspaceWidgets = listOf(firstWorkspace, secondWorkspace, thirdWorkspace),
         )
 
         val resolvedEmbed = resolved.single { it.id == embed.id }
-        assertSame(secondWorkspacePoint, resolvedEmbed.geoObjects.single())
+        assertEquals(2, resolvedEmbed.geoObjects.size)
+        assertSame(firstWorkspacePoint, resolvedEmbed.geoObjects[0])
+        assertSame(secondWorkspacePoint, resolvedEmbed.geoObjects[1])
         assertFalse(resolvedEmbed.embedSourceMissing)
     }
 
@@ -226,8 +243,10 @@ class MathEmbedSupportTest {
 
         val embed = result.widgets.single { it.id == result.selectedWidgetId }
         assertEquals(0, embed.embedSourceWorkspacePageIndex)
-        assertEquals(listOf(workspaceWidget.id), embed.embedSourceWidgetIds)
+        assertTrue(embed.embedSourceWidgetIds.isEmpty())
         assertFalse(embed.embedSourceMissing)
+        assertTrue(embed.gridVisible)
+        assertTrue(embed.axisVisible)
     }
 
     private fun embedPayload(editingEmbedId: Long?): MathEmbedInsertPayload {

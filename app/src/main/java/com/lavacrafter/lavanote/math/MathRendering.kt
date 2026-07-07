@@ -131,6 +131,7 @@ class MathWidgetRenderer {
     ) {
         val bodySaveCount = canvas.save()
         try {
+            val renderZoom = (zoom * widget.contentToDocumentScale()).coerceAtLeast(0.001f)
             val renderOutsideBounds = widget.rendersFunctionOutsideBounds()
             val documentClip = if (renderOutsideBounds && visibleDocumentRect != null) {
                 visibleDocumentRect
@@ -148,24 +149,24 @@ class MathWidgetRenderer {
             canvas.clipRect(renderViewport)
             drawBackground(canvas, widget)
             if (widget.gridVisible) {
-                drawGrid(canvas, widget, zoom, renderViewport)
+                drawGrid(canvas, widget, renderZoom, renderViewport)
             }
             if (widget.axisVisible) {
-                drawAxes(canvas, widget, zoom, renderViewport)
+                drawAxes(canvas, widget, renderZoom, renderViewport)
             }
             if (widget.embedSourceMissing) {
-                drawEmbedSourceMissingPlaceholder(canvas, widget, zoom, renderViewport)
+                drawEmbedSourceMissingPlaceholder(canvas, widget, renderZoom, renderViewport)
                 return
             }
             widget.geoObjects.forEach { geoObject ->
                 when (geoObject) {
-                    is GeoObject.Point -> drawPoint(canvas, geoObject, zoom)
-                    is GeoObject.LineSegment -> drawLine(canvas, geoObject, zoom, renderViewport)
-                    is GeoObject.Circle -> drawCircle(canvas, geoObject, zoom)
+                    is GeoObject.Point -> drawPoint(canvas, geoObject, renderZoom)
+                    is GeoObject.LineSegment -> drawLine(canvas, geoObject, renderZoom, renderViewport)
+                    is GeoObject.Circle -> drawCircle(canvas, geoObject, renderZoom)
                     is GeoObject.FunctionGraph -> drawFunctionGraph(
                         canvas = canvas,
                         graph = geoObject,
-                        zoom = zoom,
+                        zoom = renderZoom,
                         viewport = renderViewport,
                         ignoreDomain = renderOutsideBounds
                     )

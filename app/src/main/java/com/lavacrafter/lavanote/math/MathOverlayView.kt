@@ -92,6 +92,24 @@ class MathOverlayView @JvmOverloads constructor(
             postInvalidate()
         }
 
+    var renderWidgetBody: Boolean = true
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
+    var renderEmbedBody: Boolean = true
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
     var selectedWidgetIndex: Int? = null
         set(value) {
             if (field == value) {
@@ -373,21 +391,25 @@ class MathOverlayView @JvmOverloads constructor(
             return
         }
 
-        // Always render the body with the vector pipeline so geometry stays perfectly aligned
-        // with the document grid. The bitmap cache is kept in place for future use, but bypassed
-        // here because the cached path can introduce coordinate drift for math objects.
-        renderer.drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
+        if (renderWidgetBody && (renderEmbedBody || !widget.isEmbedWidget())) {
+            // Always render the body with the vector pipeline so geometry stays perfectly aligned
+            // with the document grid. The bitmap cache is kept in place for future use, but bypassed
+            // here because the cached path can introduce coordinate drift for math objects.
+            renderer.drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
+        }
 
-        renderer.drawChrome(
-            canvas = canvas,
-            widget = widget,
-            viewport = viewport,
-            zoom = zoom,
-            selected = selected,
-            showAnchors = showAnchors,
-            showWidgetChrome = showWidgetChrome,
-            showPointCoordinates = showPointCoordinates
-        )
+        if (showWidgetChrome) {
+            renderer.drawChrome(
+                canvas = canvas,
+                widget = widget,
+                viewport = viewport,
+                zoom = zoom,
+                selected = selected,
+                showAnchors = showAnchors,
+                showWidgetChrome = true,
+                showPointCoordinates = showPointCoordinates
+            )
+        }
     }
 
     private fun MathWidget.equationLabel(graph: GeoObject.FunctionGraph): String {

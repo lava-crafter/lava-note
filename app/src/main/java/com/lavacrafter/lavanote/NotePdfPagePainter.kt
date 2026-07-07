@@ -24,6 +24,7 @@ import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.math.drawMathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -245,9 +246,7 @@ internal class NotePdfPagePainter(context: Context) {
         pageSpec: PageSpec,
         mathWidgets: List<MathWidget>,
     ) {
-        val pageWidgets = mathWidgets.filter { widget ->
-            widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(pageSpec.index)
-        }
+        val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.index)
         if (pageWidgets.isEmpty()) {
             return
         }
@@ -305,5 +304,14 @@ internal class NotePdfPagePainter(context: Context) {
         } else {
             null
         }
+    }
+}
+
+internal fun resolveRenderableMathWidgetsForPage(
+    mathWidgets: List<MathWidget>,
+    pageIndex: Int,
+): List<MathWidget> {
+    return resolveMathEmbedWidgets(mathWidgets).filter { widget ->
+        widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(pageIndex)
     }
 }

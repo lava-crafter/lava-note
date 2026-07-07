@@ -472,6 +472,9 @@ fun CanvasScreen(
         if (mathRefreshToken == 0L || noteLoading || pendingMathEmbedInsert != null) {
             return@LaunchedEffect
         }
+        val selectedWidgetIdBeforeRefresh = selectedMathWidgetIndex
+            ?.let { index -> mathController.currentMathPageWidgets().getOrNull(index) }
+            ?.id
         val refreshedMathWidgets = try {
             contentRepository.loadMathWidgets(noteId)
         } catch (t: Throwable) {
@@ -483,7 +486,13 @@ fun CanvasScreen(
         }
         if (refreshedMathWidgets != null) {
             documentState.replaceMathWidgets(refreshedMathWidgets)
-            selectedMathWidgetIndex = null
+            selectedMathWidgetIndex = selectedWidgetIdBeforeRefresh
+                ?.let { widgetId ->
+                    mathController.currentMathPageWidgets()
+                        .indexOfFirst { it.id == widgetId }
+                        .takeIf { it >= 0 }
+                }
+            mathOverlayBridge.onWidgetsChanged()
         }
     }
 
@@ -851,6 +860,8 @@ fun CanvasScreen(
             ?.takeIf { widget -> widget.isEmbedWidget() }
 
         fun openMathWorkspaceFromCanvas(editingEmbedId: Long? = null) {
+            val targetEmbedWidget = editingEmbedId
+                ?.let { widgetId -> currentMathPageWidgets.firstOrNull { it.id == widgetId && it.isEmbedWidget() } }
             onNavigateToMathPage(
                 MathEmbedReturnTarget(
                     noteId = noteId,
@@ -858,6 +869,11 @@ fun CanvasScreen(
                     viewportCenterDocumentX = viewportRect.centerX(),
                     viewportCenterDocumentY = viewportRect.centerY(),
                     editingEmbedId = editingEmbedId,
+                    targetWorkspacePageIndex = targetEmbedWidget?.embedSourceWorkspacePageIndex,
+                    targetContentViewportLeft = targetEmbedWidget?.contentViewport?.left,
+                    targetContentViewportTop = targetEmbedWidget?.contentViewport?.top,
+                    targetContentViewportRight = targetEmbedWidget?.contentViewport?.right,
+                    targetContentViewportBottom = targetEmbedWidget?.contentViewport?.bottom,
                 ),
             )
         }
@@ -965,24 +981,33 @@ fun CanvasScreen(
         }
         val canvasEmbedLongPressDetector = remember(noteId, context) {
             GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-                override fun onDown(e: MotionEvent): Boolean {
-                    val documentPoint = viewportTransformState.value.screenToDocument(Offset(e.x, e.y))
-                    return canvasEmbedTouchRouter.pickTargetAt(documentPoint) != null
-                }
-
-                override fun onLongPress(e: MotionEvent) {
-                    val documentPoint = viewportTransformState.value.screenToDocument(Offset(e.x, e.y))
+                private fun openEmbedSourceAt(screenX: Float, screenY: Float): Boolean {
+                    val documentPoint = viewportTransformState.value.screenToDocument(Offset(screenX, screenY))
                     val widgetId = when (val target = canvasEmbedTouchRouter.pickTargetAt(documentPoint)) {
                         is MathWidgetPickTarget.Widget -> target.widgetId
                         is MathWidgetPickTarget.Anchor -> target.anchorHit.widgetId
                         is MathWidgetPickTarget.PointOnLine -> target.widgetId
                         null -> null
-                    } ?: return
+                    } ?: return false
                     val selectedIndex = mathController.currentMathPageWidgets()
                         .indexOfFirst { it.id == widgetId }
                         .takeIf { it >= 0 }
                     selectedMathWidgetIndex = selectedIndex
                     openMathWorkspaceFromCanvas(editingEmbedId = widgetId)
+                    return true
+                }
+
+                override fun onDown(e: MotionEvent): Boolean {
+                    val documentPoint = viewportTransformState.value.screenToDocument(Offset(e.x, e.y))
+                    return canvasEmbedTouchRouter.pickTargetAt(documentPoint) != null
+                }
+
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    return openEmbedSourceAt(e.x, e.y)
+                }
+
+                override fun onLongPress(e: MotionEvent) {
+                    openEmbedSourceAt(e.x, e.y)
                 }
             })
         }

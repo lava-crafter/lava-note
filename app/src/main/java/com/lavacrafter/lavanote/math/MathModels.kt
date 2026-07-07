@@ -508,13 +508,17 @@ data class MathWidget(
 
     fun contentViewportOrDefault(): RectF {
         val viewport = contentViewport
-        if (viewport != null && viewport.width() > 0f && viewport.height() > 0f) {
+        val viewportWidth = viewport?.let { it.right - it.left } ?: 0f
+        val viewportHeight = viewport?.let { it.bottom - it.top } ?: 0f
+        if (viewport != null && viewportWidth > 0f && viewportHeight > 0f) {
             return RectF(viewport)
         }
 
         val objectBounds = calculateMathWidgetBounds(geoObjects)
-        if (objectBounds != null && objectBounds.width() > 0f && objectBounds.height() > 0f) {
-            val padding = maxOf(32f, minOf(objectBounds.width(), objectBounds.height()) * 0.2f)
+        val objectBoundsWidth = objectBounds?.let { it.right - it.left } ?: 0f
+        val objectBoundsHeight = objectBounds?.let { it.bottom - it.top } ?: 0f
+        if (objectBounds != null && objectBoundsWidth > 0f && objectBoundsHeight > 0f) {
+            val padding = maxOf(32f, minOf(objectBoundsWidth, objectBoundsHeight) * 0.2f)
             return RectF(
                 objectBounds.left - padding,
                 objectBounds.top - padding,
@@ -523,12 +527,14 @@ data class MathWidget(
             )
         }
 
-        if (bounds.width() > 0f && bounds.height() > 0f) {
+        val boundsWidth = bounds.right - bounds.left
+        val boundsHeight = bounds.bottom - bounds.top
+        if (boundsWidth > 0f && boundsHeight > 0f) {
             return RectF(
-                -bounds.width() * 0.5f,
-                -bounds.height() * 0.5f,
-                bounds.width() * 0.5f,
-                bounds.height() * 0.5f
+                -boundsWidth * 0.5f,
+                -boundsHeight * 0.5f,
+                boundsWidth * 0.5f,
+                boundsHeight * 0.5f
             )
         }
 
@@ -538,17 +544,49 @@ data class MathWidget(
     fun contentToDocumentMatrix(): Matrix {
         val viewport = contentViewportOrDefault()
         val currentBounds = bounds
-        if (viewport.width() <= 0f || viewport.height() <= 0f || currentBounds.width() <= 0f || currentBounds.height() <= 0f) {
+        val viewportWidth = viewport.right - viewport.left
+        val viewportHeight = viewport.bottom - viewport.top
+        val boundsWidth = currentBounds.right - currentBounds.left
+        val boundsHeight = currentBounds.bottom - currentBounds.top
+        if (viewportWidth <= 0f || viewportHeight <= 0f || boundsWidth <= 0f || boundsHeight <= 0f) {
             return Matrix()
         }
 
         val matrix = Matrix().apply {
-            setRectToRect(viewport, currentBounds, Matrix.ScaleToFit.FILL)
+            if (isEmbedWidget()) {
+                val scaleX = boundsWidth / viewportWidth
+                val scaleY = boundsHeight / viewportHeight
+                val mappedLeft = currentBounds.left - viewport.left * scaleX
+                val mappedTop = currentBounds.bottom + viewport.top * scaleY
+                setValues(
+                    floatArrayOf(
+                        scaleX, 0f, mappedLeft,
+                        0f, -scaleY, mappedTop,
+                        0f, 0f, 1f,
+                    ),
+                )
+            } else {
+                setRectToRect(viewport, currentBounds, Matrix.ScaleToFit.FILL)
+            }
         }
         if (!transform.isIdentity) {
             matrix.postConcat(Matrix(transform))
         }
         return matrix
+    }
+
+    fun contentToDocumentScale(): Float {
+        val viewport = contentViewportOrDefault()
+        val viewportWidth = viewport.right - viewport.left
+        val viewportHeight = viewport.bottom - viewport.top
+        val boundsWidth = bounds.right - bounds.left
+        val boundsHeight = bounds.bottom - bounds.top
+        if (viewportWidth <= 0f || viewportHeight <= 0f || boundsWidth <= 0f || boundsHeight <= 0f) {
+            return 1f
+        }
+        val scaleX = boundsWidth / viewportWidth
+        val scaleY = boundsHeight / viewportHeight
+        return minOf(scaleX, scaleY).coerceAtLeast(0.001f)
     }
 
     fun documentToContentMatrix(): Matrix {
@@ -609,16 +647,17 @@ data class MathWidget(
             return MathWidgetFrameHandle.NONE
         }
         val positions = frameHandlePositions(rotationHandleOffset)
+        val embedWidget = isEmbedWidget()
         return when {
             supportsFrameRotation() && distance(point, positions.rotation) <= handleRadiusPx -> MathWidgetFrameHandle.ROTATE
             distance(point, positions.topLeft) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_LEFT
-            distance(point, positions.topCenter) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_CENTER
+            !embedWidget && distance(point, positions.topCenter) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_CENTER
             distance(point, positions.topRight) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_RIGHT
-            distance(point, positions.rightCenter) <= handleRadiusPx -> MathWidgetFrameHandle.RIGHT_CENTER
+            !embedWidget && distance(point, positions.rightCenter) <= handleRadiusPx -> MathWidgetFrameHandle.RIGHT_CENTER
             distance(point, positions.bottomRight) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_RIGHT
-            distance(point, positions.bottomCenter) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_CENTER
+            !embedWidget && distance(point, positions.bottomCenter) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_CENTER
             distance(point, positions.bottomLeft) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_LEFT
-            distance(point, positions.leftCenter) <= handleRadiusPx -> MathWidgetFrameHandle.LEFT_CENTER
+            !embedWidget && distance(point, positions.leftCenter) <= handleRadiusPx -> MathWidgetFrameHandle.LEFT_CENTER
             else -> MathWidgetFrameHandle.NONE
         }
     }
@@ -731,7 +770,14 @@ data class MathWidget(
     }
 
     fun resizeTo(newBounds: RectF): MathWidget {
-        return copy(bounds = RectF(newBounds))
+        return copy(
+            bounds = RectF().apply {
+                left = newBounds.left
+                top = newBounds.top
+                right = newBounds.right
+                bottom = newBounds.bottom
+            },
+        )
     }
 
     fun withTransform(block: Matrix.() -> Unit): MathWidget {

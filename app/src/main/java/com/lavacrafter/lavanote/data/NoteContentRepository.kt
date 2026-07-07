@@ -651,7 +651,7 @@ class NoteContentRepository(
     }
 
     private fun generatePreview(noteId: Long, strokes: List<Stroke>, mathWidgets: List<MathWidget> = emptyList()): String? {
-        val previewMathWidgets = mathWidgets.filter { it.isRenderableOnMainNote() }
+        val previewMathWidgets = resolvePreviewMathWidgets(mathWidgets)
         if (strokes.isEmpty() && previewMathWidgets.isEmpty()) {
             android.util.Log.d(TAG, "generatePreview skipped noteId=$noteId no strokes/math")
             return null
@@ -744,6 +744,10 @@ class NoteContentRepository(
         bitmap.recycle()
         return previewFile.absolutePath
     }
+}
+
+internal fun resolvePreviewMathWidgets(mathWidgets: List<MathWidget>): List<MathWidget> {
+    return resolveMathEmbedWidgets(mathWidgets).filter { it.isRenderableOnMainNote() }
 }
 
 private fun String.sanitizeFileName(): String {

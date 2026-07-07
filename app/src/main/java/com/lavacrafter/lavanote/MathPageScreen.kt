@@ -246,6 +246,24 @@ private fun initialMathWorkspaceScale(viewportWidth: Float, viewportHeight: Floa
     val targetScale = min(viewportWidth, viewportHeight) / targetVisibleUnits
     return targetScale.coerceIn(DEFAULT_MATH_WORKSPACE_SCALE, MAX_MATH_WORKSPACE_SCALE)
 }
+
+private fun fitViewportToTargetRect(
+    targetRect: RectF,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    paddingFactor: Float = 1.18f,
+): Triple<Float, Float, Float> {
+    val paddedWidth = (targetRect.width() * paddingFactor).coerceAtLeast(1f)
+    val paddedHeight = (targetRect.height() * paddingFactor).coerceAtLeast(1f)
+    val fittedScale = min(viewportWidth / paddedWidth, viewportHeight / paddedHeight)
+        .coerceIn(0.25f, MAX_MATH_WORKSPACE_SCALE)
+    val centerX = targetRect.centerX()
+    val centerY = targetRect.centerY()
+    val fittedOffsetX = viewportWidth * 0.5f - centerX * fittedScale
+    val fittedOffsetY = viewportHeight * 0.5f + centerY * fittedScale
+    return Triple(fittedScale, fittedOffsetX, fittedOffsetY)
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun MathPageScreen(
@@ -271,6 +289,16 @@ fun MathPageScreen(
     var scale by remember(noteId) { mutableStateOf(-1f) }
     var offsetX by remember(noteId) { mutableStateOf(0f) }
     var offsetY by remember(noteId) { mutableStateOf(0f) }
+    var appliedReturnTargetFocus by remember(
+        noteId,
+        returnTarget?.editingEmbedId,
+        returnTarget?.targetContentViewportLeft,
+        returnTarget?.targetContentViewportTop,
+        returnTarget?.targetContentViewportRight,
+        returnTarget?.targetContentViewportBottom,
+    ) {
+        mutableStateOf(false)
+    }
     var mathEditorOperation by remember(noteId) { mutableStateOf(MathEditorOperation.FUNCTION) }
     var showMathEditor by remember(noteId) { mutableStateOf(false) }
     var pointSettingsWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
@@ -785,6 +813,35 @@ fun MathPageScreen(
                 offsetX = viewportWidth * 0.5f
                 offsetY = viewportHeight * 0.5f
             }
+        }
+
+        LaunchedEffect(
+            viewportWidth,
+            viewportHeight,
+            scale,
+            returnTarget?.editingEmbedId,
+            returnTarget?.targetContentViewportLeft,
+            returnTarget?.targetContentViewportTop,
+            returnTarget?.targetContentViewportRight,
+            returnTarget?.targetContentViewportBottom,
+            appliedReturnTargetFocus,
+        ) {
+            if (appliedReturnTargetFocus || scale < 0f) {
+                return@LaunchedEffect
+            }
+            val targetViewport = returnTarget?.targetContentViewport() ?: run {
+                appliedReturnTargetFocus = true
+                return@LaunchedEffect
+            }
+            val (fittedScale, fittedOffsetX, fittedOffsetY) = fitViewportToTargetRect(
+                targetRect = targetViewport,
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+            )
+            scale = fittedScale
+            offsetX = fittedOffsetX
+            offsetY = fittedOffsetY
+            appliedReturnTargetFocus = true
         }
 
         val viewportRect = remember(scale, offsetX, offsetY, viewportWidth, viewportHeight) {
