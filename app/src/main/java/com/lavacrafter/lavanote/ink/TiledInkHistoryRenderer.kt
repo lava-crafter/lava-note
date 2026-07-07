@@ -293,7 +293,7 @@ class TiledInkHistoryRenderer(
             }
             val priorityTile = useCachedTilesOnly &&
                 prioritySynchronousTiles < MAX_PRIORITY_SYNCHRONOUS_TILES &&
-                shouldRenderPriorityTile(renderState, tileStrokeIds)
+                (shouldRenderPriorityTile(renderState, tileStrokeIds) || shouldRenderViewportCatchUpTile(renderState))
             debugHistoryTileLog {
                 "historyTilePlan: frame=${state.historyFrameId} mode=${presentationMode.logName} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile useCachedTilesOnly=$useCachedTilesOnly settled=$settled"
             }
@@ -306,7 +306,7 @@ class TiledInkHistoryRenderer(
                 allowSynchronousRender = !useCachedTilesOnly || priorityTile,
                 diagnostics = diagnostics,
             )
-            if (priorityTile && obtained?.currentForRequestedKey == true) {
+            if (priorityTile && obtained?.pathClassification == "renderedCurrent") {
                 prioritySynchronousTiles += 1
             }
             if (obtained == null) {
@@ -818,6 +818,9 @@ class TiledInkHistoryRenderer(
                     }
                 }
             }
+            if (!state.deferCacheMisses) {
+                state.onCacheMissDeferred?.invoke()
+            }
             diagnostics.cacheMissSkipCount += 1
             logHistoryTile(
                 "frame=${state.historyFrameId} historyTile: cacheMissSkip ${tileSummary(tile)} stateRevision=${state.contentRevision} renderScaleBucket=$scaleBucket interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} deferCacheMisses=${state.deferCacheMisses} allowSync=$allowSynchronousRender"
@@ -1000,6 +1003,13 @@ class TiledInkHistoryRenderer(
             return false
         }
         return appendMutation.addedStrokes.any { it.id in tileStrokeIds }
+    }
+
+    private fun shouldRenderViewportCatchUpTile(state: InkHistoryRenderState): Boolean {
+        if (state.deferCacheMisses || state.isFastScrolling) {
+            return false
+        }
+        return state.isInteracting || state.pdfZoomingOutActive || state.viewportScaleUnsettled
     }
 
     private fun paddedRenderDocumentRect(coreDocumentRect: RectF, documentBounds: RectF, scaleBucket: Float): RectF {

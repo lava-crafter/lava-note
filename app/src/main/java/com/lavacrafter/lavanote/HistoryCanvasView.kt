@@ -21,7 +21,6 @@ import android.content.ComponentCallbacks2
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.PorterDuff
 import android.os.SystemClock
 import android.graphics.RectF
 import android.util.Log
@@ -273,9 +272,14 @@ class HistoryCanvasView : View {
         color = Color.argb(180, 0, 0, 0)
         style = Paint.Style.FILL
     }
+    private val outsideCanvasBackgroundPaint = Paint().apply {
+        color = Color.rgb(232, 232, 234)
+        style = Paint.Style.FILL
+    }
 
     init {
         setWillNotDraw(false)
+        setBackgroundColor(Color.rgb(232, 232, 234))
         if (BuildConfig.DEBUG && FORCE_HISTORY_CANVAS_SOFTWARE_LAYER_FOR_DEBUG) {
             setLayerType(LAYER_TYPE_SOFTWARE, null)
             if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
@@ -725,13 +729,7 @@ class HistoryCanvasView : View {
         if (left >= right || top >= bottom) {
             return
         }
-        val saveCount = canvas.save()
-        try {
-            canvas.clipRect(left, top, right, bottom)
-            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        } finally {
-            canvas.restoreToCount(saveCount)
-        }
+        canvas.drawRect(left, top, right, bottom, outsideCanvasBackgroundPaint)
     }
 
     override fun onDetachedFromWindow() {

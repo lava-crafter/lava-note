@@ -13,7 +13,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 internal enum class CanvasSidebarMode {
@@ -32,7 +31,7 @@ internal fun CanvasSidebar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF262626))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
             CanvasSidebarTab(
@@ -69,7 +68,11 @@ private fun CanvasSidebarTab(
         modifier = modifier
             .padding(horizontal = 4.dp)
             .background(
-                color = if (selected) Color(0xFF4C7DFF) else Color(0xFF3A3A3A),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
                 shape = MaterialTheme.shapes.small,
             )
             .clickable(onClick = onClick)
@@ -78,7 +81,11 @@ private fun CanvasSidebarTab(
     ) {
         Text(
             text = label,
-            color = Color.White,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
             style = MaterialTheme.typography.labelLarge,
         )
     }

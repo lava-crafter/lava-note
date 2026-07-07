@@ -79,7 +79,7 @@ class AppPreferences(private val context: Context) {
 
     val accentColor: Flow<String> = context.dataStore.data
         .map { preferences ->
-            preferences[ACCENT_COLOR] ?: "#6200EE"
+            preferences[ACCENT_COLOR] ?: "#5F6368"
         }
 
     suspend fun setStylusOnly(enabled: Boolean) {

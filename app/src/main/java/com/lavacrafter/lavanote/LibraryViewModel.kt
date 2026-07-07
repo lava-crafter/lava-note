@@ -50,15 +50,30 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _selectedFolderId.value = folderId
     }
 
-    fun addFolder(name: String) {
+    fun addFolder(name: String, parentId: Long? = null, iconName: String = "folder") {
+        val trimmedName = name.trim()
+        if (trimmedName.isBlank()) {
+            return
+        }
         viewModelScope.launch {
-            dao.insertFolder(FolderEntity(name = name))
+            dao.insertFolder(
+                FolderEntity(
+                    name = trimmedName,
+                    parentId = parentId,
+                    iconName = iconName.takeIf { it.isNotBlank() } ?: "folder",
+                )
+            )
         }
     }
 
     fun deleteFolder(folder: FolderEntity) {
         viewModelScope.launch {
+            dao.detachChildFolders(folder.id)
+            dao.detachNotesFromFolder(folder.id)
             dao.deleteFolder(folder)
+            if (_selectedFolderId.value == folder.id) {
+                _selectedFolderId.value = null
+            }
         }
     }
 

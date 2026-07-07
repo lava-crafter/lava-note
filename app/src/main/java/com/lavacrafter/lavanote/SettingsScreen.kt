@@ -359,13 +359,13 @@ fun AccentColorPickerDialog(
     onSelect: (String) -> Unit
 ) {
     val colors = listOf(
-        "#6200EE" to "Purple",
-        "#03DAC5" to "Teal",
-        "#FF0000" to "Red",
-        "#00FF00" to "Green",
-        "#0000FF" to "Blue",
-        "#FFA500" to "Orange",
-        "#FFFF00" to "Yellow"
+        "#5F6368" to "Neutral",
+        "#1A73E8" to "Blue",
+        "#188038" to "Green",
+        "#C5221F" to "Red",
+        "#F29900" to "Amber",
+        "#00796B" to "Teal",
+        "#3C4043" to "Graphite"
     )
 
     AlertDialog(

@@ -121,18 +121,27 @@ internal class CanvasSelectionOverlayController(
         val selectionVisible =
             selectionController.selectionBounds != null || selectionController.lassoPoints.isNotEmpty() || previewVisible || isLassoTool
         overlayView.visibility = if (selectionVisible) android.view.View.VISIBLE else android.view.View.GONE
-        val previewStrokes = if (previewVisible) selectedStrokesProvider() else emptyList()
+        val selectedOverlayStrokes = if (previewVisible || selectionController.mode == SelectionMode.SELECTED) {
+            selectedStrokesProvider()
+        } else {
+            emptyList()
+        }
+        val displayScale = currentCanvasScaleProvider()
         overlayView.updateSelection(
             state = selectionController.overlayState(
                 previewVisible = previewVisible,
-                displayScale = currentCanvasScaleProvider(),
+                displayScale = displayScale,
             ),
-            previewRenderer = if (previewStrokes.isEmpty()) {
+            previewRenderer = if (selectedOverlayStrokes.isEmpty()) {
                 null
             } else {
                 { canvas ->
-                    previewStrokes.forEach { stroke ->
-                        StrokePreviewRenderer.drawStroke(canvas, stroke, alphaMultiplier = 0.85f)
+                    selectedOverlayStrokes.forEach { stroke ->
+                        if (previewVisible) {
+                            StrokePreviewRenderer.drawStroke(canvas, stroke, alphaMultiplier = 0.85f)
+                        } else {
+                            StrokePreviewRenderer.drawSelectionShadow(canvas, stroke, displayScale)
+                        }
                     }
                 }
             },

@@ -725,7 +725,7 @@ fun CanvasScreen(
     val drawingSurfaceModifier = Modifier.fillMaxSize()
     val historySurfaceModifier = drawingSurfaceModifier
 
-    CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE6E6E6))) {
+    CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE8E8EA))) {
         val routeMetrics = CanvasRouteMetrics.from(
             viewportWidth = constraints.maxWidth.toFloat(),
             viewportHeight = constraints.maxHeight.toFloat(),
