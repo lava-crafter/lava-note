@@ -33,6 +33,8 @@ import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.HistoryCanvasRenderInputs
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
+import com.lavacrafter.notes.PageBackgroundRenderInputs
+import com.lavacrafter.notes.PageBackgroundView
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.data.DrawingData
@@ -152,6 +154,7 @@ internal data class CanvasSurfaceRenderState(
 internal data class CanvasSurfaceCallbacks(
     val onAppliedLoadVersionChange: (Int) -> Unit,
     val onRequestHistoryRedraw: (reason: String, immediate: Boolean) -> Unit,
+    val onPageBackgroundViewCreated: (PageBackgroundView?) -> Unit,
     val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
     val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
@@ -179,6 +182,36 @@ internal fun BoxScope.CanvasSurfaceLayer(
     callbacks: CanvasSurfaceCallbacks,
 ) {
     val callbacksState = rememberUpdatedState(callbacks)
+    val embedWidgets = mathState.currentMathPageWidgets.filter { widget -> widget.isEmbedWidget() }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            PageBackgroundView(ctx).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                isClickable = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                applyRenderInputs(pageBackgroundRenderInputs(contentState, renderState, embedWidgets))
+                callbacks.onPageBackgroundViewCreated(this)
+            }
+        },
+        update = { view ->
+            if (renderState.isTransforming) {
+                view.setViewportTransformPresentation(renderState.viewportTransform)
+                callbacks.onPageBackgroundViewCreated(view)
+                return@AndroidView
+            }
+
+            view.setViewportTransformPresentation(null)
+            val changed = view.applyRenderInputs(pageBackgroundRenderInputs(contentState, renderState, embedWidgets))
+            if (renderState.appliedLoadVersion != renderState.loadVersion || changed) {
+                view.invalidate()
+            }
+            callbacks.onPageBackgroundViewCreated(view)
+        }
+    )
 
     AndroidView(
         modifier = modifier,
@@ -206,7 +239,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
     )
 
     AndroidView(
-        modifier = modifier.pointerInteropFilter { event -> callbacksState.value.onMathOverlayTouchEvent(event) },
+        modifier = modifier
+            .pointerInteropFilter { event -> callbacksState.value.onMathOverlayTouchEvent(event) },
         factory = { ctx ->
             MathOverlayView(ctx).apply {
                 setBackgroundColor(Color.TRANSPARENT)
@@ -214,6 +248,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 isFocusable = false
                 isFocusableInTouchMode = false
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                renderWidgetBody = true
+                renderEmbedBody = false
+                showWidgetChrome = true
                 this.viewportTransform = renderState.viewportTransform
                 this.viewportRect = renderState.viewportRect
                 mathWidgets = mathState.currentMathPageWidgets
@@ -234,6 +271,13 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { view ->
+            if (renderState.isTransforming) {
+                view.setViewportTransformPresentation(renderState.viewportTransform)
+                callbacks.onMathOverlayViewCreated(view)
+                return@AndroidView
+            }
+
+            view.setViewportTransformPresentation(null)
             val mathOverlayVisible = mathState.mathModeEnabled ||
                 mathState.showMathEditor ||
                 mathState.currentMathPageWidgets.isNotEmpty() ||
@@ -245,15 +289,16 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.translationY = 0f
             view.pivotX = 0f
             view.pivotY = 0f
+            view.renderWidgetBody = true
+            view.renderEmbedBody = false
+            view.showWidgetChrome = true
             view.viewportTransform = renderState.viewportTransform
             view.viewportRect = renderState.viewportRect
             view.mathWidgets = mathState.currentMathPageWidgets
             view.selectedWidgetIndex = mathState.selectedMathWidgetIndex
             view.previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
             view.showAnchors = mathState.mathModeEnabled
-            if (!renderState.isTransforming) {
-                view.invalidate()
-            }
+            view.invalidate()
             callbacks.onMathOverlayViewCreated(view)
         }
     )
@@ -344,7 +389,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
 
     AndroidView(
         modifier = if (renderState.selectedToolType == ToolType.LASSO) {
-            modifier.pointerInteropFilter { event -> callbacks.onSelectionOverlayTouchEvent(event) }
+            modifier
+                .pointerInteropFilter { event -> callbacks.onSelectionOverlayTouchEvent(event) }
         } else {
             modifier
         },
@@ -374,7 +420,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
             if (lassoActive && overlayView.visibility != android.view.View.VISIBLE) {
                 overlayView.visibility = android.view.View.VISIBLE
             }
-            overlayView.bringToFront()
             callbacks.onSelectionOverlayViewCreated(overlayView)
         }
     )
@@ -400,6 +445,7 @@ private fun historyCanvasRenderInputs(
         canvasDimensions = contentState.canvasDimensions,
         viewportTransform = renderState.viewportTransform,
         renderScaleBucket = renderState.viewportTransform.safeScale,
+        renderPageBackgrounds = false,
         viewportRect = renderState.viewportRect,
         pageLayout = contentState.pageLayout,
         pageGapPx = contentState.canvasPageGapPx,
@@ -407,5 +453,26 @@ private fun historyCanvasRenderInputs(
         pageContents = contentState.pageContents,
         imageObjects = contentState.imageObjects,
         noteContentFileStore = contentState.noteContentFileStore,
+    )
+}
+
+private fun pageBackgroundRenderInputs(
+    contentState: CanvasSurfaceContentState,
+    renderState: CanvasSurfaceRenderState,
+    embedWidgets: List<MathWidget>,
+): PageBackgroundRenderInputs {
+    return PageBackgroundRenderInputs(
+        drawingData = contentState.drawingData,
+        canvasConfig = contentState.canvasConfig,
+        canvasDimensions = contentState.canvasDimensions,
+        viewportTransform = renderState.viewportTransform,
+        renderScaleBucket = renderState.viewportTransform.safeScale,
+        viewportRect = renderState.viewportRect,
+        pageLayout = contentState.pageLayout,
+        pageGapPx = contentState.canvasPageGapPx,
+        noteId = contentState.noteId,
+        pageContents = contentState.pageContents,
+        noteContentFileStore = contentState.noteContentFileStore,
+        embedWidgets = embedWidgets,
     )
 }

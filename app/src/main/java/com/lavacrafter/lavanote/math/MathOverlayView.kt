@@ -57,6 +57,7 @@ class MathOverlayView @JvmOverloads constructor(
         textAlign = Paint.Align.LEFT
         typeface = Typeface.create("Noto Sans", Typeface.NORMAL)
     }
+    private var presentedViewportTransformBase: CanvasViewportTransform? = null
 
     private data class ScreenPointCoordinateLabel(
         val screenPoint: Offset,
@@ -82,6 +83,43 @@ class MathOverlayView @JvmOverloads constructor(
             field = value?.let { RectF(it) }
             postInvalidate()
         }
+
+    fun setViewportTransformPresentation(presentedViewportTransform: CanvasViewportTransform?) {
+        if (presentedViewportTransform == null) {
+            presentedViewportTransformBase = null
+            pivotX = 0f
+            pivotY = 0f
+            scaleX = 1f
+            scaleY = 1f
+            translationX = 0f
+            translationY = 0f
+            return
+        }
+
+        val baseTransform = presentedViewportTransformBase ?: viewportTransform.also {
+            presentedViewportTransformBase = it
+        }
+        val scaleRatio = presentedViewportTransform.safeScale / baseTransform.safeScale
+        pivotX = 0f
+        pivotY = 0f
+        scaleX = scaleRatio
+        scaleY = scaleRatio
+        translationX = (
+            (baseTransform.screenOriginDocumentX - presentedViewportTransform.screenOriginDocumentX) *
+                presentedViewportTransform.safeScale.toDouble()
+            ).toFloat()
+        translationY = if (presentedViewportTransform.invertYAxis) {
+            (
+                (presentedViewportTransform.screenOriginDocumentY - baseTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        } else {
+            (
+                (baseTransform.screenOriginDocumentY - presentedViewportTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        }
+    }
 
     var showWidgetChrome: Boolean = true
         set(value) {

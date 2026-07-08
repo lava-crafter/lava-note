@@ -127,6 +127,7 @@ fun CanvasScreen(
     val selectionOverlayViewRef = viewRefs.selectionOverlayViewRef
     val inProgressViewRef = viewRefs.inProgressViewRef
     val lowLatencyHostRef = viewRefs.lowLatencyHostRef
+    val pageBackgroundViewRef = viewRefs.pageBackgroundViewRef
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
     val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
@@ -473,7 +474,7 @@ fun CanvasScreen(
             return@LaunchedEffect
         }
         val selectedWidgetIdBeforeRefresh = selectedMathWidgetIndex
-            ?.let { index -> mathController.currentMathPageWidgets().getOrNull(index) }
+            ?.let { index -> mathController.currentMainNoteWidgets().getOrNull(index) }
             ?.id
         val refreshedMathWidgets = try {
             contentRepository.loadMathWidgets(noteId)
@@ -488,10 +489,11 @@ fun CanvasScreen(
             documentState.replaceMathWidgets(refreshedMathWidgets)
             selectedMathWidgetIndex = selectedWidgetIdBeforeRefresh
                 ?.let { widgetId ->
-                    mathController.currentMathPageWidgets()
+                    mathController.currentMainNoteWidgets()
                         .indexOfFirst { it.id == widgetId }
                         .takeIf { it >= 0 }
                 }
+            pageBackgroundViewRef.value?.invalidate()
             mathOverlayBridge.onWidgetsChanged()
         }
     }
@@ -854,7 +856,7 @@ fun CanvasScreen(
         }
         
         val viewportRect = routeMetrics.viewportRect
-        val currentMathPageWidgets = mathController.currentMathPageWidgets()
+        val currentMathPageWidgets = mathController.currentMainNoteWidgets()
         val selectedMathEmbedWidget = selectedMathWidgetIndex
             ?.let { index -> currentMathPageWidgets.getOrNull(index) }
             ?.takeIf { widget -> widget.isEmbedWidget() }
@@ -896,10 +898,11 @@ fun CanvasScreen(
                 val previewPath = contentRepository.saveMathWidgets(noteId, upsertResult.widgets)
                 onPreviewPathUpdated(previewPath)
                 documentState.replaceMathWidgets(upsertResult.widgets)
-                val insertedWidgets = mathController.currentMathPageWidgets()
+                val insertedWidgets = mathController.currentMainNoteWidgets()
                 selectedMathWidgetIndex = insertedWidgets
                     .indexOfFirst { it.id == upsertResult.selectedWidgetId }
                     .takeIf { it >= 0 }
+                pageBackgroundViewRef.value?.invalidate()
                 mathOverlayBridge.onWidgetsChanged()
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
@@ -923,16 +926,14 @@ fun CanvasScreen(
         val canvasEmbedTouchRouter = remember(noteId, mathEmbedHitRadiusPx) {
             MathTouchRouter(
                 widgetsProvider = {
-                    mathController.currentMathPageWidgets().filter { widget -> widget.isEmbedWidget() }
+                    mathController.currentMainNoteWidgets().filter { widget -> widget.isEmbedWidget() }
                 },
                 updateWidget = { embedIndex, updater ->
-                    val embedWidget = mathController.currentMathPageWidgets()
+                    val embedWidget = mathController.currentMainNoteWidgets()
                         .filter { widget -> widget.isEmbedWidget() }
                         .getOrNull(embedIndex)
                     if (embedWidget != null) {
-                        mathController.updateMathWidget(
-                            mathController.currentMathPageWidgets().indexOfFirst { it.id == embedWidget.id },
-                        ) { widget ->
+                        mathController.updateMathWidgetById(embedWidget.id) { widget ->
                             updater(widget).copy(
                                 interactionMode = MathWidgetInteractionMode.EMBED,
                                 storageRole = MathWidgetStorageRole.EMBED,
@@ -945,34 +946,34 @@ fun CanvasScreen(
                 displayScaleProvider = { viewportTransformState.value.safeScale },
                 onWidgetsChanged = { changedWidgetIds ->
                     changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
-                        selectedMathWidgetIndex = mathController.currentMathPageWidgets()
+                        selectedMathWidgetIndex = mathController.currentMainNoteWidgets()
                             .indexOfFirst { it.id == changedWidgetId }
                             .takeIf { it >= 0 }
                     }
                     mathOverlayBridge.onWidgetsChanged()
                 },
                 onDragFinished = { widget ->
-                    selectedMathWidgetIndex = mathController.currentMathPageWidgets()
+                    selectedMathWidgetIndex = mathController.currentMainNoteWidgets()
                         .indexOfFirst { it.id == widget.id }
                         .takeIf { it >= 0 }
                     mathOverlayBridge.onWidgetsChanged()
                     persistMathWidgets()
                 },
                 onFocusedWidgetChanged = { embedIndex ->
-                    val selectedId = mathController.currentMathPageWidgets()
+                    val selectedId = mathController.currentMainNoteWidgets()
                         .filter { widget -> widget.isEmbedWidget() }
                         .getOrNull(embedIndex ?: -1)
                         ?.id
                     selectedMathWidgetIndex = selectedId
-                        ?.let { widgetId -> mathController.currentMathPageWidgets().indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
+                        ?.let { widgetId -> mathController.currentMainNoteWidgets().indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
                 },
                 onWidgetTapped = { embedIndex, _ ->
-                    val selectedId = mathController.currentMathPageWidgets()
+                    val selectedId = mathController.currentMainNoteWidgets()
                         .filter { widget -> widget.isEmbedWidget() }
                         .getOrNull(embedIndex)
                         ?.id
                     selectedMathWidgetIndex = selectedId
-                        ?.let { widgetId -> mathController.currentMathPageWidgets().indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
+                        ?.let { widgetId -> mathController.currentMainNoteWidgets().indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
                 },
             ).also { router ->
                 router.allowStylusDirectInteraction = false
@@ -1010,6 +1011,17 @@ fun CanvasScreen(
                     openEmbedSourceAt(e.x, e.y)
                 }
             })
+        }
+        fun handleCanvasEmbedTouchEvent(event: MotionEvent): Boolean {
+            canvasEmbedLongPressDetector.onTouchEvent(event)
+            val consumed = canvasEmbedTouchRouter.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                val cancelEvent = MotionEvent.obtain(event)
+                cancelEvent.action = MotionEvent.ACTION_CANCEL
+                canvasEmbedLongPressDetector.onTouchEvent(cancelEvent)
+                cancelEvent.recycle()
+            }
+            return consumed
         }
 
         val inputEnvironment = CanvasRouteInputEnvironmentFactory.create(
@@ -1170,7 +1182,7 @@ fun CanvasScreen(
                 ),
                 mathState = CanvasSurfaceMathState.from(
                     mathState = mathState,
-                    currentMathPageWidgets = mathController.currentMathPageWidgets(),
+                    currentMathPageWidgets = mathController.currentMainNoteWidgets(),
                 ),
                 renderState = CanvasSurfaceRenderState.from(
                     viewportTransform = viewportTransform,
@@ -1191,6 +1203,7 @@ fun CanvasScreen(
                             session.historyRedrawScheduler.requestRedraw(reason)
                         }
                     },
+                    onPageBackgroundViewCreated = { pageBackgroundViewRef.value = it },
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
                     onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
@@ -1198,15 +1211,7 @@ fun CanvasScreen(
                         if (modalUiVisible || documentMutationBlocked) {
                             true
                         } else {
-                            canvasEmbedLongPressDetector.onTouchEvent(event)
-                            val consumed = canvasEmbedTouchRouter.onTouchEvent(event)
-                            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                                val cancelEvent = MotionEvent.obtain(event)
-                                cancelEvent.action = MotionEvent.ACTION_CANCEL
-                                canvasEmbedLongPressDetector.onTouchEvent(cancelEvent)
-                                cancelEvent.recycle()
-                            }
-                            consumed
+                            handleCanvasEmbedTouchEvent(event)
                         }
                     },
                     onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
@@ -1227,6 +1232,8 @@ fun CanvasScreen(
                         )
                         if (fastScrollHit) {
                             false
+                        } else if (handleCanvasEmbedTouchEvent(rawEvent)) {
+                            true
                         } else {
                             lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                         }
@@ -1588,8 +1595,7 @@ fun CanvasScreen(
                         }
                         FilledTonalButton(
                             onClick = {
-                                val selectedIndex = selectedMathWidgetIndex
-                                if (selectedIndex != null && mathController.removeMathWidget(selectedIndex)) {
+                                if (mathController.removeMathWidgetById(embedWidget.id)) {
                                     selectedMathWidgetIndex = null
                                     mathOverlayBridge.onWidgetsChanged()
                                     persistMathWidgets()

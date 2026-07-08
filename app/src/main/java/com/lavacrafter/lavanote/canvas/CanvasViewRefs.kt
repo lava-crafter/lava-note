@@ -24,11 +24,13 @@ import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
+import com.lavacrafter.notes.PageBackgroundView
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.math.MathOverlayView
 
 @Stable
 internal class CanvasViewRefs {
+    val pageBackgroundViewRef = mutableStateOf<PageBackgroundView?>(null)
     val historyCanvasViewRef = mutableStateOf<HistoryCanvasView?>(null)
     val finishedStrokeHandoffOverlayRef = mutableStateOf<FinishedStrokeHandoffOverlayView?>(null)
     val mathOverlayViewRef = mutableStateOf<MathOverlayView?>(null)

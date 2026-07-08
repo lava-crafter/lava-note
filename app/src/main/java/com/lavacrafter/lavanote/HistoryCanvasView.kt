@@ -49,6 +49,7 @@ data class HistoryCanvasRenderInputs(
     val canvasDimensions: Size?,
     val viewportTransform: CanvasViewportTransform,
     val renderScaleBucket: Float,
+    val renderPageBackgrounds: Boolean,
     val viewportRect: RectF?,
     val pageLayout: PageLayout?,
     val pageGapPx: Float,
@@ -190,6 +191,7 @@ class HistoryCanvasView : View {
     var pageContents: List<PageContentData> = emptyList()
     var imageObjects: List<ImageObjectData> = emptyList()
     var noteContentFileStore: NoteContentFileStore? = null
+    var renderPageBackgrounds: Boolean = true
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
@@ -282,6 +284,10 @@ class HistoryCanvasView : View {
                 changed = true
             }
             if (applyRenderScaleBucket(inputs.renderScaleBucket, requestInvalidate = false)) {
+                changed = true
+            }
+            if (renderPageBackgrounds != inputs.renderPageBackgrounds) {
+                renderPageBackgrounds = inputs.renderPageBackgrounds
                 changed = true
             }
             if (canvasConfig != inputs.canvasConfig) {
@@ -467,6 +473,7 @@ class HistoryCanvasView : View {
             imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
             pageBackgroundRenderer = pageBackgroundRenderer,
+            renderPageBackgrounds = renderPageBackgrounds,
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
             pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
@@ -567,6 +574,7 @@ class HistoryCanvasView : View {
                 imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
                 pageBackgroundRenderer = pageBackgroundRenderer,
+                renderPageBackgrounds = renderPageBackgrounds,
                 pdfZoomingOutActive = pdfZoomingOutActive,
                 viewportScaleUnsettled = viewportScaleUnsettled,
                 pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,

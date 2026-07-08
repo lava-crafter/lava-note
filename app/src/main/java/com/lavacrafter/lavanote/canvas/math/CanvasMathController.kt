@@ -40,13 +40,25 @@ internal class CanvasMathController(
         return documentState.currentMathPageWidgets(state.activeMathPageIndex)
     }
 
+    fun currentMainNoteWidgets(): List<com.lavacrafter.notes.math.MathWidget> {
+        return documentState.currentMainNoteMathWidgets()
+    }
+
     fun updateMathWidget(index: Int, updater: (com.lavacrafter.notes.math.MathWidget) -> com.lavacrafter.notes.math.MathWidget) {
         val widgetId = currentMathPageWidgets().getOrNull(index)?.id ?: return
         documentState.updateMathWidgetById(widgetId, updater)
     }
 
+    fun updateMathWidgetById(widgetId: Long, updater: (com.lavacrafter.notes.math.MathWidget) -> com.lavacrafter.notes.math.MathWidget) {
+        documentState.updateMathWidgetById(widgetId, updater)
+    }
+
     fun removeMathWidget(index: Int): Boolean {
         val widgetId = currentMathPageWidgets().getOrNull(index)?.id ?: return false
+        return documentState.removeMathWidgetById(widgetId)
+    }
+
+    fun removeMathWidgetById(widgetId: Long): Boolean {
         return documentState.removeMathWidgetById(widgetId)
     }
 

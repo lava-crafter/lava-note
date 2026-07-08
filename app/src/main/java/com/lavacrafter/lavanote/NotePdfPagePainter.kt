@@ -246,11 +246,11 @@ internal class NotePdfPagePainter(context: Context) {
         pageSpec: PageSpec,
         mathWidgets: List<MathWidget>,
     ) {
-        val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.index)
+        val pageRect = pageLayout.pageRect(pageSpec)
+        val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.index, pageRect)
         if (pageWidgets.isEmpty()) {
             return
         }
-        val pageRect = pageLayout.pageRect(pageSpec)
         val visibleRect = RectF(pageRect)
         val saveCount = canvas.save()
         try {
@@ -310,8 +310,15 @@ internal class NotePdfPagePainter(context: Context) {
 internal fun resolveRenderableMathWidgetsForPage(
     mathWidgets: List<MathWidget>,
     pageIndex: Int,
+    pageRect: RectF,
 ): List<MathWidget> {
     return resolveMathEmbedWidgets(mathWidgets).filter { widget ->
-        widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(pageIndex)
+        widget.isRenderableOnMainNote() && (
+            if (widget.isEmbedWidget()) {
+                RectF.intersects(widget.bounds, pageRect)
+            } else {
+                widget.matchesCanvasNotePage(pageIndex)
+            }
+        )
     }
 }

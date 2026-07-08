@@ -134,6 +134,15 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun snapshotRenderStateRespectsRenderPageBackgroundsInput() {
+        val view = testHistoryCanvasView()
+
+        view.applyRenderInputs(renderInputs(DrawingData()).copy(renderPageBackgrounds = false))
+
+        assertFalse(view.snapshotRenderState()!!.renderPageBackgrounds)
+    }
+
+    @Test
     fun schedulePdfHighQualityCatchUpStableTriggersSnapshotInvalidate() {
         val view = testHistoryCanvasView()
         setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
@@ -226,6 +235,7 @@ class HistoryCanvasViewTest {
             canvasDimensions = Size(100, 100),
             viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
             renderScaleBucket = 1f,
+            renderPageBackgrounds = true,
             viewportRect = RectF(0f, 0f, 100f, 100f),
             pageLayout = null,
             pageGapPx = 0f,

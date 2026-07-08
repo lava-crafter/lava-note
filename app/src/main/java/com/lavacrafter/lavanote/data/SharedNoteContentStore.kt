@@ -209,8 +209,7 @@ class SharedNoteContentStore(
         val shiftedWidgets = mathWidgets.map { widget ->
             when (widget.storageRole) {
                 MathWidgetStorageRole.WORKSPACE -> widget
-                MathWidgetStorageRole.NOTE_PAGE,
-                MathWidgetStorageRole.EMBED -> {
+                MathWidgetStorageRole.NOTE_PAGE -> {
                     val storedInsertStart = notePageIndexToStoredMathPageIndex(insertedPageStart)
                     if (widget.pageIndex >= storedInsertStart) {
                         widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
@@ -218,6 +217,7 @@ class SharedNoteContentStore(
                         widget
                     }
                 }
+                MathWidgetStorageRole.EMBED -> widget
                 MathWidgetStorageRole.LEGACY -> {
                     if (widget.pageIndex >= insertedPageStart) {
                         widget.copy(pageIndex = widget.pageIndex + insertedPageCount)

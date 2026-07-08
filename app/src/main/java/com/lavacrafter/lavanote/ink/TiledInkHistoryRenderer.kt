@@ -141,7 +141,9 @@ class TiledInkHistoryRenderer(
             tileSizePx = tileSizePx,
             snapToPixels = settled,
         )
-        val drawBackgroundOutsideTiles = state.hasPdfBackground() || state.imageObjects.isNotEmpty()
+        // Some content types such as PDF pages are rendered outside the stroke tiles to avoid
+        // tile seams, but that must still respect the caller's layer ownership.
+        val drawBackgroundOutsideTiles = state.renderPageBackgrounds && state.hasPdfBackground()
         val backgroundRenderState = if (drawBackgroundOutsideTiles) {
             drawVisiblePageBackgrounds(canvas, state, clippedVisibleDocumentRect)
             state.copy(renderPageBackgrounds = false)
