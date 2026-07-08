@@ -37,6 +37,7 @@ import com.lavacrafter.notes.PageBackgroundRenderInputs
 import com.lavacrafter.notes.PageBackgroundView
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -361,7 +362,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                         requestedClipRect.top >= host.height
                     )
                 val invalidClip = shouldBeVisible && requestedClipRect != null && (requestedClipRect.isEmpty || outsideHost)
-                if (invalidClip && !host.lastClipStateInvalid) {
+                if (invalidClip && !host.lastClipStateInvalid && LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
                     Log.w(
                         LONG_NOTE_INK_EXPERIMENT_TAG,
                         "clipUpdate invalid: clip=$requestedClipRect host=${host.width}x${host.height} empty=${requestedClipRect.isEmpty} outsideHost=$outsideHost"
@@ -435,6 +436,7 @@ private fun historyCanvasRenderInputs(
 ): HistoryCanvasRenderInputs {
     return HistoryCanvasRenderInputs(
         drawingData = contentState.drawingData,
+        allowInteractiveTileMissRenders = renderState.selectedToolType.allowsInteractiveTileMissRenders(),
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
         viewportTransform = renderState.viewportTransform,
@@ -469,4 +471,14 @@ private fun pageBackgroundRenderInputs(
         noteContentFileStore = contentState.noteContentFileStore,
         embedWidgets = embedWidgets,
     )
+}
+
+private fun ToolType.allowsInteractiveTileMissRenders(): Boolean {
+    return when (this) {
+        ToolType.PEN,
+        ToolType.HIGHLIGHTER,
+        ToolType.ERASER,
+        ToolType.SHAPES -> true
+        ToolType.LASSO -> false
+    }
 }

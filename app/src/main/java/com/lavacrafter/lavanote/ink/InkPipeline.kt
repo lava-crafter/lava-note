@@ -21,6 +21,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.os.Build
 import android.view.MotionEvent
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
@@ -254,8 +255,58 @@ object InkBackendFactory {
 
     private const val HISTORY_CACHE_FRACTION = 8
 
+    private data class SamsungHistoryTilePresentationQuirk(
+        val publicDeviceName: String,
+        val modelPrefixes: Set<String>,
+    )
+
+    // Android does not expose a stable, user-facing public device name for this
+    // decision. Keep the quirk list organized by public device families, but
+    // match on Build.MODEL prefixes for the corresponding Wi-Fi / cellular
+    // variants observed around the EdgeTiles presentation issue.
+    private val SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRKS = listOf(
+        SamsungHistoryTilePresentationQuirk(
+            publicDeviceName = "Galaxy Tab S11",
+            modelPrefixes = setOf("SM-X730", "SM-X736"),
+        ),
+        SamsungHistoryTilePresentationQuirk(
+            publicDeviceName = "Galaxy Tab S11 Ultra",
+            modelPrefixes = setOf("SM-X930", "SM-X936"),
+        ),
+        SamsungHistoryTilePresentationQuirk(
+            publicDeviceName = "Galaxy Tab S10+",
+            modelPrefixes = setOf("SM-X820", "SM-X826"),
+        ),
+        SamsungHistoryTilePresentationQuirk(
+            publicDeviceName = "Galaxy Tab S10 Ultra",
+            modelPrefixes = setOf("SM-X920", "SM-X926"),
+        ),
+        SamsungHistoryTilePresentationQuirk(
+            publicDeviceName = "Galaxy Tab S10 FE+",
+            modelPrefixes = setOf("SM-X620", "SM-X626"),
+        ),
+    )
+
     fun createInputBackend(strokeManager: StrokeManager): InkInputBackend {
         return AndroidxInkBackend(strokeManager)
+    }
+
+    internal fun resolveHistoryTilePresentationMode(
+        manufacturer: String?,
+        model: String?,
+    ): TiledInkHistoryRenderer.PresentationMode {
+        val normalizedManufacturer = manufacturer?.trim()?.uppercase()
+        val normalizedModel = model?.trim()?.uppercase()
+        val hasSamsungHistoryTilePresentationQuirk = normalizedManufacturer == "SAMSUNG" &&
+            normalizedModel != null &&
+            SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRKS.any { quirk ->
+                quirk.modelPrefixes.any { prefix -> normalizedModel.startsWith(prefix) }
+            }
+        return if (hasSamsungHistoryTilePresentationQuirk) {
+            TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE
+        } else {
+            TiledInkHistoryRenderer.PresentationMode.LEGACY
+        }
     }
 
     fun createHistoryRenderer(context: Context): InkHistoryRenderer {
@@ -266,7 +317,11 @@ object InkBackendFactory {
             TiledInkHistoryRenderer(
                 delegate = AndroidxInkHistoryRenderer(),
                 tileSizePx = HISTORY_TILE_SIZE_PX,
-                maxCacheSizeKb = cacheSizeKb
+                maxCacheSizeKb = cacheSizeKb,
+                presentationMode = resolveHistoryTilePresentationMode(
+                    manufacturer = Build.MANUFACTURER,
+                    model = Build.MODEL,
+                ),
             )
         )
     }

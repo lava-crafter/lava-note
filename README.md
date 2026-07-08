@@ -21,7 +21,7 @@ Lava Note is a Jetpack Compose note app for handwriting, PDF annotation, math ed
 ## Requirements
 
 1. JDK 17
-2. Android SDK 36
+2. Android SDK 37
 3. `local.properties` with `sdk.dir`
 4. Gradle wrapper: `./gradlew`
 
