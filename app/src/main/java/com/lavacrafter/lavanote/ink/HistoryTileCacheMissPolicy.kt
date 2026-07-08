@@ -23,13 +23,17 @@ internal fun InkHistoryRenderState.shouldUseCachedHistoryTilesOnly(): Boolean {
     if (deferCacheMisses || isFastScrolling) {
         return true
     }
-    if (pdfZoomingOutActive || viewportScaleUnsettled) {
+    if (shouldSuppressNewHistoryTileRenders()) {
         return true
     }
     if (!allowInteractiveTileMissRenders) {
         return isInteracting
     }
     return false
+}
+
+internal fun InkHistoryRenderState.shouldSuppressNewHistoryTileRenders(): Boolean {
+    return pdfZoomingOutActive || viewportScaleUnsettled
 }
 
 internal fun InkHistoryRenderState.maySkipCacheMissHistoryTiles(): Boolean {

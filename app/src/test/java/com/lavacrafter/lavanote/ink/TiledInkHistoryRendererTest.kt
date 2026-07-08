@@ -7,6 +7,9 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Size
+import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.Brush
@@ -430,49 +433,129 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun zoomingOutStillDoesNotRenderWithAllowFlag() {
-        val delegate = CountingHistoryRenderer()
-        val renderer = TiledInkHistoryRenderer(
-            delegate = delegate,
-            tileSizePx = 100,
-            maxCacheSizeKb = 1024,
+    fun zoomingOutSkipsSynchronousVisibleMissTileRenders() {
+        assertZoomStateSkipsVisibleMissTileRenders(
+            pdfZoomingOutActive = true,
         )
-        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
-
-        renderer.render(
-            canvas = canvas,
-            state = renderState(
-                contentRevision = 0L,
-                tracker = HistoryDirtyRegionTracker(),
-                allowInteractiveTileMissRenders = true,
-                pdfZoomingOutActive = true,
-            ),
-        )
-
-        assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
     }
 
     @Test
-    fun viewportScaleUnsettledStillDoesNotRenderWithAllowFlag() {
+    fun viewportScaleUnsettledSkipsSynchronousVisibleMissTileRenders() {
+        assertZoomStateSkipsVisibleMissTileRenders(
+            viewportScaleUnsettled = true,
+        )
+    }
+
+    @Test
+    fun prefetchWarmsVisibleAndNearbyTilesAfterSettle() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
             tileSizePx = 100,
             maxCacheSizeKb = 1024,
         )
-        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.prefetch(
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                canvasDimensions = Size(700, 200),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -390f, offsetY = 0f),
+                viewportRect = RectF(390f, 0f, 640f, 200f),
+            ),
+        )
+
+        val visibleTileRects = setOf(
+            RectF(368f, 0f, 532f, 132f),
+            RectF(368f, 68f, 532f, 200f),
+            RectF(468f, 0f, 632f, 132f),
+            RectF(468f, 68f, 632f, 200f),
+        )
+        assertTrue(delegate.renderedViewportRects.toSet().containsAll(visibleTileRects))
+        assertTrue(delegate.renderedViewportRects.size > visibleTileRects.size)
+    }
+
+    @Test
+    fun prefetchDoesNotBakePdfBackgroundsOrImagesIntoHistoryTiles() {
+        val delegate = PrefetchRecordingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        renderer.prefetch(
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                pageContents = listOf(
+                    PageContentData(
+                        pageIndex = 0,
+                        type = PageContentType.PDF,
+                        sourcePageWidth = 200f,
+                        sourcePageHeight = 100f,
+                    ),
+                ),
+                imageObjects = listOf(
+                    ImageObjectData(
+                        id = 1L,
+                        pageIndex = 0,
+                        sourcePath = "image.png",
+                        xOnPage = 0f,
+                        yOnPage = 0f,
+                        width = 10f,
+                        height = 10f,
+                    ),
+                ),
+            ),
+        )
+
+        assertTrue(delegate.prefetchStates.isNotEmpty())
+        assertTrue(delegate.prefetchStates.all { !it.renderPageBackgrounds })
+        assertTrue(delegate.prefetchStates.all { !it.renderImageObjects })
+    }
+
+
+    @Test
+    fun visibleExactHitsRemainDrawableWhenScaleUnsettledSkipsNewMisses() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 130,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(300, 100, Bitmap.Config.ARGB_8888))
+        val tracker = HistoryDirtyRegionTracker()
 
         renderer.render(
             canvas = canvas,
             state = renderState(
                 contentRevision = 0L,
-                tracker = HistoryDirtyRegionTracker(),
+                tracker = tracker,
+                canvasDimensions = Size(300, 100),
+                viewportRect = RectF(100f, 0f, 300f, 100f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
                 allowInteractiveTileMissRenders = true,
+                isInteracting = true,
                 viewportScaleUnsettled = true,
+                canvasDimensions = Size(300, 100),
+                viewportRect = RectF(0f, 0f, 300f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
             ),
         )
 
-        assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
+        assertEquals(0, diagnostics?.renderedCurrentCount)
+        assertEquals(2, diagnostics?.exactHitCount)
+        assertEquals(1, diagnostics?.cacheMissSkipCount)
     }
 
     @Test
@@ -688,6 +771,8 @@ class TiledInkHistoryRendererTest {
         viewportTransform: CanvasViewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
         renderScaleBucket: Float = 1f,
         viewportRect: RectF = RectF(0f, 0f, 200f, 100f),
+        pageContents: List<PageContentData> = emptyList(),
+        imageObjects: List<ImageObjectData> = emptyList(),
         historyFrameId: Long = 0L,
         onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     ): InkHistoryRenderState {
@@ -705,6 +790,8 @@ class TiledInkHistoryRendererTest {
             isInteracting = isInteracting,
             isFastScrolling = isFastScrolling,
             contentRevision = contentRevision,
+            pageContents = pageContents,
+            imageObjects = imageObjects,
             pageBackgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication()),
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
@@ -714,6 +801,39 @@ class TiledInkHistoryRendererTest {
             historyTileInvalidation = tracker,
             historyTileAppendMutation = appendMutation,
         )
+    }
+
+    private fun assertZoomStateSkipsVisibleMissTileRenders(
+        pdfZoomingOutActive: Boolean = false,
+        viewportScaleUnsettled: Boolean = false,
+    ) {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(700, 500, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                allowInteractiveTileMissRenders = true,
+                isInteracting = true,
+                pdfZoomingOutActive = pdfZoomingOutActive,
+                viewportScaleUnsettled = viewportScaleUnsettled,
+                canvasDimensions = Size(700, 500),
+                viewportRect = RectF(0f, 0f, 700f, 500f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertEquals(0, diagnostics?.renderedCurrentCount)
+        assertEquals(diagnostics?.visibleTileCount, diagnostics?.cacheMissSkipCount)
     }
 
     private fun testStroke(id: Int, bounds: RectF): Stroke {
@@ -737,6 +857,30 @@ class TiledInkHistoryRendererTest {
         unsafeField.isAccessible = true
         val unsafe = unsafeField.get(null) as sun.misc.Unsafe
         return unsafe.allocateInstance(clazz) as T
+    }
+
+    private class PrefetchRecordingHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRenderer {
+        val prefetchStates = ArrayList<InkHistoryRenderState>()
+
+        override fun render(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ) {
+        }
+
+        override fun renderTileLocal(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            renderDocumentRect: RectF,
+            tileOriginDocumentX: Double,
+            tileOriginDocumentY: Double,
+            scaleBucket: Float,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ): Set<Int> {
+            prefetchStates += state
+            return emptySet()
+        }
     }
 
     private class CountingHistoryRenderer : InkHistoryRenderer, TileLocalStrokeAppender {

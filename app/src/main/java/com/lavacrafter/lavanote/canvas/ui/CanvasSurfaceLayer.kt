@@ -117,6 +117,7 @@ internal data class CanvasSurfaceRenderState(
     val viewportTransform: CanvasViewportTransform,
     val viewportRect: android.graphics.RectF,
     val isTransforming: Boolean,
+    val historyPresentationTransform: CanvasViewportTransform?,
     val loadVersion: Int,
     val appliedLoadVersion: Int,
     val useAndroidxInkBackend: Boolean,
@@ -129,6 +130,7 @@ internal data class CanvasSurfaceRenderState(
             viewportTransform: CanvasViewportTransform,
             viewportRect: android.graphics.RectF,
             isTransforming: Boolean,
+            historyPresentationTransform: CanvasViewportTransform?,
             loadVersion: Int,
             appliedLoadVersion: Int,
             useAndroidxInkBackend: Boolean,
@@ -139,6 +141,7 @@ internal data class CanvasSurfaceRenderState(
                 viewportTransform = viewportTransform,
                 viewportRect = viewportRect,
                 isTransforming = isTransforming,
+                historyPresentationTransform = historyPresentationTransform,
                 loadVersion = loadVersion,
                 appliedLoadVersion = appliedLoadVersion,
                 useAndroidxInkBackend = useAndroidxInkBackend,
@@ -245,8 +248,14 @@ internal fun BoxScope.CanvasSurfaceLayer(
         update = { view ->
             view.externalInvalidationDisabled = true
             view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
-            view.setViewportTransformPresentation(null)
             view.setInteracting(renderState.isTransforming)
+            renderState.historyPresentationTransform?.let { presentedTransform ->
+                view.setViewportTransformPresentation(presentedTransform)
+                callbacks.onHistoryCanvasViewCreated(view)
+                return@AndroidView
+            }
+
+            view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
             if (renderState.appliedLoadVersion != renderState.loadVersion) {
                 callbacks.onAppliedLoadVersionChange(renderState.loadVersion)

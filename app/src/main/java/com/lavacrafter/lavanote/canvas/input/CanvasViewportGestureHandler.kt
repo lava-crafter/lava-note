@@ -67,6 +67,7 @@ internal suspend fun PointerInputScope.handleViewportGestures(
     scheduleHistoryPrefetch: () -> Unit,
     setTransforming: (Boolean) -> Unit,
     setHistoryCanvasInteracting: (Boolean) -> Unit,
+    onHistoryZoomGestureObserved: () -> Unit,
     canStartViewportFling: () -> Boolean,
     pageIndexProvider: () -> Int,
     shouldIgnoreGestureStart: (Offset) -> Boolean = { false },
@@ -121,6 +122,9 @@ internal suspend fun PointerInputScope.handleViewportGestures(
                 val pan = event.calculatePan()
 
                 if (zoom != 1f || pan != Offset.Zero) {
+                    if (isMultiTouch && zoom != 1f) {
+                        onHistoryZoomGestureObserved()
+                    }
                     val oldScale = currentCanvasScale()
                     val newScale = (oldScale * zoom).coerceIn(minCanvasScale(), 10f)
                     val centroid = event.calculateCentroid(useCurrent = false)

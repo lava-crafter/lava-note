@@ -473,9 +473,14 @@ class HistoryCanvasView : View {
     fun snapshotRenderState(renderScaleBucket: Float? = null): InkHistoryRenderState? {
         val currentDrawingData = drawingData ?: return null
         val effectiveInteracting = isEffectivelyInteracting()
-        val effectiveRenderScaleBucket = renderScaleBucket ?: this.renderScaleBucket
         val pdfZoomingOutActive = isPdfZoomingOutActive()
         val viewportScaleUnsettled = isViewportScaleUnsettled()
+        val renderStateScaleBucket = renderScaleBucket ?: this.renderScaleBucket
+        val effectiveRenderScaleBucket = renderScaleBucket ?: resolveHistoryRenderScaleBucket(
+            effectiveInteracting = effectiveInteracting,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+        )
         val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
             effectiveInteracting = effectiveInteracting,
             pdfZoomingOutActive = pdfZoomingOutActive,
@@ -490,9 +495,11 @@ class HistoryCanvasView : View {
             pageLayout = pageLayout,
             pageGapPx = pageGapPx,
             viewportTransform = viewportTransform,
-            renderScaleBucket = effectiveRenderScaleBucket,
+            renderScaleBucket = renderStateScaleBucket,
+            historyRenderScaleBucket = effectiveRenderScaleBucket,
             viewportRect = viewportRect?.let { RectF(it) },
             isInteracting = effectiveInteracting,
+            rawInteracting = isInteracting,
             scrollVelocityY = scrollVelocityY,
             scrollDirection = scrollDirection,
             isFastScrolling = isFastScrolling,
@@ -528,7 +535,12 @@ class HistoryCanvasView : View {
             return
         }
         normalizedBuckets.forEach { scaleBucket ->
-            historyRenderer.prefetch(state.copy(renderScaleBucket = scaleBucket))
+            historyRenderer.prefetch(
+                state.copy(
+                    renderScaleBucket = scaleBucket,
+                    historyRenderScaleBucket = scaleBucket,
+                )
+            )
         }
     }
 
@@ -569,6 +581,11 @@ class HistoryCanvasView : View {
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
         )
+        val effectiveHistoryRenderScaleBucket = resolveHistoryRenderScaleBucket(
+            effectiveInteracting = effectiveInteracting,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+        )
         logPdfRenderStateIfNeeded(
             liveViewportScale = viewportTransform.safeScale,
             renderScaleBucket = renderScaleBucket,
@@ -592,8 +609,10 @@ class HistoryCanvasView : View {
             pageGapPx = pageGapPx,
             viewportTransform = viewportTransform,
             renderScaleBucket = renderScaleBucket,
+            historyRenderScaleBucket = effectiveHistoryRenderScaleBucket,
             viewportRect = this.viewportRect,
             isInteracting = effectiveInteracting,
+            rawInteracting = isInteracting,
             scrollVelocityY = scrollVelocityY,
             scrollDirection = scrollDirection,
             isFastScrolling = isFastScrolling,
@@ -619,13 +638,14 @@ class HistoryCanvasView : View {
         )
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
-            "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket viewportRect=$viewportRect"
+            "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
         )
         historyRenderer.render(canvas, historyRenderState)
         drawHistoryDebugOverlay(
             canvas = canvas,
             interacting = effectiveInteracting,
             viewportScaleUnsettled = viewportScaleUnsettled,
+            historyRenderScaleBucket = effectiveHistoryRenderScaleBucket,
         )
         if (canCommitHistoryInvalidationScopeAfterDraw(
                 effectiveInteracting = effectiveInteracting,
@@ -692,6 +712,7 @@ class HistoryCanvasView : View {
         canvas: android.graphics.Canvas,
         interacting: Boolean,
         viewportScaleUnsettled: Boolean,
+        historyRenderScaleBucket: Float,
     ) {
         if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             return
@@ -705,7 +726,11 @@ class HistoryCanvasView : View {
             append(" U=")
             append(if (viewportScaleUnsettled) 1 else 0)
             append(" RB=")
-            append(renderScaleBucket)
+            append(historyRenderScaleBucket)
+            if (historyRenderScaleBucket != renderScaleBucket) {
+                append(" SRB=")
+                append(renderScaleBucket)
+            }
         }
         val line2 = if (diagnostics != null) {
             "tiles ${diagnostics.visibleTileRange} v=${diagnostics.visibleTileCount} rc=${diagnostics.renderedCurrentCount} hit=${diagnostics.exactHitCount} skip=${diagnostics.cacheMissSkipCount} stale=${diagnostics.staleResultCount}"
@@ -936,6 +961,19 @@ class HistoryCanvasView : View {
         }
         val currentScale = viewportTransform.safeScale.coerceAtLeast(0.001f)
         return currentScale + PDF_ZOOM_SCALE_EPSILON < renderScaleBucket
+    }
+
+    private fun resolveHistoryRenderScaleBucket(
+        effectiveInteracting: Boolean,
+        pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
+    ): Float {
+        val stableScale = renderScaleBucket.coerceAtLeast(0.001f)
+        val liveScale = viewportTransform.safeScale.coerceAtLeast(0.001f)
+        val shouldUseLiveZoomOutScale =
+            (effectiveInteracting || pdfZoomingOutActive || viewportScaleUnsettled) &&
+                liveScale + PDF_ZOOM_SCALE_EPSILON < stableScale
+        return if (shouldUseLiveZoomOutScale) liveScale else stableScale
     }
 
     private fun resolvePdfHighQualityAllowedPages(

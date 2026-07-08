@@ -211,6 +211,8 @@ fun CanvasScreen(
     var savedCanvasPageHeight by routeViewportState::savedCanvasPageHeight
     var viewportFlingJob by routeViewportState::viewportFlingJob
     val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
+    var historyZoomPresentationActive by remember(noteId) { mutableStateOf(false) }
+    var historyPrefetchAfterZoomWanted by remember(noteId) { mutableStateOf(false) }
     val toolbarHeightDp = 45.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
@@ -282,9 +284,27 @@ fun CanvasScreen(
     fun cancelHistoryPrefetch() {
         historyPrefetchJobRef.getAndSet(null)?.cancel()
     }
+
+    fun markHistoryZoomObserved() {
+        historyZoomPresentationActive = true
+        historyPrefetchAfterZoomWanted = true
+    }
     
     fun scheduleHistoryPrefetch() {
-        // Reserved for future history tile prefetching.
+        historyZoomPresentationActive = false
+        if (!historyPrefetchAfterZoomWanted) {
+            return
+        }
+        historyPrefetchAfterZoomWanted = false
+        cancelHistoryPrefetch()
+        val job = scope.launch {
+            delay(180L)
+            val view = historyCanvasViewRef.value ?: return@launch
+            val targetScale = view.snapshotRenderState()?.viewportTransform?.safeScale ?: return@launch
+            view.prefetchHistoryCache(listOf(targetScale))
+            session.historyRedrawScheduler.requestRedraw("history-zoom-prefetch")
+        }
+        historyPrefetchJobRef.set(job)
     }
 
     fun setHistoryCanvasInteracting(interacting: Boolean) {
@@ -765,6 +785,12 @@ fun CanvasScreen(
             )
         }
 
+        LaunchedEffect(inputRouteState.touchNavigationActive, inputState.touchNavigationPointerCount) {
+            if (inputRouteState.touchNavigationActive && inputState.touchNavigationPointerCount >= 2) {
+                markHistoryZoomObserved()
+            }
+        }
+
         LaunchedEffect(currentPageIndex) {
             mathController.onCurrentPageChanged(currentPageIndex)
             mathOverlayBridge.onCurrentPageChanged()
@@ -957,6 +983,7 @@ fun CanvasScreen(
                     scheduleHistoryPrefetch = ::scheduleHistoryPrefetch,
                     setTransforming = { isTransforming = it },
                     setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                    onHistoryZoomGestureObserved = ::markHistoryZoomObserved,
                     canStartViewportFling = { canvasDimensions != null && pageLayout != null },
                     pageIndexProvider = { routeMetrics.currentPageIndex },
                     shouldIgnoreGestureStart = { position ->
@@ -997,6 +1024,7 @@ fun CanvasScreen(
                     viewportTransform = viewportTransform,
                     viewportRect = viewportRect,
                     isTransforming = isTransforming,
+                    historyPresentationTransform = if (historyZoomPresentationActive) viewportTransform else null,
                     loadVersion = loadVersion,
                     appliedLoadVersion = appliedLoadVersion,
                     useAndroidxInkBackend = useAndroidxInkBackend,

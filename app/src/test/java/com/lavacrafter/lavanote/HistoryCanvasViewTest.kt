@@ -2,8 +2,6 @@ package com.lavacrafter.notes
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.util.Size
 import android.view.View
@@ -301,6 +299,26 @@ class HistoryCanvasViewTest {
         assertEquals(emptySet<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
     }
 
+
+    @Test
+    fun snapshotRenderStateUsesLiveHistoryBucketDuringZoomOutButKeepsStableBucket() {
+        val view = testHistoryCanvasView()
+        view.initData(DrawingData())
+        view.canvasDimensions = Size(1000, 1000)
+        view.viewportRect = RectF(0f, 0f, 1000f, 1000f)
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+
+        view.setRenderScaleBucket(10f)
+        view.setViewportTransform(CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f))
+        view.setInteracting(true)
+
+        val state = view.snapshotRenderState()!!
+
+        assertEquals(10f, state.renderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(1f, state.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(10f, state.stableRenderScale, 0.0001f)
+    }
+
     @Test
     fun schedulePdfHighQualityCatchUpStableTriggersSnapshotInvalidate() {
         val view = testHistoryCanvasView()
@@ -499,16 +517,15 @@ class HistoryCanvasViewTest {
         private val events: MutableList<String>,
         private val clearRects: MutableList<RectF>,
     ) : Canvas(bitmap) {
-        override fun clipRect(left: Float, top: Float, right: Float, bottom: Float): Boolean {
-            clearRects += RectF(left, top, right, bottom)
-            return super.clipRect(left, top, right, bottom)
-        }
+        private val bitmapWidth = bitmap.width.toFloat()
+        private val bitmapHeight = bitmap.height.toFloat()
 
-        override fun drawColor(color: Int, mode: PorterDuff.Mode) {
-            if (color == Color.TRANSPARENT && mode == PorterDuff.Mode.CLEAR) {
+        override fun drawRect(left: Float, top: Float, right: Float, bottom: Float, paint: android.graphics.Paint) {
+            if (left >= 0f && top >= 0f && right <= bitmapWidth && bottom <= bitmapHeight) {
+                clearRects += RectF(left, top, right, bottom)
                 events += "clear"
             }
-            super.drawColor(color, mode)
+            super.drawRect(left, top, right, bottom, paint)
         }
     }
 
