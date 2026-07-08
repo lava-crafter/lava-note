@@ -718,6 +718,16 @@ class NoteContentRepository(
         canvas.translate(offsetX, offsetY)
         canvas.scale(scale, scale)
 
+        if (previewMathWidgets.isNotEmpty()) {
+            val previewViewport = android.graphics.RectF(bounds)
+            val mathRenderer = mathWidgetRenderer
+            previewMathWidgets
+                .filter { widget -> widget.isEmbedWidget() }
+                .forEach { widget ->
+                    canvas.drawMathWidget(widget, previewViewport, zoom = 1f, renderer = mathRenderer)
+                }
+        }
+
         strokes.forEach { stroke ->
             StrokePreviewRenderer.drawStroke(canvas, stroke)
         }
@@ -725,9 +735,11 @@ class NoteContentRepository(
         if (previewMathWidgets.isNotEmpty()) {
             val previewViewport = android.graphics.RectF(bounds)
             val mathRenderer = mathWidgetRenderer
-            previewMathWidgets.forEach { widget ->
-                canvas.drawMathWidget(widget, previewViewport, zoom = 1f, renderer = mathRenderer)
-            }
+            previewMathWidgets
+                .filterNot { widget -> widget.isEmbedWidget() }
+                .forEach { widget ->
+                    canvas.drawMathWidget(widget, previewViewport, zoom = 1f, renderer = mathRenderer)
+                }
         }
 
         canvas.restore()

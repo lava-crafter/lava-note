@@ -278,6 +278,7 @@ class HistoryCanvasView : View {
 
     init {
         setWillNotDraw(false)
+        setBackgroundColor(Color.TRANSPARENT)
         if (BuildConfig.DEBUG && FORCE_HISTORY_CANVAS_SOFTWARE_LAYER_FOR_DEBUG) {
             setLayerType(LAYER_TYPE_SOFTWARE, null)
             if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
@@ -651,6 +652,9 @@ class HistoryCanvasView : View {
     }
 
     private fun clearBeforeHistoryRender(canvas: android.graphics.Canvas, state: InkHistoryRenderState) {
+        if (!state.renderPageBackgrounds) {
+            return
+        }
         if (!state.maySkipCacheMissHistoryTiles()) {
             clearViewBounds(canvas)
             return

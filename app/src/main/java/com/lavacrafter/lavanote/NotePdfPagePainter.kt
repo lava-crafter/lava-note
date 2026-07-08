@@ -85,6 +85,13 @@ internal class NotePdfPagePainter(context: Context) {
                     handlesByPath = handlesByPath,
                     outputScale = safeScale,
                 )
+                drawMathWidgets(
+                    canvas = canvas,
+                    pageLayout = pageLayout,
+                    pageSpec = pageSpec,
+                    mathWidgets = mathWidgets,
+                    embedOnly = true,
+                )
                 drawImageObjects(
                     canvas = canvas,
                     noteId = noteId,
@@ -111,6 +118,7 @@ internal class NotePdfPagePainter(context: Context) {
                     pageLayout = pageLayout,
                     pageSpec = pageSpec,
                     mathWidgets = mathWidgets,
+                    embedOnly = false,
                 )
             } finally {
                 if (layerSaveCount >= 0) {
@@ -245,9 +253,11 @@ internal class NotePdfPagePainter(context: Context) {
         pageLayout: PageLayout,
         pageSpec: PageSpec,
         mathWidgets: List<MathWidget>,
+        embedOnly: Boolean,
     ) {
         val pageRect = pageLayout.pageRect(pageSpec)
         val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.index, pageRect)
+            .filter { widget -> widget.isEmbedWidget() == embedOnly }
         if (pageWidgets.isEmpty()) {
             return
         }
@@ -315,10 +325,17 @@ internal fun resolveRenderableMathWidgetsForPage(
     return resolveMathEmbedWidgets(mathWidgets).filter { widget ->
         widget.isRenderableOnMainNote() && (
             if (widget.isEmbedWidget()) {
-                RectF.intersects(widget.bounds, pageRect)
+                rectsIntersect(widget.bounds, pageRect)
             } else {
                 widget.matchesCanvasNotePage(pageIndex)
             }
         )
     }
+}
+
+private fun rectsIntersect(left: RectF, right: RectF): Boolean {
+    return left.left < right.right &&
+        left.right > right.left &&
+        left.top < right.bottom &&
+        left.bottom > right.top
 }

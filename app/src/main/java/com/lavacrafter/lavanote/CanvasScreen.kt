@@ -990,7 +990,7 @@ fun CanvasScreen(
                         is MathWidgetPickTarget.PointOnLine -> target.widgetId
                         null -> null
                     } ?: return false
-                    val selectedIndex = mathController.currentMathPageWidgets()
+                    val selectedIndex = mathController.currentMainNoteWidgets()
                         .indexOfFirst { it.id == widgetId }
                         .takeIf { it >= 0 }
                     selectedMathWidgetIndex = selectedIndex

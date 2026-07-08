@@ -96,6 +96,33 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun drawAvoidsClearDuringCacheOnlyFrameWhenPageBackgroundsDisabled() {
+        val events = mutableListOf<String>()
+        val clearRects = mutableListOf<RectF>()
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer {
+                events += "render"
+            }
+        )
+        view.renderPageBackgrounds = false
+        view.canvasDimensions = Size(4, 4)
+        view.viewportRect = RectF(0f, 0f, 4f, 4f)
+        view.setInteracting(true)
+        view.layout(0, 0, 4, 4)
+
+        val canvas = RecordingCanvas(
+            bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888),
+            events = events,
+            clearRects = clearRects,
+        )
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+
+        assertEquals(emptyList<RectF>(), clearRects)
+        assertEquals(listOf("render"), events)
+    }
+
+    @Test
     fun drawClearsOnlyOverscrolledCacheOnlyMargin() {
         val events = mutableListOf<String>()
         val clearRects = mutableListOf<RectF>()

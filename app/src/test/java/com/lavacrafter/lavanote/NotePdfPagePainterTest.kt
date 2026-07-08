@@ -10,7 +10,12 @@ import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class NotePdfPagePainterTest {
 
     @Test
@@ -41,10 +46,42 @@ class NotePdfPagePainterTest {
         val resolved = resolveRenderableMathWidgetsForPage(
             mathWidgets = listOf(workspaceWidget, embedOnPageZero, embedOnPageOne),
             pageIndex = 0,
+            pageRect = RectF(0f, 0f, 200f, 200f),
         )
 
-        assertEquals(1, resolved.size)
-        assertEquals(embedOnPageZero.id, resolved.single().id)
-        assertSame(workspacePoint, resolved.single().geoObjects.single())
+        assertEquals(2, resolved.size)
+        assertEquals(listOf(embedOnPageZero.id, embedOnPageOne.id), resolved.map { it.id })
+        assertSame(workspacePoint, resolved.first().geoObjects.single())
+    }
+
+    @Test
+    fun resolveRenderableMathWidgetsForPage_filtersEmbedsByBoundsIntersection() {
+        val workspaceWidget = MathWidget(
+            id = 200L,
+            geoObjects = listOf(GeoObject.Point(x = 50f, y = 50f, radius = 18f, color = Color.RED)),
+            storageRole = MathWidgetStorageRole.WORKSPACE,
+            pageIndex = 0,
+        )
+        val visibleEmbed = MathWidget(
+            id = 201L,
+            bounds = RectF(150f, 150f, 260f, 260f),
+            contentViewport = RectF(0f, 0f, 100f, 100f),
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            pageIndex = notePageIndexToStoredMathPageIndex(0),
+            embedSourceWorkspacePageIndex = 0,
+        )
+        val hiddenEmbed = visibleEmbed.copy(
+            id = 202L,
+            bounds = RectF(220f, 220f, 320f, 320f),
+        )
+
+        val resolved = resolveRenderableMathWidgetsForPage(
+            mathWidgets = listOf(workspaceWidget, visibleEmbed, hiddenEmbed),
+            pageIndex = 0,
+            pageRect = RectF(0f, 0f, 200f, 200f),
+        )
+
+        assertEquals(listOf(visibleEmbed.id), resolved.map { it.id })
     }
 }
