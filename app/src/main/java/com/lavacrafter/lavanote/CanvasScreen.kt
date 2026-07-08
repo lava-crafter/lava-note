@@ -880,7 +880,7 @@ fun CanvasScreen(
             )
         }
 
-        LaunchedEffect(pendingMathEmbedInsert, pageLayout, noteLoading, viewportRect) {
+        LaunchedEffect(pendingMathEmbedInsert, pageLayout, noteLoading) {
             val payload = pendingMathEmbedInsert ?: return@LaunchedEffect
             if (payload.returnTarget.noteId != noteId || noteLoading) {
                 return@LaunchedEffect

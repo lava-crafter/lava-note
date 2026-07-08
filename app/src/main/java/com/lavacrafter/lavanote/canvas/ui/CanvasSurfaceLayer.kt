@@ -198,15 +198,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { view ->
-            if (renderState.isTransforming) {
-                view.setViewportTransformPresentation(renderState.viewportTransform)
-                callbacks.onPageBackgroundViewCreated(view)
-                return@AndroidView
-            }
-
             view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(pageBackgroundRenderInputs(contentState, renderState, embedWidgets))
-            if (renderState.appliedLoadVersion != renderState.loadVersion || changed) {
+            if (renderState.appliedLoadVersion != renderState.loadVersion || changed || renderState.isTransforming) {
                 view.invalidate()
             }
             callbacks.onPageBackgroundViewCreated(view)
