@@ -126,7 +126,13 @@ internal fun BoxScope.CanvasToolbarLayer(
                         onSelectedToolTypeChange(ToolType.PEN)
                     },
                     showMenu = activeMenuTool == ToolType.PEN,
-                    onDismissMenu = { onActiveMenuToolChange(null) }
+                    onDismissMenu = { onActiveMenuToolChange(null) },
+                    indicatorColor = when (selectedPenPresetId) {
+                        BrushPresetId.PEN_1 -> penPreset1.effectiveColor
+                        BrushPresetId.PEN_2 -> penPreset2.effectiveColor
+                        BrushPresetId.PENCIL -> pencilPreset.effectiveColor
+                        BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> penPreset1.effectiveColor
+                    },
                 ) {
                     BrushSettingsPanel(
                         toolType = ToolType.PEN,
@@ -153,7 +159,12 @@ internal fun BoxScope.CanvasToolbarLayer(
                         onSelectedToolTypeChange(ToolType.HIGHLIGHTER)
                     },
                     showMenu = activeMenuTool == ToolType.HIGHLIGHTER,
-                    onDismissMenu = { onActiveMenuToolChange(null) }
+                    onDismissMenu = { onActiveMenuToolChange(null) },
+                    indicatorColor = when (selectedHighlighterPresetId) {
+                        BrushPresetId.HIGHLIGHTER_1 -> highlighterPreset1.effectiveColor
+                        BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset2.effectiveColor
+                        BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> highlighterPreset1.effectiveColor
+                    },
                 ) {
                     BrushSettingsPanel(
                         toolType = ToolType.HIGHLIGHTER,
@@ -338,11 +349,20 @@ internal fun ToolButtonWithMenu(
     onClick: () -> Unit,
     showMenu: Boolean,
     onDismissMenu: () -> Unit,
+    indicatorColor: ComposeColor? = null,
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     Box {
         IconButton(onClick = onClick) {
             Icon(imageVector = icon, contentDescription = null, tint = if (isSelected) ComposeColor.Yellow else ComposeColor.White)
+        }
+        if (indicatorColor != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .size(width = 24.dp, height = 3.dp)
+                    .background(indicatorColor, CircleShape)
+            )
         }
         DropdownMenu(
             expanded = showMenu,

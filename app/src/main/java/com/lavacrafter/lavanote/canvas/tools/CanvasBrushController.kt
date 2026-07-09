@@ -53,7 +53,7 @@ internal class CanvasBrushController(
             size = preset.size,
             alpha = if (preset.id.supportsOpacity()) preset.alpha else 1f,
             penMode = preset.id.penMode(),
-            epsilon = 0.1f,
+            epsilon = if (type == ToolType.SHAPES) 0.05f else 0.01f,
         )
     }
 }

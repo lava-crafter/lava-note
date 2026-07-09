@@ -25,7 +25,7 @@ fun getToolbarActionIcon(action: ToolbarAction): ImageVector {
     return when (action) {
         ToolbarAction.PEN -> Icons.Default.Draw
         ToolbarAction.HIGHLIGHTER -> Icons.Default.Brush
-        ToolbarAction.ERASER -> Icons.Default.Clear
+        ToolbarAction.ERASER -> Icons.Default.CleaningServices
         ToolbarAction.LASSO -> MaterialLassoSelect
         ToolbarAction.ADD_PAGE -> Icons.Default.Add
         ToolbarAction.PDF_IMPORT -> Icons.Default.PictureAsPdf

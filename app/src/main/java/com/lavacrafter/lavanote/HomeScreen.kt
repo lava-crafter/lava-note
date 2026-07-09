@@ -78,7 +78,7 @@ fun HomeScreen(
             drawerContent = {
                 ModalDrawerSheet(
                     modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = compactDrawerWidth),
-                    drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant
+                    drawerContainerColor = MaterialTheme.colorScheme.surface
                 ) {
                     AppSidebar(
                         folders = folders,
@@ -88,7 +88,7 @@ fun HomeScreen(
                             viewModel.selectFolder(it)
                             scope.launch { drawerState.close() }
                         },
-                        onAddFolder = { viewModel.addFolder(it) },
+                        onAddFolder = { name, parentId, iconName -> viewModel.addFolder(name, parentId, iconName) },
                         onSettingsClick = onNavigateToSettings
                     )
                 }
@@ -115,14 +115,14 @@ fun HomeScreen(
             drawerContent = {
                 PermanentDrawerSheet(
                     modifier = Modifier.width(if (isSidebarExpanded) 300.dp else 80.dp),
-                    drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant
+                    drawerContainerColor = MaterialTheme.colorScheme.surface
                 ) {
                     AppSidebar(
                         folders = folders,
                         selectedFolderId = selectedFolderId,
                         isExpanded = isSidebarExpanded,
                         onFolderSelected = { viewModel.selectFolder(it) },
-                        onAddFolder = { viewModel.addFolder(it) },
+                        onAddFolder = { name, parentId, iconName -> viewModel.addFolder(name, parentId, iconName) },
                         onSettingsClick = onNavigateToSettings
                     )
                 }
@@ -198,7 +198,11 @@ fun HomeScreenContent(
             }
         }
     ) { padding ->
-        Box(modifier = Modifier.padding(padding)) {
+        Box(
+            modifier = Modifier
+                .padding(padding)
+                .background(MaterialTheme.colorScheme.surface)
+        ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 160.dp),
@@ -279,7 +283,8 @@ fun HomeScreenContent(
                     onConfirm = { noteTitle ->
                         showCreateNoteDialog = false
                         scope.launch {
-                            viewModel.createNote(noteTitle, selectedFolderId).collect { noteId ->
+                            val targetFolderId = selectedFolderId?.takeIf { it >= 0L }
+                            viewModel.createNote(noteTitle, targetFolderId).collect { noteId ->
                                 onNavigateToCanvas(noteId)
                             }
                         }
@@ -481,6 +486,7 @@ fun FolderPickerDialog(
     onDismiss: () -> Unit,
     onFolderSelected: (Long?) -> Unit
 ) {
+    val folderTree = remember(folders) { buildFolderTree(folders) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Select Target Folder") },
@@ -494,10 +500,18 @@ fun FolderPickerDialog(
                             modifier = Modifier.clickable { onFolderSelected(null) }
                         )
                     }
-                    items(folders) { folder ->
+                    items(folderTree, key = { it.folder.id }) { node ->
+                        val folder = node.folder
                         ListItem(
                             headlineContent = { Text(folder.name) },
-                            leadingContent = { Icon(Icons.Default.Folder, null) },
+                            leadingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (node.depth > 0) {
+                                        Spacer(modifier = Modifier.width((node.depth * 16).dp))
+                                    }
+                                    Icon(folderIconOption(folder.iconName).icon, null)
+                                }
+                            },
                             modifier = Modifier.clickable { onFolderSelected(folder.id) }
                         )
                     }

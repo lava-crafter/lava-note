@@ -32,8 +32,6 @@ import com.lavacrafter.notes.manager.StrokeManager
 import android.util.Log
 import androidx.ink.nativeloader.NativeLoader
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewModelScope
@@ -66,9 +64,19 @@ class MainActivity : ComponentActivity() {
                 )
                 
                 val colorScheme = if (settingsState.isDarkMode) {
-                    androidx.compose.material3.darkColorScheme(primary = accentColor)
+                    androidx.compose.material3.darkColorScheme(
+                        primary = accentColor,
+                        surface = Color(0xFF1F1F21),
+                        surfaceVariant = Color(0xFF2A2A2D),
+                        background = Color(0xFF1F1F21),
+                    )
                 } else {
-                    androidx.compose.material3.lightColorScheme(primary = accentColor)
+                    androidx.compose.material3.lightColorScheme(
+                        primary = accentColor,
+                        surface = Color(0xFFF7F7F8),
+                        surfaceVariant = Color(0xFFE8E8EA),
+                        background = Color(0xFFF7F7F8),
+                    )
                 }
 
                 MaterialTheme(colorScheme = colorScheme) {

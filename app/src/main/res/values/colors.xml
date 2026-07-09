@@ -1,7 +1,8 @@
 <resources>
-    <color name="purple_500">#6200EE</color>
-    <color name="purple_700">#3700B3</color>
-    <color name="teal_200">#03DAC5</color>
+    <color name="neutral_50">#F7F7F8</color>
+    <color name="neutral_100">#E8E8EA</color>
+    <color name="neutral_700">#5F6368</color>
+    <color name="neutral_900">#202124</color>
     <color name="black">#000000</color>
-    <color name="white">#030303</color>
+    <color name="white">#FFFFFF</color>
 </resources>

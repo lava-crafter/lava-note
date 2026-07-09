@@ -25,9 +25,14 @@ import com.lavacrafter.notes.manager.MeshGeom
 import com.lavacrafter.notes.manager.Stroke
 
 internal object StrokePreviewRenderer {
-    fun drawStroke(canvas: Canvas, stroke: Stroke, alphaMultiplier: Float = 1f) {
+    fun drawStroke(
+        canvas: Canvas,
+        stroke: Stroke,
+        alphaMultiplier: Float = 1f,
+        colorOverride: Int? = null,
+    ) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = stroke.brush.color
+            color = colorOverride ?: stroke.brush.color
             alpha = (alpha * alphaMultiplier).toInt().coerceIn(0, 255)
             isAntiAlias = true
             style = Paint.Style.FILL
@@ -73,7 +78,7 @@ internal object StrokePreviewRenderer {
         }
 
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = stroke.brush.color
+            color = colorOverride ?: stroke.brush.color
             alpha = (alpha * alphaMultiplier).toInt().coerceIn(0, 255)
             isAntiAlias = true
             style = Paint.Style.STROKE
@@ -82,6 +87,22 @@ internal object StrokePreviewRenderer {
             strokeJoin = Paint.Join.ROUND
         }
         canvas.drawPath(path, strokePaint)
+    }
+
+    fun drawSelectionShadow(canvas: Canvas, stroke: Stroke, displayScale: Float) {
+        val shadowOffset = 3f / displayScale.coerceAtLeast(0.001f)
+        canvas.save()
+        try {
+            canvas.translate(shadowOffset, shadowOffset)
+            drawStroke(
+                canvas = canvas,
+                stroke = stroke,
+                alphaMultiplier = 0.28f,
+                colorOverride = android.graphics.Color.parseColor("#2196F3"),
+            )
+        } finally {
+            canvas.restore()
+        }
     }
 
     private fun drawGeometry(canvas: Canvas, geometry: List<MeshGeom>, paint: Paint): Boolean {

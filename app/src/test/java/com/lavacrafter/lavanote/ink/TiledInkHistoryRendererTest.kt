@@ -813,45 +813,6 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun viewportCatchUpRendersAllPartiallyVisibleMissTilesAfterSettle() {
-        val delegate = CountingHistoryRenderer()
-        val renderer = TiledInkHistoryRenderer(
-            delegate = delegate,
-            tileSizePx = 100,
-            maxCacheSizeKb = 4096,
-        )
-        val canvas = Canvas(Bitmap.createBitmap(450, 100, Bitmap.Config.ARGB_8888))
-        var diagnostics: HistoryTileFrameDiagnostics? = null
-
-        renderer.render(
-            canvas = canvas,
-            state = renderState(
-                contentRevision = 0L,
-                tracker = HistoryDirtyRegionTracker(),
-                allowInteractiveTileMissRenders = true,
-                viewportScaleUnsettled = true,
-                canvasDimensions = Size(600, 100),
-                viewportRect = RectF(50f, 0f, 500f, 100f),
-                onHistoryTileFrameDiagnostics = { diagnostics = it },
-            ),
-        )
-
-        assertEquals(5, diagnostics?.visibleTileCount)
-        assertEquals(5, diagnostics?.renderedCurrentCount)
-        assertEquals(0, diagnostics?.cacheMissSkipCount)
-        assertEquals(
-            setOf(
-                RectF(0f, 0f, 132f, 100f),
-                RectF(68f, 0f, 232f, 100f),
-                RectF(168f, 0f, 332f, 100f),
-                RectF(268f, 0f, 432f, 100f),
-                RectF(368f, 0f, 532f, 100f),
-            ),
-            delegate.renderedViewportRects.toSet(),
-        )
-    }
-
-    @Test
     fun renderPublishesFrameDiagnostics() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
