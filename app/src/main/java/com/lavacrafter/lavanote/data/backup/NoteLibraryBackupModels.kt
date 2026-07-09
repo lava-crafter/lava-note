@@ -20,6 +20,7 @@ data class ArchivedFolder(
     val id: Long,
     val name: String,
     val parentId: Long? = null,
+    val iconName: String = "folder",
 )
 
 @Serializable

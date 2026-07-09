@@ -39,7 +39,7 @@ data class SettingsUiState(
     val gridType: String = "Graph",
     val defaultCanvasConfig: CanvasConfig = CanvasConfig(),
     val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
-    val accentColor: String = "#6200EE",
+    val accentColor: String = "#5F6368",
     val isBackupBusy: Boolean = false,
     val backupStatusMessage: String? = null,
 )

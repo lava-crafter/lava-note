@@ -36,7 +36,7 @@ class SelectionOverlayView @JvmOverloads constructor(
     private val selectionPath = Path()
     private val lassoPath = Path()
     private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
+        color = android.graphics.Color.parseColor("#2196F3")
         style = Paint.Style.STROKE
         strokeWidth = 2f
         pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
@@ -48,7 +48,7 @@ class SelectionOverlayView @JvmOverloads constructor(
         pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
     }
     private val selectionFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.argb(32, 255, 255, 255)
+        color = android.graphics.Color.argb(18, 33, 150, 243)
         style = Paint.Style.FILL
     }
     private val handleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -61,7 +61,7 @@ class SelectionOverlayView @JvmOverloads constructor(
         strokeWidth = 1f
     }
     private val connectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
+        color = android.graphics.Color.parseColor("#2196F3")
         style = Paint.Style.STROKE
         strokeWidth = 1f
     }

@@ -686,8 +686,9 @@ class TiledInkHistoryRenderer(
                 tileCoordinates in zoomUncoveredPatchPlan.skippedByHigherQualityOverlapTileCoordinates
             val priorityTile = zoomUncoveredPatchTile || (
                 useCachedTilesOnly &&
+                    !suppressNewTileRenders &&
                     prioritySynchronousTiles < prioritySynchronousTileBudget &&
-                    ((!suppressNewTileRenders && shouldRenderPriorityTile(renderState, tileStrokeIds)) || viewportCatchUpTile)
+                    (shouldRenderPriorityTile(renderState, tileStrokeIds) || viewportCatchUpTile)
                 )
             debugHistoryTileLog {
                 "historyTilePlan: frame=${state.historyFrameId} mode=${presentationMode.logName} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile zoomUncoveredPatchTile=$zoomUncoveredPatchTile zoomReuseCoveredTile=$zoomReuseCoveredTile zoomReuseHigherQualityOverlapTile=$zoomReuseHigherQualityOverlapTile useCachedTilesOnly=$useCachedTilesOnly settled=$settled"
@@ -1696,7 +1697,7 @@ class TiledInkHistoryRenderer(
     }
 
     private fun shouldRenderViewportCatchUpTile(state: InkHistoryRenderState): Boolean {
-        if (state.deferCacheMisses || state.isInteracting || state.isFastScrolling) {
+        if (state.deferCacheMisses || state.isFastScrolling || state.shouldSuppressNewHistoryTileRenders()) {
             return false
         }
         return state.pdfZoomingOutActive || state.viewportScaleUnsettled
@@ -1710,8 +1711,8 @@ class TiledInkHistoryRenderer(
         scaleBucket: Float,
     ): ViewportCatchUpPriorityPlan {
         if ((!state.pdfZoomingOutActive && !state.viewportScaleUnsettled) ||
+            state.shouldSuppressNewHistoryTileRenders() ||
             state.deferCacheMisses ||
-            state.isInteracting ||
             state.isFastScrolling ||
             visibleTiles.isEmpty()
         ) {
@@ -1737,7 +1738,7 @@ class TiledInkHistoryRenderer(
         val visiblePriorityTiles = rankViewportCatchUpPriorityTiles(
             visibleTiles = missCandidates,
             bounds = visibleBounds,
-        )
+        ).take(MAX_PRIORITY_SYNCHRONOUS_TILES)
         return ViewportCatchUpPriorityPlan(
             tileCoordinates = visiblePriorityTiles.mapTo(linkedSetOf()) { it.tileX to it.tileY },
             synchronousTileBudget = visiblePriorityTiles.size,

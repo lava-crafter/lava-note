@@ -23,5 +23,6 @@ import androidx.room.PrimaryKey
 data class FolderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    val parentId: Long? = null
+    val parentId: Long? = null,
+    val iconName: String = "folder"
 )

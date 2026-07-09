@@ -66,6 +66,7 @@ class NoteLibraryBackupService(
                     id = folder.id,
                     name = folder.name,
                     parentId = folder.parentId,
+                    iconName = folder.iconName,
                 )
             },
             notes = notes.map { note ->
@@ -134,6 +135,7 @@ class NoteLibraryBackupService(
                             FolderEntity(
                                 name = folder.name,
                                 parentId = remappedParentId,
+                                iconName = folder.iconName.takeIf { it.isNotBlank() } ?: "folder",
                             )
                         )
                         folderIdMap[sourceId] = newFolderId

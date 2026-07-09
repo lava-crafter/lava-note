@@ -19,6 +19,7 @@ limitations under the License.
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.net.Uri
+import android.util.Log
 import android.widget.OverScroller
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,6 +55,7 @@ import com.lavacrafter.notes.canvas.rememberCanvasToolChangeActions
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.input.CanvasRouteInputEnvironmentFactory
 import com.lavacrafter.notes.canvas.input.handleViewportGestures
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
@@ -215,6 +217,8 @@ fun CanvasScreen(
     var savedCanvasPageHeight by routeViewportState::savedCanvasPageHeight
     var viewportFlingJob by routeViewportState::viewportFlingJob
     val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
+    var historyZoomPresentationActive by remember(noteId) { mutableStateOf(false) }
+    var historyPrefetchAfterZoomWanted by remember(noteId) { mutableStateOf(false) }
     val toolbarHeightDp = 45.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
@@ -284,11 +288,83 @@ fun CanvasScreen(
     }
 
     fun cancelHistoryPrefetch() {
-        historyPrefetchJobRef.getAndSet(null)?.cancel()
+        val existingJob = historyPrefetchJobRef.getAndSet(null)
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            Log.d("CanvasScreen", "historyPrefetch: cancel hadJob=${existingJob != null} zoomWanted=$historyPrefetchAfterZoomWanted")
+        }
+        existingJob?.cancel()
+    }
+
+    fun markHistoryZoomObserved() {
+        historyZoomPresentationActive = true
+        historyPrefetchAfterZoomWanted = true
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            Log.d(
+                "CanvasScreen",
+                "historyPrefetch: zoomObserved presentationActive=$historyZoomPresentationActive zoomWanted=$historyPrefetchAfterZoomWanted isTransforming=$isTransforming"
+            )
+        }
     }
     
     fun scheduleHistoryPrefetch() {
-        // Reserved for future history tile prefetching.
+        historyZoomPresentationActive = false
+        if (!historyPrefetchAfterZoomWanted) {
+            if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                Log.d("CanvasScreen", "historyPrefetch: skip schedule reason=zoom_not_observed isTransforming=$isTransforming")
+            }
+            return
+        }
+        historyPrefetchAfterZoomWanted = false
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            Log.d("CanvasScreen", "historyPrefetch: schedule stable-gated initialDelayMs=180 presentationActive=$historyZoomPresentationActive")
+        }
+        cancelHistoryPrefetch()
+        val job = scope.launch {
+            delay(180L)
+            repeat(8) { attempt ->
+                val view = historyCanvasViewRef.value
+                if (view == null) {
+                    if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                        Log.d("CanvasScreen", "historyPrefetch: abort reason=no_history_view attempt=$attempt")
+                    }
+                    return@launch
+                }
+                val snapshotState = view.snapshotRenderState()
+                if (snapshotState == null) {
+                    if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                        Log.d("CanvasScreen", "historyPrefetch: abort reason=no_snapshot_state attempt=$attempt")
+                    }
+                    return@launch
+                }
+                val unstable = snapshotState.isInteracting ||
+                    snapshotState.pdfZoomingOutActive ||
+                    snapshotState.viewportScaleUnsettled ||
+                    isTransforming
+                if (!unstable) {
+                    val targetScale = snapshotState.viewportTransform.safeScale
+                    if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                        Log.d(
+                            "CanvasScreen",
+                            "historyPrefetch: execute targetScale=$targetScale renderScaleBucket=${snapshotState.renderScaleBucket} historyRenderScaleBucket=${snapshotState.historyRenderScaleBucket} viewportRect=${snapshotState.viewportRect} interacting=${snapshotState.isInteracting} zoomOut=${snapshotState.pdfZoomingOutActive} scaleUnsettled=${snapshotState.viewportScaleUnsettled} viewportGeneration=${snapshotState.viewportGeneration} attempt=$attempt"
+                        )
+                    }
+                    view.prefetchHistoryCache(listOf(targetScale))
+                    session.historyRedrawScheduler.requestRedraw("history-zoom-prefetch")
+                    return@launch
+                }
+                if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                    Log.d(
+                        "CanvasScreen",
+                        "historyPrefetch: wait reason=unstable attempt=$attempt renderScaleBucket=${snapshotState.renderScaleBucket} historyRenderScaleBucket=${snapshotState.historyRenderScaleBucket} interacting=${snapshotState.isInteracting} zoomOut=${snapshotState.pdfZoomingOutActive} scaleUnsettled=${snapshotState.viewportScaleUnsettled} routeTransforming=$isTransforming viewportGeneration=${snapshotState.viewportGeneration}"
+                    )
+                }
+                delay(80L)
+            }
+            if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                Log.d("CanvasScreen", "historyPrefetch: abort reason=stable_wait_timeout")
+            }
+        }
+        historyPrefetchJobRef.set(job)
     }
 
     fun setHistoryCanvasInteracting(interacting: Boolean) {
@@ -762,7 +838,7 @@ fun CanvasScreen(
     val drawingSurfaceModifier = Modifier.fillMaxSize()
     val historySurfaceModifier = drawingSurfaceModifier
 
-    CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE6E6E6))) {
+    CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE8E8EA))) {
         val routeMetrics = CanvasRouteMetrics.from(
             viewportWidth = constraints.maxWidth.toFloat(),
             viewportHeight = constraints.maxHeight.toFloat(),
@@ -800,6 +876,12 @@ fun CanvasScreen(
                 isTransforming = isTransforming,
                 flingActive = viewportFlingJob != null,
             )
+        }
+
+        LaunchedEffect(inputRouteState.touchNavigationActive, inputState.touchNavigationPointerCount) {
+            if (inputRouteState.touchNavigationActive && inputState.touchNavigationPointerCount >= 2) {
+                markHistoryZoomObserved()
+            }
         }
 
         LaunchedEffect(currentPageIndex) {
@@ -1153,6 +1235,7 @@ fun CanvasScreen(
                     scheduleHistoryPrefetch = ::scheduleHistoryPrefetch,
                     setTransforming = { isTransforming = it },
                     setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                    onHistoryZoomGestureObserved = ::markHistoryZoomObserved,
                     canStartViewportFling = { canvasDimensions != null && pageLayout != null },
                     pageIndexProvider = { routeMetrics.currentPageIndex },
                     shouldIgnoreGestureStart = { position ->
@@ -1193,6 +1276,7 @@ fun CanvasScreen(
                     viewportTransform = viewportTransform,
                     viewportRect = viewportRect,
                     isTransforming = isTransforming,
+                    historyPresentationTransform = if (historyZoomPresentationActive) viewportTransform else null,
                     loadVersion = loadVersion,
                     appliedLoadVersion = appliedLoadVersion,
                     useAndroidxInkBackend = useAndroidxInkBackend,

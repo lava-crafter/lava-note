@@ -1,8 +1,8 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Theme.LavaNote" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="android:statusBarColor">@color/purple_700</item>
-        <item name="android:navigationBarColor">@color/purple_500</item>
-        <item name="android:colorBackground">@color/white</item>
-        <item name="android:textColor">@color/black</item>
+        <item name="android:statusBarColor">@color/neutral_100</item>
+        <item name="android:navigationBarColor">@color/neutral_50</item>
+        <item name="android:colorBackground">@color/neutral_50</item>
+        <item name="android:textColor">@color/neutral_900</item>
     </style>
 </resources>

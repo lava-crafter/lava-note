@@ -244,7 +244,7 @@ internal fun BoxScope.CanvasOverlayLayer(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 28.dp, bottom = 28.dp)
-                        .background(ComposeColor(0xCC303030), RoundedCornerShape(14.dp))
+                        .background(ComposeColor(0xCC5F6368), RoundedCornerShape(14.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -312,7 +312,7 @@ internal fun BoxScope.CanvasOverlayLayer(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(280.dp),
-            color = ComposeColor(0xFF303030)
+            color = ComposeColor(0xFFF7F7F8)
         ) {
             CanvasSidebar(
                 mode = sidebarMode,
@@ -353,9 +353,9 @@ internal fun BoxScope.CanvasOverlayLayer(
         modifier = Modifier
             .align(Alignment.TopStart)
             .padding(top = 12.dp, start = 12.dp)
-            .background(ComposeColor(0xFF303030).copy(alpha = 0.6f), CircleShape)
+            .background(ComposeColor(0xFFF7F7F8).copy(alpha = 0.6f), CircleShape)
     ) {
-        Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor.White)
+        Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor(0xFF202124))
     }
 }
 
@@ -457,13 +457,16 @@ private fun PageThumbnailItem(
         delay(300)
         withContext(Dispatchers.Default) {
             val layout = pageLayout
-            val pageWidth = layout?.documentWidthPx ?: 800f
-            val pageSpec = layout?.pageSpecs?.getOrNull(spec.index)
-            val pageHeight = pageSpec?.bottomPx ?: 1200f
-            val pageTop = pageSpec?.topPx ?: 0f
+            val pageSpec = layout?.pageSpecs?.getOrNull(spec.index) ?: spec
+            val pageLeft = layout?.pageLeft(pageSpec) ?: 0f
+            val pageTop = pageSpec.topPx
+            val pageWidth = pageSpec.widthPx.coerceAtLeast(1f)
+            val pageHeight = pageSpec.heightPx.coerceAtLeast(1f)
+            val pageRight = pageLeft + pageWidth
+            val pageBottom = pageTop + pageHeight
 
             val thumbWidth = 120
-            val thumbHeight = (120 * (pageHeight / pageWidth)).toInt().coerceAtLeast(1)
+            val thumbHeight = (thumbWidth * (pageHeight / pageWidth)).toInt().coerceAtLeast(1)
 
             val bitmap = Bitmap.createBitmap(thumbWidth, thumbHeight, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
@@ -472,7 +475,7 @@ private fun PageThumbnailItem(
             val scale = thumbWidth / pageWidth
             val transform = CanvasViewportTransform(
                 scale = scale,
-                offsetX = 0f,
+                offsetX = -pageLeft * scale,
                 offsetY = -pageTop * scale
             )
 
@@ -482,11 +485,14 @@ private fun PageThumbnailItem(
                     drawingData = drawingData,
                     hiddenStrokeIds = emptySet(),
                     canvasConfig = canvasConfig,
-                    canvasDimensions = android.util.Size(pageWidth.toInt(), pageHeight.toInt()),
+                    canvasDimensions = android.util.Size(
+                        (layout?.documentWidthPx ?: pageWidth).toInt(),
+                        (layout?.documentHeightPx ?: pageHeight).toInt(),
+                    ),
                     pageLayout = layout,
                     pageGapPx = canvasPageGapPx,
                     viewportTransform = transform,
-                    viewportRect = android.graphics.RectF(0f, pageTop, pageWidth, pageHeight),
+                    viewportRect = android.graphics.RectF(pageLeft, pageTop, pageRight, pageBottom),
                     contentRevision = drawingData.contentRevision,
                     noteId = noteId,
                     pageContents = pageContents,
@@ -500,7 +506,6 @@ private fun PageThumbnailItem(
             canvas.save()
             try {
                 canvas.concat(transform.documentToScreenMatrix())
-                val pageLeft = pageSpec?.let { spec -> requireNotNull(layout).pageLeft(spec) } ?: 0f
                 imageObjects
                     .filter { it.pageIndex == spec.index }
                     .forEach { imageObject ->

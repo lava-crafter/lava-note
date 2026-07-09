@@ -15,32 +15,62 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.*
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.filled.Note
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppSidebar(
     folders: List<FolderEntity>,
     selectedFolderId: Long?,
     isExpanded: Boolean,
     onFolderSelected: (Long?) -> Unit,
-    onAddFolder: (String) -> Unit,
+    onAddFolder: (String, Long?, String) -> Unit,
     onSettingsClick: () -> Unit
 ) {
     var showAddFolderDialog by remember { mutableStateOf(false) }
-    var newFolderName by remember { mutableStateOf("") }
+    var addFolderParentId by remember { mutableStateOf<Long?>(null) }
 
     Column(
         modifier = Modifier
@@ -49,7 +79,6 @@ fun AppSidebar(
             .padding(vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Logo/Title Area
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -60,21 +89,20 @@ fun AppSidebar(
                 Text(
                     text = "Lava Note",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             } else {
                 Icon(
                     Icons.AutoMirrored.Filled.Note,
                     contentDescription = null,
                     modifier = Modifier.size(28.dp),
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
 
-        // Navigation Items
         val itemsPadding = if (isExpanded) Modifier.padding(horizontal = 8.dp) else Modifier.padding(horizontal = 4.dp)
-        
+
         NavigationDrawerItem(
             label = { if (isExpanded) Text("All Notes") },
             selected = selectedFolderId == null,
@@ -114,35 +142,58 @@ fun AppSidebar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = { showAddFolderDialog = true }) {
+                IconButton(onClick = {
+                    addFolderParentId = null
+                    showAddFolderDialog = true
+                }) {
                     Icon(Icons.Default.Add, contentDescription = "Add Folder", modifier = Modifier.size(18.dp))
                 }
             }
         }
 
+        val folderTree = remember(folders) { buildFolderTree(folders) }
         LazyColumn(
             modifier = Modifier.weight(1f),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            items(folders) { folder ->
+            items(folderTree, key = { it.folder.id }) { node ->
+                val folder = node.folder
                 NavigationDrawerItem(
                     label = { if (isExpanded) Text(folder.name) },
                     selected = selectedFolderId == folder.id,
                     onClick = { onFolderSelected(folder.id) },
-                    icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                    icon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isExpanded && node.depth > 0) {
+                                Spacer(modifier = Modifier.width((node.depth * 14).dp))
+                            }
+                            Icon(folderIconOption(folder.iconName).icon, contentDescription = null)
+                        }
+                    },
+                    badge = {
+                        if (isExpanded) {
+                            IconButton(onClick = {
+                                addFolderParentId = folder.id
+                                showAddFolderDialog = true
+                            }) {
+                                Icon(Icons.Default.Add, contentDescription = "Add subfolder", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
                     modifier = itemsPadding
                 )
             }
             if (!isExpanded) {
                 item {
-                    IconButton(onClick = { showAddFolderDialog = true }) {
+                    IconButton(onClick = {
+                        addFolderParentId = null
+                        showAddFolderDialog = true
+                    }) {
                         Icon(Icons.Default.Add, contentDescription = "Add Folder")
                     }
                 }
             }
         }
-
-        Spacer(modifier = Modifier.weight(1f))
 
         NavigationDrawerItem(
             label = { if (isExpanded) Text("Settings") },
@@ -151,35 +202,107 @@ fun AppSidebar(
             icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
             modifier = itemsPadding.padding(bottom = 8.dp)
         )
+    }
 
-        if (showAddFolderDialog) {
-            AlertDialog(
-                onDismissRequest = { showAddFolderDialog = false },
-                title = { Text("New Folder") },
-                text = {
-                    TextField(
-                        value = newFolderName,
-                        onValueChange = { newFolderName = it },
-                        placeholder = { Text("Folder name") }
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        if (newFolderName.isNotBlank()) {
-                            onAddFolder(newFolderName)
-                            newFolderName = ""
-                            showAddFolderDialog = false
-                        }
-                    }) {
-                        Text("Create")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showAddFolderDialog = false }) {
-                        Text("Cancel")
+    if (showAddFolderDialog) {
+        AddFolderDialog(
+            folders = folders,
+            initialParentId = addFolderParentId,
+            onDismiss = { showAddFolderDialog = false },
+            onAddFolder = { name, parentId, iconName ->
+                onAddFolder(name, parentId, iconName)
+                showAddFolderDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun AddFolderDialog(
+    folders: List<FolderEntity>,
+    initialParentId: Long?,
+    onDismiss: () -> Unit,
+    onAddFolder: (String, Long?, String) -> Unit,
+) {
+    var newFolderName by remember { mutableStateOf("") }
+    var selectedParentId by remember(initialParentId) { mutableStateOf(initialParentId) }
+    var selectedIconName by remember { mutableStateOf(DEFAULT_FOLDER_ICON_NAME) }
+    val folderTree = remember(folders) { buildFolderTree(folders) }
+    val trimmedName = newFolderName.trim()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New Folder") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                TextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    placeholder = { Text("Folder name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Parent", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectedParentId = null },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = selectedParentId == null, onClick = { selectedParentId = null })
+                    Text("Top level")
+                }
+                folderTree.forEach { node ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = (node.depth * 16).dp)
+                            .clickable { selectedParentId = node.folder.id },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedParentId == node.folder.id,
+                            onClick = { selectedParentId = node.folder.id },
+                        )
+                        Icon(folderIconOption(node.folder.iconName).icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(node.folder.name)
                     }
                 }
-            )
+                Text("Icon", style = MaterialTheme.typography.labelMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FolderIconOptions.chunked(2).forEach { rowOptions ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowOptions.forEach { option ->
+                                FilterChip(
+                                    selected = selectedIconName == option.name,
+                                    onClick = { selectedIconName = option.name },
+                                    label = { Text(option.label) },
+                                    leadingIcon = { Icon(option.icon, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onAddFolder(trimmedName, selectedParentId, selectedIconName) },
+                enabled = trimmedName.isNotBlank(),
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
         }
-    }
+    )
 }
