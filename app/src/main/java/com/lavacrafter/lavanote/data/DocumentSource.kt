@@ -45,6 +45,10 @@ interface DocumentSource {
 
     suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String?
 
+    suspend fun loadMathWidgets(noteId: Long): List<MathWidget> {
+        return loadNote(noteId).mathWidgets
+    }
+
     suspend fun loadPageContents(noteId: Long): List<PageContentData> {
         return emptyList()
     }

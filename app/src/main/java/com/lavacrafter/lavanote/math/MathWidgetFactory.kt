@@ -284,14 +284,6 @@ fun createMathFunctionWidget(
         expression = parsed.expression,
         variableName = parsed.variableName,
         orientation = parsed.orientation,
-        domainStart = when (parsed.orientation) {
-            GraphOrientation.Y_OF_X -> -frameWidthPx * 0.5f
-            GraphOrientation.X_OF_Y -> -frameHeightPx * 0.5f
-        },
-        domainEnd = when (parsed.orientation) {
-            GraphOrientation.Y_OF_X -> frameWidthPx * 0.5f
-            GraphOrientation.X_OF_Y -> frameHeightPx * 0.5f
-        },
         label = label
     )
     return widget.appendObject(graph, expandViewport = false)

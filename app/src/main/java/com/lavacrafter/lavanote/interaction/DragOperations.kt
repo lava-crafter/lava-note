@@ -32,6 +32,8 @@ import com.lavacrafter.notes.math.expanded
 import com.lavacrafter.notes.math.projectPointToLine
 import com.lavacrafter.notes.math.safeCenter
 import kotlin.math.atan2
+import kotlin.math.max
+import kotlin.math.min
 
 private fun MathWidget.reframeToGeometry(updatedObjects: List<GeoObject>): MathWidget {
     val updatedBounds = calculateMathWidgetBounds(updatedObjects)?.expanded(48f) ?: return copy(geoObjects = updatedObjects)
@@ -55,6 +57,9 @@ fun resizeMathWidgetFrame(
 ): MathWidget {
     if (handle == MathWidgetFrameHandle.NONE || handle == MathWidgetFrameHandle.MOVE || handle == MathWidgetFrameHandle.ROTATE) {
         return widget
+    }
+    if (widget.isEmbedWidget()) {
+        return resizeMathEmbedFrame(widget, handle, startBounds, currentPointer, minSizePx)
     }
 
     val left = startBounds.left
@@ -101,6 +106,83 @@ fun resizeMathWidgetFrame(
     }
 
     return widget.resizeTo(RectF(newLeft, newTop, newRight, newBottom))
+}
+
+private fun resizeMathEmbedFrame(
+    widget: MathWidget,
+    handle: MathWidgetFrameHandle,
+    startBounds: RectF,
+    currentPointer: Offset,
+    minSizePx: Float,
+): MathWidget {
+    val startWidth = startBounds.right - startBounds.left
+    val startHeight = startBounds.bottom - startBounds.top
+    val aspectRatio = (startWidth / startHeight).takeIf { it.isFinite() && it > 0f } ?: 1f
+    val anchor = when (handle) {
+        MathWidgetFrameHandle.TOP_LEFT -> Offset(startBounds.right, startBounds.bottom)
+        MathWidgetFrameHandle.TOP_RIGHT -> Offset(startBounds.left, startBounds.bottom)
+        MathWidgetFrameHandle.BOTTOM_RIGHT -> Offset(startBounds.left, startBounds.top)
+        MathWidgetFrameHandle.BOTTOM_LEFT -> Offset(startBounds.right, startBounds.top)
+        else -> return widget
+    }
+    val requestedWidth = kotlin.math.abs(currentPointer.x - anchor.x)
+    val requestedHeight = kotlin.math.abs(currentPointer.y - anchor.y)
+    val widthFromHeight = requestedHeight * aspectRatio
+    val heightFromWidth = requestedWidth / aspectRatio
+    var width = max(requestedWidth, widthFromHeight)
+    var height = width / aspectRatio
+
+    val minWidth = max(minSizePx, minSizePx * aspectRatio)
+    val minHeight = max(minSizePx, minSizePx / aspectRatio)
+    if (width < minWidth) {
+        width = minWidth
+        height = width / aspectRatio
+    }
+    if (height < minHeight) {
+        height = minHeight
+        width = height * aspectRatio
+    }
+
+    val newBounds = when (handle) {
+        MathWidgetFrameHandle.TOP_LEFT -> RectF().apply {
+            left = anchor.x - width
+            top = anchor.y - height
+            right = anchor.x
+            bottom = anchor.y
+        }
+        MathWidgetFrameHandle.TOP_RIGHT -> RectF().apply {
+            left = anchor.x
+            top = anchor.y - height
+            right = anchor.x + width
+            bottom = anchor.y
+        }
+        MathWidgetFrameHandle.BOTTOM_RIGHT -> RectF().apply {
+            left = anchor.x
+            top = anchor.y
+            right = anchor.x + width
+            bottom = anchor.y + height
+        }
+        MathWidgetFrameHandle.BOTTOM_LEFT -> RectF().apply {
+            left = anchor.x - width
+            top = anchor.y
+            right = anchor.x
+            bottom = anchor.y + height
+        }
+        else -> RectF().apply {
+            left = startBounds.left
+            top = startBounds.top
+            right = startBounds.right
+            bottom = startBounds.bottom
+        }
+    }
+    return widget.resizeTo(
+        RectF().apply {
+            left = min(newBounds.left, newBounds.right)
+            top = min(newBounds.top, newBounds.bottom)
+            right = max(newBounds.left, newBounds.right)
+            bottom = max(newBounds.top, newBounds.bottom)
+        },
+    )
 }
 
 fun rotateMathWidgetContent(

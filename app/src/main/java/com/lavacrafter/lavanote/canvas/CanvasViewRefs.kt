@@ -29,6 +29,7 @@ import com.lavacrafter.notes.math.MathOverlayView
 
 @Stable
 internal class CanvasViewRefs {
+    val pageBackgroundCanvasViewRef = mutableStateOf<HistoryCanvasView?>(null)
     val historyCanvasViewRef = mutableStateOf<HistoryCanvasView?>(null)
     val finishedStrokeHandoffOverlayRef = mutableStateOf<FinishedStrokeHandoffOverlayView?>(null)
     val mathOverlayViewRef = mutableStateOf<MathOverlayView?>(null)

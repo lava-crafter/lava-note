@@ -2,9 +2,8 @@ package com.lavacrafter.notes
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.PorterDuff
 import android.graphics.RectF
+import android.os.SystemClock
 import android.util.Size
 import android.view.View
 import com.lavacrafter.notes.data.PageContentData
@@ -78,6 +77,33 @@ class HistoryCanvasViewTest {
                 events += "render"
             }
         )
+        view.canvasDimensions = Size(4, 4)
+        view.viewportRect = RectF(0f, 0f, 4f, 4f)
+        view.setInteracting(true)
+        view.layout(0, 0, 4, 4)
+
+        val canvas = RecordingCanvas(
+            bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888),
+            events = events,
+            clearRects = clearRects,
+        )
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+
+        assertEquals(emptyList<RectF>(), clearRects)
+        assertEquals(listOf("render"), events)
+    }
+
+    @Test
+    fun drawAvoidsClearDuringCacheOnlyFrameWhenPageBackgroundsDisabled() {
+        val events = mutableListOf<String>()
+        val clearRects = mutableListOf<RectF>()
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer {
+                events += "render"
+            }
+        )
+        view.renderPageBackgrounds = false
         view.canvasDimensions = Size(4, 4)
         view.viewportRect = RectF(0f, 0f, 4f, 4f)
         view.setInteracting(true)
@@ -301,6 +327,26 @@ class HistoryCanvasViewTest {
         assertEquals(emptySet<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
     }
 
+
+    @Test
+    fun snapshotRenderStateUsesLiveHistoryBucketDuringZoomOutButKeepsStableBucket() {
+        val view = testHistoryCanvasView()
+        view.initData(DrawingData())
+        view.canvasDimensions = Size(1000, 1000)
+        view.viewportRect = RectF(0f, 0f, 1000f, 1000f)
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+
+        view.setRenderScaleBucket(10f)
+        view.setViewportTransform(CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f))
+        view.setInteracting(true)
+
+        val state = view.snapshotRenderState()!!
+
+        assertEquals(10f, state.renderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(1f, state.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(10f, state.stableRenderScale, 0.0001f)
+    }
+
     @Test
     fun schedulePdfHighQualityCatchUpStableTriggersSnapshotInvalidate() {
         val view = testHistoryCanvasView()
@@ -319,6 +365,24 @@ class HistoryCanvasViewTest {
         invokePrivate(view, "schedulePdfHighQualityCatchUp")
 
         assertTrue(getPrivateBoolean(view, "pendingDeferredHistoryCatchUp"))
+    }
+
+    @Test
+    fun fastScrollSettlesWithoutAnotherViewportSampleAndRequestsCatchUp() {
+        val view = testHistoryCanvasView()
+        view.initData(DrawingData())
+        view.canvasDimensions = Size(100, 10_000)
+        view.viewportRect = RectF(0f, 0f, 100f, 100f)
+        view.viewportRect = RectF(0f, 10_000f, 100f, 10_100f)
+
+        assertTrue(view.snapshotRenderState()?.isFastScrolling == true)
+
+        setPrivateLong(view, "lastViewportRectSampleUptimeMs", SystemClock.uptimeMillis() - 200L)
+        runPrivateRunnable(view, "fastScrollSettleRunnable")
+
+        assertFalse(view.snapshotRenderState()?.isFastScrolling == true)
+        assertFalse(getPrivateBoolean(view, "pendingFastScrollSettle"))
+        assertTrue(getPrivateBoolean(view, "pendingSettleInvalidate"))
     }
 
     @Test
@@ -374,6 +438,37 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun prefetchHistoryCacheRunsProgressiveCurrentAndHalfScaleBatches() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+
+        view.prefetchHistoryCache(
+            state = InkHistoryRenderState(
+                drawingData = null,
+                hiddenStrokeIds = emptySet(),
+                allowInteractiveTileMissRenders = false,
+                canvasConfig = CanvasConfig(),
+                canvasDimensions = Size(400, 100),
+                pageLayout = null,
+                pageGapPx = 0f,
+                viewportTransform = CanvasViewportTransform(scale = 8f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 8f,
+                historyRenderScaleBucket = 8f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                contentRevision = 0L,
+                pageBackgroundRenderer = com.lavacrafter.notes.ink.PageBackgroundRenderer(RuntimeEnvironment.getApplication()),
+            ),
+            renderScaleBuckets = listOf(8f),
+        )
+
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertEquals(listOf(8f, 4f), historyRenderer.prefetchStates.mapNotNull { it.historyRenderScaleBucket })
+        assertEquals(listOf(8f, 4f), historyRenderer.prefetchStates.mapNotNull { it.renderScaleBucket })
+    }
+
+    @Test
     fun appendTileMutationDisabledByDefaultBuildFlag() {
         val view = testHistoryCanvasView()
         setPrivateField(
@@ -395,6 +490,7 @@ class HistoryCanvasViewTest {
             canvasDimensions = Size(100, 100),
             viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
             renderScaleBucket = 1f,
+            renderPageBackgrounds = true,
             viewportRect = RectF(0f, 0f, 100f, 100f),
             pageLayout = null,
             pageGapPx = 0f,
@@ -499,16 +595,15 @@ class HistoryCanvasViewTest {
         private val events: MutableList<String>,
         private val clearRects: MutableList<RectF>,
     ) : Canvas(bitmap) {
-        override fun clipRect(left: Float, top: Float, right: Float, bottom: Float): Boolean {
-            clearRects += RectF(left, top, right, bottom)
-            return super.clipRect(left, top, right, bottom)
-        }
+        private val bitmapWidth = bitmap.width.toFloat()
+        private val bitmapHeight = bitmap.height.toFloat()
 
-        override fun drawColor(color: Int, mode: PorterDuff.Mode) {
-            if (color == Color.TRANSPARENT && mode == PorterDuff.Mode.CLEAR) {
+        override fun drawRect(left: Float, top: Float, right: Float, bottom: Float, paint: android.graphics.Paint) {
+            if (left >= 0f && top >= 0f && right <= bitmapWidth && bottom <= bitmapHeight) {
+                clearRects += RectF(left, top, right, bottom)
                 events += "clear"
             }
-            super.drawColor(color, mode)
+            super.drawRect(left, top, right, bottom, paint)
         }
     }
 
@@ -521,6 +616,20 @@ class HistoryCanvasViewTest {
             strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         ) {
             onRender?.invoke()
+        }
+    }
+
+    private class RecordingPrefetchHistoryRenderer : InkHistoryRenderer {
+        val prefetchStates = mutableListOf<InkHistoryRenderState>()
+
+        override fun render(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ) = Unit
+
+        override fun prefetch(state: InkHistoryRenderState) {
+            prefetchStates += state
         }
     }
 

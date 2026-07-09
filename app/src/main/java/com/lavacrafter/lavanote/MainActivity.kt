@@ -41,6 +41,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import com.lavacrafter.notes.math.MATH_EMBED_RESULT_STATE_KEY
+import com.lavacrafter.notes.math.MATH_EMBED_REFRESH_TOKEN_STATE_KEY
+import com.lavacrafter.notes.math.MATH_EMBED_RETURN_TARGET_STATE_KEY
+import com.lavacrafter.notes.math.MathEmbedInsertPayload
+import com.lavacrafter.notes.math.MathEmbedReturnTarget
 import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi::class)
@@ -106,11 +111,24 @@ class MainActivity : ComponentActivity() {
                             arguments = listOf(navArgument("noteId") { type = NavType.LongType })
                         ) { backStackEntry ->
                             val noteId = backStackEntry.arguments?.getLong("noteId") ?: return@composable
+                            val pendingMathEmbedInsert by backStackEntry.savedStateHandle
+                                .getStateFlow<MathEmbedInsertPayload?>(MATH_EMBED_RESULT_STATE_KEY, null)
+                                .collectAsState()
+                            val mathRefreshToken by backStackEntry.savedStateHandle
+                                .getStateFlow(MATH_EMBED_REFRESH_TOKEN_STATE_KEY, 0L)
+                                .collectAsState()
                             CanvasScreen(
                                 noteId = noteId,
                                 strokeManager = strokeManager,
                                 contentRepository = contentRepository,
-                                onNavigateToMathPage = {
+                                pendingMathEmbedInsert = pendingMathEmbedInsert,
+                                onConsumePendingMathEmbedInsert = {
+                                    backStackEntry.savedStateHandle[MATH_EMBED_RESULT_STATE_KEY] = null
+                                    backStackEntry.savedStateHandle.remove<MathEmbedInsertPayload>(MATH_EMBED_RESULT_STATE_KEY)
+                                },
+                                mathRefreshToken = mathRefreshToken,
+                                onNavigateToMathPage = { returnTarget ->
+                                    backStackEntry.savedStateHandle[MATH_EMBED_RETURN_TARGET_STATE_KEY] = returnTarget
                                     navController.navigate("math/$noteId")
                                 },
                                 onNavigateBack = { navController.popBackStack() },
@@ -125,7 +143,24 @@ class MainActivity : ComponentActivity() {
                             MathPageScreen(
                                 noteId = noteId,
                                 contentRepository = contentRepository,
-                                onNavigateBack = { navController.popBackStack() },
+                                returnTarget = navController.previousBackStackEntry
+                                    ?.savedStateHandle
+                                    ?.get<MathEmbedReturnTarget>(MATH_EMBED_RETURN_TARGET_STATE_KEY),
+                                onConfirmEmbedSelection = { payload ->
+                                    navController.previousBackStackEntry
+                                        ?.savedStateHandle
+                                        ?.set(MATH_EMBED_RESULT_STATE_KEY, payload)
+                                    navController.previousBackStackEntry
+                                        ?.savedStateHandle
+                                        ?.set(MATH_EMBED_REFRESH_TOKEN_STATE_KEY, System.currentTimeMillis())
+                                    navController.popBackStack()
+                                },
+                                onNavigateBack = {
+                                    navController.previousBackStackEntry
+                                        ?.savedStateHandle
+                                        ?.set(MATH_EMBED_REFRESH_TOKEN_STATE_KEY, System.currentTimeMillis())
+                                    navController.popBackStack()
+                                },
                                 onPreviewPathUpdated = { previewPath -> updatePreviewPath(noteId, previewPath) }
                             )
                         }

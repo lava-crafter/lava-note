@@ -26,6 +26,9 @@ import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.math.drawMathWidget
+import com.lavacrafter.notes.math.isRenderableOnMainNote
+import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.manager.Stroke
@@ -136,7 +139,9 @@ class NoteContentRepository(
         val pageSnapshot = DocumentPageSnapshot(
             pageIndex = pageIndex,
             strokes = result.strokes.filter { it.pageIndex == pageIndex },
-            mathWidgets = result.mathWidgets.filter { it.pageIndex == pageIndex }
+            mathWidgets = result.mathWidgets.filter { widget ->
+                widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(pageIndex)
+            }
         )
         android.util.Log.d(
             TAG,
@@ -145,12 +150,32 @@ class NoteContentRepository(
         pageSnapshot
     }
 
-    override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? {
-        var previewPath: String? = null
-        widgets.groupBy { it.pageIndex }.forEach { (pageIndex, pageWidgets) ->
-            previewPath = saveMathWidgets(noteId, pageIndex, pageWidgets)
+    override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val branchId = branchStore.activeBranchId(noteId)
+            val resolvedWidgets = resolveMathEmbedWidgets(widgets)
+            sharedContentStore.writeMathWidgets(noteId, resolvedWidgets)
+            val strokes = strokeBranchStore.readMergedStrokes(noteId, branchId)
+            android.util.Log.d(
+                TAG,
+                "saveMathWidgets noteId=$noteId branchId=$branchId full=${resolvedWidgets.size} strokesForPreview=${strokes.size}"
+            )
+            try {
+                generatePreview(noteId, strokes, resolvedWidgets)
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.w(TAG, "generatePreview for full math save failed noteId=$noteId branchId=$branchId", t)
+                null
+            }
         }
-        return previewPath
+    }
+
+    override suspend fun loadMathWidgets(noteId: Long): List<MathWidget> = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            sharedContentStore.readMathWidgets(noteId)
+        }
     }
 
     override fun noteContentFileStore(): NoteContentFileStore = fileStore
@@ -626,7 +651,8 @@ class NoteContentRepository(
     }
 
     private fun generatePreview(noteId: Long, strokes: List<Stroke>, mathWidgets: List<MathWidget> = emptyList()): String? {
-        if (strokes.isEmpty() && mathWidgets.isEmpty()) {
+        val previewMathWidgets = resolvePreviewMathWidgets(mathWidgets)
+        if (strokes.isEmpty() && previewMathWidgets.isEmpty()) {
             android.util.Log.d(TAG, "generatePreview skipped noteId=$noteId no strokes/math")
             return null
         }
@@ -662,7 +688,7 @@ class NoteContentRepository(
             }
         }
 
-        mathWidgets.forEach { widget ->
+        previewMathWidgets.forEach { widget ->
             val widgetBounds = widget.bounds
             if (widgetBounds.width() > 0f && widgetBounds.height() > 0f) {
                 if (!hasBounds) {
@@ -677,7 +703,7 @@ class NoteContentRepository(
         if (!hasBounds || bounds.width() <= 0f || bounds.height() <= 0f) {
             android.util.Log.w(
                 TAG,
-                "generatePreview skipped noteId=$noteId invalid bounds strokes=${strokes.size} math=${mathWidgets.size} bounds=$bounds"
+                "generatePreview skipped noteId=$noteId invalid bounds strokes=${strokes.size} math=${previewMathWidgets.size} bounds=$bounds"
             )
             return null
         }
@@ -692,16 +718,28 @@ class NoteContentRepository(
         canvas.translate(offsetX, offsetY)
         canvas.scale(scale, scale)
 
+        if (previewMathWidgets.isNotEmpty()) {
+            val previewViewport = android.graphics.RectF(bounds)
+            val mathRenderer = mathWidgetRenderer
+            previewMathWidgets
+                .filter { widget -> widget.isEmbedWidget() }
+                .forEach { widget ->
+                    canvas.drawMathWidget(widget, previewViewport, zoom = 1f, renderer = mathRenderer)
+                }
+        }
+
         strokes.forEach { stroke ->
             StrokePreviewRenderer.drawStroke(canvas, stroke)
         }
 
-        if (mathWidgets.isNotEmpty()) {
+        if (previewMathWidgets.isNotEmpty()) {
             val previewViewport = android.graphics.RectF(bounds)
             val mathRenderer = mathWidgetRenderer
-            mathWidgets.forEach { widget ->
-                canvas.drawMathWidget(widget, previewViewport, zoom = 1f, renderer = mathRenderer)
-            }
+            previewMathWidgets
+                .filterNot { widget -> widget.isEmbedWidget() }
+                .forEach { widget ->
+                    canvas.drawMathWidget(widget, previewViewport, zoom = 1f, renderer = mathRenderer)
+                }
         }
 
         canvas.restore()
@@ -713,11 +751,15 @@ class NoteContentRepository(
         }
         android.util.Log.d(
             TAG,
-            "generatePreview success noteId=$noteId path=${previewFile.absolutePath} bytes=${previewFile.length()} strokes=${strokes.size} math=${mathWidgets.size} bounds=$bounds"
+            "generatePreview success noteId=$noteId path=${previewFile.absolutePath} bytes=${previewFile.length()} strokes=${strokes.size} math=${previewMathWidgets.size} bounds=$bounds"
         )
         bitmap.recycle()
         return previewFile.absolutePath
     }
+}
+
+internal fun resolvePreviewMathWidgets(mathWidgets: List<MathWidget>): List<MathWidget> {
+    return resolveMathEmbedWidgets(mathWidgets).filter { it.isRenderableOnMainNote() }
 }
 
 private fun String.sanitizeFileName(): String {

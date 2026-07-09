@@ -32,6 +32,9 @@ import com.lavacrafter.notes.data.InkBranchMeta
 import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.isRenderableOnMainNote
+import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.model.PageLayout
@@ -112,7 +115,11 @@ internal class CanvasDocumentState {
     }
 
     fun currentMathPageWidgets(pageIndex: Int): List<MathWidget> {
-        return mathWidgets.filter { it.pageIndex == pageIndex }
+        return mathWidgets.filter { it.matchesCanvasNotePage(pageIndex) }
+    }
+
+    fun currentMainNoteMathWidgets(): List<MathWidget> {
+        return resolveMathEmbedWidgets(mathWidgets.toList()).filter { it.isRenderableOnMainNote() }
     }
 
     fun updateMathWidget(index: Int, updater: (MathWidget) -> MathWidget) {
@@ -122,10 +129,34 @@ internal class CanvasDocumentState {
         }
     }
 
+    fun updateMathWidgetById(widgetId: Long, updater: (MathWidget) -> MathWidget) {
+        val index = mathWidgets.indexOfFirst { it.id == widgetId }
+        if (index >= 0) {
+            mathWidgets[index] = updater(mathWidgets[index])
+            bumpLayoutRevision()
+        }
+    }
+
+    fun removeMathWidgetById(widgetId: Long): Boolean {
+        val index = mathWidgets.indexOfFirst { it.id == widgetId }
+        if (index < 0) {
+            return false
+        }
+        mathWidgets.removeAt(index)
+        bumpLayoutRevision()
+        return true
+    }
+
     fun addMathWidgets(newWidgets: List<MathWidget>) {
         if (newWidgets.isEmpty()) {
             return
         }
+        mathWidgets.addAll(newWidgets)
+        bumpLayoutRevision()
+    }
+
+    fun replaceMathWidgets(newWidgets: List<MathWidget>) {
+        mathWidgets.clear()
         mathWidgets.addAll(newWidgets)
         bumpLayoutRevision()
     }

@@ -5,8 +5,11 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
 import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
+import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.math.nextMathWidgetId
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
@@ -149,15 +152,16 @@ class SharedNoteContentStore(
     fun replaceMathWidgetsOnPage(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): List<MathWidget> {
         val existingWidgets = readMathWidgets(noteId)
         val mergedWidgets = existingWidgets.filterNot { it.pageIndex == pageIndex } + widgets.map { it.copy(pageIndex = pageIndex) }
-        writeMathWidgets(noteId, mergedWidgets)
-        return mergedWidgets
+        val resolvedWidgets = resolveMathEmbedWidgets(mergedWidgets)
+        writeMathWidgets(noteId, resolvedWidgets)
+        return resolvedWidgets
     }
 
     fun writeMathWidgets(noteId: Long, widgets: List<MathWidget>) {
         fileStore.ensureNoteDir(noteId)
         writeMathSnapshotAtomically(
             fileStore.mathSnapshotFile(noteId),
-            MathSnapshot(widgets = widgets.map { it.toSnapshot() }),
+            MathSnapshot(widgets = resolveMathEmbedWidgets(widgets).map { it.toSnapshot() }),
         )
     }
 
@@ -192,7 +196,7 @@ class SharedNoteContentStore(
             "readMathWidgets noteId=$noteId loaded=${loadedWidgets.size} normalized=${normalizedWidgets.size} maxId=$maxNormalizedId maxDependencyGroupId=$maxDependencyGroupId",
         )
 
-        return normalizedWidgets
+        return resolveMathEmbedWidgets(normalizedWidgets)
     }
 
     fun shiftSharedPagesForPdfInsert(
@@ -202,17 +206,30 @@ class SharedNoteContentStore(
     ) {
         val mathWidgets = readMathWidgets(noteId)
 
-        writeMathSnapshotAtomically(
-            fileStore.mathSnapshotFile(noteId),
-            MathSnapshot(
-                widgets = mathWidgets.map { widget ->
+        val shiftedWidgets = mathWidgets.map { widget ->
+            when (widget.storageRole) {
+                MathWidgetStorageRole.WORKSPACE -> widget
+                MathWidgetStorageRole.NOTE_PAGE -> {
+                    val storedInsertStart = notePageIndexToStoredMathPageIndex(insertedPageStart)
+                    if (widget.pageIndex >= storedInsertStart) {
+                        widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
+                    } else {
+                        widget
+                    }
+                }
+                MathWidgetStorageRole.EMBED -> widget
+                MathWidgetStorageRole.LEGACY -> {
                     if (widget.pageIndex >= insertedPageStart) {
                         widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
                     } else {
                         widget
-                    }.toSnapshot()
-                },
-            ),
+                    }
+                }
+            }
+        }
+        writeMathSnapshotAtomically(
+            fileStore.mathSnapshotFile(noteId),
+            MathSnapshot(widgets = resolveMathEmbedWidgets(shiftedWidgets).map { it.toSnapshot() }),
         )
     }
 

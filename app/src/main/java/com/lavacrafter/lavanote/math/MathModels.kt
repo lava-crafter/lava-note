@@ -49,11 +49,22 @@ enum class GraphOrientation {
     X_OF_Y
 }
 
+private const val EXTENDED_LINE_BOUND_LENGTH = 100_000f
+
 @Serializable
 enum class MathWidgetInteractionMode {
     DIRECT,
     LOCKED,
-    FUNCTION
+    FUNCTION,
+    EMBED
+}
+
+@Serializable
+enum class MathWidgetStorageRole {
+    LEGACY,
+    WORKSPACE,
+    NOTE_PAGE,
+    EMBED,
 }
 
 @Serializable
@@ -76,7 +87,8 @@ enum class MathPointDefinitionMode {
 enum class MathLineDefinitionMode {
     SEGMENT,
     RAY,
-    LINE
+    LINE,
+    ANGLE
 }
 
 @Serializable
@@ -102,6 +114,8 @@ data class MathWidgetDependencySpec(
     val lineStartY: Float? = null,
     val lineEndX: Float? = null,
     val lineEndY: Float? = null,
+    val lineAngleDegrees: Float? = null,
+    val lineLength: Float? = null,
     val circleCenterX: Float? = null,
     val circleCenterY: Float? = null,
     val circleRadius: Float? = null,
@@ -312,11 +326,17 @@ sealed class GeoObject {
 
         override fun boundsOrNull(): RectF {
             val halfStroke = strokeWidth * 0.5f
+            val endpoints = representedLineEndpoints(
+                start = Offset(startX, startY),
+                end = Offset(endX, endY),
+                representation = representation,
+                extension = EXTENDED_LINE_BOUND_LENGTH
+            )
             return RectF(
-                min(startX, endX) - halfStroke,
-                min(startY, endY) - halfStroke,
-                max(startX, endX) + halfStroke,
-                max(startY, endY) + halfStroke
+                min(endpoints.first.x, endpoints.second.x) - halfStroke,
+                min(endpoints.first.y, endpoints.second.y) - halfStroke,
+                max(endpoints.first.x, endpoints.second.x) + halfStroke,
+                max(endpoints.first.y, endpoints.second.y) + halfStroke
             )
         }
 
@@ -468,17 +488,37 @@ data class MathWidget(
     val showMeasurements: Boolean = true,
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     val dependency: MathWidgetDependencySpec? = null,
-    val pageIndex: Int = 0
+    val pageIndex: Int = 0,
+    val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
+    val embedSourceWorkspacePageIndex: Int? = null,
+    val embedSourceWidgetIds: List<Long> = emptyList(),
+    val embedSourceMissing: Boolean = false,
 ) {
+    fun isEmbedWidget(): Boolean {
+        return storageRole == MathWidgetStorageRole.EMBED || interactionMode == MathWidgetInteractionMode.EMBED
+    }
+
+    fun supportsFrameEditing(): Boolean {
+        return isEmbedWidget() || (interactionMode == MathWidgetInteractionMode.DIRECT && geoObjects.isEmpty())
+    }
+
+    fun supportsFrameRotation(): Boolean {
+        return interactionMode == MathWidgetInteractionMode.DIRECT && geoObjects.isEmpty()
+    }
+
     fun contentViewportOrDefault(): RectF {
         val viewport = contentViewport
-        if (viewport != null && viewport.width() > 0f && viewport.height() > 0f) {
+        val viewportWidth = viewport?.let { it.right - it.left } ?: 0f
+        val viewportHeight = viewport?.let { it.bottom - it.top } ?: 0f
+        if (viewport != null && viewportWidth > 0f && viewportHeight > 0f) {
             return RectF(viewport)
         }
 
         val objectBounds = calculateMathWidgetBounds(geoObjects)
-        if (objectBounds != null && objectBounds.width() > 0f && objectBounds.height() > 0f) {
-            val padding = maxOf(32f, minOf(objectBounds.width(), objectBounds.height()) * 0.2f)
+        val objectBoundsWidth = objectBounds?.let { it.right - it.left } ?: 0f
+        val objectBoundsHeight = objectBounds?.let { it.bottom - it.top } ?: 0f
+        if (objectBounds != null && objectBoundsWidth > 0f && objectBoundsHeight > 0f) {
+            val padding = maxOf(32f, minOf(objectBoundsWidth, objectBoundsHeight) * 0.2f)
             return RectF(
                 objectBounds.left - padding,
                 objectBounds.top - padding,
@@ -487,12 +527,14 @@ data class MathWidget(
             )
         }
 
-        if (bounds.width() > 0f && bounds.height() > 0f) {
+        val boundsWidth = bounds.right - bounds.left
+        val boundsHeight = bounds.bottom - bounds.top
+        if (boundsWidth > 0f && boundsHeight > 0f) {
             return RectF(
-                -bounds.width() * 0.5f,
-                -bounds.height() * 0.5f,
-                bounds.width() * 0.5f,
-                bounds.height() * 0.5f
+                -boundsWidth * 0.5f,
+                -boundsHeight * 0.5f,
+                boundsWidth * 0.5f,
+                boundsHeight * 0.5f
             )
         }
 
@@ -502,17 +544,49 @@ data class MathWidget(
     fun contentToDocumentMatrix(): Matrix {
         val viewport = contentViewportOrDefault()
         val currentBounds = bounds
-        if (viewport.width() <= 0f || viewport.height() <= 0f || currentBounds.width() <= 0f || currentBounds.height() <= 0f) {
+        val viewportWidth = viewport.right - viewport.left
+        val viewportHeight = viewport.bottom - viewport.top
+        val boundsWidth = currentBounds.right - currentBounds.left
+        val boundsHeight = currentBounds.bottom - currentBounds.top
+        if (viewportWidth <= 0f || viewportHeight <= 0f || boundsWidth <= 0f || boundsHeight <= 0f) {
             return Matrix()
         }
 
         val matrix = Matrix().apply {
-            setRectToRect(viewport, currentBounds, Matrix.ScaleToFit.FILL)
+            if (isEmbedWidget()) {
+                val scaleX = boundsWidth / viewportWidth
+                val scaleY = boundsHeight / viewportHeight
+                val mappedLeft = currentBounds.left - viewport.left * scaleX
+                val mappedTop = currentBounds.bottom + viewport.top * scaleY
+                setValues(
+                    floatArrayOf(
+                        scaleX, 0f, mappedLeft,
+                        0f, -scaleY, mappedTop,
+                        0f, 0f, 1f,
+                    ),
+                )
+            } else {
+                setRectToRect(viewport, currentBounds, Matrix.ScaleToFit.FILL)
+            }
         }
         if (!transform.isIdentity) {
             matrix.postConcat(Matrix(transform))
         }
         return matrix
+    }
+
+    fun contentToDocumentScale(): Float {
+        val viewport = contentViewportOrDefault()
+        val viewportWidth = viewport.right - viewport.left
+        val viewportHeight = viewport.bottom - viewport.top
+        val boundsWidth = bounds.right - bounds.left
+        val boundsHeight = bounds.bottom - bounds.top
+        if (viewportWidth <= 0f || viewportHeight <= 0f || boundsWidth <= 0f || boundsHeight <= 0f) {
+            return 1f
+        }
+        val scaleX = boundsWidth / viewportWidth
+        val scaleY = boundsHeight / viewportHeight
+        return minOf(scaleX, scaleY).coerceAtLeast(0.001f)
     }
 
     fun documentToContentMatrix(): Matrix {
@@ -569,23 +643,21 @@ data class MathWidget(
     }
 
     fun hitTestFrameHandle(point: Offset, handleRadiusPx: Float, rotationHandleOffset: Float): MathWidgetFrameHandle {
-        if (interactionMode != MathWidgetInteractionMode.DIRECT) {
-            return MathWidgetFrameHandle.NONE
-        }
-        if (geoObjects.isNotEmpty()) {
+        if (!supportsFrameEditing()) {
             return MathWidgetFrameHandle.NONE
         }
         val positions = frameHandlePositions(rotationHandleOffset)
+        val embedWidget = isEmbedWidget()
         return when {
-            distance(point, positions.rotation) <= handleRadiusPx -> MathWidgetFrameHandle.ROTATE
+            supportsFrameRotation() && distance(point, positions.rotation) <= handleRadiusPx -> MathWidgetFrameHandle.ROTATE
             distance(point, positions.topLeft) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_LEFT
-            distance(point, positions.topCenter) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_CENTER
+            !embedWidget && distance(point, positions.topCenter) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_CENTER
             distance(point, positions.topRight) <= handleRadiusPx -> MathWidgetFrameHandle.TOP_RIGHT
-            distance(point, positions.rightCenter) <= handleRadiusPx -> MathWidgetFrameHandle.RIGHT_CENTER
+            !embedWidget && distance(point, positions.rightCenter) <= handleRadiusPx -> MathWidgetFrameHandle.RIGHT_CENTER
             distance(point, positions.bottomRight) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_RIGHT
-            distance(point, positions.bottomCenter) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_CENTER
+            !embedWidget && distance(point, positions.bottomCenter) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_CENTER
             distance(point, positions.bottomLeft) <= handleRadiusPx -> MathWidgetFrameHandle.BOTTOM_LEFT
-            distance(point, positions.leftCenter) <= handleRadiusPx -> MathWidgetFrameHandle.LEFT_CENTER
+            !embedWidget && distance(point, positions.leftCenter) <= handleRadiusPx -> MathWidgetFrameHandle.LEFT_CENTER
             else -> MathWidgetFrameHandle.NONE
         }
     }
@@ -595,6 +667,9 @@ data class MathWidget(
             return null
         }
         geoObjects.forEachIndexed { objectIndex, geoObject ->
+            if (geoObject is GeoObject.LineSegment) {
+                return@forEachIndexed
+            }
             geoObject.anchors().forEachIndexed { anchorIndex, anchor ->
                 val documentAnchor = contentToDocument(Offset(anchor.x, anchor.y))
                 if (distance(point, documentAnchor) <= hitRadiusPx) {
@@ -605,7 +680,25 @@ data class MathWidget(
         return null
     }
 
+    fun hitTestPointObject(point: Offset, hitRadiusPx: Float): Boolean {
+        if (isEmbedWidget()) {
+            return false
+        }
+        geoObjects.forEach { geoObject ->
+            if (geoObject is GeoObject.Point) {
+                val documentPoint = contentToDocument(Offset(geoObject.x, geoObject.y))
+                if (distance(point, documentPoint) <= hitRadiusPx) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     fun hitTestGeometry(point: Offset, hitRadiusPx: Float): MathWidgetPickTarget? {
+        if (isEmbedWidget() && bounds.contains(point.x, point.y)) {
+            return MathWidgetPickTarget.Widget(widgetId = id)
+        }
         if (geoObjects.isEmpty()) {
             return if (hitTestBody(point)) {
                 MathWidgetPickTarget.Widget(widgetId = id)
@@ -626,8 +719,13 @@ data class MathWidget(
                 is GeoObject.LineSegment -> {
                     val lineStart = contentToDocument(Offset(geoObject.startX, geoObject.startY))
                     val lineEnd = contentToDocument(Offset(geoObject.endX, geoObject.endY))
-                    val projected = projectPointToSegment(point, lineStart, lineEnd)
-                    if (distance(point, projected) <= hitRadiusPx) {
+                    val projected = projectPointToRepresentedLine(point, lineStart, lineEnd, geoObject.representation)
+                    val lineLength = distance(lineStart, lineEnd)
+                    val endpointGap = min(hitRadiusPx * 1.35f, lineLength * 0.4f)
+                    val awayFromEndpoints =
+                        lineLength <= 1e-4f ||
+                            (distance(projected, lineStart) > endpointGap && distance(projected, lineEnd) > endpointGap)
+                    if (awayFromEndpoints && distance(point, projected) <= hitRadiusPx) {
                         return MathWidgetPickTarget.PointOnLine(widgetId = id, lineIndex = objectIndex, projectedPoint = projected)
                     }
                 }
@@ -672,7 +770,14 @@ data class MathWidget(
     }
 
     fun resizeTo(newBounds: RectF): MathWidget {
-        return copy(bounds = RectF(newBounds))
+        return copy(
+            bounds = RectF().apply {
+                left = newBounds.left
+                top = newBounds.top
+                right = newBounds.right
+                bottom = newBounds.bottom
+            },
+        )
     }
 
     fun withTransform(block: Matrix.() -> Unit): MathWidget {
@@ -825,13 +930,17 @@ fun GeoObject.asPreview(alphaScale: Float = 0.55f): GeoObject {
 
 fun MathWidget.asPreview(alphaScale: Float = 0.55f): MathWidget {
     val hasGeometry = geoObjects.isNotEmpty()
+    val hasPoint = geoObjects.any { it is GeoObject.Point }
+    val hasLine = geoObjects.any { it is GeoObject.LineSegment }
+    val hasCircle = geoObjects.any { it is GeoObject.Circle }
+    val hasFunction = geoObjects.any { it is GeoObject.FunctionGraph }
     return copy(
         geoObjects = geoObjects.map { it.asPreview(alphaScale) },
         backgroundColor = if (hasGeometry) android.graphics.Color.TRANSPARENT else backgroundColor,
         gridVisible = if (hasGeometry) false else gridVisible,
         axisVisible = if (hasGeometry) false else axisVisible,
         interactionMode = if (hasGeometry) MathWidgetInteractionMode.FUNCTION else interactionMode,
-        measurementDisplayMode = MathMeasurementDisplayMode.OFF,
+        measurementDisplayMode = if (hasPoint || hasLine || hasCircle || hasFunction) measurementDisplayMode else MathMeasurementDisplayMode.OFF,
         showMeasurements = false
     )
 }
@@ -900,7 +1009,9 @@ fun MathWidget.bodyRenderCacheKey(renderScale: Float, densityDpi: Int): String {
         append('|')
         append(axisColor)
         append('|')
-        append(geoObjects.hashCode())
+        append(embedSourceMissing)
+        append('|')
+        append(bodyRenderContentVersion())
         append('|')
         transformValues.forEachIndexed { index, value ->
             if (index > 0) {
@@ -909,6 +1020,33 @@ fun MathWidget.bodyRenderCacheKey(renderScale: Float, densityDpi: Int): String {
             append(value.cacheToken())
         }
     }
+}
+
+fun MathWidget.bodyRenderContentVersion(): Int {
+    return buildString(192) {
+        append(gridVisible)
+        append('|')
+        append(axisVisible)
+        append('|')
+        append(gridSpacingPx.cacheToken())
+        append('|')
+        append(gridSubdivisions)
+        append('|')
+        append(backgroundColor)
+        append('|')
+        append(frameColor)
+        append('|')
+        append(gridColor)
+        append('|')
+        append(axisColor)
+        append('|')
+        append(embedSourceMissing)
+        append('|')
+        geoObjects.forEach { geoObject ->
+            append(geoObject.hashCode())
+            append(';')
+        }
+    }.hashCode()
 }
 
 private fun RectF.cacheKey(): String {
@@ -932,6 +1070,15 @@ private fun Float.absoluteValue(): Float {
 }
 
 private fun projectPointToSegment(point: Offset, start: Offset, end: Offset): Offset {
+    return projectPointToRepresentedLine(point, start, end, LineRepresentation.SEGMENT)
+}
+
+private fun projectPointToRepresentedLine(
+    point: Offset,
+    start: Offset,
+    end: Offset,
+    representation: LineRepresentation
+): Offset {
     val lineVector = Offset(end.x - start.x, end.y - start.y)
     val lengthSquared = lineVector.x * lineVector.x + lineVector.y * lineVector.y
     if (lengthSquared <= 1e-4f) {
@@ -940,7 +1087,11 @@ private fun projectPointToSegment(point: Offset, start: Offset, end: Offset): Of
 
     val pointVector = Offset(point.x - start.x, point.y - start.y)
     val t = ((pointVector.x * lineVector.x) + (pointVector.y * lineVector.y)) / lengthSquared
-    val clampedT = t.coerceIn(0f, 1f)
+    val clampedT = when (representation) {
+        LineRepresentation.SEGMENT -> t.coerceIn(0f, 1f)
+        LineRepresentation.RAY -> t.coerceAtLeast(0f)
+        LineRepresentation.LINE -> t
+    }
     return Offset(
         x = start.x + lineVector.x * clampedT,
         y = start.y + lineVector.y * clampedT
@@ -950,4 +1101,38 @@ private fun projectPointToSegment(point: Offset, start: Offset, end: Offset): Of
 private fun distanceToSegment(point: Offset, start: Offset, end: Offset): Float {
     val projected = projectPointToSegment(point, start, end)
     return distance(point, projected)
+}
+
+private fun representedLineEndpoints(
+    start: Offset,
+    end: Offset,
+    representation: LineRepresentation,
+    extension: Float
+): Pair<Offset, Offset> {
+    if (representation == LineRepresentation.SEGMENT) {
+        return start to end
+    }
+
+    val dx = end.x - start.x
+    val dy = end.y - start.y
+    val length = hypot(dx, dy)
+    if (length <= 1e-4f) {
+        return start to end
+    }
+
+    val direction = Offset(dx / length, dy / length)
+    return when (representation) {
+        LineRepresentation.SEGMENT -> start to end
+        LineRepresentation.RAY -> start to Offset(
+            x = start.x + direction.x * extension,
+            y = start.y + direction.y * extension
+        )
+        LineRepresentation.LINE -> Offset(
+            x = start.x - direction.x * extension,
+            y = start.y - direction.y * extension
+        ) to Offset(
+            x = start.x + direction.x * extension,
+            y = start.y + direction.y * extension
+        )
+    }
 }

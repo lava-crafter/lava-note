@@ -33,7 +33,7 @@ class MathTouchRouter(
     private val onWidgetsChanged: (Set<Long>) -> Unit = {},
     private val onDragFinished: (MathWidget) -> Unit = {},
     private val onFocusedWidgetChanged: (Int?) -> Unit = {},
-    private val onWidgetTapped: (Int) -> Unit = {}
+    private val onWidgetTapped: (Int, Int) -> Unit = { _, _ -> }
 ) {
     var bubblePreviewEnabled: Boolean = false
     var allowStylusDirectInteraction: Boolean = false
@@ -42,6 +42,7 @@ class MathTouchRouter(
     private var activeWidgetId: Long = -1L
     private var activeFrameHandle: MathWidgetFrameHandle = MathWidgetFrameHandle.NONE
     private var activeAnchorHit: MathWidgetAnchorHit? = null
+    private var activeToolType: Int = MotionEvent.TOOL_TYPE_UNKNOWN
     private var startDocumentPoint: Offset = Offset.Zero
     private var startContentPoint: Offset = Offset.Zero
     private var startBounds: android.graphics.RectF? = null
@@ -92,6 +93,7 @@ class MathTouchRouter(
         }
 
         activePointerId = event.getPointerId(pointerIndex)
+        activeToolType = event.getToolType(pointerIndex)
         activeWidgetId = widgets.getOrNull(hit.first)?.id ?: -1L
         activeFrameHandle = hit.second.first
         activeAnchorHit = hit.second.second
@@ -105,6 +107,7 @@ class MathTouchRouter(
     }
 
     fun pickTargetAt(point: Offset): MathWidgetPickTarget? {
+        pickPointTargetAt(point)?.let { return it }
         val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
         for (widgetIndex in widgets.indices.reversed()) {
@@ -117,6 +120,34 @@ class MathTouchRouter(
             val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
             if (geometryTarget != null) {
                 return geometryTarget
+            }
+        }
+        return null
+    }
+
+    fun pickSearchTargetAt(point: Offset): MathWidgetPickTarget? {
+        val widgets = widgetsProvider()
+        val effectiveHitRadius = currentHitRadiusPx()
+        for (widgetIndex in widgets.indices.reversed()) {
+            val widget = widgets[widgetIndex]
+            if (!widget.hasSearchTargetObject()) {
+                continue
+            }
+            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
+            if (geometryTarget != null) {
+                return geometryTarget
+            }
+        }
+        return null
+    }
+
+    fun pickPointTargetAt(point: Offset): MathWidgetPickTarget? {
+        val widgets = widgetsProvider()
+        val effectiveHitRadius = currentHitRadiusPx()
+        for (widgetIndex in widgets.indices.reversed()) {
+            val widget = widgets[widgetIndex]
+            if (widget.hitTestPointObject(point, effectiveHitRadius)) {
+                return MathWidgetPickTarget.Widget(widget.id)
             }
         }
         return null
@@ -150,7 +181,7 @@ class MathTouchRouter(
                 moveMathWidgetAnchor(widget, activeAnchorHit!!, delta)
             }
             activeFrameHandle == MathWidgetFrameHandle.MOVE -> {
-                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                if (!widget.supportsFrameEditing()) {
                     return true
                 }
                 hasMoved = true
@@ -159,7 +190,7 @@ class MathTouchRouter(
                 moveMathWidgetBy(widget, delta)
             }
             activeFrameHandle == MathWidgetFrameHandle.ROTATE -> {
-                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                if (!widget.supportsFrameRotation()) {
                     return true
                 }
                 hasMoved = true
@@ -168,7 +199,7 @@ class MathTouchRouter(
                 rotated
             }
             activeFrameHandle != MathWidgetFrameHandle.NONE -> {
-                if (widget.interactionMode != MathWidgetInteractionMode.DIRECT) {
+                if (!widget.supportsFrameEditing()) {
                     return true
                 }
                 hasMoved = true
@@ -191,6 +222,7 @@ class MathTouchRouter(
         val currentIndex = widgets.indexOfFirst { it.id == activeWidgetId }
         val consumed = currentIndex in widgets.indices
         val tappedWidgetIndex = if (!cancelled && consumed && !hasMoved) currentIndex else null
+        val tappedToolType = activeToolType
         val keepFocus = consumed && !cancelled
         if (consumed) {
             val widget = widgets[currentIndex]
@@ -201,7 +233,7 @@ class MathTouchRouter(
             onFocusedWidgetChanged(currentIndex)
         }
         if (tappedWidgetIndex != null) {
-            onWidgetTapped(tappedWidgetIndex)
+            onWidgetTapped(tappedWidgetIndex, tappedToolType)
         }
         return consumed
     }
@@ -212,6 +244,12 @@ class MathTouchRouter(
         val rotationHandleOffset = currentRotationHandleOffsetPx()
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
+            if (widget.hitTestPointObject(documentPoint, effectiveHitRadius)) {
+                return widgetIndex to (MathWidgetFrameHandle.NONE to null)
+            }
+        }
+        for (widgetIndex in widgets.indices.reversed()) {
+            val widget = widgets[widgetIndex]
             val frameHandle = widget.hitTestFrameHandle(documentPoint, effectiveHitRadius, rotationHandleOffset = rotationHandleOffset)
             if (frameHandle != MathWidgetFrameHandle.NONE && (allowRotationHandleInteraction || frameHandle != MathWidgetFrameHandle.ROTATE)) {
                 return widgetIndex to (frameHandle to null)
@@ -220,8 +258,8 @@ class MathTouchRouter(
             val anchorHit = widget.hitTestKeyPoint(documentPoint, effectiveHitRadius)
             if (anchorHit != null) {
                 val obj = widget.geoObjects.getOrNull(anchorHit.objectIndex)
-                if (obj is com.lavacrafter.notes.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
-                    return widgetIndex to (MathWidgetFrameHandle.NONE to anchorHit)
+                if (obj is com.lavacrafter.notes.math.GeoObject.Point) {
+                    return widgetIndex to (MathWidgetFrameHandle.NONE to null)
                 }
             }
 
@@ -230,7 +268,7 @@ class MathTouchRouter(
                 return widgetIndex to when (geometryTarget) {
                     is MathWidgetPickTarget.PointOnLine -> MathWidgetFrameHandle.NONE to null
                     is MathWidgetPickTarget.Widget -> {
-                        if (widget.geoObjects.isEmpty()) {
+                        if (widget.isEmbedWidget() || widget.geoObjects.isEmpty()) {
                             MathWidgetFrameHandle.MOVE to null
                         } else {
                             MathWidgetFrameHandle.NONE to null
@@ -238,8 +276,8 @@ class MathTouchRouter(
                     }
                     is MathWidgetPickTarget.Anchor -> {
                         val obj = widget.geoObjects.getOrNull(geometryTarget.anchorHit.objectIndex)
-                        if (obj is com.lavacrafter.notes.math.GeoObject.Point && obj.constraintLineWidgetId == null) {
-                            MathWidgetFrameHandle.NONE to geometryTarget.anchorHit
+                        if (obj is com.lavacrafter.notes.math.GeoObject.Point) {
+                            MathWidgetFrameHandle.NONE to null
                         } else {
                             MathWidgetFrameHandle.NONE to null // Disable anchor drag for non-coordinate points/other geometry
                         }
@@ -252,6 +290,7 @@ class MathTouchRouter(
 
     private fun clearGestureState(clearFocus: Boolean = true) {
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        activeToolType = MotionEvent.TOOL_TYPE_UNKNOWN
         activeWidgetId = -1L
         activeFrameHandle = MathWidgetFrameHandle.NONE
         activeAnchorHit = null
@@ -262,5 +301,11 @@ class MathTouchRouter(
         if (clearFocus) {
             onFocusedWidgetChanged(null)
         }
+    }
+}
+
+private fun MathWidget.hasSearchTargetObject(): Boolean {
+    return geoObjects.any {
+        it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph
     }
 }

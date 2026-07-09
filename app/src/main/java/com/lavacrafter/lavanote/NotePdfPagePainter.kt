@@ -19,6 +19,12 @@ import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetRenderer
+import com.lavacrafter.notes.math.drawMathWidget
+import com.lavacrafter.notes.math.isRenderableOnMainNote
+import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
@@ -35,6 +41,7 @@ internal class NotePdfPagePainter(context: Context) {
     private val applicationContext = context.applicationContext
     private val inkRenderer = AndroidxInkHistoryRenderer()
     private val imageObjectRenderer = ImageObjectRenderer()
+    private val mathWidgetRenderer = MathWidgetRenderer()
     private val pdfiumBackend = PdfiumBackend(applicationContext)
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
@@ -46,6 +53,7 @@ internal class NotePdfPagePainter(context: Context) {
         canvas: Canvas,
         noteId: Long,
         drawingData: DrawingData,
+        mathWidgets: List<MathWidget>,
         pageLayout: PageLayout,
         pageSpec: PageSpec,
         canvasConfig: CanvasConfig,
@@ -77,6 +85,13 @@ internal class NotePdfPagePainter(context: Context) {
                     handlesByPath = handlesByPath,
                     outputScale = safeScale,
                 )
+                drawMathWidgets(
+                    canvas = canvas,
+                    pageLayout = pageLayout,
+                    pageSpec = pageSpec,
+                    mathWidgets = mathWidgets,
+                    embedOnly = true,
+                )
                 drawImageObjects(
                     canvas = canvas,
                     noteId = noteId,
@@ -97,6 +112,13 @@ internal class NotePdfPagePainter(context: Context) {
                     pageContents = pageContents,
                     imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
+                )
+                drawMathWidgets(
+                    canvas = canvas,
+                    pageLayout = pageLayout,
+                    pageSpec = pageSpec,
+                    mathWidgets = mathWidgets,
+                    embedOnly = false,
                 )
             } finally {
                 if (layerSaveCount >= 0) {
@@ -226,6 +248,37 @@ internal class NotePdfPagePainter(context: Context) {
         }
     }
 
+    private fun drawMathWidgets(
+        canvas: Canvas,
+        pageLayout: PageLayout,
+        pageSpec: PageSpec,
+        mathWidgets: List<MathWidget>,
+        embedOnly: Boolean,
+    ) {
+        val pageRect = pageLayout.pageRect(pageSpec)
+        val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.index, pageRect)
+            .filter { widget -> widget.isEmbedWidget() == embedOnly }
+        if (pageWidgets.isEmpty()) {
+            return
+        }
+        val visibleRect = RectF(pageRect)
+        val saveCount = canvas.save()
+        try {
+            canvas.translate(-pageRect.left, -pageRect.top)
+            canvas.clipRect(visibleRect)
+            pageWidgets.forEach { widget ->
+                canvas.drawMathWidget(
+                    widget = widget,
+                    viewport = visibleRect,
+                    zoom = 1f,
+                    renderer = mathWidgetRenderer,
+                )
+            }
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
+    }
+
     private fun drawPaperBackground(canvas: Canvas, pageWidth: Float, pageHeight: Float) {
         paperPaint.style = Paint.Style.FILL
         paperPaint.color = Color.WHITE
@@ -262,4 +315,27 @@ internal class NotePdfPagePainter(context: Context) {
             null
         }
     }
+}
+
+internal fun resolveRenderableMathWidgetsForPage(
+    mathWidgets: List<MathWidget>,
+    pageIndex: Int,
+    pageRect: RectF,
+): List<MathWidget> {
+    return resolveMathEmbedWidgets(mathWidgets).filter { widget ->
+        widget.isRenderableOnMainNote() && (
+            if (widget.isEmbedWidget()) {
+                rectsIntersect(widget.bounds, pageRect)
+            } else {
+                widget.matchesCanvasNotePage(pageIndex)
+            }
+        )
+    }
+}
+
+private fun rectsIntersect(left: RectF, right: RectF): Boolean {
+    return left.left < right.right &&
+        left.right > right.left &&
+        left.top < right.bottom &&
+        left.bottom > right.top
 }

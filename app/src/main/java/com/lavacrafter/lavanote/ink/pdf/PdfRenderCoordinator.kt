@@ -186,13 +186,30 @@ internal class PdfRenderCoordinator private constructor(
         )
     }
 
-    private var onSnapshotCached: ((PdfBitmapCacheKey) -> Unit)? = null
+    private val onSnapshotCachedListeners = LinkedHashSet<(PdfBitmapCacheKey) -> Unit>()
 
     val snapshotRevision: Long
         get() = snapshotRevisionCounter.get()
 
     fun setOnSnapshotCachedListener(listener: ((PdfBitmapCacheKey) -> Unit)?) {
-        onSnapshotCached = listener
+        synchronized(onSnapshotCachedListeners) {
+            onSnapshotCachedListeners.clear()
+            if (listener != null) {
+                onSnapshotCachedListeners += listener
+            }
+        }
+    }
+
+    fun addOnSnapshotCachedListener(listener: (PdfBitmapCacheKey) -> Unit) {
+        synchronized(onSnapshotCachedListeners) {
+            onSnapshotCachedListeners += listener
+        }
+    }
+
+    fun removeOnSnapshotCachedListener(listener: (PdfBitmapCacheKey) -> Unit) {
+        synchronized(onSnapshotCachedListeners) {
+            onSnapshotCachedListeners -= listener
+        }
     }
 
     private fun debugRenderLog(message: () -> String) {
@@ -992,7 +1009,8 @@ internal class PdfRenderCoordinator private constructor(
         debugRenderLog {
             "cachePut noteId=${snapshot.cacheKey.identity.noteId} page=${snapshot.cacheKey.identity.pageIndex} quality=${snapshot.cacheKey.quality} bitmap=${snapshot.renderWidthPx}x${snapshot.renderHeightPx} bytes=${snapshot.bitmap.byteCount} cache=${cacheSummary()}"
         }
-        onSnapshotCached?.invoke(snapshot.cacheKey)
+        val listeners = synchronized(onSnapshotCachedListeners) { onSnapshotCachedListeners.toList() }
+        listeners.forEach { listener -> listener(snapshot.cacheKey) }
     }
 
     private fun clearCache(

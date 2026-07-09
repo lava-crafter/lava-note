@@ -22,11 +22,14 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.os.Build
+import android.util.Log
 import android.view.MotionEvent
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.brush.Brush as InkBrush
 import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
@@ -250,10 +253,13 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
 
 object InkBackendFactory {
     private const val HISTORY_TILE_SIZE_PX = 512
-    private const val HISTORY_CACHE_MIN_KB = 32 * 1024 // Increased for more aggressive caching (was 16)
-    private const val HISTORY_CACHE_MAX_KB = 128 * 1024 // Increased for more aggressive caching (was 64)
+    private const val HISTORY_CACHE_MIN_KB = 64 * 1024 // Keep multi-scale zoom-out fallback tiles resident on lower-memory devices.
+    private const val HISTORY_CACHE_MAX_KB = 320 * 1024 // Allow high-memory tablets to retain visible high plus same-page fallback ladders.
 
-    private const val HISTORY_CACHE_FRACTION = 8
+    // A 512 MiB per-app heap is common on tablets; /8 kept history at 64 MiB and
+    // made fallback tiles churn. /2 gives those devices 256 MiB while still clamping
+    // low/high devices through HISTORY_CACHE_MIN_KB / HISTORY_CACHE_MAX_KB.
+    private const val HISTORY_CACHE_FRACTION = 2
 
     private data class SamsungHistoryTilePresentationQuirk(
         val publicDeviceName: String,
@@ -311,17 +317,26 @@ object InkBackendFactory {
 
     fun createHistoryRenderer(context: Context): InkHistoryRenderer {
         val activityManager = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val memoryClassKb = (activityManager?.memoryClass ?: 256) * 1024
-        val cacheSizeKb = (memoryClassKb / HISTORY_CACHE_FRACTION).coerceIn(HISTORY_CACHE_MIN_KB, HISTORY_CACHE_MAX_KB)
+        val memoryClassMb = activityManager?.memoryClass ?: 256
+        val memoryClassKb = memoryClassMb * 1024
+        val rawCacheSizeKb = memoryClassKb / HISTORY_CACHE_FRACTION
+        val cacheSizeKb = rawCacheSizeKb.coerceIn(HISTORY_CACHE_MIN_KB, HISTORY_CACHE_MAX_KB)
+        val presentationMode = resolveHistoryTilePresentationMode(
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+        )
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            Log.d(
+                LONG_NOTE_INK_EXPERIMENT_TAG,
+                "historyTileCacheConfig: memoryClassMb=$memoryClassMb memoryClassKb=$memoryClassKb rawCacheSizeKb=$rawCacheSizeKb cacheSizeKb=$cacheSizeKb minCacheKb=$HISTORY_CACHE_MIN_KB maxCacheKb=$HISTORY_CACHE_MAX_KB fraction=$HISTORY_CACHE_FRACTION tileSizePx=$HISTORY_TILE_SIZE_PX presentationMode=${presentationMode.logName} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT}",
+            )
+        }
         return RenderMemoryCoordinator.registerHistoryRenderer(
             TiledInkHistoryRenderer(
                 delegate = AndroidxInkHistoryRenderer(),
                 tileSizePx = HISTORY_TILE_SIZE_PX,
                 maxCacheSizeKb = cacheSizeKb,
-                presentationMode = resolveHistoryTilePresentationMode(
-                    manufacturer = Build.MANUFACTURER,
-                    model = Build.MODEL,
-                ),
+                presentationMode = presentationMode,
             )
         )
     }

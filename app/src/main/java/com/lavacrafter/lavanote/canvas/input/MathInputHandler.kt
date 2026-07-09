@@ -46,6 +46,10 @@ internal class MathInputHandler(
         return mathTouchRouter.pickTargetAt(point)
     }
 
+    fun pickSearchTargetAt(point: Offset): MathWidgetPickTarget? {
+        return mathTouchRouter.pickSearchTargetAt(point)
+    }
+
     fun onTouchEvent(event: MotionEvent): Boolean {
         return mathTouchRouter.onTouchEvent(event)
     }

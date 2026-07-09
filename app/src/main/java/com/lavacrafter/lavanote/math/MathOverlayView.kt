@@ -41,8 +41,8 @@ class MathOverlayView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
     private companion object {
-        const val BODY_BITMAP_CACHE_MAX_KB = 24 * 1024
-        const val BODY_BITMAP_MAX_SIDE_PX = 2048
+        const val BODY_BITMAP_CACHE_MAX_KB = 16 * 1024
+        const val BODY_BITMAP_MAX_SIDE_PX = 1536
     }
 
     private val transformMatrix = Matrix()
@@ -57,6 +57,7 @@ class MathOverlayView @JvmOverloads constructor(
         textAlign = Paint.Align.LEFT
         typeface = Typeface.create("Noto Sans", Typeface.NORMAL)
     }
+    private var presentedViewportTransformBase: CanvasViewportTransform? = null
 
     private data class ScreenPointCoordinateLabel(
         val screenPoint: Offset,
@@ -83,7 +84,62 @@ class MathOverlayView @JvmOverloads constructor(
             postInvalidate()
         }
 
+    fun setViewportTransformPresentation(presentedViewportTransform: CanvasViewportTransform?) {
+        if (presentedViewportTransform == null) {
+            presentedViewportTransformBase = null
+            pivotX = 0f
+            pivotY = 0f
+            scaleX = 1f
+            scaleY = 1f
+            translationX = 0f
+            translationY = 0f
+            return
+        }
+
+        val baseTransform = presentedViewportTransformBase ?: viewportTransform.also {
+            presentedViewportTransformBase = it
+        }
+        val scaleRatio = presentedViewportTransform.safeScale / baseTransform.safeScale
+        pivotX = 0f
+        pivotY = 0f
+        scaleX = scaleRatio
+        scaleY = scaleRatio
+        translationX = (
+            (baseTransform.screenOriginDocumentX - presentedViewportTransform.screenOriginDocumentX) *
+                presentedViewportTransform.safeScale.toDouble()
+            ).toFloat()
+        translationY = if (presentedViewportTransform.invertYAxis) {
+            (
+                (presentedViewportTransform.screenOriginDocumentY - baseTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        } else {
+            (
+                (baseTransform.screenOriginDocumentY - presentedViewportTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        }
+    }
+
     var showWidgetChrome: Boolean = true
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
+    var renderWidgetBody: Boolean = true
+        set(value) {
+            if (field == value) {
+                return
+            }
+            field = value
+            postInvalidate()
+        }
+
+    var renderEmbedBody: Boolean = true
         set(value) {
             if (field == value) {
                 return
@@ -121,17 +177,19 @@ class MathOverlayView @JvmOverloads constructor(
 
     var mathWidgets: List<MathWidget> = emptyList()
         set(value) {
-            val normalized = value.toList()
-            if (field == normalized) {
-                return
-            }
-            field = normalized
+            field = value.toList()
             postInvalidate()
         }
 
     var previewWidgets: List<MathWidget> = emptyList()
         set(value) {
-            val normalized = value.toList()
+            field = value.toList()
+            postInvalidate()
+        }
+
+    var hiddenWidgetIds: Set<Long> = emptySet()
+        set(value) {
+            val normalized = value.toSet()
             if (field == normalized) {
                 return
             }
@@ -182,19 +240,34 @@ class MathOverlayView @JvmOverloads constructor(
         canvas.concat(transformMatrix)
         try {
             widgets.forEachIndexed { index, widget ->
+                if (widget.id in hiddenWidgetIds) {
+                    return@forEachIndexed
+                }
                 val isSelected = index == selectedWidgetIndex
                 val isPreview = index == previewWidgetIndex
+                val showMeasurements = widget.measurementDisplayMode.shouldShowMeasurements(isSelected || isPreview)
                 val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(isSelected || isPreview)
                 drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, isSelected || isPreview, showAnchors || isSelected || isPreview, showWidgetChrome, false)
                 if (showPointCoordinates) {
                     collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
                 }
+                if (showMeasurements) {
+                    collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
+                    collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
+                    collectScreenFunctionEquationLabels(widget, visibleRect, screenPointLabels)
+                }
             }
             preview.forEach { widget ->
-                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(false)
-                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, false, false, showWidgetChrome, false)
+                val showMeasurements = widget.measurementDisplayMode.shouldShowMeasurements(true)
+                val showPointCoordinates = widget.measurementDisplayMode.shouldShowPointCoordinates(true)
+                drawWidget(canvas, widget, visibleRect, viewportTransform.safeScale, true, false, showWidgetChrome, false)
                 if (showPointCoordinates) {
                     collectScreenPointCoordinateLabels(widget, visibleRect, screenPointLabels)
+                }
+                if (showMeasurements) {
+                    collectScreenLineLengthLabels(widget, visibleRect, screenPointLabels)
+                    collectScreenCircleRadiusLabels(widget, visibleRect, screenPointLabels)
+                    collectScreenFunctionEquationLabels(widget, visibleRect, screenPointLabels)
                 }
             }
         } finally {
@@ -235,6 +308,88 @@ class MathOverlayView @JvmOverloads constructor(
         }
     }
 
+    private fun collectScreenLineLengthLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        outLabels: MutableList<ScreenPointCoordinateLabel>
+    ) {
+        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
+            return
+        }
+
+        widget.geoObjects.forEach { geoObject ->
+            val line = geoObject as? GeoObject.LineSegment ?: return@forEach
+            val lineStart = widget.contentToDocument(Offset(line.startX, line.startY))
+            val lineEnd = widget.contentToDocument(Offset(line.endX, line.endY))
+            if (!lineStart.x.isFinite() || !lineStart.y.isFinite() || !lineEnd.x.isFinite() || !lineEnd.y.isFinite()) {
+                return@forEach
+            }
+
+            val midpoint = Offset((lineStart.x + lineEnd.x) * 0.5f, (lineStart.y + lineEnd.y) * 0.5f)
+            val screenPoint = viewportTransform.documentToScreen(midpoint)
+            if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
+                return@forEach
+            }
+
+            val label = line.label?.takeIf { it.isNotBlank() }
+                ?: widget.label?.takeIf { it.isNotBlank() }
+                ?: "Line"
+            outLabels += ScreenPointCoordinateLabel(
+                screenPoint = screenPoint,
+                text = "($label, ${formatCoordinate(distance(lineStart, lineEnd))})"
+            )
+        }
+    }
+
+    private fun collectScreenCircleRadiusLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        outLabels: MutableList<ScreenPointCoordinateLabel>
+    ) {
+        if (!RectF.intersects(widget.bounds, visibleDocumentRect)) {
+            return
+        }
+
+        widget.geoObjects.forEach { geoObject ->
+            val circle = geoObject as? GeoObject.Circle ?: return@forEach
+            val center = widget.contentToDocument(Offset(circle.centerX, circle.centerY))
+            val radiusPoint = widget.contentToDocument(Offset(circle.centerX + circle.radius, circle.centerY))
+            if (!center.x.isFinite() || !center.y.isFinite() || !radiusPoint.x.isFinite() || !radiusPoint.y.isFinite()) {
+                return@forEach
+            }
+
+            val screenPoint = viewportTransform.documentToScreen(radiusPoint)
+            if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
+                return@forEach
+            }
+
+            outLabels += ScreenPointCoordinateLabel(
+                screenPoint = screenPoint,
+                text = "(r=${formatCoordinate(distance(center, radiusPoint))})"
+            )
+        }
+    }
+
+    private fun collectScreenFunctionEquationLabels(
+        widget: MathWidget,
+        visibleDocumentRect: RectF,
+        outLabels: MutableList<ScreenPointCoordinateLabel>
+    ) {
+        val visibleContentRect = widget.visibleContentRect(visibleDocumentRect) ?: return
+        widget.geoObjects.forEach { geoObject ->
+            val graph = geoObject as? GeoObject.FunctionGraph ?: return@forEach
+            val documentPoint = widget.functionLabelDocumentPoint(graph, visibleContentRect) ?: return@forEach
+            val screenPoint = viewportTransform.documentToScreen(documentPoint)
+            if (!screenPoint.x.isFinite() || !screenPoint.y.isFinite()) {
+                return@forEach
+            }
+            outLabels += ScreenPointCoordinateLabel(
+                screenPoint = screenPoint,
+                text = widget.equationLabel(graph)
+            )
+        }
+    }
+
     private fun drawScreenPointCoordinateLabels(canvas: Canvas, labels: List<ScreenPointCoordinateLabel>) {
         if (labels.isEmpty()) {
             return
@@ -270,45 +425,123 @@ class MathOverlayView @JvmOverloads constructor(
         showWidgetChrome: Boolean,
         showPointCoordinates: Boolean
     ) {
-        if (!RectF.intersects(widget.bounds, viewport)) {
+        if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.bounds, viewport)) {
             return
         }
 
-        val enableBodyBitmapCache = shouldUseBodyBitmapCache(widget, zoom)
-        val bitmap = if (enableBodyBitmapCache) {
-            val bodyScale = resolveBodyRenderScale(widget, zoom)
-            val densityDpi = resources.displayMetrics.densityDpi
-            val cacheKey = widget.bodyRenderCacheKey(bodyScale, densityDpi)
-            bodyBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled } ?: try {
-                renderer.renderBodyBitmap(widget, bodyScale)?.also { renderedBitmap ->
-                    if (renderedBitmap.width > 0 && renderedBitmap.height > 0 && bodyBitmapCache.get(cacheKey) == null) {
-                        bodyBitmapCache.put(cacheKey, renderedBitmap)
-                    }
-                }
-            } catch (throwable: Throwable) {
-                android.util.Log.w("MathOverlayView", "renderBodyBitmap failed for widget=${widget.id}", throwable)
-                null
-            }
-        } else {
-            null
-        }
-
-        if (bitmap != null && !bitmap.isRecycled) {
-            canvas.drawBitmap(bitmap, null, widget.bounds, bodyBitmapPaint)
-        } else {
+        if (renderWidgetBody && (renderEmbedBody || !widget.isEmbedWidget())) {
+            // Always render the body with the vector pipeline so geometry stays perfectly aligned
+            // with the document grid. The bitmap cache is kept in place for future use, but bypassed
+            // here because the cached path can introduce coordinate drift for math objects.
             renderer.drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
         }
 
-        renderer.drawChrome(
-            canvas = canvas,
-            widget = widget,
-            viewport = viewport,
-            zoom = zoom,
-            selected = selected,
-            showAnchors = showAnchors,
-            showWidgetChrome = showWidgetChrome,
-            showPointCoordinates = showPointCoordinates
+        if (showWidgetChrome) {
+            renderer.drawChrome(
+                canvas = canvas,
+                widget = widget,
+                viewport = viewport,
+                zoom = zoom,
+                selected = selected,
+                showAnchors = showAnchors,
+                showWidgetChrome = true,
+                showPointCoordinates = showPointCoordinates
+            )
+        }
+    }
+
+    private fun MathWidget.equationLabel(graph: GeoObject.FunctionGraph): String {
+        val expressionText = dependency
+            ?.takeIf { it.operation == MathEditorOperation.FUNCTION }
+            ?.expression
+            ?.takeIf { it.isNotBlank() }
+            ?: graph.expression
+        if ('=' in expressionText) {
+            return expressionText
+        }
+        val left = when (graph.orientation) {
+            GraphOrientation.Y_OF_X -> "y"
+            GraphOrientation.X_OF_Y -> "x"
+        }
+        return "$left=$expressionText"
+    }
+
+    private fun MathWidget.visibleContentRect(visibleDocumentRect: RectF): RectF? {
+        val mappedPoints = listOf(
+            Offset(visibleDocumentRect.left, visibleDocumentRect.top),
+            Offset(visibleDocumentRect.right, visibleDocumentRect.top),
+            Offset(visibleDocumentRect.left, visibleDocumentRect.bottom),
+            Offset(visibleDocumentRect.right, visibleDocumentRect.bottom)
+        ).mapNotNull { point -> documentToContent(point) }
+        if (mappedPoints.isEmpty()) {
+            return null
+        }
+        return RectF(
+            mappedPoints.minOf { it.x },
+            mappedPoints.minOf { it.y },
+            mappedPoints.maxOf { it.x },
+            mappedPoints.maxOf { it.y }
         )
+    }
+
+    private fun MathWidget.functionLabelDocumentPoint(
+        graph: GeoObject.FunctionGraph,
+        visibleContentRect: RectF
+    ): Offset? {
+        if (visibleContentRect.width() <= 0f || visibleContentRect.height() <= 0f) {
+            return null
+        }
+        val normalized = normalizeMathExpression(graph.expression, graph.variableName)
+        val expression = buildExpression(normalized, graph.variableName) ?: return null
+        val contentPoint = when (graph.orientation) {
+            GraphOrientation.Y_OF_X -> findVisibleFunctionPoint(
+                start = visibleContentRect.left,
+                end = visibleContentRect.right,
+                dependentMin = visibleContentRect.top,
+                dependentMax = visibleContentRect.bottom
+            ) { axisValue ->
+                evaluateExpression(expression, graph.variableName, axisValue)
+            }?.let { (x, y) -> Offset(x, y) }
+            GraphOrientation.X_OF_Y -> findVisibleFunctionPoint(
+                start = visibleContentRect.top,
+                end = visibleContentRect.bottom,
+                dependentMin = visibleContentRect.left,
+                dependentMax = visibleContentRect.right
+            ) { axisValue ->
+                evaluateExpression(expression, graph.variableName, axisValue)
+            }?.let { (y, x) -> Offset(x, y) }
+        } ?: return null
+        return contentToDocument(contentPoint)
+    }
+
+    private fun findVisibleFunctionPoint(
+        start: Float,
+        end: Float,
+        dependentMin: Float,
+        dependentMax: Float,
+        evaluate: (Float) -> Float?
+    ): Pair<Float, Float>? {
+        if (!start.isFinite() || !end.isFinite() || end <= start) {
+            return null
+        }
+        val sampleCount = 81
+        val midpoint = (start + end) * 0.5f
+        var bestPoint: Pair<Float, Float>? = null
+        var bestScore = Float.POSITIVE_INFINITY
+        for (index in 0 until sampleCount) {
+            val ratio = index.toFloat() / (sampleCount - 1).toFloat()
+            val axisValue = start + (end - start) * ratio
+            val dependentValue = evaluate(axisValue) ?: continue
+            if (!dependentValue.isFinite() || dependentValue !in dependentMin..dependentMax) {
+                continue
+            }
+            val score = abs(axisValue - midpoint)
+            if (score < bestScore) {
+                bestScore = score
+                bestPoint = axisValue to dependentValue
+            }
+        }
+        return bestPoint
     }
 
     private fun resolveBodyRenderScale(widget: MathWidget, zoom: Float): Float {
@@ -328,4 +561,15 @@ class MathOverlayView @JvmOverloads constructor(
         val projectedMaxSide = max(widget.bounds.width(), widget.bounds.height()) * zoom.coerceAtLeast(0.001f)
         return projectedMaxSide <= BODY_BITMAP_MAX_SIDE_PX
     }
+}
+
+private fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
+    val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
+        geoObject is GeoObject.FunctionGraph ||
+            (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
+    }
+    return rendersBeyondStoredBounds &&
+        backgroundColor == Color.TRANSPARENT &&
+        !gridVisible &&
+        !axisVisible
 }
