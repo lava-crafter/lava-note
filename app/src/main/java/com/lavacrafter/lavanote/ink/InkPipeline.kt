@@ -250,8 +250,8 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
 
 object InkBackendFactory {
     private const val HISTORY_TILE_SIZE_PX = 512
-    private const val HISTORY_CACHE_MIN_KB = 32 * 1024 // Increased for more aggressive caching (was 16)
-    private const val HISTORY_CACHE_MAX_KB = 128 * 1024 // Increased for more aggressive caching (was 64)
+    private const val HISTORY_CACHE_MIN_KB = 64 * 1024 // Keep multi-scale zoom-out fallback tiles resident on lower-memory devices.
+    private const val HISTORY_CACHE_MAX_KB = 192 * 1024 // Allow high-memory tablets to retain stable, medium, and low scale tiles together.
 
     private const val HISTORY_CACHE_FRACTION = 8
 

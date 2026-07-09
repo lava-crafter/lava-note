@@ -41,12 +41,13 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 class TiledInkHistoryRenderer(
     private val delegate: InkHistoryRenderer,
     private val tileSizePx: Int,
-    maxCacheSizeKb: Int,
+    private val maxCacheSizeKb: Int,
     private val scaleBucketStep: Float = 0.125f,
     private val presentationMode: PresentationMode = PresentationMode.LEGACY,
 ) : InkHistoryRenderer {
@@ -92,7 +93,14 @@ class TiledInkHistoryRenderer(
         private const val TILE_SOURCE_EDGE_GUARD_PX = 4
         private const val MAX_PRIORITY_SYNCHRONOUS_TILES = 4
         private const val MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES = 4
+        private const val MAX_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES = 2
         private const val VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER = 0.5f
+        private const val PREFETCH_MEDIUM_SCALE_RATIO_THRESHOLD = 0.75f
+        private const val PREFETCH_LOW_SCALE_RATIO_THRESHOLD = 0.5f
+        private const val PREFETCH_MEDIUM_SCREEN_OVERSCAN_MULTIPLIER = 1.5f
+        private const val PREFETCH_LOW_SCREEN_OVERSCAN_MULTIPLIER = 3.0f
+        private const val MAX_MEDIUM_PREFETCH_SYNCHRONOUS_TILES = 8
+        private const val MAX_LOW_PREFETCH_SYNCHRONOUS_TILES = 12
         private const val RETIRED_DISPLAY_BITMAP_MIN_RENDER_FRAME_AGE = 3L
         private const val LOW_MEMORY_RETIRED_DISPLAY_BITMAP_MIN_RENDER_FRAME_AGE = 2L
     }
@@ -100,7 +108,7 @@ class TiledInkHistoryRenderer(
         val fallbackKey: TileFallbackKey,
     )
 
-    private data class TileFallbackKey(
+    private data class TileReuseContextKey(
         val backgroundRendererType: String,
         val backgroundRevision: Long,
         val pageContentsSignature: Int,
@@ -108,11 +116,6 @@ class TiledInkHistoryRenderer(
         val hiddenStrokeIdsHash: Int,
         val canvasWidthBits: Int,
         val canvasHeightBits: Int,
-        val scaleBucketBits: Int,
-        val tileX: Int,
-        val tileY: Int,
-        val tileDocWidthBits: Int,
-        val tileDocHeightBits: Int,
         val documentWidthBits: Int,
         val documentHeightBits: Int,
         val pageGapBits: Int,
@@ -122,10 +125,25 @@ class TiledInkHistoryRenderer(
         val drawingDataIdentityHash: Int,
     )
 
+    private data class TileFallbackKey(
+        val reuseContextKey: TileReuseContextKey,
+        val scaleBucketBits: Int,
+        val tileX: Int,
+        val tileY: Int,
+        val tileDocWidthBits: Int,
+        val tileDocHeightBits: Int,
+    )
+
     private data class TileSnapshot(
         val bitmap: Bitmap,
         val renderedStrokeIds: Set<Int>,
         val contentRevision: Long,
+        val coreDocumentRect: RectF,
+        val renderDocumentRect: RectF,
+        val scaleBucket: Float,
+        val tileX: Int,
+        val tileY: Int,
+        val reuseContextKey: TileReuseContextKey,
     )
 
     private data class ObtainedTileSnapshot(
@@ -164,6 +182,12 @@ class TiledInkHistoryRenderer(
 
     private data class ViewportCatchUpPriorityPlan(
         val tileCoordinates: Set<Pair<Int, Int>>,
+        val synchronousTileBudget: Int,
+    )
+
+    private data class PrefetchCoverageTier(
+        val label: String,
+        val overscanMultiplier: Float,
         val synchronousTileBudget: Int,
     )
 
@@ -271,6 +295,7 @@ class TiledInkHistoryRenderer(
         val settled = !(state.isInteracting || state.viewportScaleUnsettled || state.deferCacheMisses)
         val visibleBounds = RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat())
         val viewportCatchUpActive = state.pdfZoomingOutActive || state.viewportScaleUnsettled
+        val stableScaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
         val visibleTiles = HistoryTileGeometry.planVisibleTiles(
             visibleDocumentRect = clippedVisibleDocumentRect,
             documentBounds = documentBounds,
@@ -300,6 +325,24 @@ class TiledInkHistoryRenderer(
             frameId = renderState.historyFrameId,
             advancesRetireAging = true,
         )
+        val zoomUncoveredPatchPlan = if (useCachedTilesOnly && suppressNewTileRenders && stableScaleBucket > scaleBucket + 0.0001f) {
+            drawZoomOutReusedCachedTiles(
+                canvas = canvas,
+                state = renderState,
+                visibleDocumentRect = clippedVisibleDocumentRect,
+                visibleBounds = visibleBounds,
+                documentBounds = documentBounds,
+                currentVisibleTiles = visibleTiles,
+                currentScaleBucket = scaleBucket,
+                stableScaleBucket = stableScaleBucket,
+                snapToPixels = settled,
+            )
+        } else {
+            ViewportCatchUpPriorityPlan(
+                tileCoordinates = emptySet(),
+                synchronousTileBudget = 0,
+            )
+        }
         val requiredVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
         val renderedVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
         val skippedTiles = ArrayList<HistoryRenderTile>()
@@ -340,12 +383,17 @@ class TiledInkHistoryRenderer(
             } else {
                 shouldRenderViewportCatchUpTile(renderState)
             }
-            val priorityTile = useCachedTilesOnly &&
-                !suppressNewTileRenders &&
-                prioritySynchronousTiles < prioritySynchronousTileBudget &&
-                (shouldRenderPriorityTile(renderState, tileStrokeIds) || viewportCatchUpTile)
+            val zoomUncoveredPatchTile = useCachedTilesOnly &&
+                suppressNewTileRenders &&
+                (tile.tileX to tile.tileY) in zoomUncoveredPatchPlan.tileCoordinates
+            val priorityTile = zoomUncoveredPatchTile || (
+                useCachedTilesOnly &&
+                    !suppressNewTileRenders &&
+                    prioritySynchronousTiles < prioritySynchronousTileBudget &&
+                    (shouldRenderPriorityTile(renderState, tileStrokeIds) || viewportCatchUpTile)
+                )
             debugHistoryTileLog {
-                "historyTilePlan: frame=${state.historyFrameId} mode=${presentationMode.logName} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile useCachedTilesOnly=$useCachedTilesOnly settled=$settled"
+                "historyTilePlan: frame=${state.historyFrameId} mode=${presentationMode.logName} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile zoomUncoveredPatchTile=$zoomUncoveredPatchTile useCachedTilesOnly=$useCachedTilesOnly settled=$settled"
             }
             val obtained = obtainTileBitmap(
                 state = renderState,
@@ -781,52 +829,34 @@ class TiledInkHistoryRenderer(
                 diagnostics = RenderPassDiagnostics(),
             )
         }
-        val nearbyVisibleBounds = RectF(
+        val baseVisibleBounds = RectF(
             0f,
             0f,
             clippedVisibleDocumentRect.width() * prefetchState.viewportTransform.safeScale,
             clippedVisibleDocumentRect.height() * prefetchState.viewportTransform.safeScale,
         )
-        val nearbyDocumentRect = expandVisibleDocumentRectForNearbyViewportCatchUp(
-            visibleDocumentRect = clippedVisibleDocumentRect,
-            documentBounds = documentBounds,
-            viewportTransform = prefetchState.viewportTransform,
-            visibleBounds = nearbyVisibleBounds,
+        val prefetchedTileCoordinates = visibleTiles.mapTo(linkedSetOf()) { it.tileX to it.tileY }
+        val coverageTiers = prefetchCoverageTiers(
+            scaleBucket = scaleBucket,
+            viewportScale = prefetchState.viewportTransform.safeScale,
         )
-        if (nearbyDocumentRect == clippedVisibleDocumentRect) {
-            return
+        debugHistoryTileLog {
+            "historyTilePrefetchTiers: frame=${prefetchState.historyFrameId} scaleBucket=$scaleBucket viewportScale=${prefetchState.viewportTransform.safeScale} tiers=${coverageTiers.joinToString(prefix = "[", postfix = "]") { "${it.label}@overscan=${it.overscanMultiplier},budget=${it.synchronousTileBudget}" }}"
         }
-        val nearbyBounds = expandVisibleBoundsForNearbyViewportCatchUp(nearbyVisibleBounds)
-        val visibleTileCoordinates = visibleTiles.mapTo(hashSetOf()) { it.tileX to it.tileY }
-        rankViewportCatchUpPriorityTiles(
-            visibleTiles = HistoryTileGeometry.planVisibleTiles(
-                visibleDocumentRect = nearbyDocumentRect,
+        coverageTiers.forEach { tier ->
+            prefetchExpandedViewportTiles(
+                state = prefetchState,
+                visibleDocumentRect = clippedVisibleDocumentRect,
+                visibleBounds = baseVisibleBounds,
                 documentBounds = documentBounds,
-                viewportTransform = prefetchState.viewportTransform,
                 scaleBucket = scaleBucket,
-                tileSizePx = tileSizePx,
-                snapToPixels = false,
-            ).filter { tile ->
-                (tile.tileX to tile.tileY) !in visibleTileCoordinates &&
-                    RectF.intersects(tile.screenRect, nearbyBounds)
-            },
-            bounds = nearbyBounds,
-        )
-            .take(MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES)
-            .forEach { tile ->
-                debugHistoryTileLog {
-                    "historyTilePrefetchNearby: frame=${prefetchState.historyFrameId} ${tileSummary(tile)}"
-                }
-                obtainTileBitmap(
-                    state = prefetchState,
-                    tile = tile,
-                    documentBounds = documentBounds,
-                    scaleBucket = scaleBucket,
-                    strokeDrawer = null,
-                    allowSynchronousRender = true,
-                    diagnostics = RenderPassDiagnostics(),
-                )
-            }
+                prefetchedTileCoordinates = prefetchedTileCoordinates,
+                tier = tier,
+            )
+        }
+        historyTileExperimentLog {
+            "historyTilePrefetchSummary: frame=${prefetchState.historyFrameId} scaleBucket=$scaleBucket cacheSizeKb=${cache.size()}/${cache.maxSize()} cacheByScale=${cacheScaleSummary()} prefetchedCoordinates=${prefetchedTileCoordinates.size}"
+        }
     }
 
     override fun clearCache() {
@@ -1007,7 +1037,7 @@ class TiledInkHistoryRenderer(
             latestTileKeyByFallbackKey[key.fallbackKey] = key
         }
         historyTileExperimentLog {
-            "historyTileCachePut: frame=${state.historyFrameId} path=renderedCurrent ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} oldFp=${bitmapFingerprintOrNone(replacedSnapshot?.bitmap)} new=${bitmapSummary(tileSnapshot.bitmap)} newFp=${bitmapFingerprint(tileSnapshot.bitmap)} snapshotRevision=${tileSnapshot.contentRevision} stateRevision=${state.contentRevision}"
+            "historyTileCachePut: frame=${state.historyFrameId} path=renderedCurrent ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} oldFp=${bitmapFingerprintOrNone(replacedSnapshot?.bitmap)} new=${bitmapSummary(tileSnapshot.bitmap)} newFp=${bitmapFingerprint(tileSnapshot.bitmap)} snapshotRevision=${tileSnapshot.contentRevision} stateRevision=${state.contentRevision} cacheSizeKb=${cache.size()}/${cache.maxSize()} cacheByScale=${cacheScaleSummary()}"
         }
         state.historyTileInvalidation?.onTileRendered(
             tileX = tile.tileX,
@@ -1212,15 +1242,128 @@ class TiledInkHistoryRenderer(
         )
     }
 
+    private fun prefetchCoverageTiers(
+        scaleBucket: Float,
+        viewportScale: Float,
+    ): List<PrefetchCoverageTier> {
+        val safeViewportScale = viewportScale.coerceAtLeast(0.001f)
+        val scaleRatio = scaleBucket / safeViewportScale
+        val tiers = ArrayList<PrefetchCoverageTier>(3)
+        tiers += PrefetchCoverageTier(
+            label = "nearby",
+            overscanMultiplier = VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER,
+            synchronousTileBudget = MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES,
+        )
+        if (scaleRatio <= PREFETCH_MEDIUM_SCALE_RATIO_THRESHOLD + 0.0001f) {
+            tiers += PrefetchCoverageTier(
+                label = "medium",
+                overscanMultiplier = PREFETCH_MEDIUM_SCREEN_OVERSCAN_MULTIPLIER,
+                synchronousTileBudget = MAX_MEDIUM_PREFETCH_SYNCHRONOUS_TILES,
+            )
+        }
+        if (scaleRatio <= PREFETCH_LOW_SCALE_RATIO_THRESHOLD + 0.0001f) {
+            tiers += PrefetchCoverageTier(
+                label = "far",
+                overscanMultiplier = PREFETCH_LOW_SCREEN_OVERSCAN_MULTIPLIER,
+                synchronousTileBudget = MAX_LOW_PREFETCH_SYNCHRONOUS_TILES,
+            )
+        }
+        return tiers
+    }
+
+    private fun prefetchExpandedViewportTiles(
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+        visibleBounds: RectF,
+        documentBounds: RectF,
+        scaleBucket: Float,
+        prefetchedTileCoordinates: MutableSet<Pair<Int, Int>>,
+        tier: PrefetchCoverageTier,
+    ) {
+        val expandedDocumentRect = expandVisibleDocumentRectForOverscan(
+            visibleDocumentRect = visibleDocumentRect,
+            documentBounds = documentBounds,
+            viewportTransform = state.viewportTransform,
+            visibleBounds = visibleBounds,
+            overscanMultiplier = tier.overscanMultiplier,
+        )
+        if (expandedDocumentRect == visibleDocumentRect) {
+            debugHistoryTileLog {
+                "historyTilePrefetchTierSkip: frame=${state.historyFrameId} tier=${tier.label} reason=no_document_expansion scaleBucket=$scaleBucket visibleRange=${visibleDocumentRect} overscan=${tier.overscanMultiplier}"
+            }
+            return
+        }
+        val expandedBounds = expandVisibleBoundsForOverscan(
+            visibleBounds = visibleBounds,
+            overscanMultiplier = tier.overscanMultiplier,
+        )
+        val tierCandidateTiles = HistoryTileGeometry.planVisibleTiles(
+            visibleDocumentRect = expandedDocumentRect,
+            documentBounds = documentBounds,
+            viewportTransform = state.viewportTransform,
+            scaleBucket = scaleBucket,
+            tileSizePx = tileSizePx,
+            snapToPixels = false,
+        ).filter { tile ->
+            (tile.tileX to tile.tileY) !in prefetchedTileCoordinates &&
+                RectF.intersects(tile.screenRect, expandedBounds)
+        }
+        if (tierCandidateTiles.isEmpty()) {
+            debugHistoryTileLog {
+                "historyTilePrefetchTierSkip: frame=${state.historyFrameId} tier=${tier.label} reason=no_candidates scaleBucket=$scaleBucket expandedRange=${expandedDocumentRect} expandedBounds=$expandedBounds prefetched=${prefetchedTileCoordinates.size}"
+            }
+            return
+        }
+        val selectedTiles = rankViewportCatchUpPriorityTiles(
+            visibleTiles = tierCandidateTiles,
+            bounds = expandedBounds,
+        ).take(tier.synchronousTileBudget)
+        debugHistoryTileLog {
+            "historyTilePrefetchTier: frame=${state.historyFrameId} tier=${tier.label} scaleBucket=$scaleBucket overscan=${tier.overscanMultiplier} budget=${tier.synchronousTileBudget} candidates=${tierCandidateTiles.size} candidateRange=${tierCandidateTiles.tileRangeSummary()} selected=${selectedTiles.size} selectedRange=${selectedTiles.tileRangeSummary()} expandedRange=$expandedDocumentRect expandedBounds=$expandedBounds"
+        }
+        selectedTiles
+            .forEach { tile ->
+                debugHistoryTileLog {
+                    "historyTilePrefetch${tier.label.replaceFirstChar(Char::uppercaseChar)}: frame=${state.historyFrameId} ${tileSummary(tile)} scaleBucket=$scaleBucket"
+                }
+                prefetchedTileCoordinates += tile.tileX to tile.tileY
+                obtainTileBitmap(
+                    state = state,
+                    tile = tile,
+                    documentBounds = documentBounds,
+                    scaleBucket = scaleBucket,
+                    strokeDrawer = null,
+                    allowSynchronousRender = true,
+                    diagnostics = RenderPassDiagnostics(),
+                )
+            }
+    }
+
     private fun expandVisibleDocumentRectForNearbyViewportCatchUp(
         visibleDocumentRect: RectF,
         documentBounds: RectF,
         viewportTransform: CanvasViewportTransform,
         visibleBounds: RectF,
     ): RectF {
+        return expandVisibleDocumentRectForOverscan(
+            visibleDocumentRect = visibleDocumentRect,
+            documentBounds = documentBounds,
+            viewportTransform = viewportTransform,
+            visibleBounds = visibleBounds,
+            overscanMultiplier = VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER,
+        )
+    }
+
+    private fun expandVisibleDocumentRectForOverscan(
+        visibleDocumentRect: RectF,
+        documentBounds: RectF,
+        viewportTransform: CanvasViewportTransform,
+        visibleBounds: RectF,
+        overscanMultiplier: Float,
+    ): RectF {
         val safeScale = viewportTransform.safeScale.coerceAtLeast(0.001f)
-        val horizontalPaddingDocument = (visibleBounds.width() * VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER) / safeScale
-        val verticalPaddingDocument = (visibleBounds.height() * VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER) / safeScale
+        val horizontalPaddingDocument = (visibleBounds.width() * overscanMultiplier) / safeScale
+        val verticalPaddingDocument = (visibleBounds.height() * overscanMultiplier) / safeScale
         return RectF(
             (visibleDocumentRect.left - horizontalPaddingDocument).coerceAtLeast(documentBounds.left),
             (visibleDocumentRect.top - verticalPaddingDocument).coerceAtLeast(documentBounds.top),
@@ -1230,8 +1373,18 @@ class TiledInkHistoryRenderer(
     }
 
     private fun expandVisibleBoundsForNearbyViewportCatchUp(visibleBounds: RectF): RectF {
-        val horizontalPadding = visibleBounds.width() * VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER
-        val verticalPadding = visibleBounds.height() * VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER
+        return expandVisibleBoundsForOverscan(
+            visibleBounds = visibleBounds,
+            overscanMultiplier = VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER,
+        )
+    }
+
+    private fun expandVisibleBoundsForOverscan(
+        visibleBounds: RectF,
+        overscanMultiplier: Float,
+    ): RectF {
+        val horizontalPadding = visibleBounds.width() * overscanMultiplier
+        val verticalPadding = visibleBounds.height() * overscanMultiplier
         return RectF(
             visibleBounds.left - horizontalPadding,
             visibleBounds.top - verticalPadding,
@@ -1668,9 +1821,69 @@ class TiledInkHistoryRenderer(
                 ),
                 renderedStrokeIds = renderedStrokeIds,
                 contentRevision = state.contentRevision,
+                coreDocumentRect = RectF(tile.documentRect),
+                renderDocumentRect = RectF(renderDocumentRect),
+                scaleBucket = scaleBucket,
+                tileX = tile.tileX,
+                tileY = tile.tileY,
+                reuseContextKey = key.fallbackKey.reuseContextKey,
             )
         } finally {
             scratchBitmapPool.recycle(scratchBitmap)
+        }
+    }
+
+    private fun isSnapshotCurrentForReuse(
+        state: InkHistoryRenderState,
+        snapshot: TileSnapshot,
+    ): Boolean {
+        val invalidation = state.historyTileInvalidation
+        return if (invalidation != null) {
+            !invalidation.isTileDirty(
+                tileX = snapshot.tileX,
+                tileY = snapshot.tileY,
+                tileDocumentRect = snapshot.coreDocumentRect,
+                scaleBucket = snapshot.scaleBucket,
+                snapshotContentRevision = snapshot.contentRevision,
+            )
+        } else {
+            snapshot.contentRevision == state.contentRevision
+        }
+    }
+
+    private fun documentRectToScreenRect(
+        documentRect: RectF,
+        viewportTransform: CanvasViewportTransform,
+        snapToPixels: Boolean,
+    ): RectF {
+        val scale = viewportTransform.safeScale.toDouble()
+        val screenLeft = (documentRect.left - viewportTransform.screenOriginDocumentX) * scale
+        val screenRight = (documentRect.right - viewportTransform.screenOriginDocumentX) * scale
+        val (screenTop, screenBottom) = if (viewportTransform.invertYAxis) {
+            Pair(
+                (viewportTransform.screenOriginDocumentY - documentRect.bottom) * scale,
+                (viewportTransform.screenOriginDocumentY - documentRect.top) * scale,
+            )
+        } else {
+            Pair(
+                (documentRect.top - viewportTransform.screenOriginDocumentY) * scale,
+                (documentRect.bottom - viewportTransform.screenOriginDocumentY) * scale,
+            )
+        }
+        return if (snapToPixels) {
+            RectF(
+                round(screenLeft).toFloat(),
+                round(screenTop).toFloat(),
+                round(screenRight).toFloat(),
+                round(screenBottom).toFloat(),
+            )
+        } else {
+            RectF(
+                screenLeft.toFloat(),
+                screenTop.toFloat(),
+                screenRight.toFloat(),
+                screenBottom.toFloat(),
+            )
         }
     }
 
@@ -1851,8 +2064,134 @@ class TiledInkHistoryRenderer(
         }
     }
 
+    private fun drawZoomOutReusedCachedTiles(
+        canvas: Canvas,
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+        visibleBounds: RectF,
+        documentBounds: RectF,
+        currentVisibleTiles: List<HistoryRenderTile>,
+        currentScaleBucket: Float,
+        stableScaleBucket: Float,
+        snapToPixels: Boolean,
+    ): ViewportCatchUpPriorityPlan {
+        val (documentWidthPx, documentHeightPx) = resolveTileDocumentDimensions(state, visibleDocumentRect)
+        val reuseContextKey = buildTileReuseContextKey(
+            state = state,
+            documentWidthPx = documentWidthPx,
+            documentHeightPx = documentHeightPx,
+        )
+        val reusableSnapshots = synchronized(cache) {
+            cache.snapshot().values
+                .asSequence()
+                .filter { snapshot ->
+                    !snapshot.bitmap.isRecycled &&
+                        snapshot.reuseContextKey == reuseContextKey &&
+                        snapshot.scaleBucket <= stableScaleBucket + 0.0001f &&
+                        RectF.intersects(snapshot.coreDocumentRect, visibleDocumentRect) &&
+                        isSnapshotCurrentForReuse(state, snapshot)
+                }
+                .sortedWith(
+                    compareByDescending<TileSnapshot> { it.scaleBucket }
+                        .thenBy { it.tileX }
+                        .thenBy { it.tileY }
+                )
+                .toList()
+        }
+        val uncoveredVisibleTiles = currentVisibleTiles.filterNot { tile ->
+            isDocumentRectCoveredByReusableSnapshots(
+                documentRect = tile.documentRect,
+                reusableSnapshots = reusableSnapshots,
+            ) || hasExactCurrentTileSnapshot(
+                state = state,
+                tile = tile,
+                documentBounds = documentBounds,
+                scaleBucket = currentScaleBucket,
+            )
+        }
+        val patchTiles = rankViewportCatchUpPriorityTiles(
+            visibleTiles = uncoveredVisibleTiles,
+            bounds = visibleBounds,
+        ).take(MAX_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES)
+        debugHistoryTileLog {
+            val reusableCountByScale = reusableSnapshots.groupingBy { it.scaleBucket }.eachCount()
+            "historyTileZoomReusePass: frame=${state.historyFrameId} mode=${presentationMode.logName} sourceScaleBucket<=$stableScaleBucket currentScaleBucket=$currentScaleBucket reused=${reusableSnapshots.size} reusedByScale=$reusableCountByScale visibleCurrent=${currentVisibleTiles.size} visibleCurrentRange=${currentVisibleTiles.tileRangeSummary()} uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredVisibleRange=${uncoveredVisibleTiles.tileRangeSummary()} patchBudget=$MAX_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES patchSelected=${patchTiles.size} patchRange=${patchTiles.tileRangeSummary()} viewportRect=$visibleDocumentRect"
+        }
+
+        if (reusableSnapshots.isNotEmpty()) {
+            val saveCount = canvas.save()
+            try {
+                canvas.clipRect(visibleBounds)
+                reusableSnapshots.forEach { snapshot ->
+                    val destinationRect = documentRectToScreenRect(
+                        documentRect = snapshot.coreDocumentRect,
+                        viewportTransform = state.viewportTransform,
+                        snapToPixels = snapToPixels,
+                    )
+                    val sourceRect = coreSourceRect(
+                        coreDocumentRect = snapshot.coreDocumentRect,
+                        renderDocumentRect = snapshot.renderDocumentRect,
+                        bitmap = snapshot.bitmap,
+                    )
+                    val drawParams = when {
+                        sourceRect.isEmpty || destinationRect.width() <= 0f || destinationRect.height() <= 0f -> null
+                        !RectF.intersects(destinationRect, visibleBounds) -> null
+                        else -> visibleTileDrawParams(
+                            sourceRect = sourceRect,
+                            destinationRect = destinationRect,
+                            visibleBounds = visibleBounds,
+                        )
+                    } ?: return@forEach
+                    drawVisibleTileBitmap(
+                        canvas = canvas,
+                        bitmap = snapshot.bitmap,
+                        sourceRect = drawParams.sourceRect,
+                        destinationRect = drawParams.destinationRect,
+                    )
+                    debugHistoryTileLog {
+                        "historyTileZoomReuseDraw: frame=${state.historyFrameId} mode=${presentationMode.logName} tile=(${snapshot.tileX},${snapshot.tileY}) sourceScaleBucket=${snapshot.scaleBucket} coreDocRect=${snapshot.coreDocumentRect} sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect}"
+                    }
+                }
+            } finally {
+                canvas.restoreToCount(saveCount)
+            }
+        }
+
+        if (patchTiles.isNotEmpty()) {
+            debugHistoryTileLog {
+                "historyTileZoomUncoveredPatch: frame=${state.historyFrameId} mode=${presentationMode.logName} budget=$MAX_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES selected=${patchTiles.size} selectedRange=${patchTiles.tileRangeSummary()} uncoveredBefore=${uncoveredVisibleTiles.size} currentScaleBucket=$currentScaleBucket stableScaleBucket=$stableScaleBucket"
+            }
+        }
+
+        return ViewportCatchUpPriorityPlan(
+            tileCoordinates = patchTiles.mapTo(linkedSetOf()) { it.tileX to it.tileY },
+            synchronousTileBudget = patchTiles.size,
+        )
+    }
+
+    private fun isDocumentRectCoveredByReusableSnapshots(
+        documentRect: RectF,
+        reusableSnapshots: List<TileSnapshot>,
+    ): Boolean {
+        return reusableSnapshots.any { snapshot ->
+            snapshot.coreDocumentRect.left <= documentRect.left + 0.001f &&
+                snapshot.coreDocumentRect.top <= documentRect.top + 0.001f &&
+                snapshot.coreDocumentRect.right >= documentRect.right - 0.001f &&
+                snapshot.coreDocumentRect.bottom >= documentRect.bottom - 0.001f
+        }
+    }
+
     internal fun retiredDisplayBitmapCountForTest(): Int {
         return retiredDisplayBitmaps.size
+    }
+
+    private fun cacheScaleSummary(): Map<Float, Int> {
+        return synchronized(cache) {
+            cache.snapshot().values
+                .groupingBy { it.scaleBucket }
+                .eachCount()
+                .toSortedMap()
+        }
     }
 
     private fun logHistoryTile(message: String) {
@@ -2096,19 +2435,42 @@ class TiledInkHistoryRenderer(
         tileX: Int,
         tileY: Int
     ): TileKey {
+        val (documentWidthPx, documentHeightPx) = resolveTileDocumentDimensions(state, renderDocumentRect)
+        return TileKey(
+            fallbackKey = TileFallbackKey(
+                reuseContextKey = buildTileReuseContextKey(state, documentWidthPx, documentHeightPx),
+                scaleBucketBits = scaleBucket.toBits(),
+                tileX = tileX,
+                tileY = tileY,
+                tileDocWidthBits = renderDocumentRect.width().toBits(),
+                tileDocHeightBits = renderDocumentRect.height().toBits(),
+            )
+        )
+    }
+
+    private fun resolveTileDocumentDimensions(state: InkHistoryRenderState, fallbackRenderDocumentRect: RectF): Pair<Float, Float> {
         val pageLayout = state.pageLayout
         val canvasDimensions = state.canvasDimensions
         val documentWidthPx = pageLayout?.documentWidthPx
             ?: canvasDimensions?.width?.toFloat()
             ?: state.canvasConfig.dimensions?.width?.toFloat()
-            ?: renderDocumentRect.right
+            ?: fallbackRenderDocumentRect.right
         val documentHeightPx = pageLayout?.documentHeightPx
             ?: canvasDimensions?.height?.toFloat()
             ?: state.canvasConfig.dimensions?.height?.toFloat()
-            ?: renderDocumentRect.bottom
+            ?: fallbackRenderDocumentRect.bottom
+        return documentWidthPx to documentHeightPx
+    }
+
+    private fun buildTileReuseContextKey(
+        state: InkHistoryRenderState,
+        documentWidthPx: Float,
+        documentHeightPx: Float,
+    ): TileReuseContextKey {
+        val pageLayout = state.pageLayout
+        val canvasDimensions = state.canvasDimensions
         val backgroundRenderer = state.pageBackgroundRenderer
-        return TileKey(
-            fallbackKey = TileFallbackKey(
+        return TileReuseContextKey(
             backgroundRendererType = backgroundRenderer::class.qualifiedName ?: backgroundRenderer::class.java.name,
             backgroundRevision = if (state.renderPageBackgrounds) backgroundRenderer.cacheRevision else 0L,
             pageContentsSignature = pageLayout?.renderSignature ?: if (state.renderPageBackgrounds) state.pageContents.hashCode() else 0,
@@ -2116,11 +2478,6 @@ class TiledInkHistoryRenderer(
             hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
             canvasWidthBits = canvasDimensions?.width?.toFloat()?.toBits() ?: 0,
             canvasHeightBits = canvasDimensions?.height?.toFloat()?.toBits() ?: 0,
-            scaleBucketBits = scaleBucket.toBits(),
-            tileX = tileX,
-            tileY = tileY,
-            tileDocWidthBits = renderDocumentRect.width().toBits(),
-            tileDocHeightBits = renderDocumentRect.height().toBits(),
             documentWidthBits = documentWidthPx.toBits(),
             documentHeightBits = documentHeightPx.toBits(),
             pageGapBits = state.pageGapPx.toBits(),
@@ -2128,7 +2485,6 @@ class TiledInkHistoryRenderer(
             invertYAxis = state.viewportTransform.invertYAxis,
             noteIdHash = state.noteId?.hashCode() ?: 0,
             drawingDataIdentityHash = state.drawingData?.let { System.identityHashCode(it) } ?: 0,
-            )
         )
     }
 

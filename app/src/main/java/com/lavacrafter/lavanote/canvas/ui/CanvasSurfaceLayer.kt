@@ -249,12 +249,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.externalInvalidationDisabled = true
             view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             view.setInteracting(renderState.isTransforming)
-            renderState.historyPresentationTransform?.let { presentedTransform ->
-                view.setViewportTransformPresentation(presentedTransform)
-                callbacks.onHistoryCanvasViewCreated(view)
-                return@AndroidView
-            }
-
             view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
             if (renderState.appliedLoadVersion != renderState.loadVersion) {

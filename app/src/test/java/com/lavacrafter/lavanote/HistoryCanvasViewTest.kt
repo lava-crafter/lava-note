@@ -392,6 +392,34 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun prefetchHistoryCacheExpandsIdleZoomOutScaleLadder() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+
+        view.prefetchHistoryCache(
+            state = InkHistoryRenderState(
+                drawingData = null,
+                hiddenStrokeIds = emptySet(),
+                allowInteractiveTileMissRenders = false,
+                canvasConfig = CanvasConfig(),
+                canvasDimensions = Size(400, 100),
+                pageLayout = null,
+                pageGapPx = 0f,
+                viewportTransform = CanvasViewportTransform(scale = 8f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 8f,
+                historyRenderScaleBucket = 8f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                contentRevision = 0L,
+                pageBackgroundRenderer = com.lavacrafter.notes.ink.PageBackgroundRenderer(RuntimeEnvironment.getApplication()),
+            ),
+            renderScaleBuckets = listOf(8f),
+        )
+
+        assertEquals(listOf(8f, 6f, 4f), historyRenderer.prefetchStates.mapNotNull { it.historyRenderScaleBucket })
+        assertEquals(listOf(8f, 6f, 4f), historyRenderer.prefetchStates.mapNotNull { it.renderScaleBucket })
+    }
+
+    @Test
     fun appendTileMutationDisabledByDefaultBuildFlag() {
         val view = testHistoryCanvasView()
         setPrivateField(
@@ -538,6 +566,20 @@ class HistoryCanvasViewTest {
             strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         ) {
             onRender?.invoke()
+        }
+    }
+
+    private class RecordingPrefetchHistoryRenderer : InkHistoryRenderer {
+        val prefetchStates = mutableListOf<InkHistoryRenderState>()
+
+        override fun render(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ) = Unit
+
+        override fun prefetch(state: InkHistoryRenderState) {
+            prefetchStates += state
         }
     }
 

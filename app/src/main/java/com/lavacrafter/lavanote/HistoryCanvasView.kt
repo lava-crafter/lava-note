@@ -524,17 +524,36 @@ class HistoryCanvasView : View {
     }
 
     fun prefetchHistoryCache(renderScaleBuckets: Collection<Float>) {
-        snapshotRenderState()?.let { state ->
-            prefetchHistoryCache(state, renderScaleBuckets)
+        val state = snapshotRenderState()
+        if (state == null) {
+            logDebug("historyPrefetch: skip reason=no_snapshot_state requestedScales=$renderScaleBuckets")
+            return
         }
+        logDebug(
+            "historyPrefetch: snapshot requestedScales=$renderScaleBuckets viewportScale=${state.viewportTransform.safeScale} renderScaleBucket=${state.renderScaleBucket} historyRenderScaleBucket=${state.historyRenderScaleBucket} viewportRect=${state.viewportRect} interacting=${state.isInteracting} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} viewportGeneration=${state.viewportGeneration}"
+        )
+        prefetchHistoryCache(state, renderScaleBuckets)
     }
 
     fun prefetchHistoryCache(state: InkHistoryRenderState, renderScaleBuckets: Collection<Float>) {
-        val normalizedBuckets = renderScaleBuckets.map { it.coerceAtLeast(0.001f) }.distinct()
-        if (normalizedBuckets.isEmpty()) {
+        if (!isStableForIdleHistoryPrefetch(state)) {
+            logDebug(
+                "historyPrefetch: skip reason=unstable viewportScale=${state.viewportTransform.safeScale} renderScaleBucket=${state.renderScaleBucket} historyRenderScaleBucket=${state.historyRenderScaleBucket} interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} viewportGeneration=${state.viewportGeneration}"
+            )
             return
         }
+        val normalizedBuckets = expandIdleHistoryPrefetchScaleBuckets(renderScaleBuckets)
+        if (normalizedBuckets.isEmpty()) {
+            logDebug("historyPrefetch: skip reason=no_normalized_scales requestedScales=$renderScaleBuckets")
+            return
+        }
+        logDebug(
+            "historyPrefetch: dispatch requestedScales=$renderScaleBuckets expandedScales=$normalizedBuckets viewportScale=${state.viewportTransform.safeScale} renderScaleBucket=${state.renderScaleBucket} historyRenderScaleBucket=${state.historyRenderScaleBucket} viewportRect=${state.viewportRect} interacting=${state.isInteracting} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} viewportGeneration=${state.viewportGeneration}"
+        )
         normalizedBuckets.forEach { scaleBucket ->
+            logDebug(
+                "historyPrefetch: invoke scaleBucket=$scaleBucket viewportRect=${state.viewportRect} baseRenderScaleBucket=${state.renderScaleBucket} baseHistoryRenderScaleBucket=${state.historyRenderScaleBucket}"
+            )
             historyRenderer.prefetch(
                 state.copy(
                     renderScaleBucket = scaleBucket,
@@ -542,6 +561,29 @@ class HistoryCanvasView : View {
                 )
             )
         }
+    }
+
+    private fun isStableForIdleHistoryPrefetch(state: InkHistoryRenderState): Boolean {
+        return !state.isInteracting &&
+            !state.isFastScrolling &&
+            !state.pdfZoomingOutActive &&
+            !state.viewportScaleUnsettled
+    }
+
+    private fun expandIdleHistoryPrefetchScaleBuckets(renderScaleBuckets: Collection<Float>): List<Float> {
+        if (renderScaleBuckets.isEmpty()) {
+            return emptyList()
+        }
+        val expanded = linkedSetOf<Float>()
+        renderScaleBuckets
+            .asSequence()
+            .map { it.coerceAtLeast(0.001f) }
+            .forEach { scaleBucket ->
+                expanded += scaleBucket
+                expanded += (scaleBucket * 0.75f).coerceAtLeast(0.001f)
+                expanded += (scaleBucket * 0.5f).coerceAtLeast(0.001f)
+            }
+        return expanded.toList()
     }
 
     fun addStroke(stroke: com.lavacrafter.notes.manager.Stroke) {

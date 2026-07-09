@@ -447,6 +447,164 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun zoomingOutReusesStableScaleCachedTilesAndPatchesSmallUncoveredBudget() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(400, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(400, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(0f, 0f, 400f, 100f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        val zoomCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = zoomCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                allowInteractiveTileMissRenders = true,
+                isInteracting = true,
+                pdfZoomingOutActive = true,
+                viewportScaleUnsettled = true,
+                canvasDimensions = Size(400, 100),
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 0.5f,
+                viewportRect = RectF(0f, 0f, 400f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(zoomCanvas.drawBitmapCalls.isNotEmpty())
+        assertEquals(2, diagnostics?.renderedCurrentCount)
+        assertEquals(0, diagnostics?.cacheMissSkipCount)
+        assertTrue(delegate.renderedViewportRects.size <= 2)
+    }
+
+    @Test
+    fun zoomingOutDoesNotReuseDirtyStableScaleCachedTilesButPatchesCurrentTiles() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(200, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(0f, 0f, 200f, 100f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        tracker.recordDirtyRects(
+            dirtyRects = listOf(RectF(0f, 0f, 200f, 100f)),
+            contentRevision = 1L,
+        )
+        val zoomCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = zoomCanvas,
+            state = renderState(
+                contentRevision = 1L,
+                tracker = tracker,
+                allowInteractiveTileMissRenders = true,
+                isInteracting = true,
+                pdfZoomingOutActive = true,
+                viewportScaleUnsettled = true,
+                canvasDimensions = Size(200, 100),
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 0.5f,
+                viewportRect = RectF(0f, 0f, 400f, 100f),
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isNotEmpty())
+        assertTrue(delegate.renderedViewportRects.size <= 2)
+        assertTrue(zoomCanvas.drawBitmapCalls.isNotEmpty())
+    }
+
+    @Test
+    fun zoomingOutReusesLowerScalePrefetchedTilesBeyondStableViewportCoverage() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(400, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(800, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(0f, 0f, 400f, 100f),
+            ),
+        )
+        renderer.prefetch(
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(800, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 0.5f,
+                viewportRect = RectF(0f, 0f, 400f, 100f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        val zoomCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(400, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = zoomCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                allowInteractiveTileMissRenders = true,
+                isInteracting = true,
+                pdfZoomingOutActive = true,
+                viewportScaleUnsettled = true,
+                canvasDimensions = Size(800, 100),
+                viewportTransform = CanvasViewportTransform(scale = 0.625f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 0.625f,
+                viewportRect = RectF(0f, 0f, 640f, 100f),
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.size <= 2)
+        assertTrue(zoomCanvas.drawBitmapCalls.any { it.dst.left >= 249f && it.dst.right > 300f })
+    }
+
+    @Test
     fun prefetchWarmsVisibleAndNearbyTilesAfterSettle() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
@@ -770,6 +928,7 @@ class TiledInkHistoryRendererTest {
         canvasDimensions: Size = Size(200, 100),
         viewportTransform: CanvasViewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
         renderScaleBucket: Float = 1f,
+        historyRenderScaleBucket: Float = renderScaleBucket,
         viewportRect: RectF = RectF(0f, 0f, 200f, 100f),
         pageContents: List<PageContentData> = emptyList(),
         imageObjects: List<ImageObjectData> = emptyList(),
@@ -786,6 +945,7 @@ class TiledInkHistoryRendererTest {
             pageGapPx = 0f,
             viewportTransform = viewportTransform,
             renderScaleBucket = renderScaleBucket,
+            historyRenderScaleBucket = historyRenderScaleBucket,
             viewportRect = RectF(viewportRect),
             isInteracting = isInteracting,
             isFastScrolling = isFastScrolling,
