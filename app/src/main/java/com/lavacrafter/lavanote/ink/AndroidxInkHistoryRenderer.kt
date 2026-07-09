@@ -45,8 +45,10 @@ data class InkHistoryRenderState(
     val pageGapPx: Float,
     val viewportTransform: CanvasViewportTransform,
     val renderScaleBucket: Float? = null,
+    val historyRenderScaleBucket: Float? = renderScaleBucket,
     val viewportRect: RectF?,
     val isInteracting: Boolean = false,
+    val rawInteracting: Boolean = isInteracting,
     val scrollVelocityY: Float = 0f,
     val scrollDirection: ScrollDirection = ScrollDirection.None,
     val isFastScrolling: Boolean = false,
@@ -92,6 +94,9 @@ data class HistoryTileFrameDiagnostics(
     val scaleUnsettled: Boolean,
     val zoomOut: Boolean,
     val viewportRect: RectF?,
+    val fallback075Count: Int = 0,
+    val fallback05Count: Int = 0,
+    val zoomPatchBudgetUsed: Int = 0,
 )
 
 data class HistoryTileAppendMutation(
@@ -113,6 +118,10 @@ interface InkHistoryRenderer {
     )
 
     fun prefetch(state: InkHistoryRenderState) {
+    }
+
+    fun hasPendingPrefetchWork(): Boolean {
+        return false
     }
 
     fun clearCache() {
@@ -148,6 +157,16 @@ internal interface TileLocalStrokeAppender {
 
 @OptIn(ExperimentalInkCustomBrushApi::class)
 class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRenderer, TileLocalStrokeAppender {
+    private companion object {
+        private const val VERBOSE_STROKE_DRAW_LOG_SAMPLE_RATE = 16
+        private var strokeDrawLogCounter = 0
+
+        private fun shouldSampleStrokeDrawLog(): Boolean {
+            strokeDrawLogCounter += 1
+            return strokeDrawLogCounter == 1 || strokeDrawLogCounter % VERBOSE_STROKE_DRAW_LOG_SAMPLE_RATE == 0
+        }
+    }
+
     private val strokeRenderer = CanvasStrokeRenderer.create()
     private val imageObjectRenderer = ImageObjectRenderer()
 
@@ -670,7 +689,10 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
         localDocumentOriginX: Double,
         localDocumentOriginY: Double,
     ) {
-        if ((!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) || stroke.coordinateSpace != StrokeCoordinateSpace.PageLocal) {
+        if ((!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) ||
+            stroke.coordinateSpace != StrokeCoordinateSpace.PageLocal ||
+            !shouldSampleStrokeDrawLog()
+        ) {
             return
         }
         Log.d(

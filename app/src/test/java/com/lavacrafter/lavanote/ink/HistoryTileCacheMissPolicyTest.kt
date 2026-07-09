@@ -37,6 +37,8 @@ class HistoryTileCacheMissPolicyTest {
                 deferCacheMisses = true,
             ).shouldUseCachedHistoryTilesOnly()
         )
+        assertTrue(renderState(viewportScaleUnsettled = true).shouldUseCachedHistoryTilesOnly())
+        assertTrue(renderState(pdfZoomingOutActive = true).shouldUseCachedHistoryTilesOnly())
     }
 
     @Test
@@ -71,6 +73,8 @@ class HistoryTileCacheMissPolicyTest {
         allowInteractiveTileMissRenders: Boolean = false,
         isInteracting: Boolean = false,
         deferCacheMisses: Boolean = false,
+        pdfZoomingOutActive: Boolean = false,
+        viewportScaleUnsettled: Boolean = false,
         viewportRect: RectF? = RectF(0f, 0f, 200f, 100f),
         pageLayout: PageLayout? = null,
     ): InkHistoryRenderState {
@@ -89,6 +93,8 @@ class HistoryTileCacheMissPolicyTest {
             contentRevision = 0L,
             pageBackgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication()),
             deferCacheMisses = deferCacheMisses,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
         )
     }
 }

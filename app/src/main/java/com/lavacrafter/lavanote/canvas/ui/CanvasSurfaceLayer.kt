@@ -33,8 +33,6 @@ import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.HistoryCanvasRenderInputs
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
-import com.lavacrafter.notes.PageBackgroundRenderInputs
-import com.lavacrafter.notes.PageBackgroundView
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
@@ -155,7 +153,7 @@ internal data class CanvasSurfaceRenderState(
 internal data class CanvasSurfaceCallbacks(
     val onAppliedLoadVersionChange: (Int) -> Unit,
     val onRequestHistoryRedraw: (reason: String, immediate: Boolean) -> Unit,
-    val onPageBackgroundViewCreated: (PageBackgroundView?) -> Unit,
+    val onPageBackgroundCanvasViewCreated: (HistoryCanvasView?) -> Unit,
     val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
     val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
@@ -184,27 +182,74 @@ internal fun BoxScope.CanvasSurfaceLayer(
 ) {
     val callbacksState = rememberUpdatedState(callbacks)
     val embedWidgets = mathState.currentMathPageWidgets.filter { widget -> widget.isEmbedWidget() }
+    val backgroundDrawingData = androidx.compose.runtime.remember { DrawingData() }
 
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            PageBackgroundView(ctx).apply {
+            HistoryCanvasView(ctx).apply {
+                setBackgroundColor(Color.rgb(232, 232, 234))
+                isClickable = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                externalInvalidationDisabled = true
+                applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData))
+                callbacks.onPageBackgroundCanvasViewCreated(this)
+            }
+        },
+        update = { view ->
+            view.setViewportTransformPresentation(null)
+            view.setInteracting(renderState.isTransforming)
+            val changed = view.applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData))
+            if (renderState.appliedLoadVersion != renderState.loadVersion || changed || renderState.isTransforming) {
+                view.invalidate()
+            }
+            callbacks.onPageBackgroundCanvasViewCreated(view)
+        }
+    )
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            MathOverlayView(ctx).apply {
                 setBackgroundColor(Color.TRANSPARENT)
                 isClickable = false
                 isFocusable = false
                 isFocusableInTouchMode = false
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                applyRenderInputs(pageBackgroundRenderInputs(contentState, renderState, embedWidgets))
-                callbacks.onPageBackgroundViewCreated(this)
+                renderWidgetBody = true
+                renderEmbedBody = true
+                showWidgetChrome = false
+                this.viewportTransform = renderState.viewportTransform
+                this.viewportRect = renderState.viewportRect
+                mathWidgets = embedWidgets
             }
         },
         update = { view ->
-            view.setViewportTransformPresentation(null)
-            val changed = view.applyRenderInputs(pageBackgroundRenderInputs(contentState, renderState, embedWidgets))
-            if (renderState.appliedLoadVersion != renderState.loadVersion || changed || renderState.isTransforming) {
-                view.invalidate()
+            if (renderState.isTransforming) {
+                view.setViewportTransformPresentation(renderState.viewportTransform)
+                return@AndroidView
             }
-            callbacks.onPageBackgroundViewCreated(view)
+
+            view.setViewportTransformPresentation(null)
+            view.visibility = if (embedWidgets.isNotEmpty()) android.view.View.VISIBLE else android.view.View.INVISIBLE
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.translationX = 0f
+            view.translationY = 0f
+            view.pivotX = 0f
+            view.pivotY = 0f
+            view.renderWidgetBody = true
+            view.renderEmbedBody = true
+            view.showWidgetChrome = false
+            view.viewportTransform = renderState.viewportTransform
+            view.viewportRect = renderState.viewportRect
+            view.mathWidgets = embedWidgets
+            view.selectedWidgetIndex = null
+            view.previewWidgetIndex = null
+            view.showAnchors = false
+            view.invalidate()
         }
     )
 
@@ -452,24 +497,26 @@ private fun historyCanvasRenderInputs(
     )
 }
 
-private fun pageBackgroundRenderInputs(
+private fun backgroundHistoryCanvasRenderInputs(
     contentState: CanvasSurfaceContentState,
     renderState: CanvasSurfaceRenderState,
-    embedWidgets: List<MathWidget>,
-): PageBackgroundRenderInputs {
-    return PageBackgroundRenderInputs(
-        drawingData = contentState.drawingData,
+    backgroundDrawingData: DrawingData,
+): HistoryCanvasRenderInputs {
+    return HistoryCanvasRenderInputs(
+        drawingData = backgroundDrawingData,
+        allowInteractiveTileMissRenders = false,
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
         viewportTransform = renderState.viewportTransform,
         renderScaleBucket = renderState.viewportTransform.safeScale,
+        renderPageBackgrounds = true,
         viewportRect = renderState.viewportRect,
         pageLayout = contentState.pageLayout,
         pageGapPx = contentState.canvasPageGapPx,
         noteId = contentState.noteId,
         pageContents = contentState.pageContents,
+        imageObjects = emptyList(),
         noteContentFileStore = contentState.noteContentFileStore,
-        embedWidgets = embedWidgets,
     )
 }
 

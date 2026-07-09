@@ -127,7 +127,7 @@ fun CanvasScreen(
     val selectionOverlayViewRef = viewRefs.selectionOverlayViewRef
     val inProgressViewRef = viewRefs.inProgressViewRef
     val lowLatencyHostRef = viewRefs.lowLatencyHostRef
-    val pageBackgroundViewRef = viewRefs.pageBackgroundViewRef
+    val pageBackgroundCanvasViewRef = viewRefs.pageBackgroundCanvasViewRef
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
     val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
@@ -295,7 +295,12 @@ fun CanvasScreen(
         if (interacting) {
             PdfRenderCoordinator.shared(context)?.cancelViewportHighQualityWork(noteId)
         }
+        pageBackgroundCanvasViewRef.value?.setInteracting(interacting)
         historyCanvasViewRef.value?.setInteracting(interacting)
+        if (!interacting) {
+            pageBackgroundCanvasViewRef.value?.postInvalidateOnAnimation()
+            historyCanvasViewRef.value?.postInvalidateOnAnimation()
+        }
     }
 
     fun beginViewportTouchInteraction() {
@@ -493,7 +498,7 @@ fun CanvasScreen(
                         .indexOfFirst { it.id == widgetId }
                         .takeIf { it >= 0 }
                 }
-            pageBackgroundViewRef.value?.invalidate()
+            pageBackgroundCanvasViewRef.value?.invalidate()
             mathOverlayBridge.onWidgetsChanged()
         }
     }
@@ -902,7 +907,7 @@ fun CanvasScreen(
                 selectedMathWidgetIndex = insertedWidgets
                     .indexOfFirst { it.id == upsertResult.selectedWidgetId }
                     .takeIf { it >= 0 }
-                pageBackgroundViewRef.value?.invalidate()
+                pageBackgroundCanvasViewRef.value?.invalidate()
                 mathOverlayBridge.onWidgetsChanged()
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
@@ -1203,7 +1208,7 @@ fun CanvasScreen(
                             session.historyRedrawScheduler.requestRedraw(reason)
                         }
                     },
-                    onPageBackgroundViewCreated = { pageBackgroundViewRef.value = it },
+                    onPageBackgroundCanvasViewCreated = { pageBackgroundCanvasViewRef.value = it },
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
                     onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },

@@ -1,14 +1,32 @@
 package com.lavacrafter.notes.ink.image
 
 class ImageRenderCoordinator private constructor() {
-    private var onSnapshotCachedListener: (() -> Unit)? = null
+    private val onSnapshotCachedListeners = LinkedHashSet<() -> Unit>()
 
     fun setOnSnapshotCachedListener(listener: (() -> Unit)?) {
-        onSnapshotCachedListener = listener
+        synchronized(onSnapshotCachedListeners) {
+            onSnapshotCachedListeners.clear()
+            if (listener != null) {
+                onSnapshotCachedListeners += listener
+            }
+        }
+    }
+
+    fun addOnSnapshotCachedListener(listener: () -> Unit) {
+        synchronized(onSnapshotCachedListeners) {
+            onSnapshotCachedListeners += listener
+        }
+    }
+
+    fun removeOnSnapshotCachedListener(listener: () -> Unit) {
+        synchronized(onSnapshotCachedListeners) {
+            onSnapshotCachedListeners -= listener
+        }
     }
 
     fun notifySnapshotCached() {
-        onSnapshotCachedListener?.invoke()
+        val listeners = synchronized(onSnapshotCachedListeners) { onSnapshotCachedListeners.toList() }
+        listeners.forEach { listener -> listener() }
     }
 
     companion object {
