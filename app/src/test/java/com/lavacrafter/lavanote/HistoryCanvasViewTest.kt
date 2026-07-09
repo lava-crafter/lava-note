@@ -392,7 +392,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun prefetchHistoryCacheExpandsIdleZoomOutScaleLadder() {
+    fun prefetchHistoryCacheRunsProgressiveCurrentAndHalfScaleBatches() {
         val historyRenderer = RecordingPrefetchHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
 
@@ -415,8 +415,11 @@ class HistoryCanvasViewTest {
             renderScaleBuckets = listOf(8f),
         )
 
-        assertEquals(listOf(8f, 6f, 4f), historyRenderer.prefetchStates.mapNotNull { it.historyRenderScaleBucket })
-        assertEquals(listOf(8f, 6f, 4f), historyRenderer.prefetchStates.mapNotNull { it.renderScaleBucket })
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertEquals(listOf(8f, 4f), historyRenderer.prefetchStates.mapNotNull { it.historyRenderScaleBucket })
+        assertEquals(listOf(8f, 4f), historyRenderer.prefetchStates.mapNotNull { it.renderScaleBucket })
     }
 
     @Test
