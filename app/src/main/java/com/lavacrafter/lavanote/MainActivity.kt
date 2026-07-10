@@ -137,19 +137,29 @@ class MainActivity : ComponentActivity() {
                                 mathRefreshToken = mathRefreshToken,
                                 onNavigateToMathPage = { returnTarget ->
                                     backStackEntry.savedStateHandle[MATH_EMBED_RETURN_TARGET_STATE_KEY] = returnTarget
-                                    navController.navigate("math/$noteId")
+                                    navController.navigate(
+                                        "math/$noteId/${returnTarget.workspaceId}/${returnTarget.workspacePageId}"
+                                    )
                                 },
                                 onNavigateBack = { navController.popBackStack() },
                                 onPreviewPathUpdated = { previewPath: String? -> updatePreviewPath(noteId, previewPath) },
                             )
                         }
                         composable(
-                            route = "math/{noteId}",
-                            arguments = listOf(navArgument("noteId") { type = NavType.LongType })
+                            route = "math/{noteId}/{workspaceId}/{workspacePageId}",
+                            arguments = listOf(
+                                navArgument("noteId") { type = NavType.LongType },
+                                navArgument("workspaceId") { type = NavType.LongType },
+                                navArgument("workspacePageId") { type = NavType.LongType },
+                            )
                         ) { backStackEntry ->
                             val noteId = backStackEntry.arguments?.getLong("noteId") ?: return@composable
+                            val workspaceId = backStackEntry.arguments?.getLong("workspaceId") ?: return@composable
+                            val workspacePageId = backStackEntry.arguments?.getLong("workspacePageId") ?: return@composable
                             MathPageScreen(
                                 noteId = noteId,
+                                workspaceId = workspaceId,
+                                workspacePageId = workspacePageId,
                                 contentRepository = contentRepository,
                                 returnTarget = navController.previousBackStackEntry
                                     ?.savedStateHandle

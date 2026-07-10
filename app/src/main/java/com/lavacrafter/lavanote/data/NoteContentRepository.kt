@@ -199,6 +199,107 @@ class NoteContentRepository(
         }
     }
 
+    override suspend fun loadMathWorkspaces(noteId: Long): List<MathWorkspaceData> = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock { sharedContentStore.readMathWorkspaces(noteId) }
+    }
+
+    override suspend fun loadMathWorkspacePages(noteId: Long, workspaceId: Long): List<MathWorkspacePageData> = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock { sharedContentStore.readMathWorkspacePages(noteId, workspaceId) }
+    }
+
+    override suspend fun ensureDefaultMathWorkspacePage(noteId: Long): MathWorkspacePageData = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock { sharedContentStore.ensureDefaultMathWorkspace(noteId) }
+    }
+
+    override suspend fun createMathWorkspace(noteId: Long, name: String): MathWorkspaceData = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock { sharedContentStore.createMathWorkspace(noteId, name) }
+    }
+
+    override suspend fun createMathWorkspacePage(
+        noteId: Long,
+        workspaceId: Long,
+        name: String?,
+    ): MathWorkspacePageData = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock { sharedContentStore.createMathWorkspacePage(noteId, workspaceId, name) }
+    }
+
+    override suspend fun loadMathWorkspaceWidgets(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+    ): List<MathWidget> = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            sharedContentStore.readMathWorkspaceWidgets(noteId).filter {
+                it.workspaceId == workspaceId && it.workspacePageId == workspacePageId
+            }
+        }
+    }
+
+    override suspend fun saveMathWorkspaceWidgets(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        widgets: List<MathWidget>,
+    ): String? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            sharedContentStore.writeWorkspacePageWidgets(noteId, workspaceId, workspacePageId, widgets)
+            val activeBranchId = branchStore.activeBranchId(noteId)
+            val pages = branchPageContentStore.loadPageContents(noteId, activeBranchId)
+            val resolvedWidgets = loadResolvedMathWidgets(noteId, activeBranchId, pages)
+            val strokes = strokeBranchStore.readMergedStrokes(noteId, activeBranchId)
+            try {
+                generatePreview(noteId, strokes, resolvedWidgets)
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) throw t
+                android.util.Log.w(TAG, "generatePreview for math workspace save failed noteId=$noteId", t)
+                null
+            }
+        }
+    }
+
+    override suspend fun deleteMathWorkspace(
+        noteId: Long,
+        workspaceId: Long,
+        confirmReferencedEmbeds: Boolean,
+    ): MathWorkspaceDeleteResult = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val branches = branchStore.ensureBranches(noteId)
+            val referenceCount = branches.sumOf { branch ->
+                branchMathEmbedStore.referencesWorkspacePage(noteId, branch.branchId, workspaceId).size
+            }
+            if (referenceCount > 0 && !confirmReferencedEmbeds) {
+                return@withLock MathWorkspaceDeleteResult(false, referenceCount, requiresConfirmation = true)
+            }
+            branches.forEach { branch ->
+                branchMathEmbedStore.deleteWorkspaceReferences(noteId, branch.branchId, workspaceId)
+            }
+            sharedContentStore.deleteMathWorkspaceSource(noteId, workspaceId)
+            MathWorkspaceDeleteResult(true, referenceCount)
+        }
+    }
+
+    override suspend fun deleteMathWorkspacePage(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        confirmReferencedEmbeds: Boolean,
+    ): MathWorkspaceDeleteResult = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val branches = branchStore.ensureBranches(noteId)
+            val referenceCount = branches.sumOf { branch ->
+                branchMathEmbedStore.referencesWorkspacePage(noteId, branch.branchId, workspaceId, workspacePageId).size
+            }
+            if (referenceCount > 0 && !confirmReferencedEmbeds) {
+                return@withLock MathWorkspaceDeleteResult(false, referenceCount, requiresConfirmation = true)
+            }
+            branches.forEach { branch ->
+                branchMathEmbedStore.deleteWorkspaceReferences(noteId, branch.branchId, workspaceId, workspacePageId)
+            }
+            sharedContentStore.deleteMathWorkspacePageSource(noteId, workspaceId, workspacePageId)
+            MathWorkspaceDeleteResult(true, referenceCount)
+        }
+    }
+
     override fun noteContentFileStore(): NoteContentFileStore = fileStore
 
     override suspend fun loadPageContents(noteId: Long): List<PageContentData> = withContext(Dispatchers.IO) {

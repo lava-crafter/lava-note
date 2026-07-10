@@ -980,11 +980,14 @@ fun CanvasScreen(
             onNavigateToMathPage(
                 MathEmbedReturnTarget(
                     noteId = noteId,
+                    branchId = documentState.activeNoteBranchId,
+                    notePageId = pageLayout?.pageIdForIndex(currentPageIndex) ?: 0L,
+                    workspaceId = targetEmbedWidget?.workspaceId ?: DEFAULT_MATH_WORKSPACE_ID,
+                    workspacePageId = targetEmbedWidget?.workspacePageId ?: DEFAULT_MATH_WORKSPACE_PAGE_ID,
                     notePageIndex = currentPageIndex,
                     viewportCenterDocumentX = viewportRect.centerX(),
                     viewportCenterDocumentY = viewportRect.centerY(),
                     editingEmbedId = editingEmbedId,
-                    targetWorkspacePageIndex = targetEmbedWidget?.embedSourceWorkspacePageIndex,
                     targetContentViewportLeft = targetEmbedWidget?.contentViewport?.left,
                     targetContentViewportTop = targetEmbedWidget?.contentViewport?.top,
                     targetContentViewportRight = targetEmbedWidget?.contentViewport?.right,
@@ -999,7 +1002,11 @@ fun CanvasScreen(
                 return@LaunchedEffect
             }
             val layout = pageLayout ?: return@LaunchedEffect
-            val notePageRect = layout.pageRect(payload.returnTarget.notePageIndex) ?: return@LaunchedEffect
+            val targetPageIndex = payload.returnTarget.notePageId
+                .takeIf { it > 0L }
+                ?.let(layout::pageIndexForId)
+                ?: payload.returnTarget.notePageIndex
+            val notePageRect = layout.pageRect(targetPageIndex) ?: return@LaunchedEffect
             try {
                 val latestWidgets = contentRepository.loadMathWidgets(noteId)
                 val upsertResult = upsertMathEmbedWidget(

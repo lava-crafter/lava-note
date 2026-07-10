@@ -16,11 +16,15 @@ const val MATH_EMBED_REFRESH_TOKEN_STATE_KEY = "math_embed_refresh_token"
 
 data class MathEmbedReturnTarget(
     val noteId: Long,
-    val notePageIndex: Int,
+    val branchId: String = "main",
+    val notePageId: Long = 0L,
+    val workspaceId: Long = DEFAULT_MATH_WORKSPACE_ID,
+    val workspacePageId: Long = DEFAULT_MATH_WORKSPACE_PAGE_ID,
+    /** Visual convenience for positioning only; never persisted as embed ownership. */
+    val notePageIndex: Int = 0,
     val viewportCenterDocumentX: Float,
     val viewportCenterDocumentY: Float,
     val editingEmbedId: Long? = null,
-    val targetWorkspacePageIndex: Int? = null,
     val targetContentViewportLeft: Float? = null,
     val targetContentViewportTop: Float? = null,
     val targetContentViewportRight: Float? = null,
@@ -36,6 +40,9 @@ data class MathEmbedReturnTarget(
         return rectOf(left, top, right, bottom)
     }
 }
+
+const val DEFAULT_MATH_WORKSPACE_ID = 1L
+const val DEFAULT_MATH_WORKSPACE_PAGE_ID = 1L
 
 data class MathEmbedInsertPayload(
     val returnTarget: MathEmbedReturnTarget,
@@ -141,7 +148,7 @@ fun resolveMathEmbedWidgets(widgets: List<MathWidget>): List<MathWidget> {
 }
 
 fun MathWidget.hasExplicitEmbedSource(): Boolean {
-    return embedSourceWorkspacePageIndex != null
+    return workspaceId != null && workspacePageId != null || embedSourceWorkspacePageIndex != null
 }
 
 private fun MathWidget.withResolvedEmbedSource(workspaceWidgets: List<MathWidget>): MathWidget {
@@ -155,6 +162,8 @@ private fun MathWidget.withResolvedEmbedSource(workspaceWidgets: List<MathWidget
     }
     return copy(
         geoObjects = collectWorkspaceGeoObjects(sourceWidgets),
+        workspaceId = workspaceId ?: sourceWidgets.firstOrNull()?.workspaceId,
+        workspacePageId = workspacePageId ?: sourceWidgets.firstOrNull()?.workspacePageId,
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex ?: sourceWidgets.firstOrNull()?.pageIndex,
         embedSourceWidgetIds = embedSourceWidgetIds.ifEmpty { sourceWidgets.map { it.id }.filter { it > 0L } },
         embedSourceMissing = false,
@@ -165,11 +174,14 @@ private fun workspaceWidgetsForEmbed(
     workspaceWidgets: List<MathWidget>,
     embedWidget: MathWidget,
 ): List<MathWidget> {
-    val workspacePageIndex = embedWidget.embedSourceWorkspacePageIndex
-    val pageScopedWidgets = if (workspacePageIndex != null) {
-        workspaceWidgets.filter { it.pageIndex == workspacePageIndex }
+    val workspacePageId = embedWidget.workspacePageId
+    val pageScopedWidgets = if (workspacePageId != null) {
+        workspaceWidgets.filter {
+            it.workspaceId == embedWidget.workspaceId && it.workspacePageId == workspacePageId
+        }
     } else {
-        workspaceWidgets
+        val workspacePageIndex = embedWidget.embedSourceWorkspacePageIndex
+        if (workspacePageIndex != null) workspaceWidgets.filter { it.pageIndex == workspacePageIndex } else workspaceWidgets
     }
     return pageScopedWidgets
 }
@@ -254,13 +266,21 @@ fun upsertMathEmbedWidget(
     visibleDocumentRect: RectF,
 ): MathEmbedUpsertResult {
     val selectedRect = payload.selectedRect()
-    val workspaceWidgets = widgets.filter { it.isWorkspaceWidgetForMathPage() }
+    val allWorkspaceWidgets = widgets.filter { it.isWorkspaceWidgetForMathPage() }
+    val workspaceWidgets = allWorkspaceWidgets.filter {
+        it.workspaceId == payload.returnTarget.workspaceId &&
+            it.workspacePageId == payload.returnTarget.workspacePageId
+    }.ifEmpty {
+        allWorkspaceWidgets.filter { it.pageIndex == payload.returnTarget.workspacePageId.toInt() }
+            .ifEmpty { allWorkspaceWidgets }
+    }
     val workspaceGeoObjects = collectWorkspaceGeoObjects(workspaceWidgets)
     val syncedWidgets = syncEmbedWidgetsWithWorkspaceWidgets(
         widgets = widgets,
-        workspaceWidgets = workspaceWidgets,
+        workspaceWidgets = allWorkspaceWidgets,
     )
-    val sourceWorkspacePageIndex = workspaceWidgets.firstOrNull()?.pageIndex ?: DEFAULT_MATH_WORKSPACE_PAGE_INDEX
+    val sourceWorkspace = workspaceWidgets.firstOrNull()
+    val sourceWorkspacePageIndex = sourceWorkspace?.pageIndex ?: DEFAULT_MATH_WORKSPACE_PAGE_INDEX
     val editingEmbedId = payload.returnTarget.editingEmbedId
     if (editingEmbedId != null) {
         var updatedWidgetId: Long? = null
@@ -275,7 +295,10 @@ fun upsertMathEmbedWidget(
                     backgroundColor = DEFAULT_EMBED_BACKGROUND_COLOR,
                     interactionMode = MathWidgetInteractionMode.EMBED,
                     storageRole = MathWidgetStorageRole.EMBED,
+                    notePageId = payload.returnTarget.notePageId.takeIf { it > 0L },
                     pageIndex = notePageIndexToStoredMathPageIndex(payload.returnTarget.notePageIndex),
+                    workspaceId = payload.returnTarget.workspaceId,
+                    workspacePageId = payload.returnTarget.workspacePageId,
                     embedSourceWorkspacePageIndex = sourceWorkspacePageIndex,
                     embedSourceWidgetIds = emptyList(),
                     embedSourceMissing = workspaceWidgets.isEmpty(),
@@ -304,6 +327,9 @@ fun upsertMathEmbedWidget(
         selectedRectInMathCoordinates = selectedRect,
         notePageIndex = payload.returnTarget.notePageIndex,
         boundsInDocument = embedBounds,
+        notePageId = payload.returnTarget.notePageId,
+        workspaceId = payload.returnTarget.workspaceId,
+        workspacePageId = payload.returnTarget.workspacePageId,
     )
     return MathEmbedUpsertResult(
         widgets = syncedWidgets + embedWidget,
@@ -316,6 +342,9 @@ fun buildMathEmbedWidget(
     selectedRectInMathCoordinates: RectF,
     notePageIndex: Int,
     boundsInDocument: RectF,
+    notePageId: Long = 0L,
+    workspaceId: Long = DEFAULT_MATH_WORKSPACE_ID,
+    workspacePageId: Long = DEFAULT_MATH_WORKSPACE_PAGE_ID,
 ): MathWidget {
     val workspaceGeoObjects = collectWorkspaceGeoObjects(workspaceWidgets)
     return MathWidget(
@@ -335,7 +364,10 @@ fun buildMathEmbedWidget(
         showMeasurements = false,
         interactionMode = MathWidgetInteractionMode.EMBED,
         pageIndex = notePageIndexToStoredMathPageIndex(notePageIndex),
+        notePageId = notePageId.takeIf { it > 0L },
         storageRole = MathWidgetStorageRole.EMBED,
+        workspaceId = workspaceId,
+        workspacePageId = workspacePageId,
         embedSourceWorkspacePageIndex = workspaceWidgets.firstOrNull()?.pageIndex ?: DEFAULT_MATH_WORKSPACE_PAGE_INDEX,
         embedSourceWidgetIds = emptyList(),
         embedSourceMissing = workspaceWidgets.isEmpty(),

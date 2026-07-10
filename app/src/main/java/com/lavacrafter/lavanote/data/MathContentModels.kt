@@ -31,8 +31,41 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class MathSnapshot(
-    val version: Int = 6,
-    val widgets: List<MathWidgetData> = emptyList()
+    val version: Int = 7,
+    // Keep this field position stable so the snapshot remains decodable by the existing serializer.
+    val widgets: List<MathWidgetData> = emptyList(),
+    val workspaces: List<MathWorkspaceData> = emptyList(),
+    val workspacePages: List<MathWorkspacePageData> = emptyList(),
+)
+
+@Serializable
+data class MathWorkspaceData(
+    val workspaceId: Long,
+    val name: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val orderIndex: Int,
+    val icon: String? = null,
+    val color: String? = null,
+    val lastOpenedWorkspacePageId: Long? = null,
+)
+
+@Serializable
+data class MathWorkspacePageData(
+    val workspacePageId: Long,
+    val workspaceId: Long,
+    val orderIndex: Int,
+    val name: String? = null,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val pageSize: PageSizeData? = null,
+    val background: PageBackgroundData? = null,
+)
+
+data class MathWorkspaceDeleteResult(
+    val deleted: Boolean,
+    val referenceCount: Int = 0,
+    val requiresConfirmation: Boolean = false,
 )
 
 @Serializable
@@ -60,6 +93,8 @@ data class MathWidgetData(
     val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
     val embedSourceWorkspacePageIndex: Int? = null,
     val embedSourceWidgetIds: List<Long> = emptyList(),
+    val workspaceId: Long? = null,
+    val workspacePageId: Long? = null,
 )
 
 @Serializable
@@ -169,6 +204,8 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         pageIndex = pageIndex,
         notePageId = notePageId,
         storageRole = storageRole,
+        workspaceId = workspaceId,
+        workspacePageId = workspacePageId,
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex,
         embedSourceWidgetIds = embedSourceWidgetIds,
     )
@@ -202,6 +239,8 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         pageIndex = pageIndex.coerceAtLeast(0),
         notePageId = notePageId?.takeIf { it > 0L },
         storageRole = storageRole,
+        workspaceId = workspaceId?.takeIf { it > 0L },
+        workspacePageId = workspacePageId?.takeIf { it > 0L },
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex?.coerceAtLeast(0),
         embedSourceWidgetIds = embedSourceWidgetIds.filter { it > 0L }.distinct(),
     )

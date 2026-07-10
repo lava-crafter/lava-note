@@ -49,6 +49,38 @@ interface DocumentSource {
         return loadNote(noteId).mathWidgets
     }
 
+    suspend fun loadMathWorkspaces(noteId: Long): List<MathWorkspaceData> = emptyList()
+
+    suspend fun loadMathWorkspacePages(noteId: Long, workspaceId: Long): List<MathWorkspacePageData> = emptyList()
+
+    suspend fun ensureDefaultMathWorkspacePage(noteId: Long): MathWorkspacePageData? = null
+
+    suspend fun createMathWorkspace(noteId: Long, name: String): MathWorkspaceData? = null
+
+    suspend fun createMathWorkspacePage(noteId: Long, workspaceId: Long, name: String? = null): MathWorkspacePageData? = null
+
+    suspend fun loadMathWorkspaceWidgets(noteId: Long, workspaceId: Long, workspacePageId: Long): List<MathWidget> = emptyList()
+
+    suspend fun saveMathWorkspaceWidgets(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        widgets: List<MathWidget>,
+    ): String? = null
+
+    suspend fun deleteMathWorkspace(
+        noteId: Long,
+        workspaceId: Long,
+        confirmReferencedEmbeds: Boolean = false,
+    ): MathWorkspaceDeleteResult = MathWorkspaceDeleteResult(false)
+
+    suspend fun deleteMathWorkspacePage(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        confirmReferencedEmbeds: Boolean = false,
+    ): MathWorkspaceDeleteResult = MathWorkspaceDeleteResult(false)
+
     suspend fun loadPageContents(noteId: Long): List<PageContentData> {
         return emptyList()
     }
