@@ -19,6 +19,8 @@ limitations under the License.
 import android.graphics.RectF
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.data.NotePageKind
+import com.lavacrafter.notes.data.NotePageDefaults
 
 data class PageLayout(
     val pageSpecs: List<PageSpec>,
@@ -52,6 +54,12 @@ data class PageLayout(
     fun orderedPageSpecs(): List<PageSpec> = pageSpecs
 
     fun pageSpec(pageIndex: Int): PageSpec? = pageSpecs.getOrNull(pageIndex)
+
+    fun pageSpecById(pageId: Long): PageSpec? = pageSpecs.firstOrNull { it.pageId == pageId }
+
+    fun pageIndexForId(pageId: Long): Int? = pageSpecById(pageId)?.index
+
+    fun pageIdForIndex(pageIndex: Int): Long? = pageSpec(pageIndex)?.pageId
 
     fun pageLeft(pageSpec: PageSpec): Float = ((documentWidthPx - pageSpec.widthPx) * 0.5f).coerceAtLeast(0f)
 
@@ -212,6 +220,7 @@ data class PageLayout(
         result = 31 * result + pageSpecs.size
         pageSpecs.forEach { spec ->
             result = 31 * result + spec.index
+            result = 31 * result + spec.pageId.hashCode()
             result = 31 * result + spec.topPx.toBits()
             result = 31 * result + spec.bottomPx.toBits()
             result = 31 * result + spec.widthPx.toBits()
@@ -221,6 +230,8 @@ data class PageLayout(
             result = 31 * result + spec.content.sourcePageIndex
             result = 31 * result + spec.content.sourcePageWidth.toBits()
             result = 31 * result + spec.content.sourcePageHeight.toBits()
+            result = 31 * result + spec.content.pageSize.hashCode()
+            result = 31 * result + spec.content.background.hashCode()
         }
         return result
     }
@@ -232,8 +243,6 @@ data class PageLayout(
             defaultPageHeightPx: Float,
             pageGapPx: Float,
             minimumPageCount: Int = 1,
-            legacyDocumentHeightPx: Float? = null,
-            legacyPageHeightPx: Float? = null
         ): PageLayout {
             require(defaultPageWidthPx > 0f)
             require(defaultPageHeightPx > 0f)
@@ -241,26 +250,23 @@ data class PageLayout(
             val normalizedPageContents = canonicalPageContents(
                 pageContents = pageContents,
                 minimumPageCount = minimumPageCount,
-                legacyDocumentHeightPx = legacyDocumentHeightPx,
-                legacyPageHeightPx = legacyPageHeightPx ?: defaultPageHeightPx
+                defaults = NotePageDefaults(
+                    defaultPageSize = com.lavacrafter.notes.data.PageSizeData(
+                        width = defaultPageWidthPx,
+                        height = defaultPageHeightPx,
+                    ),
+                ),
             )
 
             val specs = ArrayList<PageSpec>(normalizedPageContents.size)
             var runningTop = 0f
             normalizedPageContents.forEachIndexed { index, content ->
-                val widthPx = if (content.type == PageContentType.PDF && content.sourcePageWidth > 0f) {
-                    content.sourcePageWidth
-                } else {
-                    defaultPageWidthPx
-                }
-                val heightPx = if (content.type == PageContentType.PDF && content.sourcePageHeight > 0f) {
-                    content.sourcePageHeight
-                } else {
-                    defaultPageHeightPx
-                }
+                val widthPx = content.pageSize.width
+                val heightPx = content.pageSize.height
                 val bottomPx = runningTop + heightPx
                 specs += PageSpec(
                     index = index,
+                    pageId = content.pageId,
                     topPx = runningTop,
                     bottomPx = bottomPx,
                     widthPx = widthPx,
@@ -276,49 +282,43 @@ data class PageLayout(
         fun canonicalPageContents(
             pageContents: List<PageContentData>,
             minimumPageCount: Int = 1,
-            legacyDocumentHeightPx: Float? = null,
-            legacyPageHeightPx: Float? = null
+            defaults: NotePageDefaults = NotePageDefaults(),
+            allocatePageId: (() -> Long)? = null,
         ): List<PageContentData> {
-            val sanitized = pageContents
-                .sortedBy { it.pageIndex.coerceAtLeast(0) }
-                .map { entry ->
-                    if (entry.type == PageContentType.PDF) {
-                        entry.copy(pageIndex = entry.pageIndex.coerceAtLeast(0))
-                    } else {
-                        PageContentData(
-                            pageIndex = entry.pageIndex.coerceAtLeast(0),
-                            type = PageContentType.STANDARD
-                        )
-                    }
+            val usedPageIds = mutableSetOf<Long>()
+            var localNextPageId = (pageContents.maxOfOrNull { it.pageId } ?: 0L).coerceAtLeast(0L) + 1L
+            fun nextPageId(): Long {
+                var candidate = allocatePageId?.invoke() ?: localNextPageId++
+                while (candidate <= 0L || !usedPageIds.add(candidate)) {
+                    candidate = allocatePageId?.invoke() ?: localNextPageId++
                 }
+                return candidate
+            }
 
-            val inferredLegacyPageCount = if (
-                sanitized.isEmpty() &&
-                legacyDocumentHeightPx != null &&
-                legacyPageHeightPx != null &&
-                legacyPageHeightPx > 0f
-            ) {
-                val normalizedDocumentHeight = legacyDocumentHeightPx.coerceAtLeast(legacyPageHeightPx)
-                kotlin.math.ceil(normalizedDocumentHeight / legacyPageHeightPx).toInt().coerceAtLeast(1)
-            } else {
-                0
+            val now = System.currentTimeMillis()
+            val sanitized = pageContents.mapIndexed { index, entry ->
+                val pageId = if (entry.pageId > 0L && usedPageIds.add(entry.pageId)) entry.pageId else nextPageId()
+                entry.copy(pageId = pageId, pageIndex = index)
             }
 
             val targetPageCount = maxOf(
                 minimumPageCount.coerceAtLeast(0),
-                inferredLegacyPageCount,
-                (sanitized.maxOfOrNull { it.pageIndex } ?: -1) + 1
+                sanitized.size
             )
 
             if (targetPageCount <= 0) {
                 return emptyList()
             }
 
-            val byIndex = sanitized.associateBy { it.pageIndex }
             return List(targetPageCount) { pageIndex ->
-                byIndex[pageIndex] ?: PageContentData(
+                sanitized.getOrNull(pageIndex) ?: PageContentData(
+                    pageId = nextPageId(),
                     pageIndex = pageIndex,
-                    type = PageContentType.STANDARD
+                    pageKind = NotePageKind.STANDARD,
+                    pageSize = defaults.defaultPageSize.copy(),
+                    background = defaults.defaultBackground.copy(params = defaults.defaultBackground.params.toMap()),
+                    createdAt = now,
+                    updatedAt = now,
                 )
             }
         }
@@ -327,6 +327,7 @@ data class PageLayout(
 
 data class PageSpec(
     val index: Int,
+    val pageId: Long = 0L,
     val topPx: Float,
     val bottomPx: Float,
     val widthPx: Float,

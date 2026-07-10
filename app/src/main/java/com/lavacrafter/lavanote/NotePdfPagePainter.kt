@@ -13,6 +13,8 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.data.PageBackgroundData
+import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.ink.AndroidxInkHistoryRenderer
 import com.lavacrafter.notes.ink.ImageObjectRenderer
 import com.lavacrafter.notes.ink.InkHistoryRenderState
@@ -144,11 +146,13 @@ internal class NotePdfPagePainter(context: Context) {
         drawPaperBackground(canvas, pageWidth, pageHeight)
 
         val pageContent = pageContents.firstOrNull { it.pageIndex == pageIndex }
-        if (pageContent?.type != PageContentType.PDF || pageContent.sourcePath.isNullOrBlank()) {
+        pageContent?.background?.let { drawTemplateBackground(canvas, pageWidth, pageHeight, it) }
+        val sourcePath = pageContent?.sourcePath
+        if (pageContent?.type != PageContentType.PDF || sourcePath.isNullOrBlank()) {
             return
         }
 
-        val sourceFile = resolvePdfSourceFile(noteContentFileStore, noteId, pageContent.sourcePath) ?: return
+        val sourceFile = resolvePdfSourceFile(noteContentFileStore, noteId, sourcePath) ?: return
         if (!sourceFile.exists()) {
             return
         }
@@ -288,6 +292,55 @@ internal class NotePdfPagePainter(context: Context) {
         paperPaint.strokeWidth = 1f
         paperPaint.color = 0xFFE0E0E0.toInt()
         canvas.drawRect(0f, 0f, pageWidth, pageHeight, paperPaint)
+    }
+
+    private fun drawTemplateBackground(
+        canvas: Canvas,
+        pageWidth: Float,
+        pageHeight: Float,
+        background: PageBackgroundData,
+    ) {
+        val spacing = background.params["spacingPx"]?.toFloatOrNull()?.coerceIn(8f, 256f) ?: 32f
+        paperPaint.style = Paint.Style.STROKE
+        paperPaint.strokeWidth = 1f
+        paperPaint.color = 0xFFD7DCE1.toInt()
+        fun horizontalLines() {
+            var y = spacing
+            while (y < pageHeight) {
+                canvas.drawLine(0f, y, pageWidth, y, paperPaint)
+                y += spacing
+            }
+        }
+        when (background.kind) {
+            PageBackgroundKind.LINED -> horizontalLines()
+            PageBackgroundKind.GRID -> {
+                horizontalLines()
+                var x = spacing
+                while (x < pageWidth) {
+                    canvas.drawLine(x, 0f, x, pageHeight, paperPaint)
+                    x += spacing
+                }
+            }
+            PageBackgroundKind.DOT -> {
+                var y = spacing
+                while (y < pageHeight) {
+                    var x = spacing
+                    while (x < pageWidth) {
+                        canvas.drawCircle(x, y, 1.25f, paperPaint)
+                        x += spacing
+                    }
+                    y += spacing
+                }
+            }
+            PageBackgroundKind.CORNELL -> {
+                horizontalLines()
+                canvas.drawLine(pageWidth * 0.3f, 0f, pageWidth * 0.3f, pageHeight, paperPaint)
+                canvas.drawLine(0f, pageHeight * 0.15f, pageWidth, pageHeight * 0.15f, paperPaint)
+            }
+            PageBackgroundKind.BLANK,
+            PageBackgroundKind.CUSTOM_IMAGE,
+            PageBackgroundKind.PDF_PAGE -> Unit
+        }
     }
 
     private fun resolvePdfSourceFile(

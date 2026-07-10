@@ -96,6 +96,8 @@ internal class InkStrokeInputHandler(
     private val callbackDispatcher: InkStrokeInputCallbackDispatcher = MainThreadInkStrokeInputCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
 ) {
+    private var activeStrokePageId: Long = 0L
+
     private data class PendingSdkFinishedDrain(
         val inkView: InProgressStrokesView,
         val cleanupEvent: MotionEvent?,
@@ -277,6 +279,7 @@ internal class InkStrokeInputHandler(
                     onActivePredictionSessionChanged(if (predictionProfile.enabled) StrokePredictionSession(predictionProfile) else null)
                     state.activePredictionSession?.record(event)
                     onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
+                    activeStrokePageId = resolvedPageGeometry.pageId
                     onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
                     onActiveStrokeCoordinateSpaceChanged(strokeCoordinateSpace)
                     state.activeStrokeInputBounds = RectF(resolvedPageGeometry.inputAcceptRect)
@@ -373,7 +376,7 @@ internal class InkStrokeInputHandler(
                             val finishedStroke = state.inProgressStrokeId?.let { strokeId ->
                                 val strokeEvent = createActiveStrokeEvent(rawEvent, documentEvent)
                                 try {
-                                    inkBackend.finishStroke(strokeId, strokeEvent)
+                                    inkBackend.finishStroke(strokeId, strokeEvent)?.copy(pageId = activeStrokePageId)
                                 } finally {
                                     strokeEvent.recycle()
                                 }
@@ -405,6 +408,7 @@ internal class InkStrokeInputHandler(
                         onInProgressInkIdChanged(null)
                         onInProgressStrokeIdChanged(null)
                         onActiveStrokePageIndexChanged(null)
+                        activeStrokePageId = 0L
                         onActiveStrokePageBoundsChanged(null)
                         onActiveStrokeCoordinateSpaceChanged(null)
                         state.activeStrokeInputBounds = null
@@ -424,7 +428,7 @@ internal class InkStrokeInputHandler(
                     val canceledStroke = canceledStrokeId?.let { strokeId ->
                         val strokeEvent = createActiveStrokeEvent(rawEvent, documentEvent)
                         try {
-                            inkBackend.finishStroke(strokeId, strokeEvent)
+                            inkBackend.finishStroke(strokeId, strokeEvent)?.copy(pageId = activeStrokePageId)
                         } finally {
                             strokeEvent.recycle()
                         }
@@ -463,6 +467,7 @@ internal class InkStrokeInputHandler(
                     onInProgressInkIdChanged(null)
                     onInProgressStrokeIdChanged(null)
                     onActiveStrokePageIndexChanged(null)
+                    activeStrokePageId = 0L
                     onActiveStrokePageBoundsChanged(null)
                     onActiveStrokeCoordinateSpaceChanged(null)
                     state.activeStrokeInputBounds = null

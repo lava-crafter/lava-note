@@ -489,6 +489,7 @@ data class MathWidget(
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     val dependency: MathWidgetDependencySpec? = null,
     val pageIndex: Int = 0,
+    val notePageId: Long? = null,
     val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
     val embedSourceWorkspacePageIndex: Int? = null,
     val embedSourceWidgetIds: List<Long> = emptyList(),

@@ -165,6 +165,7 @@ internal class CanvasSelectionController(
     fun pasteSelectionAt(
         anchorDocument: Offset,
         targetPageIndex: Int,
+        targetPageId: Long,
         selectionBoundsFromStrokeData: (List<StrokeData>) -> SelectionBounds?,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
         buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
@@ -173,6 +174,7 @@ internal class CanvasSelectionController(
         val pastedSelection = selectionSessionController.pasteSelectionAt(
             anchorDocument = anchorDocument,
             targetPageIndex = targetPageIndex,
+            targetPageId = targetPageId,
             selectionBoundsFromStrokeData = selectionBoundsFromStrokeData,
             selectionBoundsFromStrokes = selectionBoundsFromStrokes,
             buildStrokeFromData = buildStrokeFromData,
@@ -342,12 +344,15 @@ internal class CanvasSelectionController(
                     set(selectionMatrix)
                 }
                 val transformedStroke = transformStroke(stroke, matrix) ?: return@commitStrokeTransform null
+                val pageLayout = currentPageLayoutProvider()
+                val targetPageIndex = resolveStrokePageIndex(
+                    pageLayout = pageLayout,
+                    stroke = transformedStroke,
+                    fallbackPageIndex = transformedStroke.pageIndex,
+                )
                 transformedStroke.copy(
-                    pageIndex = resolveStrokePageIndex(
-                        pageLayout = currentPageLayoutProvider(),
-                        stroke = transformedStroke,
-                        fallbackPageIndex = transformedStroke.pageIndex,
-                    )
+                    pageIndex = targetPageIndex,
+                    pageId = pageLayout?.pageIdForIndex(targetPageIndex) ?: transformedStroke.pageId,
                 )
             },
             selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,

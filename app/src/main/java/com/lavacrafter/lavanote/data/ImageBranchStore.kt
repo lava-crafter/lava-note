@@ -56,22 +56,31 @@ class ImageBranchStore(
         writeImageObjects(noteId, branchId, emptyList())
     }
 
-    fun shiftPagesForPdfInsert(
+    fun deletePageElements(noteId: Long, branchId: String, pageId: Long) {
+        writeImageObjects(
+            noteId,
+            branchId,
+            readImageObjects(noteId, branchId).filterNot { it.pageId == pageId },
+        )
+    }
+
+    fun copyPageElements(
         noteId: Long,
-        branchIds: List<String>,
-        insertedPageStart: Int,
-        insertedPageCount: Int,
+        branchId: String,
+        sourcePageId: Long,
+        targetPageId: Long,
+        targetPageIndex: Int,
+        nextImageObjectId: () -> Long,
     ) {
-        branchIds.forEach { branchId ->
-            val shifted = readImageObjects(noteId, branchId).map { imageObject ->
-                if (imageObject.pageIndex >= insertedPageStart) {
-                    imageObject.copy(pageIndex = imageObject.pageIndex + insertedPageCount)
-                } else {
-                    imageObject
-                }
-            }
-            writeImageObjects(noteId, branchId, shifted)
+        val existing = readImageObjects(noteId, branchId)
+        val copied = existing.filter { it.pageId == sourcePageId }.map { image ->
+            image.copy(
+                id = nextImageObjectId(),
+                pageId = targetPageId,
+                pageIndex = targetPageIndex,
+            )
         }
+        writeImageObjects(noteId, branchId, existing + copied)
     }
 
     fun maxPersistedImageObjectId(noteId: Long, branchIds: List<String>): Long {

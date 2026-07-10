@@ -5,7 +5,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import com.lavacrafter.notes.math.MathWidget
-import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
 import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
@@ -36,15 +35,36 @@ class SharedNoteContentStore(
         const val TAG = "SharedNoteContentStore"
     }
 
+    private val pageMetadataStore = PageMetadataStore(fileStore, proto)
+
     fun loadPageContents(noteId: Long): List<PageContentData> {
-        return refreshPdfPageDimensionsIfNeeded(noteId, readPageContents(noteId))
+        val stored = readPageContents(noteId)
+        val defaults = pageMetadataStore.readDefaults(noteId)
+        pageMetadataStore.ensureNextPageIdAtLeast(noteId, (stored.maxOfOrNull { it.pageId } ?: 0L) + 1L)
+        val normalized = PageLayout.canonicalPageContents(
+            pageContents = stored,
+            minimumPageCount = 1,
+            defaults = defaults,
+            allocatePageId = { pageMetadataStore.allocatePageIds(noteId, 1).single() },
+        )
+        val refreshed = refreshPdfPageDimensionsIfNeeded(noteId, normalized)
+        if (refreshed != stored) {
+            writePageContentSnapshotAtomically(
+                pageContentFile = fileStore.pageContentFile(noteId),
+                snapshot = PageContentSnapshot(entries = refreshed),
+            )
+        }
+        return refreshed
     }
 
     fun savePageContents(noteId: Long, pageContents: List<PageContentData>) {
         fileStore.ensureNoteDir(noteId)
+        pageMetadataStore.ensureNextPageIdAtLeast(noteId, (pageContents.maxOfOrNull { it.pageId } ?: 0L) + 1L)
         val normalized = PageLayout.canonicalPageContents(
             pageContents = pageContents,
-            minimumPageCount = pageContents.maxOfOrNull { it.pageIndex + 1 } ?: 0,
+            minimumPageCount = 1,
+            defaults = pageMetadataStore.readDefaults(noteId),
+            allocatePageId = { pageMetadataStore.allocatePageIds(noteId, 1).single() },
         )
         writePageContentSnapshotAtomically(
             pageContentFile = fileStore.pageContentFile(noteId),
@@ -62,7 +82,7 @@ class SharedNoteContentStore(
             GZIPInputStream(BufferedInputStream(FileInputStream(pageContentFile))).use { input ->
                 val bytes = input.readBytes()
                 val snapshot = proto.decodeFromByteArray(PageContentSnapshot.serializer(), bytes)
-                snapshot.entries.sortedBy { it.pageIndex }
+                if (snapshot.version == 2) snapshot.entries else emptyList()
             }
         } catch (t: Throwable) {
             android.util.Log.w(TAG, "readPageContents failed noteId=$noteId", t)
@@ -78,7 +98,7 @@ class SharedNoteContentStore(
         if (pdfEntries.isEmpty()) {
             return pageContents
         }
-        if (pdfEntries.all { it.sourcePageWidth > 0f && it.sourcePageHeight > 0f }) {
+        if (pdfEntries.all { it.pageSize.width > 0f && it.pageSize.height > 0f }) {
             return pageContents
         }
 
@@ -86,14 +106,11 @@ class SharedNoteContentStore(
         val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
         var changed = false
         val refreshed = pageContents.map { entry ->
-            if (entry.type != PageContentType.PDF || entry.sourcePath.isNullOrBlank()) {
+            val sourcePath = entry.sourcePath
+            if (entry.type != PageContentType.PDF || sourcePath.isNullOrBlank()) {
                 return@map entry
             }
-            if (entry.sourcePageWidth > 0f && entry.sourcePageHeight > 0f) {
-                return@map entry
-            }
-
-            val sourceFile = resolvePdfSourceFile(noteId, entry.sourcePath) ?: return@map entry
+            val sourceFile = resolvePdfSourceFile(noteId, sourcePath) ?: return@map entry
             val handle = handlesByPath.getOrPut(sourceFile.absolutePath) {
                 backend.openDocument(sourceFile) ?: return@map entry
             }
@@ -103,11 +120,18 @@ class SharedNoteContentStore(
             if (width <= 0f || height <= 0f) {
                 return@map entry
             }
-            if (kotlin.math.abs(entry.sourcePageWidth - width) < 0.5f && kotlin.math.abs(entry.sourcePageHeight - height) < 0.5f) {
+            if (kotlin.math.abs(entry.pageSize.width - width) < 0.5f && kotlin.math.abs(entry.pageSize.height - height) < 0.5f) {
                 entry
             } else {
                 changed = true
-                entry.copy(sourcePageWidth = width, sourcePageHeight = height)
+                entry.copy(
+                    pageSize = entry.pageSize.copy(width = width, height = height),
+                    background = entry.background.copy(
+                        pdfSourceWidth = width,
+                        pdfSourceHeight = height,
+                    ),
+                    updatedAt = System.currentTimeMillis(),
+                )
             }
         }
 
@@ -129,6 +153,14 @@ class SharedNoteContentStore(
         return refreshed
     }
 
+    fun readPageDefaults(noteId: Long): NotePageDefaults = pageMetadataStore.readDefaults(noteId)
+
+    fun writePageDefaults(noteId: Long, defaults: NotePageDefaults) {
+        pageMetadataStore.writeDefaults(noteId, defaults)
+    }
+
+    fun allocatePageIds(noteId: Long, count: Int): List<Long> = pageMetadataStore.allocatePageIds(noteId, count)
+
     fun resolvePdfSourceFile(noteId: Long, sourcePath: String): File? {
         val normalizedPath = sourcePath.removePrefix("./")
         val noteRelative = File(fileStore.noteDir(noteId), normalizedPath)
@@ -149,9 +181,11 @@ class SharedNoteContentStore(
         }
     }
 
-    fun replaceMathWidgetsOnPage(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): List<MathWidget> {
+    fun replaceMathWidgetsOnPage(noteId: Long, pageIndex: Int, pageId: Long?, widgets: List<MathWidget>): List<MathWidget> {
         val existingWidgets = readMathWidgets(noteId)
-        val mergedWidgets = existingWidgets.filterNot { it.pageIndex == pageIndex } + widgets.map { it.copy(pageIndex = pageIndex) }
+        val mergedWidgets = existingWidgets.filterNot { widget ->
+            if (pageId != null) widget.notePageId == pageId else widget.pageIndex == pageIndex
+        } + widgets.map { it.copy(pageIndex = pageIndex, notePageId = pageId ?: it.notePageId) }
         val resolvedWidgets = resolveMathEmbedWidgets(mergedWidgets)
         writeMathWidgets(noteId, resolvedWidgets)
         return resolvedWidgets
@@ -199,38 +233,27 @@ class SharedNoteContentStore(
         return resolveMathEmbedWidgets(normalizedWidgets)
     }
 
-    fun shiftSharedPagesForPdfInsert(
-        noteId: Long,
-        insertedPageStart: Int,
-        insertedPageCount: Int,
-    ) {
-        val mathWidgets = readMathWidgets(noteId)
+    fun deleteMathElementsOnPage(noteId: Long, pageId: Long) {
+        val kept = readMathWidgets(noteId).filterNot { widget -> widget.notePageId == pageId }
+        writeMathWidgets(noteId, kept)
+    }
 
-        val shiftedWidgets = mathWidgets.map { widget ->
-            when (widget.storageRole) {
-                MathWidgetStorageRole.WORKSPACE -> widget
-                MathWidgetStorageRole.NOTE_PAGE -> {
-                    val storedInsertStart = notePageIndexToStoredMathPageIndex(insertedPageStart)
-                    if (widget.pageIndex >= storedInsertStart) {
-                        widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
-                    } else {
-                        widget
-                    }
-                }
-                MathWidgetStorageRole.EMBED -> widget
-                MathWidgetStorageRole.LEGACY -> {
-                    if (widget.pageIndex >= insertedPageStart) {
-                        widget.copy(pageIndex = widget.pageIndex + insertedPageCount)
-                    } else {
-                        widget
-                    }
-                }
-            }
+    fun copyMathElementsOnPage(
+        noteId: Long,
+        sourcePageId: Long,
+        targetPageId: Long,
+        targetPageIndex: Int,
+    ) {
+        val existing = readMathWidgets(noteId)
+        val storedTargetIndex = notePageIndexToStoredMathPageIndex(targetPageIndex)
+        val copied = existing.filter { it.notePageId == sourcePageId }.map { widget ->
+            widget.copy(
+                id = nextMathWidgetId(),
+                notePageId = targetPageId,
+                pageIndex = storedTargetIndex,
+            )
         }
-        writeMathSnapshotAtomically(
-            fileStore.mathSnapshotFile(noteId),
-            MathSnapshot(widgets = resolveMathEmbedWidgets(shiftedWidgets).map { it.toSnapshot() }),
-        )
+        writeMathWidgets(noteId, existing + copied)
     }
 
     fun resolveSupportedImageExtension(uri: Uri): String? {

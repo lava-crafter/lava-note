@@ -31,7 +31,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class MathSnapshot(
-    val version: Int = 5,
+    val version: Int = 6,
     val widgets: List<MathWidgetData> = emptyList()
 )
 
@@ -56,6 +56,7 @@ data class MathWidgetData(
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     val dependency: MathWidgetDependencySpec? = null,
     val pageIndex: Int = 0,
+    val notePageId: Long? = null,
     val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
     val embedSourceWorkspacePageIndex: Int? = null,
     val embedSourceWidgetIds: List<Long> = emptyList(),
@@ -166,6 +167,7 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         interactionMode = interactionMode,
         dependency = dependency,
         pageIndex = pageIndex,
+        notePageId = notePageId,
         storageRole = storageRole,
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex,
         embedSourceWidgetIds = embedSourceWidgetIds,
@@ -198,6 +200,7 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         interactionMode = interactionMode,
         dependency = dependency,
         pageIndex = pageIndex.coerceAtLeast(0),
+        notePageId = notePageId?.takeIf { it > 0L },
         storageRole = storageRole,
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex?.coerceAtLeast(0),
         embedSourceWidgetIds = embedSourceWidgetIds.filter { it > 0L }.distinct(),

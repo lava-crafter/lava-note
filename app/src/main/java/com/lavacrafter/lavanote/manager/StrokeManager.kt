@@ -125,6 +125,7 @@ class StrokeManager {
             epsilon = stroke.brush.epsilon,
             strokeUnitLengthCm = stroke.strokeUnitLengthCm,
             pageIndex = stroke.pageIndex,
+            pageId = stroke.pageId,
             coordinateSpace = stroke.coordinateSpace,
         )
     }
@@ -189,7 +190,7 @@ class StrokeManager {
                 "buildStrokeFromData output strokeId=$strokeId points=${rebuiltStroke.points.size} bounds=${rebuiltStroke.bounds} hasGeom=${rebuiltStroke.geomData != null} geomCount=${rebuiltStroke.geomData?.size ?: 0}"
             )
         }
-        return rebuiltStroke
+        return rebuiltStroke?.copy(pageId = strokeData.pageId)
     }
 
     fun allocateStrokeId(): Int {
@@ -823,6 +824,7 @@ data class Stroke(
     val pageIndex: Int,
     val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
     val coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+    val pageId: Long = 0L,
 )
 
 data class StrokePoint(

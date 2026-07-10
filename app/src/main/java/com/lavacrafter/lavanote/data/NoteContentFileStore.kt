@@ -48,6 +48,10 @@ class NoteContentFileStore(
 
     fun pageContentFile(noteId: Long): File = File(noteDir(noteId), "page_content.bin")
 
+    fun pageIdAllocatorFile(noteId: Long): File = File(noteDir(noteId), "page_id_allocator.bin")
+
+    fun pageDefaultsFile(noteId: Long): File = File(noteDir(noteId), "page_defaults.bin")
+
     fun branchImageObjectFile(noteId: Long, branchId: String): File {
         return File(branchDir(noteId, branchId), "image_objects.bin")
     }

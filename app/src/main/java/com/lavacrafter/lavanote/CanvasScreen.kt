@@ -901,8 +901,6 @@ fun CanvasScreen(
                 topAnchorY = topAnchorY,
                 toolbarHeightPx = toolbarHeightPx,
                 canvasTopGapPx = canvasTopGapPx,
-                legacyDocumentHeightPx = savedCanvasHeight,
-                legacyPageHeightPx = viewportController.currentPageHeightPx(),
                 setOffsets = { newOffsetX, newOffsetY ->
                     offsetX = newOffsetX
                     offsetY = newOffsetY

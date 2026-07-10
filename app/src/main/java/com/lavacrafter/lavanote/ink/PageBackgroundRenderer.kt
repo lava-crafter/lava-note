@@ -25,6 +25,8 @@ import android.util.Log
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.data.PageBackgroundData
+import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
@@ -89,6 +91,11 @@ class PageBackgroundRenderer(context: Context) {
         color = 0xFFE0E0E0.toInt()
         strokeWidth = 1f
     }
+    private val templatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0xFFD7DCE1.toInt()
+        strokeWidth = 1f
+    }
     private var lastMediumQualityPrefetchSignature: NearbyPrefetchSignature? = null
     private var lastLowQualityPrefetchSignature: NearbyPrefetchSignature? = null
     private val lastPdfDrawDecisionSignatureByPage = LinkedHashMap<String, String>()
@@ -116,6 +123,10 @@ class PageBackgroundRenderer(context: Context) {
         val coordinator = PdfRenderCoordinator.shared(applicationContext)
 
         drawPaperBackground(canvas, pageRect)
+
+        pageContent?.background?.let { background ->
+            drawPageTemplate(canvas, pageRect, background)
+        }
 
         if (pageContent?.type != PageContentType.PDF) {
             return
@@ -935,6 +946,60 @@ class PageBackgroundRenderer(context: Context) {
     private fun drawPaperBackground(canvas: Canvas, pageRect: RectF) {
         canvas.drawRect(pageRect, paperFillPaint)
         canvas.drawRect(pageRect, paperStrokePaint)
+    }
+
+    private fun drawPageTemplate(canvas: Canvas, pageRect: RectF, background: PageBackgroundData) {
+        val spacing = background.params["spacingPx"]?.toFloatOrNull()?.coerceIn(8f, 256f) ?: 32f
+        when (background.kind) {
+            PageBackgroundKind.LINED -> drawHorizontalLines(canvas, pageRect, spacing)
+            PageBackgroundKind.GRID -> {
+                drawHorizontalLines(canvas, pageRect, spacing)
+                var x = pageRect.left + spacing
+                while (x < pageRect.right) {
+                    canvas.drawLine(x, pageRect.top, x, pageRect.bottom, templatePaint)
+                    x += spacing
+                }
+            }
+            PageBackgroundKind.DOT -> {
+                var y = pageRect.top + spacing
+                while (y < pageRect.bottom) {
+                    var x = pageRect.left + spacing
+                    while (x < pageRect.right) {
+                        canvas.drawCircle(x, y, 1.25f, templatePaint)
+                        x += spacing
+                    }
+                    y += spacing
+                }
+            }
+            PageBackgroundKind.CORNELL -> {
+                drawHorizontalLines(canvas, pageRect, spacing)
+                canvas.drawLine(
+                    pageRect.left + pageRect.width() * 0.3f,
+                    pageRect.top,
+                    pageRect.left + pageRect.width() * 0.3f,
+                    pageRect.bottom,
+                    templatePaint,
+                )
+                canvas.drawLine(
+                    pageRect.left,
+                    pageRect.top + pageRect.height() * 0.15f,
+                    pageRect.right,
+                    pageRect.top + pageRect.height() * 0.15f,
+                    templatePaint,
+                )
+            }
+            PageBackgroundKind.BLANK,
+            PageBackgroundKind.CUSTOM_IMAGE,
+            PageBackgroundKind.PDF_PAGE -> Unit
+        }
+    }
+
+    private fun drawHorizontalLines(canvas: Canvas, pageRect: RectF, spacing: Float) {
+        var y = pageRect.top + spacing
+        while (y < pageRect.bottom) {
+            canvas.drawLine(pageRect.left, y, pageRect.right, y, templatePaint)
+            y += spacing
+        }
     }
 
     private fun bucketRenderScale(scale: Float): Float {

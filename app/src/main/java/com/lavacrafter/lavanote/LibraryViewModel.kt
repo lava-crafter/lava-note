@@ -23,9 +23,15 @@ import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.NotePageDefaults
+import com.lavacrafter.notes.data.PageMetadataStore
+import com.lavacrafter.notes.data.PageSizeData
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = AppDatabase.getDatabase(application).noteDao()
     private val contentFileStore = NoteContentFileStore(application)
@@ -90,6 +96,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             canvasHeight = height,
             canvasPageHeight = height
         ))
+        val defaults = NotePageDefaults(
+            defaultPageSize = PageSizeData(
+                width = width?.takeIf { it > 0f } ?: com.lavacrafter.notes.data.DEFAULT_PAGE_WIDTH_PX,
+                height = height?.takeIf { it > 0f } ?: com.lavacrafter.notes.data.DEFAULT_PAGE_HEIGHT_PX,
+            ),
+        )
+        withContext(Dispatchers.IO) {
+            PageMetadataStore(contentFileStore).initializeNote(id, defaults)
+        }
         emit(id)
     }
 

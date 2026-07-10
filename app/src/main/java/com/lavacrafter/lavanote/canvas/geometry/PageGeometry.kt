@@ -6,6 +6,7 @@ internal data class PageGeometry(
     val pageIndex: Int,
     val visualPageRect: RectF,
     val inputAcceptRect: RectF,
+    val pageId: Long = 0L,
 ) {
     val pageLeft: Float
         get() = visualPageRect.left

@@ -83,6 +83,10 @@ fun MathWidget.matchesCanvasNotePage(notePageIndex: Int): Boolean {
     return notePageIndexForCanvas() == notePageIndex.coerceAtLeast(0)
 }
 
+fun MathWidget.matchesCanvasNotePage(pageId: Long, notePageIndex: Int): Boolean {
+    return notePageId?.let { it == pageId } ?: matchesCanvasNotePage(notePageIndex)
+}
+
 fun normalizeMathEmbedSelectionRect(start: Offset, end: Offset): RectF {
     return rectOf(
         minOf(start.x, end.x),

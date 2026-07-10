@@ -3,6 +3,7 @@ package com.lavacrafter.notes.model
 import android.graphics.RectF
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.data.PageSizeData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -14,6 +15,42 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class PageLayoutTest {
+    @Test
+    fun preservesStableIdsWhileDerivingIndexesFromListOrder() {
+        val layout = PageLayout.build(
+            pageContents = listOf(
+                PageContentData(pageId = 42L, pageIndex = 9),
+                PageContentData(pageId = 7L, pageIndex = 1),
+            ),
+            defaultPageWidthPx = 794f,
+            defaultPageHeightPx = 1123f,
+            pageGapPx = 18f,
+        )
+
+        assertEquals(0, layout.pageIndexForId(42L))
+        assertEquals(1, layout.pageIndexForId(7L))
+        assertEquals(42L, layout.pageIdForIndex(0))
+        assertSame(layout.pageSpec(1), layout.pageSpecById(7L))
+    }
+
+    @Test
+    fun usesIndependentPerPageSizes() {
+        val layout = PageLayout.build(
+            pageContents = listOf(
+                PageContentData(pageId = 1L, pageSize = PageSizeData(400f, 600f)),
+                PageContentData(pageId = 2L, pageSize = PageSizeData(800f, 300f)),
+            ),
+            defaultPageWidthPx = 794f,
+            defaultPageHeightPx = 1123f,
+            pageGapPx = 20f,
+        )
+
+        assertEquals(400f, requireNotNull(layout.pageSpec(0)).widthPx, 0.001f)
+        assertEquals(600f, requireNotNull(layout.pageSpec(0)).heightPx, 0.001f)
+        assertEquals(620f, requireNotNull(layout.pageSpec(1)).topPx, 0.001f)
+        assertEquals(800f, layout.documentWidthPx, 0.001f)
+    }
+
     @Test
     fun centersNarrowPdfPagesWithinDocumentWidth() {
         val layout = PageLayout.build(

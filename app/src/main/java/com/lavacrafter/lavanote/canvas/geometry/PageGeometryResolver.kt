@@ -47,6 +47,7 @@ internal class PageGeometryResolver(
             pageIndex = pageSpec.index,
             visualPageRect = RectF(visualPageRect),
             inputAcceptRect = resolveInputAcceptRect(visualPageRect),
+            pageId = pageSpec.pageId,
         )
     }
 

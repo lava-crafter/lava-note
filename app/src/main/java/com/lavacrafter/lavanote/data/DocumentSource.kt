@@ -56,6 +56,23 @@ interface DocumentSource {
     suspend fun savePageContents(noteId: Long, pageContents: List<PageContentData>) {
     }
 
+    suspend fun addStandardPage(noteId: Long, insertAtPageIndex: Int? = null): PageOperationResult? = null
+
+    suspend fun movePage(noteId: Long, pageId: Long, targetPageIndex: Int): PageOperationResult? = null
+
+    suspend fun deletePage(noteId: Long, pageId: Long): PageOperationResult? = null
+
+    suspend fun copyPage(noteId: Long, pageId: Long, insertAtPageIndex: Int? = null): PageOperationResult? = null
+
+    suspend fun updatePageSize(noteId: Long, pageId: Long, pageSize: PageSizeData): PageOperationResult? = null
+
+    suspend fun updatePageBackground(noteId: Long, pageId: Long, background: PageBackgroundData): PageOperationResult? = null
+
+    suspend fun loadPageDefaults(noteId: Long): NotePageDefaults = NotePageDefaults()
+
+    suspend fun updatePageDefaults(noteId: Long, defaults: NotePageDefaults) {
+    }
+
     suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int? = null): PdfImportResult? {
         return null
     }
@@ -66,7 +83,8 @@ interface DocumentSource {
         sourceUri: Uri,
         pageIndex: Int,
         pageWidthPx: Float,
-        pageHeightPx: Float
+        pageHeightPx: Float,
+        pageId: Long? = null,
     ): ImageImportResult? {
         return null
     }

@@ -29,6 +29,8 @@ import com.lavacrafter.notes.math.drawMathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
+import com.lavacrafter.notes.math.notePageIndexForCanvas
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.manager.Stroke
@@ -110,10 +112,35 @@ class NoteContentRepository(
             val inkBranches = branchStore.ensureBranches(noteId)
             val resolvedActiveBranchId = inkBranches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
             android.util.Log.d(TAG, "loadNote start noteId=$noteId branchId=$resolvedActiveBranchId")
-            val rebuilt = strokeBranchStore.readMergedStrokes(noteId, resolvedActiveBranchId)
+            val pageIndexById = pageContents.mapIndexed { index, page -> page.pageId to index }.toMap()
+            val rebuilt = strokeBranchStore.readMergedStrokes(noteId, resolvedActiveBranchId).map { stroke ->
+                val pageId = stroke.pageId.takeIf { it > 0L } ?: pageContents.getOrNull(stroke.pageIndex)?.pageId ?: 0L
+                stroke.copy(
+                    pageId = pageId,
+                    pageIndex = pageIndexById[pageId] ?: stroke.pageIndex,
+                )
+            }
             val operations = strokeBranchStore.readOperations(noteId, resolvedActiveBranchId)
-            val mathWidgets = sharedContentStore.readMathWidgets(noteId)
-            val imageObjects = imageBranchStore.readImageObjects(noteId, resolvedActiveBranchId)
+            val mathWidgets = sharedContentStore.readMathWidgets(noteId).map { widget ->
+                val oldIndex = widget.notePageIndexForCanvas()
+                val pageId = widget.notePageId ?: oldIndex?.let { pageContents.getOrNull(it)?.pageId }
+                val newIndex = pageId?.let(pageIndexById::get)
+                if (pageId != null && newIndex != null && widget.notePageIndexForCanvas() != newIndex) {
+                    widget.copy(
+                        notePageId = pageId,
+                        pageIndex = notePageIndexToStoredMathPageIndex(newIndex),
+                    )
+                } else {
+                    widget.copy(notePageId = pageId)
+                }
+            }
+            val imageObjects = imageBranchStore.readImageObjects(noteId, resolvedActiveBranchId).map { image ->
+                val pageId = image.pageId.takeIf { it > 0L } ?: pageContents.getOrNull(image.pageIndex)?.pageId ?: 0L
+                image.copy(
+                    pageId = pageId,
+                    pageIndex = pageIndexById[pageId] ?: image.pageIndex,
+                )
+            }
             android.util.Log.d(
                 TAG,
                 "loadNote done noteId=$noteId branchId=$resolvedActiveBranchId strokes=${rebuilt.size} pages=${strokePageSummary(rebuilt)} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})"
@@ -153,7 +180,8 @@ class NoteContentRepository(
     override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val branchId = branchStore.activeBranchId(noteId)
-            val resolvedWidgets = resolveMathEmbedWidgets(widgets)
+            val pages = sharedContentStore.loadPageContents(noteId)
+            val resolvedWidgets = resolveMathEmbedWidgets(widgets.map { it.withResolvedNotePageIdentity(pages) })
             sharedContentStore.writeMathWidgets(noteId, resolvedWidgets)
             val strokes = strokeBranchStore.readMergedStrokes(noteId, branchId)
             android.util.Log.d(
@@ -194,10 +222,144 @@ class NoteContentRepository(
         }
     }
 
+    override suspend fun loadPageDefaults(noteId: Long): NotePageDefaults = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock { sharedContentStore.readPageDefaults(noteId) }
+    }
+
+    override suspend fun updatePageDefaults(noteId: Long, defaults: NotePageDefaults) {
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock { sharedContentStore.writePageDefaults(noteId, defaults) }
+        }
+    }
+
+    override suspend fun addStandardPage(noteId: Long, insertAtPageIndex: Int?): PageOperationResult = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val pages = sharedContentStore.loadPageContents(noteId)
+            val defaults = sharedContentStore.readPageDefaults(noteId)
+            val index = (insertAtPageIndex ?: pages.size).coerceIn(0, pages.size)
+            val now = System.currentTimeMillis()
+            val page = PageContentData(
+                pageId = sharedContentStore.allocatePageIds(noteId, 1).single(),
+                pageKind = NotePageKind.STANDARD,
+                pageSize = defaults.defaultPageSize.copy(),
+                background = defaults.defaultBackground.copy(params = defaults.defaultBackground.params.toMap()),
+                createdAt = now,
+                updatedAt = now,
+            )
+            val updated = (pages.take(index) + page + pages.drop(index)).withDerivedPageIndexes()
+            sharedContentStore.savePageContents(noteId, updated)
+            PageOperationResult(updated, page.pageId)
+        }
+    }
+
+    override suspend fun movePage(noteId: Long, pageId: Long, targetPageIndex: Int): PageOperationResult? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val pages = sharedContentStore.loadPageContents(noteId)
+            val sourceIndex = pages.indexOfFirst { it.pageId == pageId }
+            if (sourceIndex < 0) return@withLock null
+            val mutable = pages.toMutableList()
+            val page = mutable.removeAt(sourceIndex)
+            mutable.add(targetPageIndex.coerceIn(0, mutable.size), page)
+            val updated = mutable.withDerivedPageIndexes()
+            sharedContentStore.savePageContents(noteId, updated)
+            PageOperationResult(updated, pageId)
+        }
+    }
+
+    override suspend fun deletePage(noteId: Long, pageId: Long): PageOperationResult? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val pages = sharedContentStore.loadPageContents(noteId)
+            if (pages.none { it.pageId == pageId }) return@withLock null
+            val branchId = branchStore.activeBranchId(noteId)
+            strokeBranchStore.deletePageElements(noteId, branchId, pageId)
+            imageBranchStore.deletePageElements(noteId, branchId, pageId)
+            sharedContentStore.deleteMathElementsOnPage(noteId, pageId)
+            val remaining = pages.filterNot { it.pageId == pageId }.toMutableList()
+            if (remaining.isEmpty()) {
+                val defaults = sharedContentStore.readPageDefaults(noteId)
+                val now = System.currentTimeMillis()
+                remaining += PageContentData(
+                    pageId = sharedContentStore.allocatePageIds(noteId, 1).single(),
+                    pageKind = NotePageKind.STANDARD,
+                    pageSize = defaults.defaultPageSize.copy(),
+                    background = defaults.defaultBackground.copy(params = defaults.defaultBackground.params.toMap()),
+                    createdAt = now,
+                    updatedAt = now,
+                )
+            }
+            val updated = remaining.withDerivedPageIndexes()
+            sharedContentStore.savePageContents(noteId, updated)
+            PageOperationResult(updated, pageId)
+        }
+    }
+
+    override suspend fun copyPage(noteId: Long, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val pages = sharedContentStore.loadPageContents(noteId)
+            val sourceIndex = pages.indexOfFirst { it.pageId == pageId }
+            if (sourceIndex < 0) return@withLock null
+            val targetIndex = (insertAtPageIndex ?: sourceIndex + 1).coerceIn(0, pages.size)
+            val now = System.currentTimeMillis()
+            val copiedPage = pages[sourceIndex].copy(
+                pageId = sharedContentStore.allocatePageIds(noteId, 1).single(),
+                pageIndex = targetIndex,
+                createdAt = now,
+                updatedAt = now,
+                pageSize = pages[sourceIndex].pageSize.copy(),
+                background = pages[sourceIndex].background.copy(params = pages[sourceIndex].background.params.toMap()),
+            )
+            val updated = (pages.take(targetIndex) + copiedPage + pages.drop(targetIndex)).withDerivedPageIndexes()
+            val branchIds = branchStore.ensureBranches(noteId).map { it.branchId }
+            var nextStrokeId = strokeBranchStore.maxPersistedStrokeId(noteId, branchIds) + 1
+            var nextImageId = imageBranchStore.maxPersistedImageObjectId(noteId, branchIds) + 1L
+            val branchId = branchStore.activeBranchId(noteId)
+            strokeBranchStore.copyPageElements(noteId, branchId, pageId, copiedPage.pageId, targetIndex) { nextStrokeId++ }
+            imageBranchStore.copyPageElements(noteId, branchId, pageId, copiedPage.pageId, targetIndex) { nextImageId++ }
+            sharedContentStore.copyMathElementsOnPage(noteId, pageId, copiedPage.pageId, targetIndex)
+            sharedContentStore.savePageContents(noteId, updated)
+            strokeManager.ensureNextIdAtLeast(nextStrokeId)
+            PageOperationResult(updated, copiedPage.pageId)
+        }
+    }
+
+    override suspend fun updatePageSize(noteId: Long, pageId: Long, pageSize: PageSizeData): PageOperationResult? =
+        updatePageMetadata(noteId, pageId) { page -> page.copy(pageSize = pageSize.copy(), updatedAt = System.currentTimeMillis()) }
+
+    override suspend fun updatePageBackground(noteId: Long, pageId: Long, background: PageBackgroundData): PageOperationResult? =
+        updatePageMetadata(noteId, pageId) { page ->
+            page.copy(
+                pageKind = if (background.kind == PageBackgroundKind.PDF_PAGE) NotePageKind.PDF else page.pageKind,
+                background = background.copy(params = background.params.toMap()),
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+
+    private suspend fun updatePageMetadata(
+        noteId: Long,
+        pageId: Long,
+        update: (PageContentData) -> PageContentData,
+    ): PageOperationResult? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val pages = sharedContentStore.loadPageContents(noteId)
+            if (pages.none { it.pageId == pageId }) return@withLock null
+            val updated = pages.map { page -> if (page.pageId == pageId) update(page) else page }.withDerivedPageIndexes()
+            sharedContentStore.savePageContents(noteId, updated)
+            PageOperationResult(updated, pageId)
+        }
+    }
+
     override suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                imageBranchStore.writeImageObjects(noteId, branchId, imageObjects)
+                val pages = sharedContentStore.loadPageContents(noteId)
+                imageBranchStore.writeImageObjects(
+                    noteId,
+                    branchId,
+                    imageObjects.map { image ->
+                        val pageId = image.pageId.takeIf { it > 0L } ?: pages.getOrNull(image.pageIndex)?.pageId ?: 0L
+                        image.copy(pageId = pageId)
+                    },
+                )
             }
         }
     }
@@ -213,8 +375,16 @@ class NoteContentRepository(
             val normalizedBranches = branchStore.ensureBranches(noteId)
             val resolvedBranchId = normalizedBranches.firstOrNull { it.branchId == branchId }?.branchId
                 ?: DEFAULT_INK_BRANCH_ID
-            val strokes = strokeBranchStore.readMergedStrokes(noteId, resolvedBranchId)
-            val imageObjects = imageBranchStore.readImageObjects(noteId, resolvedBranchId)
+            val pages = sharedContentStore.loadPageContents(noteId)
+            val indexById = pages.mapIndexed { index, page -> page.pageId to index }.toMap()
+            val strokes = strokeBranchStore.readMergedStrokes(noteId, resolvedBranchId).map { stroke ->
+                val pageId = stroke.pageId.takeIf { it > 0L } ?: pages.getOrNull(stroke.pageIndex)?.pageId ?: 0L
+                stroke.copy(pageId = pageId, pageIndex = indexById[pageId] ?: stroke.pageIndex)
+            }
+            val imageObjects = imageBranchStore.readImageObjects(noteId, resolvedBranchId).map { image ->
+                val pageId = image.pageId.takeIf { it > 0L } ?: pages.getOrNull(image.pageIndex)?.pageId ?: 0L
+                image.copy(pageId = pageId, pageIndex = indexById[pageId] ?: image.pageIndex)
+            }
             val operations = strokeBranchStore.readOperations(noteId, resolvedBranchId)
             val maxStrokeId = strokeBranchStore
                 .maxPersistedStrokeId(noteId, normalizedBranches.map { it.branchId })
@@ -296,7 +466,8 @@ class NoteContentRepository(
         sourceUri: Uri,
         pageIndex: Int,
         pageWidthPx: Float,
-        pageHeightPx: Float
+        pageHeightPx: Float,
+        pageId: Long?,
     ): ImageImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             if (pageWidthPx <= 0f || pageHeightPx <= 0f) {
@@ -343,6 +514,7 @@ class NoteContentRepository(
             val imageObject = ImageObjectData(
                 id = nextId,
                 pageIndex = pageIndex.coerceAtLeast(0),
+                pageId = pageId ?: sharedContentStore.loadPageContents(noteId).getOrNull(pageIndex)?.pageId ?: 0L,
                 sourcePath = "images/$targetFileName",
                 xOnPage = ((pageWidthPx - targetSize.first) * 0.5f).coerceAtLeast(0f),
                 yOnPage = ((pageHeightPx - targetSize.second) * 0.5f).coerceAtLeast(0f),
@@ -408,26 +580,12 @@ class NoteContentRepository(
                 return@withLock null
             }
 
-            val existingContents = sharedContentStore.readPageContents(noteId)
-            val branches = branchStore.ensureBranches(noteId)
-            val branchIds = branches.map { it.branchId }.ifEmpty { listOf(DEFAULT_INK_BRANCH_ID) }
-            val allBranchStrokes = branchIds.flatMap { branchId -> strokeBranchStore.readMergedStrokeData(noteId, branchId).values }
-            val allMathWidgets = sharedContentStore.readMathWidgets(noteId)
-            val allImageObjects = branchIds.flatMap { branchId -> imageBranchStore.readImageObjects(noteId, branchId) }
-            val highestKnownPageIndex = maxOf(
-                existingContents.maxOfOrNull { it.pageIndex } ?: -1,
-                allBranchStrokes.maxOfOrNull { it.pageIndex } ?: -1,
-                allMathWidgets.maxOfOrNull { it.pageIndex } ?: -1,
-                allImageObjects.maxOfOrNull { it.pageIndex } ?: -1
-            )
-            val explicitExistingContents = PageLayout.canonicalPageContents(
-                pageContents = existingContents,
-                minimumPageCount = highestKnownPageIndex + 1
-            )
+            val explicitExistingContents = sharedContentStore.loadPageContents(noteId)
             val insertedPageStart = (insertAtPageIndex ?: explicitExistingContents.size).coerceIn(0, explicitExistingContents.size)
 
             val relativePath = "pdf/$targetFileName"
             val importedEntries = ArrayList<PageContentData>(pageCount)
+            val pageIds = sharedContentStore.allocatePageIds(noteId, pageCount)
             
             val dimensions = try {
                 val pageDims = (0 until pageCount).map { idx ->
@@ -446,53 +604,47 @@ class NoteContentRepository(
                 try {
                     val (width, height) = dimensions?.getOrNull(sourcePageIndex) ?: (595f to 842f)
                     importedEntries += PageContentData(
+                        pageId = pageIds[sourcePageIndex],
                         pageIndex = insertedPageStart + sourcePageIndex,
-                        type = PageContentType.PDF,
-                        sourcePath = relativePath,
-                        sourcePageIndex = sourcePageIndex,
-                        sourcePageWidth = width,
-                        sourcePageHeight = height
+                        pageKind = NotePageKind.PDF,
+                        pageSize = PageSizeData(width = width, height = height),
+                        background = PageBackgroundData(
+                            kind = PageBackgroundKind.PDF_PAGE,
+                            assetPath = relativePath,
+                            pdfSourcePageIndex = sourcePageIndex,
+                            pdfSourceWidth = width,
+                            pdfSourceHeight = height,
+                        ),
+                        createdAt = System.currentTimeMillis(),
+                        updatedAt = System.currentTimeMillis(),
                     )
                 } catch (t: Throwable) {
                     android.util.Log.w(TAG, "importPdf page metadata fallback noteId=$noteId page=$sourcePageIndex", t)
                     importedEntries += PageContentData(
+                        pageId = pageIds[sourcePageIndex],
                         pageIndex = insertedPageStart + sourcePageIndex,
-                        type = PageContentType.PDF,
-                        sourcePath = relativePath,
-                        sourcePageIndex = sourcePageIndex,
-                        sourcePageWidth = 595f,
-                        sourcePageHeight = 842f
+                        pageKind = NotePageKind.PDF,
+                        pageSize = PageSizeData(width = 595f, height = 842f),
+                        background = PageBackgroundData(
+                            kind = PageBackgroundKind.PDF_PAGE,
+                            assetPath = relativePath,
+                            pdfSourcePageIndex = sourcePageIndex,
+                            pdfSourceWidth = 595f,
+                            pdfSourceHeight = 842f,
+                        ),
+                        createdAt = System.currentTimeMillis(),
+                        updatedAt = System.currentTimeMillis(),
                     )
                 }
             }
 
-            val shiftedPageContents = explicitExistingContents.map { entry ->
-                if (entry.pageIndex >= insertedPageStart) {
-                    entry.copy(pageIndex = entry.pageIndex + pageCount)
-                } else {
-                    entry
-                }
-            }
-            val updatedPageContents = (shiftedPageContents + importedEntries).sortedBy { it.pageIndex }
+            val updatedPageContents = (
+                explicitExistingContents.take(insertedPageStart) +
+                    importedEntries +
+                    explicitExistingContents.drop(insertedPageStart)
+                ).withDerivedPageIndexes()
 
             sharedContentStore.savePageContents(noteId, updatedPageContents)
-            strokeBranchStore.shiftPagesForPdfInsert(
-                noteId = noteId,
-                branchIds = branchIds,
-                insertedPageStart = insertedPageStart,
-                insertedPageCount = pageCount,
-            )
-            imageBranchStore.shiftPagesForPdfInsert(
-                noteId = noteId,
-                branchIds = branchIds,
-                insertedPageStart = insertedPageStart,
-                insertedPageCount = pageCount,
-            )
-            sharedContentStore.shiftSharedPagesForPdfInsert(
-                noteId = noteId,
-                insertedPageStart = insertedPageStart,
-                insertedPageCount = pageCount,
-            )
 
             handle.close()
 
@@ -513,7 +665,13 @@ class NoteContentRepository(
     }
 
     private fun saveMathWidgetsLocked(noteId: Long, previewBranchId: String, pageIndex: Int, widgets: List<MathWidget>): String? {
-        val mergedWidgets = sharedContentStore.replaceMathWidgetsOnPage(noteId, pageIndex, widgets)
+        val pages = sharedContentStore.loadPageContents(noteId)
+        val mergedWidgets = sharedContentStore.replaceMathWidgetsOnPage(
+            noteId,
+            pageIndex,
+            pages.getOrNull(pageIndex)?.pageId,
+            widgets.map { it.withResolvedNotePageIdentity(pages) },
+        )
         val strokes = strokeBranchStore.readMergedStrokes(noteId, previewBranchId)
         android.util.Log.d(
             TAG,
@@ -534,7 +692,7 @@ class NoteContentRepository(
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
                 val branchId = branchStore.activeBranchId(noteId)
-                strokeBranchStore.appendAdd(noteId, branchId, stroke)
+                strokeBranchStore.appendAdd(noteId, branchId, stroke.withResolvedPageIdentity(sharedContentStore.loadPageContents(noteId)))
             }
         }
     }
@@ -550,7 +708,9 @@ class NoteContentRepository(
                     val operation = when (mutation.type) {
                         OpType.ADD -> {
                             val stroke = mutation.stroke ?: return@forEach
-                            val strokeData = strokeManager.toStrokeData(stroke)
+                            val strokeData = strokeManager.toStrokeData(
+                                stroke.withResolvedPageIdentity(sharedContentStore.loadPageContents(noteId)),
+                            )
                             if (strokeData.points.isEmpty()) {
                                 android.util.Log.w(TAG, "appendMutations skipped empty points noteId=$noteId branchId=${mutation.branchId} strokeId=${stroke.id}")
                                 return@forEach
@@ -577,7 +737,7 @@ class NoteContentRepository(
     override suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                strokeBranchStore.appendAdd(noteId, branchId, stroke)
+                strokeBranchStore.appendAdd(noteId, branchId, stroke.withResolvedPageIdentity(sharedContentStore.loadPageContents(noteId)))
             }
         }
     }
@@ -630,7 +790,12 @@ class NoteContentRepository(
     }
 
     private fun compactLocked(noteId: Long, branchId: String, strokes: List<Stroke>): String? {
-        val previewStrokes = strokeBranchStore.compact(noteId, branchId, strokes)
+        val pages = sharedContentStore.loadPageContents(noteId)
+        val previewStrokes = strokeBranchStore.compact(
+            noteId,
+            branchId,
+            strokes.map { it.withResolvedPageIdentity(pages) },
+        )
         return try {
             generatePreview(noteId, previewStrokes, sharedContentStore.readMathWidgets(noteId))
         } catch (t: Throwable) {
@@ -795,6 +960,7 @@ internal fun List<ImageObjectData>.normalizedImageObjects(): List<ImageObjectDat
         .filter { imageObject ->
             imageObject.id > 0L &&
                 imageObject.sourcePath.isNotBlank() &&
+                imageObject.pageId > 0L &&
                 imageObject.pageIndex >= 0 &&
                 imageObject.width > 0f &&
                 imageObject.height > 0f &&
@@ -805,6 +971,26 @@ internal fun List<ImageObjectData>.normalizedImageObjects(): List<ImageObjectDat
         }
         .sortedWith(compareBy<ImageObjectData> { it.pageIndex }.thenBy { it.id })
         .toList()
+}
+
+private fun List<PageContentData>.withDerivedPageIndexes(): List<PageContentData> {
+    return mapIndexed { index, page -> page.copy(pageIndex = index) }
+}
+
+private fun Stroke.withResolvedPageIdentity(pages: List<PageContentData>): Stroke {
+    val resolvedPageId = pageId.takeIf { it > 0L } ?: pages.getOrNull(pageIndex)?.pageId ?: 0L
+    val resolvedPageIndex = pages.indexOfFirst { it.pageId == resolvedPageId }.takeIf { it >= 0 } ?: pageIndex
+    return copy(pageId = resolvedPageId, pageIndex = resolvedPageIndex)
+}
+
+private fun MathWidget.withResolvedNotePageIdentity(pages: List<PageContentData>): MathWidget {
+    val noteIndex = notePageIndexForCanvas() ?: return this
+    val resolvedPageId = notePageId ?: pages.getOrNull(noteIndex)?.pageId ?: return this
+    val resolvedPageIndex = pages.indexOfFirst { it.pageId == resolvedPageId }.takeIf { it >= 0 } ?: noteIndex
+    return copy(
+        notePageId = resolvedPageId,
+        pageIndex = notePageIndexToStoredMathPageIndex(resolvedPageIndex),
+    )
 }
 
 internal fun resolveSourceFileName(uri: Uri): String {

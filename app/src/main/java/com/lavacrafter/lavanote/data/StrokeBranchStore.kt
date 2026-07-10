@@ -177,7 +177,7 @@ class StrokeBranchStore(
         writeSnapshotAtomically(
             snapshotFile = files.snapshotFile,
             operationFile = files.operationFile,
-            snapshot = NoteSnapshot(version = 4, strokes = strokes),
+            snapshot = NoteSnapshot(version = 5, strokes = strokes),
         )
     }
 
@@ -186,22 +186,28 @@ class StrokeBranchStore(
         Log.d(TAG, "initializeEmptyBranch noteId=$noteId branchId=$branchId")
     }
 
-    fun shiftPagesForPdfInsert(
+    fun deletePageElements(noteId: Long, branchId: String, pageId: Long) {
+        val kept = readMergedStrokeData(noteId, branchId).values.filterNot { it.pageId == pageId }
+        writeSnapshot(noteId, branchId, kept)
+    }
+
+    fun copyPageElements(
         noteId: Long,
-        branchIds: List<String>,
-        insertedPageStart: Int,
-        insertedPageCount: Int,
+        branchId: String,
+        sourcePageId: Long,
+        targetPageId: Long,
+        targetPageIndex: Int,
+        nextStrokeId: () -> Int,
     ) {
-        branchIds.forEach { branchId ->
-            val shiftedStrokeSnapshot = readMergedStrokeData(noteId, branchId).values.map { strokeData ->
-                if (strokeData.pageIndex >= insertedPageStart) {
-                    strokeData.copy(pageIndex = strokeData.pageIndex + insertedPageCount)
-                } else {
-                    strokeData
-                }
-            }
-            writeSnapshot(noteId, branchId, shiftedStrokeSnapshot)
+        val existing = readMergedStrokeData(noteId, branchId).values.toList()
+        val copied = existing.filter { it.pageId == sourcePageId }.map { stroke ->
+            stroke.copy(
+                id = nextStrokeId(),
+                pageId = targetPageId,
+                pageIndex = targetPageIndex,
+            )
         }
+        writeSnapshot(noteId, branchId, existing + copied)
     }
 
     fun maxPersistedStrokeId(noteId: Long, branchIds: List<String>): Int {
