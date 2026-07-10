@@ -86,7 +86,7 @@ import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.canvas.input.EraserRadius
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
-import com.lavacrafter.notes.data.InkBranchMeta
+import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePageKind
@@ -130,8 +130,8 @@ internal data class CanvasOverlayUiState(
     val noteId: Long,
     val pageContents: List<PageContentData>,
     val imageObjects: List<ImageObjectData>,
-    val inkBranches: List<InkBranchMeta>,
-    val activeInkBranchId: String,
+    val noteBranches: List<NoteBranchMeta>,
+    val activeNoteBranchId: String,
     val branchActionInFlight: Boolean,
     val pageActionInFlight: Boolean,
     val pageDefaults: NotePageDefaults,
@@ -159,8 +159,8 @@ internal data class CanvasOverlayUiState(
             noteId: Long,
             pageContents: List<PageContentData>,
             imageObjects: List<ImageObjectData>,
-            inkBranches: List<InkBranchMeta>,
-            activeInkBranchId: String,
+            noteBranches: List<NoteBranchMeta>,
+            activeNoteBranchId: String,
             branchActionInFlight: Boolean,
             pageActionInFlight: Boolean,
             pageDefaults: NotePageDefaults,
@@ -188,8 +188,8 @@ internal data class CanvasOverlayUiState(
                 noteId = noteId,
                 pageContents = pageContents,
                 imageObjects = imageObjects,
-                inkBranches = inkBranches,
-                activeInkBranchId = activeInkBranchId,
+                noteBranches = noteBranches,
+                activeNoteBranchId = activeNoteBranchId,
                 branchActionInFlight = branchActionInFlight,
                 pageActionInFlight = pageActionInFlight,
                 pageDefaults = pageDefaults,
@@ -217,12 +217,12 @@ internal fun BoxScope.CanvasOverlayLayer(
     onUpdatePageSize: (pageId: Long, pageSize: PageSizeData) -> Unit,
     onUpdatePageBackground: (pageId: Long, background: PageBackgroundData) -> Unit,
     onUpdatePageDefaults: (NotePageDefaults) -> Unit,
-    onSwitchInkBranch: (String) -> Unit,
-    onRenameInkBranch: (branchId: String, name: String) -> Unit,
-    onDuplicateInkBranch: (branchId: String, name: String) -> Unit,
-    onDeleteInkBranch: (branchId: String) -> Unit,
-    onCreateInkBranchFromCurrent: (String) -> Unit,
-    onCreateEmptyInkBranch: (String) -> Unit,
+    onSwitchNoteBranch: (String) -> Unit,
+    onRenameNoteBranch: (branchId: String, name: String) -> Unit,
+    onDuplicateNoteBranch: (branchId: String, name: String) -> Unit,
+    onDeleteNoteBranch: (branchId: String) -> Unit,
+    onCreateNoteBranchFromCurrent: (String) -> Unit,
+    onCreateEmptyNoteBranch: (String) -> Unit,
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
@@ -243,8 +243,8 @@ internal fun BoxScope.CanvasOverlayLayer(
     val noteId = state.noteId
     val pageContents = state.pageContents
     val imageObjects = state.imageObjects
-    val inkBranches = state.inkBranches
-    val activeInkBranchId = state.activeInkBranchId
+    val noteBranches = state.noteBranches
+    val activeNoteBranchId = state.activeNoteBranchId
     val branchActionInFlight = state.branchActionInFlight
     val noteContentFileStore = state.noteContentFileStore
     var sidebarMode by remember { mutableStateOf(CanvasSidebarMode.Pages) }
@@ -353,7 +353,7 @@ internal fun BoxScope.CanvasOverlayLayer(
                         noteId = noteId,
                         pageContents = pageContents,
                         imageObjects = imageObjects,
-                        activeInkBranchId = activeInkBranchId,
+                        activeNoteBranchId = activeNoteBranchId,
                         noteContentFileStore = noteContentFileStore,
                         onPageSelected = onPageSelected,
                         pageDefaults = state.pageDefaults,
@@ -368,16 +368,16 @@ internal fun BoxScope.CanvasOverlayLayer(
                     )
                 },
                 branchesContent = {
-                    InkBranchSidebar(
-                        branches = inkBranches,
-                        activeBranchId = activeInkBranchId,
+                    NoteBranchSidebar(
+                        branches = noteBranches,
+                        activeBranchId = activeNoteBranchId,
                         branchActionInFlight = branchActionInFlight,
-                        onSwitchBranch = onSwitchInkBranch,
-                        onRenameBranch = onRenameInkBranch,
-                        onDuplicateBranch = onDuplicateInkBranch,
-                        onDeleteBranch = onDeleteInkBranch,
-                        onCreateFromCurrent = onCreateInkBranchFromCurrent,
-                        onCreateEmpty = onCreateEmptyInkBranch,
+                        onSwitchBranch = onSwitchNoteBranch,
+                        onRenameBranch = onRenameNoteBranch,
+                        onDuplicateBranch = onDuplicateNoteBranch,
+                        onDeleteBranch = onDeleteNoteBranch,
+                        onCreateFromCurrent = onCreateNoteBranchFromCurrent,
+                        onCreateEmpty = onCreateEmptyNoteBranch,
                     )
                 },
             )
@@ -433,7 +433,7 @@ private fun PageThumbnailList(
     noteId: Long,
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
-    activeInkBranchId: String,
+    activeNoteBranchId: String,
     noteContentFileStore: NoteContentFileStore?,
     onPageSelected: (Int) -> Unit,
     pageDefaults: NotePageDefaults,
@@ -547,7 +547,7 @@ private fun PageThumbnailList(
                 noteId = noteId,
                 pageContents = pageContents,
                 imageObjects = imageObjects,
-                activeInkBranchId = activeInkBranchId,
+                activeNoteBranchId = activeNoteBranchId,
                 noteContentFileStore = noteContentFileStore,
                 renderer = sharedRenderer,
                 onPageSelected = onPageSelected,
@@ -602,7 +602,7 @@ private fun PageThumbnailItem(
     noteId: Long,
     pageContents: List<PageContentData>,
     imageObjects: List<ImageObjectData>,
-    activeInkBranchId: String,
+    activeNoteBranchId: String,
     noteContentFileStore: NoteContentFileStore?,
     renderer: InkHistoryRenderer,
     onPageSelected: (Int) -> Unit,
@@ -626,7 +626,7 @@ private fun PageThumbnailItem(
     val bitmapState = produceState<Bitmap?>(
         initialValue = null,
         spec,
-        activeInkBranchId,
+        activeNoteBranchId,
         drawingData.contentRevision,
         imageObjects.hashCode(),
     ) {

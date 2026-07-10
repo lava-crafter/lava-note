@@ -36,7 +36,7 @@ class StrokeBranchStore(
         val operationFile: File,
     )
 
-    fun readOperations(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): List<NoteOperation> {
+    fun readOperations(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): List<NoteOperation> {
         val operationFile = branchFiles(noteId, branchId).operationFile
         if (!operationFile.exists()) {
             Log.d(TAG, "readOperations missing noteId=$noteId branchId=$branchId path=${operationFile.absolutePath}")
@@ -86,7 +86,7 @@ class StrokeBranchStore(
         return operations
     }
 
-    fun readMergedStrokeData(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): LinkedHashMap<Int, StrokeData> {
+    fun readMergedStrokeData(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): LinkedHashMap<Int, StrokeData> {
         val snapshot = readSnapshot(noteId, branchId)
         val operations = readOperations(noteId, branchId)
         val strokeMap = LinkedHashMap<Int, StrokeData>()
@@ -103,7 +103,7 @@ class StrokeBranchStore(
         return strokeMap
     }
 
-    fun readMergedStrokes(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): List<Stroke> {
+    fun readMergedStrokes(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): List<Stroke> {
         return rebuildStrokes(noteId, branchId, readMergedStrokeData(noteId, branchId).values)
     }
 
@@ -217,7 +217,7 @@ class StrokeBranchStore(
             .maxOrNull() ?: 0
     }
 
-    private fun readSnapshot(noteId: Long, branchId: String = DEFAULT_INK_BRANCH_ID): NoteSnapshot? {
+    private fun readSnapshot(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): NoteSnapshot? {
         val snapshotFile = branchFiles(noteId, branchId).snapshotFile
         if (!snapshotFile.exists()) {
             Log.d(TAG, "readSnapshot missing noteId=$noteId branchId=$branchId path=${snapshotFile.absolutePath}")

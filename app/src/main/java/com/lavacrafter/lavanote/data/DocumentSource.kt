@@ -92,44 +92,46 @@ interface DocumentSource {
     suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
     }
 
-    suspend fun loadInkBranches(noteId: Long): List<InkBranchMeta> {
-        return listOf(defaultInkBranch())
+    suspend fun loadNoteBranches(noteId: Long): List<NoteBranchMeta> {
+        return listOf(defaultNoteBranch())
     }
 
-    suspend fun loadInkBranchContent(noteId: Long, branchId: String): InkBranchContent {
+    suspend fun loadNoteBranchContent(noteId: Long, branchId: String): NoteBranchContent {
         val result = loadNote(noteId)
-        return InkBranchContent(
-            branchId = result.activeInkBranchId,
+        return NoteBranchContent(
+            branchId = result.activeNoteBranchId,
+            pageContents = result.pageContents,
             strokes = result.strokes,
+            mathWidgets = result.mathWidgets,
             imageObjects = result.imageObjects,
             pendingOperationCount = result.pendingOperationCount,
         )
     }
 
-    suspend fun createInkBranch(noteId: Long, name: String): InkBranchMeta {
-        return defaultInkBranch().copy(name = name)
+    suspend fun createNoteBranch(noteId: Long, displayName: String): NoteBranchMeta {
+        return defaultNoteBranch().copy(displayName = displayName)
     }
 
-    suspend fun createEmptyInkBranch(noteId: Long, name: String): InkBranchMeta {
-        val created = createInkBranch(noteId, name)
+    suspend fun createEmptyNoteBranch(noteId: Long, displayName: String): NoteBranchMeta {
+        val created = createNoteBranch(noteId, displayName)
         appendClear(noteId, created.branchId)
         return created
     }
 
-    suspend fun renameInkBranch(noteId: Long, branchId: String, name: String): List<InkBranchMeta> {
-        return loadInkBranches(noteId)
+    suspend fun renameNoteBranch(noteId: Long, branchId: String, displayName: String): List<NoteBranchMeta> {
+        return loadNoteBranches(noteId)
     }
 
-    suspend fun duplicateInkBranch(noteId: Long, sourceBranchId: String, name: String): InkBranchMeta {
-        return createInkBranch(noteId, name)
+    suspend fun duplicateNoteBranch(noteId: Long, sourceBranchId: String, displayName: String): NoteBranchMeta {
+        return createNoteBranch(noteId, displayName)
     }
 
-    suspend fun deleteInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
-        return loadInkBranches(noteId)
+    suspend fun deleteNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> {
+        return loadNoteBranches(noteId)
     }
 
-    suspend fun setActiveInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
-        return loadInkBranches(noteId)
+    suspend fun setActiveNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> {
+        return loadNoteBranches(noteId)
     }
 
     suspend fun appendAdd(noteId: Long, stroke: Stroke)

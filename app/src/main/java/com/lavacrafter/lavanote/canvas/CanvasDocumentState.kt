@@ -24,11 +24,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.lavacrafter.notes.data.DEFAULT_INK_BRANCH_ID
+import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
-import com.lavacrafter.notes.data.InkBranchContent
-import com.lavacrafter.notes.data.InkBranchMeta
+import com.lavacrafter.notes.data.NoteBranchContent
+import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
@@ -46,8 +46,8 @@ internal class CanvasDocumentState {
     val mathWidgets = mutableStateListOf<MathWidget>()
     val pageContents = mutableStateListOf<PageContentData>()
     val imageObjects = mutableStateListOf<ImageObjectData>()
-    val inkBranches = mutableStateListOf<InkBranchMeta>()
-    var activeInkBranchId by mutableStateOf(DEFAULT_INK_BRANCH_ID)
+    val noteBranches = mutableStateListOf<NoteBranchMeta>()
+    var activeNoteBranchId by mutableStateOf(DEFAULT_NOTE_BRANCH_ID)
     var layoutRevision by mutableIntStateOf(0)
         private set
 
@@ -64,8 +64,8 @@ internal class CanvasDocumentState {
         mathWidgets.clear()
         pageContents.clear()
         imageObjects.clear()
-        inkBranches.clear()
-        activeInkBranchId = DEFAULT_INK_BRANCH_ID
+        noteBranches.clear()
+        activeNoteBranchId = DEFAULT_NOTE_BRANCH_ID
         bumpLayoutRevision()
     }
 
@@ -81,33 +81,37 @@ internal class CanvasDocumentState {
         pageContents.addAll(result.pageContents)
         imageObjects.clear()
         imageObjects.addAll(result.imageObjects)
-        inkBranches.clear()
-        inkBranches.addAll(result.inkBranches)
-        activeInkBranchId = result.activeInkBranchId
+        noteBranches.clear()
+        noteBranches.addAll(result.noteBranches)
+        activeNoteBranchId = result.activeNoteBranchId
         bumpLayoutRevision()
     }
 
-    fun applyInkBranchContent(
-        content: InkBranchContent,
-        branches: List<InkBranchMeta>,
+    fun applyNoteBranchContent(
+        content: NoteBranchContent,
+        branches: List<NoteBranchMeta>,
     ) {
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(content.strokes)
             drawingData.undoStack.clear()
             drawingData.redoStack.clear()
         }
+        mathWidgets.clear()
+        mathWidgets.addAll(content.mathWidgets)
+        pageContents.clear()
+        pageContents.addAll(content.pageContents)
         imageObjects.clear()
         imageObjects.addAll(content.imageObjects)
-        inkBranches.clear()
-        inkBranches.addAll(branches)
-        activeInkBranchId = content.branchId
+        noteBranches.clear()
+        noteBranches.addAll(branches)
+        activeNoteBranchId = content.branchId
         bumpLayoutRevision()
     }
 
-    fun applyInkBranches(branches: List<InkBranchMeta>) {
-        inkBranches.clear()
-        inkBranches.addAll(branches)
-        activeInkBranchId = branches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
+    fun applyNoteBranches(branches: List<NoteBranchMeta>) {
+        noteBranches.clear()
+        noteBranches.addAll(branches)
+        activeNoteBranchId = branches.firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID
     }
 
     fun snapshotCurrentStrokes(): List<Stroke> = synchronized(drawingData.lock) {

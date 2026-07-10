@@ -44,9 +44,9 @@ class NoteContentFileStore(
         return File(branchDir(noteId, branchId), "operation.bin")
     }
 
-    fun mathSnapshotFile(noteId: Long): File = File(noteDir(noteId), "math_snapshot.bin")
+    fun mathDir(noteId: Long): File = File(noteDir(noteId), "math")
 
-    fun pageContentFile(noteId: Long): File = File(noteDir(noteId), "page_content.bin")
+    fun mathSnapshotFile(noteId: Long): File = File(mathDir(noteId), "math_snapshot.bin")
 
     fun pageIdAllocatorFile(noteId: Long): File = File(noteDir(noteId), "page_id_allocator.bin")
 
@@ -54,6 +54,14 @@ class NoteContentFileStore(
 
     fun branchImageObjectFile(noteId: Long, branchId: String): File {
         return File(branchDir(noteId, branchId), "image_objects.bin")
+    }
+
+    fun branchPageContentFile(noteId: Long, branchId: String): File {
+        return File(branchDir(noteId, branchId), "page_content.bin")
+    }
+
+    fun branchMathEmbedFile(noteId: Long, branchId: String): File {
+        return File(branchDir(noteId, branchId), "note_math_embeds.bin")
     }
 
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")

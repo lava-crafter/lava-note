@@ -34,7 +34,7 @@ import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.math.rememberCanvasMathState
 import com.lavacrafter.notes.canvas.page.CanvasPageController
-import com.lavacrafter.notes.canvas.branch.InkBranchController
+import com.lavacrafter.notes.canvas.branch.NoteBranchController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportController
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
@@ -119,7 +119,7 @@ internal fun rememberCanvasSession(
             persistenceScope = scope,
             contentRepository = contentRepository,
             onPreviewPathUpdated = onPreviewPathUpdated,
-            currentBranchId = { documentState.activeInkBranchId },
+            currentBranchId = { documentState.activeNoteBranchId },
             currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
             finishActiveStrokeForCompaction = finishActiveStrokeForCompaction,
             snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
@@ -183,8 +183,8 @@ internal fun rememberCanvasSession(
             persistChanges = persistenceController::persistChanges,
         )
     }
-    val inkBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
-        InkBranchController(
+    val noteBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
+        NoteBranchController(
             noteId = noteId,
             contentRepository = contentRepository,
             documentState = documentState,
@@ -204,7 +204,7 @@ internal fun rememberCanvasSession(
             historyController = historyController,
             historyCanvasViewProvider = historyCanvasViewProvider,
             historyRedrawScheduler = historyRedrawScheduler,
-            currentBranchIdProvider = { documentState.activeInkBranchId },
+            currentBranchIdProvider = { documentState.activeNoteBranchId },
             flushPersistence = { persistenceController.flushForBranchMutation() },
             scope = scope,
         )
@@ -265,7 +265,7 @@ internal fun rememberCanvasSession(
         loadController = loadController,
         viewportController = viewportController,
         pageController = pageController,
-        inkBranchController = inkBranchController,
+        noteBranchController = noteBranchController,
         imageImportController = imageImportController,
         mathController = mathController,
         pdfExportController = pdfExportController,

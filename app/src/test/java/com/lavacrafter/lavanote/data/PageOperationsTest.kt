@@ -86,7 +86,7 @@ class PageOperationsTest {
         val source = repository.loadPageContents(noteId).single()
         repository.saveImageObjects(
             noteId,
-            DEFAULT_INK_BRANCH_ID,
+            DEFAULT_NOTE_BRANCH_ID,
             listOf(
                 ImageObjectData(
                     id = 1L,

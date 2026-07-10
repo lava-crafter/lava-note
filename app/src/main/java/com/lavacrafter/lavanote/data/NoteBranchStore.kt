@@ -19,12 +19,12 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 @OptIn(ExperimentalSerializationApi::class)
-class InkBranchStore(
+class NoteBranchStore(
     private val fileStore: NoteContentFileStore,
     private val proto: ProtoBuf,
 ) {
     private companion object {
-        const val TAG = "InkBranchStore"
+        const val TAG = "NoteBranchStore"
     }
     private val mutexByNote = mutableMapOf<Long, Mutex>()
 
@@ -32,7 +32,7 @@ class InkBranchStore(
         mutexByNote.getOrPut(noteId) { Mutex() }
     }
 
-    suspend fun ensureBranches(noteId: Long): List<InkBranchMeta> = withContext(Dispatchers.IO) {
+    suspend fun ensureBranches(noteId: Long): List<NoteBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             ensureBranchesLocked(noteId)
         }
@@ -40,117 +40,132 @@ class InkBranchStore(
 
     suspend fun activeBranchId(noteId: Long): String = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            ensureBranchesLocked(noteId).firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
+            ensureBranchesLocked(noteId).firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID
         }
     }
 
-    suspend fun setActiveBranch(noteId: Long, branchId: String): List<InkBranchMeta> = withContext(Dispatchers.IO) {
+    suspend fun setActiveBranch(noteId: Long, branchId: String): List<NoteBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val existingBranches = ensureBranchesLocked(noteId)
             if (existingBranches.none { it.branchId == branchId }) {
                 return@withLock existingBranches
             }
             val now = System.currentTimeMillis()
-            val updatedBranches = normalizeInkBranches(
+            val updatedBranches = normalizeNoteBranches(
                 existingBranches.map { branch ->
                     if (branch.branchId == branchId) {
-                        branch.copy(active = true, updatedAt = now)
+                        branch.copy(isActive = true, updatedAt = now)
                     } else {
-                        branch.copy(active = false)
+                        branch.copy(isActive = false)
                     }
                 },
                 now = now,
             )
-            writeInkBranchSnapshotAtomically(
+            writeNoteBranchSnapshotAtomically(
                 branchesFile = fileStore.branchesFile(noteId),
-                snapshot = InkBranchSnapshot(branches = updatedBranches),
+                snapshot = NoteBranchSnapshot(activeBranchId = branchId, branches = updatedBranches),
             )
             updatedBranches
         }
     }
 
-    suspend fun createBranchDraft(noteId: Long, name: String): InkBranchMeta = withContext(Dispatchers.IO) {
+    suspend fun createBranchDraft(noteId: Long, displayName: String, sourceBranchId: String? = null): NoteBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            createBranchDraftLocked(noteId, name)
+            createBranchDraftLocked(noteId, displayName, sourceBranchId)
         }
     }
 
-    suspend fun commitCreatedBranch(noteId: Long, created: InkBranchMeta): InkBranchMeta = withContext(Dispatchers.IO) {
+    suspend fun commitCreatedBranch(noteId: Long, created: NoteBranchMeta): NoteBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             commitCreatedBranchLocked(noteId, created)
         }
     }
 
-    suspend fun renameBranch(noteId: Long, branchId: String, name: String): List<InkBranchMeta> = withContext(Dispatchers.IO) {
+    suspend fun renameBranch(noteId: Long, branchId: String, displayName: String): List<NoteBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val existingBranches = ensureBranchesLocked(noteId)
-            val updatedBranches = renameInkBranches(existingBranches, branchId, name, System.currentTimeMillis())
+            val updatedBranches = renameNoteBranches(existingBranches, branchId, displayName, System.currentTimeMillis())
             if (updatedBranches == existingBranches) {
                 return@withLock existingBranches
             }
-            writeInkBranchSnapshotAtomically(
+            writeNoteBranchSnapshotAtomically(
                 branchesFile = fileStore.branchesFile(noteId),
-                snapshot = InkBranchSnapshot(branches = updatedBranches),
+                snapshot = NoteBranchSnapshot(
+                    activeBranchId = updatedBranches.first { it.isActive }.branchId,
+                    branches = updatedBranches,
+                ),
             )
             updatedBranches
         }
     }
 
-    suspend fun deleteBranch(noteId: Long, branchId: String): InkBranchDeleteResult = withContext(Dispatchers.IO) {
+    suspend fun deleteBranch(noteId: Long, branchId: String): NoteBranchDeleteResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val existingBranches = ensureBranchesLocked(noteId)
-            val deleteResult = deleteInkBranches(existingBranches, branchId, System.currentTimeMillis())
+            val deleteResult = deleteNoteBranches(existingBranches, branchId, System.currentTimeMillis())
             if (deleteResult.deletedBranchId == null) {
                 return@withLock deleteResult
             }
-            writeInkBranchSnapshotAtomically(
+            writeNoteBranchSnapshotAtomically(
                 branchesFile = fileStore.branchesFile(noteId),
-                snapshot = InkBranchSnapshot(branches = deleteResult.branches),
+                snapshot = NoteBranchSnapshot(
+                    activeBranchId = deleteResult.activeBranchId,
+                    branches = deleteResult.branches,
+                ),
             )
             deleteResult
         }
     }
 
-    private fun createBranchDraftLocked(noteId: Long, name: String): InkBranchMeta {
+    private fun createBranchDraftLocked(noteId: Long, displayName: String, sourceBranchId: String?): NoteBranchMeta {
         val existingBranches = ensureBranchesLocked(noteId)
         val now = System.currentTimeMillis()
-        val resolvedName = name.trim().ifBlank { "Branch ${existingBranches.size + 1}" }
-        val created = InkBranchMeta(
+        val resolvedName = displayName.trim().ifBlank { "Branch ${existingBranches.size + 1}" }
+        val created = NoteBranchMeta(
             branchId = "branch_${UUID.randomUUID()}",
-            name = resolvedName,
+            displayName = resolvedName,
             createdAt = now,
             updatedAt = now,
-            active = true,
+            sourceBranchId = sourceBranchId,
+            isActive = true,
         )
         fileStore.ensureBranchDir(noteId, created.branchId)
         return created
     }
 
-    private fun commitCreatedBranchLocked(noteId: Long, created: InkBranchMeta): InkBranchMeta {
+    private fun commitCreatedBranchLocked(noteId: Long, created: NoteBranchMeta): NoteBranchMeta {
         val existingBranches = ensureBranchesLocked(noteId)
         val now = System.currentTimeMillis()
-        val updatedBranches = normalizeInkBranches(
-            existingBranches.map { it.copy(active = false) } + created,
+        val updatedBranches = normalizeNoteBranches(
+            existingBranches.map { it.copy(isActive = false) } + created,
             now = now,
         )
-        writeInkBranchSnapshotAtomically(
+        writeNoteBranchSnapshotAtomically(
             branchesFile = fileStore.branchesFile(noteId),
-            snapshot = InkBranchSnapshot(branches = updatedBranches),
+            snapshot = NoteBranchSnapshot(activeBranchId = created.branchId, branches = updatedBranches),
         )
         return updatedBranches.first { it.branchId == created.branchId }
     }
 
-    private fun ensureBranchesLocked(noteId: Long): List<InkBranchMeta> {
+    private fun ensureBranchesLocked(noteId: Long): List<NoteBranchMeta> {
         val branchesFile = fileStore.branchesFile(noteId)
-        val loadedBranches = readInkBranchSnapshot(noteId)?.branches.orEmpty()
+        val loadedSnapshot = readNoteBranchSnapshot(noteId)
+        val loadedBranches = loadedSnapshot?.branches.orEmpty()
         val now = System.currentTimeMillis()
-        val normalizedBranches = normalizeInkBranches(loadedBranches, now)
+        val normalizedBranches = normalizeNoteBranches(
+            branches = loadedBranches,
+            now = now,
+            preferredActiveBranchId = loadedSnapshot?.activeBranchId,
+        )
 
         if (!branchesFile.exists() || loadedBranches != normalizedBranches) {
             fileStore.ensureNoteDir(noteId)
-            writeInkBranchSnapshotAtomically(
+            writeNoteBranchSnapshotAtomically(
                 branchesFile = branchesFile,
-                snapshot = InkBranchSnapshot(branches = normalizedBranches),
+                snapshot = NoteBranchSnapshot(
+                    activeBranchId = normalizedBranches.first { it.isActive }.branchId,
+                    branches = normalizedBranches,
+                ),
             )
         }
 
@@ -160,7 +175,7 @@ class InkBranchStore(
         return normalizedBranches
     }
 
-    private fun readInkBranchSnapshot(noteId: Long): InkBranchSnapshot? {
+    private fun readNoteBranchSnapshot(noteId: Long): NoteBranchSnapshot? {
         val branchesFile = fileStore.branchesFile(noteId)
         if (!branchesFile.exists()) {
             return null
@@ -168,29 +183,30 @@ class InkBranchStore(
         return try {
             GZIPInputStream(BufferedInputStream(FileInputStream(branchesFile))).use { input ->
                 val bytes = input.readBytes()
-                proto.decodeFromByteArray(InkBranchSnapshot.serializer(), bytes)
+                proto.decodeFromByteArray(NoteBranchSnapshot.serializer(), bytes)
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "readInkBranchSnapshot failed noteId=$noteId", t)
+            Log.w(TAG, "readNoteBranchSnapshot failed noteId=$noteId", t)
             null
         }
     }
 
-    private fun normalizeInkBranches(
-        branches: List<InkBranchMeta>,
+    private fun normalizeNoteBranches(
+        branches: List<NoteBranchMeta>,
         now: Long,
-    ): List<InkBranchMeta> {
-        val deduped = LinkedHashMap<String, InkBranchMeta>()
+        preferredActiveBranchId: String? = null,
+    ): List<NoteBranchMeta> {
+        val deduped = LinkedHashMap<String, NoteBranchMeta>()
         branches.forEach { branch ->
             val id = branch.branchId.trim()
             if (id.isBlank()) {
                 return@forEach
             }
             if (!deduped.containsKey(id)) {
-                val defaultName = if (id == DEFAULT_INK_BRANCH_ID) "Main" else "Branch ${deduped.size + 1}"
+                val defaultName = if (id == DEFAULT_NOTE_BRANCH_ID) "Main" else "Branch ${deduped.size + 1}"
                 deduped[id] = branch.copy(
                     branchId = id,
-                    name = branch.name.trim().ifBlank { defaultName },
+                    displayName = branch.displayName.trim().ifBlank { defaultName },
                     createdAt = branch.createdAt.takeIf { it > 0L } ?: now,
                     updatedAt = branch.updatedAt.takeIf { it > 0L } ?: now,
                 )
@@ -198,38 +214,40 @@ class InkBranchStore(
         }
 
         if (deduped.isEmpty()) {
-            return listOf(defaultInkBranch(now))
+            return listOf(defaultNoteBranch(now))
         }
 
         val orderedBranches = deduped.values.toList()
-        val activeId = orderedBranches.firstOrNull { it.active }?.branchId ?: orderedBranches.first().branchId
+        val activeId = preferredActiveBranchId?.takeIf { id -> orderedBranches.any { it.branchId == id } }
+            ?: orderedBranches.firstOrNull { it.isActive }?.branchId
+            ?: orderedBranches.first().branchId
         return orderedBranches.map { branch ->
-            branch.copy(active = branch.branchId == activeId)
+            branch.copy(isActive = branch.branchId == activeId)
         }
     }
 
-    private fun writeInkBranchSnapshotAtomically(branchesFile: File, snapshot: InkBranchSnapshot) {
-        val parentFile = branchesFile.parentFile ?: throw IOException("ink branch file missing parent directory")
+    private fun writeNoteBranchSnapshotAtomically(branchesFile: File, snapshot: NoteBranchSnapshot) {
+        val parentFile = branchesFile.parentFile ?: throw IOException("note branch file missing parent directory")
         parentFile.mkdirs()
         val tempFile = File(parentFile, "branches.bin.tmp")
         val backupFile = File(parentFile, "branches.bin.bak")
 
         if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale ink branch backup")
+            throw IOException("Unable to clear stale note branch backup")
         }
 
         GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(InkBranchSnapshot.serializer(), snapshot))
+            outputStream.write(proto.encodeToByteArray(NoteBranchSnapshot.serializer(), snapshot))
             outputStream.flush()
         }
 
         var replacedSnapshot = false
         try {
             if (branchesFile.exists() && !branchesFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing ink branch snapshot")
+                throw IOException("Unable to back up existing note branch snapshot")
             }
             if (!tempFile.renameTo(branchesFile)) {
-                throw IOException("Unable to replace ink branch snapshot")
+                throw IOException("Unable to replace note branch snapshot")
             }
             replacedSnapshot = true
         } catch (exception: Exception) {
@@ -254,12 +272,12 @@ class InkBranchStore(
     }
 }
 
-internal fun renameInkBranches(
-    branches: List<InkBranchMeta>,
+internal fun renameNoteBranches(
+    branches: List<NoteBranchMeta>,
     branchId: String,
     name: String,
     now: Long,
-): List<InkBranchMeta> {
+): List<NoteBranchMeta> {
     val trimmedName = name.trim()
     if (trimmedName.isBlank()) {
         return branches
@@ -268,50 +286,50 @@ internal fun renameInkBranches(
     val updatedBranches = branches.map { branch ->
         if (branch.branchId != branchId) {
             branch
-        } else if (branch.name == trimmedName) {
+        } else if (branch.displayName == trimmedName) {
             branch
         } else {
             changed = true
-            branch.copy(name = trimmedName, updatedAt = now)
+            branch.copy(displayName = trimmedName, updatedAt = now)
         }
     }
     return if (changed) updatedBranches else branches
 }
 
-internal fun deleteInkBranches(
-    branches: List<InkBranchMeta>,
+internal fun deleteNoteBranches(
+    branches: List<NoteBranchMeta>,
     branchId: String,
     now: Long,
-): InkBranchDeleteResult {
+): NoteBranchDeleteResult {
     val existingIndex = branches.indexOfFirst { it.branchId == branchId }
-    val currentActiveBranchId = branches.firstOrNull { it.active }?.branchId ?: DEFAULT_INK_BRANCH_ID
+    val currentActiveBranchId = branches.firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID
     if (existingIndex < 0 || branches.size <= 1) {
-        return InkBranchDeleteResult(
+        return NoteBranchDeleteResult(
             branches = branches,
             deletedBranchId = null,
             activeBranchId = currentActiveBranchId,
         )
     }
 
-    val deletingActive = branches[existingIndex].active
+    val deletingActive = branches[existingIndex].isActive
     val remainingBranches = branches.filterIndexed { index, _ -> index != existingIndex }
     val fallbackActiveBranchId = if (!deletingActive) {
         currentActiveBranchId
     } else {
         remainingBranches.getOrNull(existingIndex - 1)?.branchId
             ?: remainingBranches.getOrNull(existingIndex)?.branchId
-            ?: DEFAULT_INK_BRANCH_ID
+            ?: DEFAULT_NOTE_BRANCH_ID
     }
 
     val updatedBranches = remainingBranches.map { branch ->
         when {
-            branch.branchId == fallbackActiveBranchId && deletingActive -> branch.copy(active = true, updatedAt = now)
-            branch.branchId == fallbackActiveBranchId -> branch.copy(active = true)
-            else -> branch.copy(active = false)
+            branch.branchId == fallbackActiveBranchId && deletingActive -> branch.copy(isActive = true, updatedAt = now)
+            branch.branchId == fallbackActiveBranchId -> branch.copy(isActive = true)
+            else -> branch.copy(isActive = false)
         }
     }
 
-    return InkBranchDeleteResult(
+    return NoteBranchDeleteResult(
         branches = updatedBranches,
         deletedBranchId = branchId,
         activeBranchId = fallbackActiveBranchId,

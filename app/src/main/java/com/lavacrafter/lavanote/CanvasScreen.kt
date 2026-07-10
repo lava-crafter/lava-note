@@ -448,7 +448,7 @@ fun CanvasScreen(
         currentBrushProvider = { brushController.currentBrush(selectedToolType) },
         eraserSizeProvider = { brushState.eraserSize },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
-        currentBranchIdProvider = { documentState.activeInkBranchId },
+        currentBranchIdProvider = { documentState.activeNoteBranchId },
         strokeManager = strokeManager,
         noteContentFileStore = noteContentFileStore,
         pageLayoutProvider = { session.viewportController.currentPageLayout() },
@@ -510,7 +510,7 @@ fun CanvasScreen(
     }
 
     fun persistImageObjects() {
-        val branchId = documentState.activeInkBranchId
+        val branchId = documentState.activeNoteBranchId
         val snapshot = imageObjects.toList()
         persistChanges("saveImageObjects noteId=$noteId") {
             contentRepository.saveImageObjects(noteId, branchId, snapshot)
@@ -1411,8 +1411,8 @@ fun CanvasScreen(
                     noteId = noteId,
                     pageContents = pageContents,
                     imageObjects = imageObjects,
-                    inkBranches = documentState.inkBranches.toList(),
-                    activeInkBranchId = documentState.activeInkBranchId,
+                    noteBranches = documentState.noteBranches.toList(),
+                    activeNoteBranchId = documentState.activeNoteBranchId,
                     branchActionInFlight = branchActionInFlight,
                     pageActionInFlight = pageActionInFlight,
                     pageDefaults = pageDefaults,
@@ -1511,14 +1511,14 @@ fun CanvasScreen(
                         pageController.updatePageDefaults(defaults)
                     }
                 },
-                onSwitchInkBranch = { branchId ->
+                onSwitchNoteBranch = { branchId ->
                     if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
                             selectionUiController.clearSelectionUi()
                             resetLassoState()
-                            val result = session.inkBranchController.switchTo(branchId)
+                            val result = session.noteBranchController.switchTo(branchId)
                             if (result != null) {
                                 selectionMenuVisible = false
                                 selectedImageObjectId = null
@@ -1530,12 +1530,12 @@ fun CanvasScreen(
                         }
                     }
                 },
-                onRenameInkBranch = { branchId, name ->
+                onRenameNoteBranch = { branchId, name ->
                     if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
-                            session.inkBranchController.rename(branchId, name)
+                            session.noteBranchController.rename(branchId, name)
                             clearFinishedStrokeHandoffOverlay()
                             loadVersion += 1
                         } finally {
@@ -1543,14 +1543,14 @@ fun CanvasScreen(
                         }
                     }
                 },
-                onDuplicateInkBranch = { branchId, name ->
+                onDuplicateNoteBranch = { branchId, name ->
                     if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
                             selectionUiController.clearSelectionUi()
                             resetLassoState()
-                            session.inkBranchController.duplicate(branchId, name)
+                            session.noteBranchController.duplicate(branchId, name)
                             selectionMenuVisible = false
                             selectedImageObjectId = null
                             clearFinishedStrokeHandoffOverlay()
@@ -1560,17 +1560,17 @@ fun CanvasScreen(
                         }
                     }
                 },
-                onDeleteInkBranch = { branchId ->
+                onDeleteNoteBranch = { branchId ->
                     if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
-                            val deletingActiveBranch = branchId == documentState.activeInkBranchId
+                            val deletingActiveBranch = branchId == documentState.activeNoteBranchId
                             if (deletingActiveBranch) {
                                 selectionUiController.clearSelectionUi()
                                 resetLassoState()
                             }
-                            val result = session.inkBranchController.delete(branchId)
+                            val result = session.noteBranchController.delete(branchId)
                             if (result != null) {
                                 if (deletingActiveBranch) {
                                     selectionMenuVisible = false
@@ -1584,14 +1584,14 @@ fun CanvasScreen(
                         }
                     }
                 },
-                onCreateInkBranchFromCurrent = { name ->
+                onCreateNoteBranchFromCurrent = { name ->
                     if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
                             selectionUiController.clearSelectionUi()
                             resetLassoState()
-                            session.inkBranchController.createAndSwitchTo(name)
+                            session.noteBranchController.createAndSwitchTo(name)
                             selectionMenuVisible = false
                             selectedImageObjectId = null
                             clearFinishedStrokeHandoffOverlay()
@@ -1601,14 +1601,14 @@ fun CanvasScreen(
                         }
                     }
                 },
-                onCreateEmptyInkBranch = { name ->
+                onCreateEmptyNoteBranch = { name ->
                     if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
                     scope.launch {
                         branchActionInFlight = true
                         try {
                             selectionUiController.clearSelectionUi()
                             resetLassoState()
-                            session.inkBranchController.createEmptyAndSwitchTo(name)
+                            session.noteBranchController.createEmptyAndSwitchTo(name)
                             selectionMenuVisible = false
                             selectedImageObjectId = null
                             clearFinishedStrokeHandoffOverlay()

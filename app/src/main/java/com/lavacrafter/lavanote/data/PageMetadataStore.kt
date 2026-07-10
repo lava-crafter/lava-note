@@ -22,19 +22,44 @@ class PageMetadataStore(
         fileStore.ensureNoteDir(noteId)
         writeDefaults(noteId, defaults)
         val pageId = allocatePageIds(noteId, 1).single()
+        val now = System.currentTimeMillis()
         val page = PageContentData(
             pageId = pageId,
             pageIndex = 0,
             pageKind = NotePageKind.STANDARD,
             pageSize = defaults.defaultPageSize.copy(),
             background = defaults.defaultBackground.copy(params = defaults.defaultBackground.params.toMap()),
-            createdAt = System.currentTimeMillis(),
-            updatedAt = System.currentTimeMillis(),
+            createdAt = now,
+            updatedAt = now,
         )
         writeCompressedAtomically(
-            target = fileStore.pageContentFile(noteId),
+            target = fileStore.branchPageContentFile(noteId, DEFAULT_NOTE_BRANCH_ID),
             serializer = PageContentSnapshot.serializer(),
             value = PageContentSnapshot(entries = listOf(page)),
+        )
+        writeCompressedAtomically(
+            target = fileStore.branchesFile(noteId),
+            serializer = NoteBranchSnapshot.serializer(),
+            value = NoteBranchSnapshot(
+                activeBranchId = DEFAULT_NOTE_BRANCH_ID,
+                branches = listOf(defaultNoteBranch(now)),
+            ),
+        )
+        writeCompressedAtomically(
+            target = fileStore.branchSnapshotFile(noteId, DEFAULT_NOTE_BRANCH_ID),
+            serializer = NoteSnapshot.serializer(),
+            value = NoteSnapshot(strokes = emptyList()),
+        )
+        FileOutputStream(fileStore.branchOperationFile(noteId, DEFAULT_NOTE_BRANCH_ID), false).use { }
+        writeCompressedAtomically(
+            target = fileStore.branchImageObjectFile(noteId, DEFAULT_NOTE_BRANCH_ID),
+            serializer = ImageObjectSnapshot.serializer(),
+            value = ImageObjectSnapshot(),
+        )
+        writeCompressedAtomically(
+            target = fileStore.branchMathEmbedFile(noteId, DEFAULT_NOTE_BRANCH_ID),
+            serializer = MathSnapshot.serializer(),
+            value = MathSnapshot(),
         )
         return page
     }

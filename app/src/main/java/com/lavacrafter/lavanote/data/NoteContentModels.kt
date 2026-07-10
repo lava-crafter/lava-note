@@ -82,48 +82,54 @@ data class NoteLoadResult(
     val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val pageContents: List<PageContentData> = emptyList(),
     val imageObjects: List<ImageObjectData> = emptyList(),
-    val inkBranches: List<InkBranchMeta> = listOf(defaultInkBranch()),
-    val activeInkBranchId: String = DEFAULT_INK_BRANCH_ID,
+    val noteBranches: List<NoteBranchMeta> = listOf(defaultNoteBranch()),
+    val activeNoteBranchId: String = DEFAULT_NOTE_BRANCH_ID,
     val pendingOperationCount: Int
 )
 
-data class InkBranchContent(
+data class NoteBranchContent(
     val branchId: String,
+    val pageContents: List<PageContentData> = emptyList(),
     val strokes: List<com.lavacrafter.notes.manager.Stroke> = emptyList(),
+    val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val imageObjects: List<ImageObjectData> = emptyList(),
     val pendingOperationCount: Int = 0,
 )
 
-data class InkBranchDeleteResult(
-    val branches: List<InkBranchMeta>,
+data class NoteBranchDeleteResult(
+    val branches: List<NoteBranchMeta>,
     val deletedBranchId: String?,
     val activeBranchId: String,
 )
 
-const val DEFAULT_INK_BRANCH_ID = "main"
+const val DEFAULT_NOTE_BRANCH_ID = "main"
 
 @Serializable
-data class InkBranchMeta(
+data class NoteBranchMeta(
     val branchId: String,
-    val name: String,
+    val displayName: String,
     val createdAt: Long,
     val updatedAt: Long,
-    val active: Boolean = false,
+    val sourceBranchId: String? = null,
+    val icon: String? = null,
+    val color: String? = null,
+    val isActive: Boolean = false,
 )
 
 @Serializable
-data class InkBranchSnapshot(
-    val version: Int = 1,
-    val branches: List<InkBranchMeta> = emptyList(),
+data class NoteBranchSnapshot(
+    val version: Int = 2,
+    val activeBranchId: String = DEFAULT_NOTE_BRANCH_ID,
+    val branches: List<NoteBranchMeta> = emptyList(),
 )
 
-fun defaultInkBranch(now: Long = System.currentTimeMillis()): InkBranchMeta {
-    return InkBranchMeta(
-        branchId = DEFAULT_INK_BRANCH_ID,
-        name = "Main",
+fun defaultNoteBranch(now: Long = System.currentTimeMillis()): NoteBranchMeta {
+    return NoteBranchMeta(
+        branchId = DEFAULT_NOTE_BRANCH_ID,
+        displayName = "Main",
         createdAt = now,
         updatedAt = now,
-        active = true,
+        isActive = true,
     )
 }
 
