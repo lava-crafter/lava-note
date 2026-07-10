@@ -68,6 +68,12 @@ internal class CanvasPageController(
         }
     }
 
+    fun addStandardPage(insertAtPageIndex: Int, clearSelectionUi: () -> Unit): Job {
+        return performPageOperationAndReload("addStandardPage insertAt=$insertAtPageIndex", clearSelectionUi) {
+            contentRepository.addStandardPage(noteId, insertAtPageIndex)
+        }
+    }
+
     fun movePage(pageId: Long, targetPageIndex: Int, clearSelectionUi: () -> Unit): Job {
         return performPageOperationAndReload("movePage pageId=$pageId", clearSelectionUi) {
             contentRepository.movePage(noteId, pageId, targetPageIndex)

@@ -500,6 +500,10 @@ fun CanvasScreen(
     val viewportController = session.viewportController
 
     val pageController = session.pageController
+    var pageDefaults by remember(noteId) { mutableStateOf(NotePageDefaults()) }
+    LaunchedEffect(noteId) {
+        pageDefaults = contentRepository.loadPageDefaults(noteId)
+    }
 
     fun persistMathWidgets() {
         mathController.persistMathWidgets()
@@ -581,6 +585,7 @@ fun CanvasScreen(
 
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
     var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
+    var pageActionInFlight by remember(noteId) { mutableStateOf(false) }
 
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
     val canvasInputRouter = remember(noteId, selectionSessionController) { CanvasInputRouter(canvasUiState, selectionSessionController) }
@@ -803,6 +808,29 @@ fun CanvasScreen(
             rebuildSelectionFromCurrentStrokes = { rebuildSelectionFromCurrentStrokes(showMenu = false) },
             clearFinishedStrokeHandoffOverlay = ::clearFinishedStrokeHandoffOverlay,
         )
+    }
+
+    fun clearPageMutationUi() {
+        selectionUiController.clearSelectionUi()
+        resetLassoState()
+        selectionMenuVisible = false
+        selectionMenuAnchor = null
+        selectedImageObjectId = null
+        clearFinishedStrokeHandoffOverlay()
+    }
+
+    fun runPageOperation(operation: () -> Job) {
+        if (pageActionInFlight || notifyIfDocumentMutationBlocked()) {
+            return
+        }
+        scope.launch {
+            pageActionInFlight = true
+            try {
+                operation().join()
+            } finally {
+                pageActionInFlight = false
+            }
+        }
     }
 
     CanvasLifecyclePersistenceBridge(
@@ -1386,6 +1414,8 @@ fun CanvasScreen(
                     inkBranches = documentState.inkBranches.toList(),
                     activeInkBranchId = documentState.activeInkBranchId,
                     branchActionInFlight = branchActionInFlight,
+                    pageActionInFlight = pageActionInFlight,
+                    pageDefaults = pageDefaults,
                     noteContentFileStore = noteContentFileStore,
                 ),
                 onDismissSelectionMenu = { selectionMenuVisible = false },
@@ -1443,6 +1473,43 @@ fun CanvasScreen(
                         applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
                         onPageSelectedCallback = { toolbarRouteBindings.sidebarVisible = false },
                     )
+                },
+                onInsertPageAfter = { _, pageIndex ->
+                    runPageOperation {
+                        pageController.addStandardPage(
+                            insertAtPageIndex = pageIndex + 1,
+                            clearSelectionUi = ::clearPageMutationUi,
+                        )
+                    }
+                },
+                onDuplicatePage = { pageId, pageIndex ->
+                    runPageOperation {
+                        pageController.copyPage(
+                            pageId = pageId,
+                            insertAtPageIndex = pageIndex + 1,
+                            clearSelectionUi = ::clearPageMutationUi,
+                        )
+                    }
+                },
+                onDeletePage = { pageId ->
+                    runPageOperation { pageController.deletePage(pageId, ::clearPageMutationUi) }
+                },
+                onMovePageAfter = { sourcePageId, sourcePageIndex, targetPageId, targetPageIndex ->
+                    if (sourcePageId == targetPageId) return@CanvasOverlayLayer
+                    val destinationIndex = if (sourcePageIndex < targetPageIndex) targetPageIndex else targetPageIndex + 1
+                    runPageOperation { pageController.movePage(sourcePageId, destinationIndex, ::clearPageMutationUi) }
+                },
+                onUpdatePageSize = { pageId, pageSize ->
+                    runPageOperation { pageController.updatePageSize(pageId, pageSize, ::clearPageMutationUi) }
+                },
+                onUpdatePageBackground = { pageId, background ->
+                    runPageOperation { pageController.updatePageBackground(pageId, background, ::clearPageMutationUi) }
+                },
+                onUpdatePageDefaults = { defaults ->
+                    runPageOperation {
+                        pageDefaults = defaults
+                        pageController.updatePageDefaults(defaults)
+                    }
                 },
                 onSwitchInkBranch = { branchId ->
                     if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer

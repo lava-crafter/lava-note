@@ -27,6 +27,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,16 +49,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,6 +76,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -79,7 +88,12 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.InkBranchMeta
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.NotePageDefaults
+import com.lavacrafter.notes.data.NotePageKind
+import com.lavacrafter.notes.data.PageBackgroundData
+import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageSizeData
 import com.lavacrafter.notes.ink.ImageObjectRenderer
 import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.InkHistoryRenderState
@@ -119,6 +133,8 @@ internal data class CanvasOverlayUiState(
     val inkBranches: List<InkBranchMeta>,
     val activeInkBranchId: String,
     val branchActionInFlight: Boolean,
+    val pageActionInFlight: Boolean,
+    val pageDefaults: NotePageDefaults,
     val noteContentFileStore: NoteContentFileStore?,
 ) {
     companion object {
@@ -146,6 +162,8 @@ internal data class CanvasOverlayUiState(
             inkBranches: List<InkBranchMeta>,
             activeInkBranchId: String,
             branchActionInFlight: Boolean,
+            pageActionInFlight: Boolean,
+            pageDefaults: NotePageDefaults,
             noteContentFileStore: NoteContentFileStore?,
         ): CanvasOverlayUiState {
             return CanvasOverlayUiState(
@@ -173,6 +191,8 @@ internal data class CanvasOverlayUiState(
                 inkBranches = inkBranches,
                 activeInkBranchId = activeInkBranchId,
                 branchActionInFlight = branchActionInFlight,
+                pageActionInFlight = pageActionInFlight,
+                pageDefaults = pageDefaults,
                 noteContentFileStore = noteContentFileStore,
             )
         }
@@ -190,6 +210,13 @@ internal fun BoxScope.CanvasOverlayLayer(
     onFastScrollProgressChange: (Float) -> Unit,
     onSidebarVisibleChange: (Boolean) -> Unit,
     onPageSelected: (Int) -> Unit,
+    onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
+    onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
+    onDeletePage: (pageId: Long) -> Unit,
+    onMovePageAfter: (sourcePageId: Long, sourcePageIndex: Int, targetPageId: Long, targetPageIndex: Int) -> Unit,
+    onUpdatePageSize: (pageId: Long, pageSize: PageSizeData) -> Unit,
+    onUpdatePageBackground: (pageId: Long, background: PageBackgroundData) -> Unit,
+    onUpdatePageDefaults: (NotePageDefaults) -> Unit,
     onSwitchInkBranch: (String) -> Unit,
     onRenameInkBranch: (branchId: String, name: String) -> Unit,
     onDuplicateInkBranch: (branchId: String, name: String) -> Unit,
@@ -329,6 +356,15 @@ internal fun BoxScope.CanvasOverlayLayer(
                         activeInkBranchId = activeInkBranchId,
                         noteContentFileStore = noteContentFileStore,
                         onPageSelected = onPageSelected,
+                        pageDefaults = state.pageDefaults,
+                        pageActionInFlight = state.pageActionInFlight,
+                        onInsertPageAfter = onInsertPageAfter,
+                        onDuplicatePage = onDuplicatePage,
+                        onDeletePage = onDeletePage,
+                        onMovePageAfter = onMovePageAfter,
+                        onUpdatePageSize = onUpdatePageSize,
+                        onUpdatePageBackground = onUpdatePageBackground,
+                        onUpdatePageDefaults = onUpdatePageDefaults,
                     )
                 },
                 branchesContent = {
@@ -400,18 +436,108 @@ private fun PageThumbnailList(
     activeInkBranchId: String,
     noteContentFileStore: NoteContentFileStore?,
     onPageSelected: (Int) -> Unit,
+    pageDefaults: NotePageDefaults,
+    pageActionInFlight: Boolean,
+    onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
+    onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
+    onDeletePage: (pageId: Long) -> Unit,
+    onMovePageAfter: (sourcePageId: Long, sourcePageIndex: Int, targetPageId: Long, targetPageIndex: Int) -> Unit,
+    onUpdatePageSize: (pageId: Long, pageSize: PageSizeData) -> Unit,
+    onUpdatePageBackground: (pageId: Long, background: PageBackgroundData) -> Unit,
+    onUpdatePageDefaults: (NotePageDefaults) -> Unit,
 ) {
     if (pageLayout == null) return
 
     val context = LocalContext.current
     val sharedRenderer = remember(context) { InkBackendFactory.createHistoryRenderer(context) }
+    val pageContentById = pageContents.associateBy { it.pageId }
+    var deleteTargetId by remember { mutableStateOf<Long?>(null) }
+    var sizeTargetId by remember { mutableStateOf<Long?>(null) }
+    var backgroundTargetId by remember { mutableStateOf<Long?>(null) }
+    var editDefaults by remember { mutableStateOf(false) }
+    var draggedPageId by remember { mutableStateOf<Long?>(null) }
+    var dropTargetPageId by remember { mutableStateOf<Long?>(null) }
+    val thumbnailBounds = remember { mutableStateMapOf<Long, androidx.compose.ui.geometry.Rect>() }
+
+    val deleteTarget = deleteTargetId?.let(pageContentById::get)
+    val sizeTarget = sizeTargetId?.let(pageContentById::get)
+    val backgroundTarget = backgroundTargetId?.let(pageContentById::get)
+
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { if (!pageActionInFlight) deleteTargetId = null },
+            title = { Text("Delete page?") },
+            text = {
+                Text(
+                    if (pageLayout.pageCount == 1) {
+                        "This is the only page. Deleting it creates a new blank page."
+                    } else {
+                        "All strokes, images, and page-bound content on this page will be deleted."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeletePage(deleteTarget.pageId)
+                        deleteTargetId = null
+                    },
+                    enabled = !pageActionInFlight,
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargetId = null }, enabled = !pageActionInFlight) { Text("Cancel") }
+            },
+        )
+    }
+
+    PageSizeDialog(
+        page = sizeTarget,
+        title = "Page size",
+        enabled = !pageActionInFlight,
+        onConfirm = { pageId, size ->
+            onUpdatePageSize(pageId, size)
+            sizeTargetId = null
+        },
+        onDismiss = { sizeTargetId = null },
+    )
+    PageBackgroundDialog(
+        page = backgroundTarget,
+        title = "Page template",
+        enabled = !pageActionInFlight,
+        onConfirm = { pageId, background ->
+            onUpdatePageBackground(pageId, background)
+            backgroundTargetId = null
+        },
+        onDismiss = { backgroundTargetId = null },
+    )
+    PageDefaultsDialog(
+        visible = editDefaults,
+        defaults = pageDefaults,
+        enabled = !pageActionInFlight,
+        onConfirm = {
+            onUpdatePageDefaults(it)
+            editDefaults = false
+        },
+        onDismiss = { editDefaults = false },
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(vertical = 8.dp)
     ) {
-        items(pageLayout.pageSpecs) { spec ->
+        item {
+            Text(
+                text = "New page defaults",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !pageActionInFlight) { editDefaults = true }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+        items(pageLayout.pageSpecs, key = { it.pageId }) { spec ->
             PageThumbnailItem(
                 spec = spec,
                 pageLayout = pageLayout,
@@ -425,6 +551,42 @@ private fun PageThumbnailList(
                 noteContentFileStore = noteContentFileStore,
                 renderer = sharedRenderer,
                 onPageSelected = onPageSelected,
+                pageContent = pageContentById[spec.pageId],
+                pageActionInFlight = pageActionInFlight,
+                isDragged = draggedPageId == spec.pageId,
+                isDropTarget = dropTargetPageId == spec.pageId && draggedPageId != spec.pageId,
+                onBoundsChanged = { thumbnailBounds[spec.pageId] = it },
+                onDragStart = { startY ->
+                    draggedPageId = spec.pageId
+                    dropTargetPageId = spec.pageId
+                    thumbnailBounds[spec.pageId]?.let { bounds ->
+                        dropTargetPageId = nearestPageIdForY(thumbnailBounds, bounds.top + startY)
+                    }
+                },
+                onDrag = { startY, dragY ->
+                    thumbnailBounds[spec.pageId]?.let { bounds ->
+                        dropTargetPageId = nearestPageIdForY(thumbnailBounds, bounds.top + startY + dragY)
+                    }
+                },
+                onDragEnd = {
+                    val sourceId = draggedPageId
+                    val targetId = dropTargetPageId
+                    val targetSpec = pageLayout.pageSpecById(targetId ?: -1L)
+                    if (sourceId != null && targetId != null && sourceId != targetId && targetSpec != null) {
+                        onMovePageAfter(sourceId, spec.index, targetId, targetSpec.index)
+                    }
+                    draggedPageId = null
+                    dropTargetPageId = null
+                },
+                onDragCancel = {
+                    draggedPageId = null
+                    dropTargetPageId = null
+                },
+                onInsertAfter = { onInsertPageAfter(spec.pageId, spec.index) },
+                onDuplicate = { onDuplicatePage(spec.pageId, spec.index) },
+                onDelete = { deleteTargetId = spec.pageId },
+                onEditSize = { sizeTargetId = spec.pageId },
+                onEditBackground = { backgroundTargetId = spec.pageId },
             )
         }
     }
@@ -444,6 +606,20 @@ private fun PageThumbnailItem(
     noteContentFileStore: NoteContentFileStore?,
     renderer: InkHistoryRenderer,
     onPageSelected: (Int) -> Unit,
+    pageContent: PageContentData?,
+    pageActionInFlight: Boolean,
+    isDragged: Boolean,
+    isDropTarget: Boolean,
+    onBoundsChanged: (androidx.compose.ui.geometry.Rect) -> Unit,
+    onDragStart: (Float) -> Unit,
+    onDrag: (startY: Float, dragY: Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    onInsertAfter: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    onEditSize: () -> Unit,
+    onEditBackground: () -> Unit,
 ) {
     val context = LocalContext.current
     val thumbnailImageRenderer = remember { ImageObjectRenderer() }
@@ -507,7 +683,7 @@ private fun PageThumbnailItem(
             try {
                 canvas.concat(transform.documentToScreenMatrix())
                 imageObjects
-                    .filter { it.pageIndex == spec.index }
+                    .filter { image -> image.pageId == spec.pageId }
                     .forEach { imageObject ->
                         thumbnailImageRenderer.renderImage(
                             canvas = canvas,
@@ -529,7 +705,28 @@ private fun PageThumbnailItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onPageSelected(spec.index) },
+            .onGloballyPositioned { onBoundsChanged(it.boundsInParent()) }
+            .pointerInput(spec.pageId, pageActionInFlight) {
+                var startY = 0f
+                var accumulatedDragY = 0f
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                        if (!pageActionInFlight) {
+                            startY = offset.y
+                            accumulatedDragY = 0f
+                            onDragStart(startY)
+                        }
+                    },
+                    onDragEnd = onDragEnd,
+                    onDragCancel = onDragCancel,
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        accumulatedDragY += dragAmount.y
+                        onDrag(startY, accumulatedDragY)
+                    },
+                )
+            }
+            .clickable(enabled = !pageActionInFlight && !isDragged) { onPageSelected(spec.index) },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -537,7 +734,7 @@ private fun PageThumbnailItem(
                 .width(120.dp)
                 .height(120.dp * (spec.heightPx / spec.widthPx))
                 .background(ComposeColor(0xFFF0F0F0), RoundedCornerShape(4.dp))
-                .border(1.dp, ComposeColor.Gray, RoundedCornerShape(4.dp)),
+                .border(if (isDropTarget) 3.dp else 1.dp, if (isDropTarget) MaterialTheme.colorScheme.primary else ComposeColor.Gray, RoundedCornerShape(4.dp)),
             contentAlignment = Alignment.Center
         ) {
             if (bitmapState.value != null) {
@@ -554,7 +751,220 @@ private fun PageThumbnailItem(
                     modifier = Modifier.size(40.dp),
                 )
             }
+            Box(modifier = Modifier.align(Alignment.BottomEnd)) {
+                var menuExpanded by remember(spec.pageId) { mutableStateOf(false) }
+                IconButton(onClick = { menuExpanded = true }, enabled = !pageActionInFlight && !isDragged) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Page actions", tint = ComposeColor.DarkGray)
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(text = { Text("Insert page after") }, onClick = {
+                        menuExpanded = false
+                        onInsertAfter()
+                    })
+                    DropdownMenuItem(text = { Text("Duplicate") }, onClick = {
+                        menuExpanded = false
+                        onDuplicate()
+                    })
+                    DropdownMenuItem(text = { Text("Page size") }, onClick = {
+                        menuExpanded = false
+                        onEditSize()
+                    })
+                    DropdownMenuItem(
+                        text = { Text("Page template") },
+                        onClick = {
+                            menuExpanded = false
+                            onEditBackground()
+                        },
+                        enabled = pageContent?.pageKind != NotePageKind.PDF,
+                    )
+                    DropdownMenuItem(text = { Text("Delete") }, onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    })
+                }
+            }
         }
-        Text(text = "Page ${spec.index + 1}", style = MaterialTheme.typography.labelSmall)
+        Text(
+            text = "Page ${spec.index + 1}",
+            style = MaterialTheme.typography.labelSmall,
+        )
+        if (com.lavacrafter.notes.BuildConfig.DEBUG) {
+            Text(
+                text = buildString {
+                    append("id=${spec.pageId} · ${pageContent?.pageKind} · ")
+                    append("${pageContent?.pageSize?.width?.toInt()}×${pageContent?.pageSize?.height?.toInt()} · ")
+                    append(pageContent?.background?.kind ?: PageBackgroundKind.BLANK)
+                    pageContent?.background?.pdfSourcePageIndex?.let { append(" · pdfSource=$it") }
+                },
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+        if (isDropTarget) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(MaterialTheme.colorScheme.primary),
+            )
+        }
+    }
+}
+
+private fun nearestPageIdForY(
+    bounds: Map<Long, androidx.compose.ui.geometry.Rect>,
+    y: Float,
+): Long? {
+    return bounds.minByOrNull { (_, rect) -> kotlin.math.abs(rect.center.y - y) }?.key
+}
+
+@Composable
+private fun PageSizeDialog(
+    page: PageContentData?,
+    title: String,
+    enabled: Boolean,
+    onConfirm: (Long, PageSizeData) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (page == null) return
+    var widthText by remember(page.pageId) { mutableStateOf(page.pageSize.width.toString()) }
+    var heightText by remember(page.pageId) { mutableStateOf(page.pageSize.height.toString()) }
+    val width = widthText.toFloatOrNull()
+    val height = heightText.toFloatOrNull()
+    val valid = width != null && height != null && width.isFinite() && height.isFinite() && width > 0f && height > 0f
+    AlertDialog(
+        onDismissRequest = { if (enabled) onDismiss() },
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Canvas pixels. Existing strokes and images are not scaled.")
+                OutlinedTextField(
+                    value = widthText,
+                    onValueChange = { widthText = it },
+                    label = { Text("Width") },
+                    singleLine = true,
+                    enabled = enabled,
+                )
+                OutlinedTextField(
+                    value = heightText,
+                    onValueChange = { heightText = it },
+                    label = { Text("Height") },
+                    singleLine = true,
+                    enabled = enabled,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(page.pageId, PageSizeData(width = requireNotNull(width), height = requireNotNull(height))) },
+                enabled = enabled && valid,
+            ) { Text("Apply") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = enabled) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun PageBackgroundDialog(
+    page: PageContentData?,
+    title: String,
+    enabled: Boolean,
+    onConfirm: (Long, PageBackgroundData) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (page == null) return
+    var selectedKind by remember(page.pageId) { mutableStateOf(page.background.kind) }
+    AlertDialog(
+        onDismissRequest = { if (enabled) onDismiss() },
+        title = { Text(title) },
+        text = { PageTemplatePicker(selectedKind = selectedKind, enabled = enabled, onSelected = { selectedKind = it }) },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onConfirm(
+                        page.pageId,
+                        PageBackgroundData(kind = selectedKind, params = page.background.params.toMap()),
+                    )
+                },
+                enabled = enabled,
+            ) { Text("Apply") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = enabled) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun PageDefaultsDialog(
+    visible: Boolean,
+    defaults: NotePageDefaults,
+    enabled: Boolean,
+    onConfirm: (NotePageDefaults) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!visible) return
+    var widthText by remember(defaults) { mutableStateOf(defaults.defaultPageSize.width.toString()) }
+    var heightText by remember(defaults) { mutableStateOf(defaults.defaultPageSize.height.toString()) }
+    var selectedKind by remember(defaults) { mutableStateOf(defaults.defaultBackground.kind) }
+    val width = widthText.toFloatOrNull()
+    val height = heightText.toFloatOrNull()
+    val valid = width != null && height != null && width.isFinite() && height.isFinite() && width > 0f && height > 0f
+    AlertDialog(
+        onDismissRequest = { if (enabled) onDismiss() },
+        title = { Text("New page defaults") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Only future standard pages use these values. Existing pages are unchanged.")
+                OutlinedTextField(
+                    value = widthText,
+                    onValueChange = { widthText = it },
+                    label = { Text("Default width (canvas px)") },
+                    singleLine = true,
+                    enabled = enabled,
+                )
+                OutlinedTextField(
+                    value = heightText,
+                    onValueChange = { heightText = it },
+                    label = { Text("Default height (canvas px)") },
+                    singleLine = true,
+                    enabled = enabled,
+                )
+                PageTemplatePicker(selectedKind = selectedKind, enabled = enabled, onSelected = { selectedKind = it })
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onConfirm(
+                        NotePageDefaults(
+                            defaultPageSize = PageSizeData(width = requireNotNull(width), height = requireNotNull(height)),
+                            defaultBackground = PageBackgroundData(kind = selectedKind),
+                        ),
+                    )
+                },
+                enabled = enabled && valid,
+            ) { Text("Apply") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = enabled) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun PageTemplatePicker(
+    selectedKind: PageBackgroundKind,
+    enabled: Boolean,
+    onSelected: (PageBackgroundKind) -> Unit,
+) {
+    Column {
+        Text("Template", style = MaterialTheme.typography.labelLarge)
+        listOf(
+            PageBackgroundKind.BLANK to "Blank",
+            PageBackgroundKind.LINED to "Lined",
+            PageBackgroundKind.GRID to "Grid",
+            PageBackgroundKind.DOT to "Dot",
+            PageBackgroundKind.CORNELL to "Cornell",
+        ).forEach { (kind, label) ->
+            TextButton(onClick = { onSelected(kind) }, enabled = enabled) {
+                Text(if (kind == selectedKind) "✓ $label" else label)
+            }
+        }
     }
 }
