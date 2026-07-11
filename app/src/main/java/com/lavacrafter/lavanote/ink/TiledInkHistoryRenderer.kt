@@ -572,7 +572,7 @@ class TiledInkHistoryRenderer(
         debugHistoryTileLog {
             "historyTileRenderPass: frame=${state.historyFrameId} mode=${presentationMode.logName} visible=${visibleTiles.size} range=${visibleTiles.tileRangeSummary()} interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} useCachedTilesOnly=$useCachedTilesOnly settled=$settled historyRenderScaleBucket=$scaleBucket stableRenderScaleBucket=${state.renderScaleBucket} viewportRect=$clippedVisibleDocumentRect"
         }
-        val drawBackgroundOutsideTiles = (state.renderPageBackgrounds && state.hasPdfBackground()) || state.imageObjects.isNotEmpty()
+        val drawBackgroundOutsideTiles = state.renderPageBackgrounds
         val backgroundRenderState = if (drawBackgroundOutsideTiles) {
             drawVisiblePageBackgrounds(canvas, state, clippedVisibleDocumentRect)
             state.copy(renderPageBackgrounds = false)

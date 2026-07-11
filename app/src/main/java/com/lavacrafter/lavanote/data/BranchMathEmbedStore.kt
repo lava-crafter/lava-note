@@ -8,14 +8,8 @@ import com.lavacrafter.notes.math.isWorkspaceWidgetForMathPage
 import com.lavacrafter.notes.math.nextMathWidgetId
 import com.lavacrafter.notes.math.notePageIndexForCanvas
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 
@@ -27,26 +21,20 @@ class BranchMathEmbedStore(
     private companion object {
         const val TAG = "BranchMathEmbedStore"
     }
+    private val snapshots = RecoverableCompressedSnapshotStore(proto)
 
     fun readWidgets(noteId: Long, branchId: String): List<MathWidget> {
         val file = fileStore.branchMathEmbedFile(noteId, branchId)
-        if (!file.exists()) return emptyList()
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
-                val widgets = proto.decodeFromByteArray(MathSnapshot.serializer(), input.readBytes())
-                    .widgets
-                    .map { it.toMathWidget() }
-                    .filterNot { it.isWorkspaceWidgetForMathPage() }
-                ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull { it.id } ?: 0L) + 1L)
-                ensureNextMathDependencyGroupIdAtLeast(
-                    (widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L
-                )
-                widgets
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "readWidgets failed noteId=$noteId branchId=$branchId", t)
-            emptyList()
+        val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7))) {
+            is SnapshotReadResult.Present -> result.value
+            SnapshotReadResult.Missing -> return emptyList()
+            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math embed version=${result.version} noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math embeds noteId=$noteId branchId=$branchId", result.cause)
         }
+        val widgets = snapshot.widgets.map { it.toMathWidget() }.filterNot { it.isWorkspaceWidgetForMathPage() }
+        ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull { it.id } ?: 0L) + 1L)
+        ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
+        return widgets
     }
 
     fun writeWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>) {
@@ -128,26 +116,6 @@ class BranchMathEmbedStore(
     }
 
     private fun writeSnapshotAtomically(file: File, snapshot: MathSnapshot) {
-        val parent = file.parentFile ?: throw IOException("math embed file missing parent directory")
-        parent.mkdirs()
-        val temp = File(parent, "${file.name}.tmp")
-        val backup = File(parent, "${file.name}.bak")
-        backup.delete()
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(temp))).use { output ->
-            output.write(proto.encodeToByteArray(MathSnapshot.serializer(), snapshot))
-        }
-        var installed = false
-        try {
-            if (file.exists() && !file.renameTo(backup)) throw IOException("Unable to back up math embeds")
-            if (!temp.renameTo(file)) throw IOException("Unable to replace math embeds")
-            installed = true
-        } finally {
-            if (!installed && backup.exists()) {
-                file.delete()
-                backup.renameTo(file)
-            }
-            temp.delete()
-            if (installed) backup.delete()
-        }
+        snapshots.write(file, MathSnapshot.serializer(), snapshot)
     }
 }

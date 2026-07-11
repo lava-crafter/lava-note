@@ -1506,12 +1506,6 @@ fun CanvasScreen(
                     val destinationIndex = if (sourcePageIndex < targetPageIndex) targetPageIndex else targetPageIndex + 1
                     runPageOperation { pageController.movePage(sourcePageId, destinationIndex, ::clearPageMutationUi) }
                 },
-                onUpdatePageSize = { pageId, pageSize ->
-                    runPageOperation { pageController.updatePageSize(pageId, pageSize, ::clearPageMutationUi) }
-                },
-                onUpdatePageBackground = { pageId, background ->
-                    runPageOperation { pageController.updatePageBackground(pageId, background, ::clearPageMutationUi) }
-                },
                 onUpdatePageDefaults = { defaults ->
                     runPageOperation {
                         pageDefaults = defaults

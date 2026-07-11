@@ -6,6 +6,7 @@ import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -56,18 +57,25 @@ class PageOperationsTest {
         assertEquals(added.pageId, moved.first().pageId)
         assertEquals(listOf(0, 1), moved.map { it.pageIndex })
 
-        repository.updatePageSize(noteId, added.pageId, PageSizeData(320f, 480f))
-        repository.updatePageBackground(noteId, added.pageId, PageBackgroundData(PageBackgroundKind.DOT))
-        val metadataUpdated = repository.loadPageContents(noteId)
-        assertEquals(PageSizeData(320f, 480f), metadataUpdated.first { it.pageId == added.pageId }.pageSize)
-        assertEquals(PageBackgroundKind.DOT, metadataUpdated.first { it.pageId == added.pageId }.background.kind)
-        assertEquals(PageBackgroundKind.BLANK, metadataUpdated.first { it.pageId == initial.pageId }.background.kind)
-
         val copiedId = requireNotNull(repository.copyPage(noteId, added.pageId)).affectedPageId
         val copied = repository.loadPageContents(noteId).first { it.pageId == copiedId }
         assertNotEquals(added.pageId, copied.pageId)
-        assertEquals(PageSizeData(320f, 480f), copied.pageSize)
-        assertEquals(PageBackgroundKind.DOT, copied.background.kind)
+        assertEquals(PageSizeData(500f, 700f), copied.pageSize)
+        assertEquals(PageBackgroundKind.GRID, copied.background.kind)
+    }
+
+    @Test
+    fun pageSnapshotRecoversVerifiedLegacyBackupBeforeLoading() = runBlocking {
+        val original = repository.loadPageContents(noteId)
+        val target = fileStore.branchPageContentFile(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val backup = java.io.File("${target.path}.bak")
+        target.copyTo(backup, overwrite = true)
+        target.writeText("corrupt")
+
+        val recovered = repository.loadPageContents(noteId)
+
+        assertEquals(original, recovered)
+        assertFalse(backup.exists())
     }
 
     @Test

@@ -181,16 +181,6 @@ class NoteAssetPhase5Test {
         val noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
         try {
             val mainPage = repository.loadPageContents(noteId).single()
-            val pdfAsset = File(repositoryFileStore.ensurePdfAssetsDir(noteId), "shared.pdf").apply { writeText("pdf") }
-            repository.updatePageBackground(
-                noteId,
-                mainPage.pageId,
-                PageBackgroundData(
-                    kind = PageBackgroundKind.PDF_PAGE,
-                    assetPath = "pdf/shared.pdf",
-                    pdfSourcePageIndex = 0,
-                ),
-            )
             val imageAsset = File(repositoryFileStore.ensureImageAssetsDir(noteId), "shared.png").apply { writeText("image") }
             repository.saveImageObjects(
                 noteId,
@@ -201,12 +191,10 @@ class NoteAssetPhase5Test {
             val copiedBranch = repository.duplicateNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID, "Copy")
             val copiedPage = repository.loadPageContents(noteId).single()
             repository.deletePage(noteId, copiedPage.pageId)
-            assertTrue(pdfAsset.exists())
             assertTrue(imageAsset.exists())
 
             repository.setActiveNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID)
             repository.deletePage(noteId, mainPage.pageId)
-            assertFalse(pdfAsset.exists())
             assertFalse(imageAsset.exists())
             assertTrue(repository.loadNoteBranches(noteId).any { it.branchId == copiedBranch.branchId })
         } finally {
@@ -222,19 +210,7 @@ class NoteAssetPhase5Test {
         try {
             repository.loadPageContents(noteId)
             val copiedBranch = repository.duplicateNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID, "Copy")
-            val copiedPage = repository.loadPageContents(noteId).single()
-            val pdfAsset = File(repositoryFileStore.ensurePdfAssetsDir(noteId), "branch-only.pdf").apply {
-                writeText("pdf")
-            }
-            repository.updatePageBackground(
-                noteId,
-                copiedPage.pageId,
-                PageBackgroundData(
-                    kind = PageBackgroundKind.PDF_PAGE,
-                    assetPath = "pdf/branch-only.pdf",
-                    pdfSourcePageIndex = 0,
-                ),
-            )
+            val pdfAsset = File(repositoryFileStore.ensurePdfAssetsDir(noteId), "branch-only.pdf").apply { writeText("pdf") }
 
             repository.setActiveNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID)
             repository.deleteNoteBranch(noteId, copiedBranch.branchId)

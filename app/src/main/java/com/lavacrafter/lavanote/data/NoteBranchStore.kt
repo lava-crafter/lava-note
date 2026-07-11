@@ -7,16 +7,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import java.util.LinkedHashMap
 import java.util.UUID
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 
 @OptIn(ExperimentalSerializationApi::class)
 class NoteBranchStore(
@@ -26,6 +20,7 @@ class NoteBranchStore(
     private companion object {
         const val TAG = "NoteBranchStore"
     }
+    private val snapshots = RecoverableCompressedSnapshotStore(proto)
     private val mutexByNote = mutableMapOf<Long, Mutex>()
 
     private fun mutexFor(noteId: Long): Mutex = synchronized(mutexByNote) {
@@ -177,17 +172,11 @@ class NoteBranchStore(
 
     private fun readNoteBranchSnapshot(noteId: Long): NoteBranchSnapshot? {
         val branchesFile = fileStore.branchesFile(noteId)
-        if (!branchesFile.exists()) {
-            return null
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(branchesFile))).use { input ->
-                val bytes = input.readBytes()
-                proto.decodeFromByteArray(NoteBranchSnapshot.serializer(), bytes)
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "readNoteBranchSnapshot failed noteId=$noteId", t)
-            null
+        return when (val result = snapshots.read(branchesFile, NoteBranchSnapshot.serializer(), NoteBranchSnapshot::version, setOf(2))) {
+            is SnapshotReadResult.Present -> result.value
+            SnapshotReadResult.Missing -> null
+            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported note branch version=${result.version} noteId=$noteId")
+            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable note branch registry noteId=$noteId", result.cause)
         }
     }
 
@@ -227,48 +216,7 @@ class NoteBranchStore(
     }
 
     private fun writeNoteBranchSnapshotAtomically(branchesFile: File, snapshot: NoteBranchSnapshot) {
-        val parentFile = branchesFile.parentFile ?: throw IOException("note branch file missing parent directory")
-        parentFile.mkdirs()
-        val tempFile = File(parentFile, "branches.bin.tmp")
-        val backupFile = File(parentFile, "branches.bin.bak")
-
-        if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale note branch backup")
-        }
-
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(NoteBranchSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
-
-        var replacedSnapshot = false
-        try {
-            if (branchesFile.exists() && !branchesFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing note branch snapshot")
-            }
-            if (!tempFile.renameTo(branchesFile)) {
-                throw IOException("Unable to replace note branch snapshot")
-            }
-            replacedSnapshot = true
-        } catch (exception: Exception) {
-            if (exception is java.util.concurrent.CancellationException) {
-                throw exception
-            }
-            if (replacedSnapshot) {
-                branchesFile.delete()
-                if (backupFile.exists()) {
-                    backupFile.renameTo(branchesFile)
-                }
-            }
-            throw exception
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
-            if (backupFile.exists() && replacedSnapshot) {
-                backupFile.delete()
-            }
-        }
+        snapshots.write(branchesFile, NoteBranchSnapshot.serializer(), snapshot)
     }
 }
 

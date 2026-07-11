@@ -182,13 +182,24 @@ data class PageBackgroundData(
     val pdfSourcePageIndex: Int? = null,
     val pdfSourceWidth: Float? = null,
     val pdfSourceHeight: Float? = null,
+    /** 1 means the dimensions were read from the referenced PDF. */
+    val pdfSourceMetricsVersion: Int = 0,
 )
 
 @Serializable
 data class NotePageDefaults(
     val defaultPageSize: PageSizeData = PageSizeData(),
     val defaultBackground: PageBackgroundData = PageBackgroundData(),
-)
+) {
+    init {
+        require(defaultBackground.kind != PageBackgroundKind.PDF_PAGE) {
+            "PDF backgrounds require a page-specific source"
+        }
+        require(defaultBackground.kind != PageBackgroundKind.CUSTOM_IMAGE) {
+            "Asset-backed backgrounds cannot be used as page defaults"
+        }
+    }
+}
 
 @Serializable
 data class PageIdAllocatorState(

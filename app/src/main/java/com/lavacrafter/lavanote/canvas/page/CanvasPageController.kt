@@ -20,9 +20,7 @@ import com.lavacrafter.notes.canvas.CanvasDocumentState
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NotePageDefaults
-import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageOperationResult
-import com.lavacrafter.notes.data.PageSizeData
 import kotlinx.coroutines.Job
 
 internal class CanvasPageController(
@@ -89,18 +87,6 @@ internal class CanvasPageController(
     fun copyPage(pageId: Long, insertAtPageIndex: Int? = null, clearSelectionUi: () -> Unit): Job {
         return performPageOperationAndReload("copyPage pageId=$pageId", clearSelectionUi) {
             contentRepository.copyPage(noteId, pageId, insertAtPageIndex)
-        }
-    }
-
-    fun updatePageSize(pageId: Long, pageSize: PageSizeData, clearSelectionUi: () -> Unit): Job {
-        return performPageOperationAndReload("updatePageSize pageId=$pageId", clearSelectionUi) {
-            contentRepository.updatePageSize(noteId, pageId, pageSize)
-        }
-    }
-
-    fun updatePageBackground(pageId: Long, background: PageBackgroundData, clearSelectionUi: () -> Unit): Job {
-        return performPageOperationAndReload("updatePageBackground pageId=$pageId", clearSelectionUi) {
-            contentRepository.updatePageBackground(noteId, pageId, background)
         }
     }
 

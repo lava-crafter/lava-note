@@ -374,9 +374,6 @@ class NoteContentRepository(
             val branchId = branchStore.activeBranchId(noteId)
             val pages = branchPageContentStore.loadPageContents(noteId, branchId)
             if (pages.none { it.pageId == pageId }) return@withLock null
-            strokeBranchStore.deletePageElements(noteId, branchId, pageId)
-            imageBranchStore.deletePageElements(noteId, branchId, pageId)
-            branchMathEmbedStore.deletePageElements(noteId, branchId, pageId)
             val remaining = pages.filterNot { it.pageId == pageId }.toMutableList()
             if (remaining.isEmpty()) {
                 val defaults = sharedContentStore.readPageDefaults(noteId)
@@ -391,7 +388,12 @@ class NoteContentRepository(
                 )
             }
             val updated = remaining.withDerivedPageIndexes()
+            // The page list is the visibility commit point. Content cleanup may safely lag
+            // because page-bound data for an absent page is orphaned and reconciled later.
             branchPageContentStore.savePageContents(noteId, branchId, updated)
+            strokeBranchStore.deletePageElements(noteId, branchId, pageId)
+            imageBranchStore.deletePageElements(noteId, branchId, pageId)
+            branchMathEmbedStore.deletePageElements(noteId, branchId, pageId)
             collectUnreferencedAssets(noteId)
             PageOperationResult(updated, pageId)
         }
@@ -423,37 +425,6 @@ class NoteContentRepository(
             branchPageContentStore.savePageContents(noteId, branchId, updated)
             strokeManager.ensureNextIdAtLeast(nextStrokeId)
             PageOperationResult(updated, copiedPage.pageId)
-        }
-    }
-
-    override suspend fun updatePageSize(noteId: Long, pageId: Long, pageSize: PageSizeData): PageOperationResult? =
-        updatePageMetadata(noteId, pageId) { page -> page.copy(pageSize = pageSize.copy(), updatedAt = System.currentTimeMillis()) }
-
-    override suspend fun updatePageBackground(noteId: Long, pageId: Long, background: PageBackgroundData): PageOperationResult? =
-        updatePageMetadata(noteId, pageId, collectAssetsAfterUpdate = true) { page ->
-            page.copy(
-                pageKind = if (background.kind == PageBackgroundKind.PDF_PAGE) NotePageKind.PDF else page.pageKind,
-                background = background.copy(params = background.params.toMap()),
-                updatedAt = System.currentTimeMillis(),
-            )
-        }
-
-    private suspend fun updatePageMetadata(
-        noteId: Long,
-        pageId: Long,
-        collectAssetsAfterUpdate: Boolean = false,
-        update: (PageContentData) -> PageContentData,
-    ): PageOperationResult? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            val branchId = branchStore.activeBranchId(noteId)
-            val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-            if (pages.none { it.pageId == pageId }) return@withLock null
-            val updated = pages.map { page -> if (page.pageId == pageId) update(page) else page }.withDerivedPageIndexes()
-            branchPageContentStore.savePageContents(noteId, branchId, updated)
-            if (collectAssetsAfterUpdate) {
-                collectUnreferencedAssets(noteId)
-            }
-            PageOperationResult(updated, pageId)
         }
     }
 
@@ -783,39 +754,25 @@ class NoteContentRepository(
                 return@withLock null
             }
 
-            val pageCount = handle.pageCount
-
-            if (pageCount <= 0) {
-                handle.close()
-                targetFile.delete()
-                android.util.Log.w(TAG, "importPdf skipped: zero-page PDF noteId=$noteId")
-                return@withLock null
-            }
-
-            val explicitExistingContents = branchPageContentStore.loadPageContents(noteId, branchId)
-            val insertedPageStart = (insertAtPageIndex ?: explicitExistingContents.size).coerceIn(0, explicitExistingContents.size)
-
-            val relativePath = "pdf/$targetFileName"
-            val importedEntries = ArrayList<PageContentData>(pageCount)
-            val pageIds = pageMetadataStore.allocatePageIds(noteId, pageCount)
-            
-            val dimensions = try {
-                val pageDims = (0 until pageCount).map { idx ->
-                    pdfiumBackend.getPageDimensions(handle, idx)?.let { size ->
-                        size.width.toFloat() to size.height.toFloat()
+            try {
+                val pageCount = handle.pageCount
+                if (pageCount <= 0) return@withLock null
+                val dimensions = (0 until pageCount).map { sourcePageIndex ->
+                    val size = pdfiumBackend.getPageDimensions(handle, sourcePageIndex)
+                        ?: return@withLock null
+                    val width = size.width.toFloat()
+                    val height = size.height.toFloat()
+                    if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) {
+                        return@withLock null
                     }
+                    width to height
                 }
-                val firstValid = pageDims.firstOrNull { it != null } ?: (595f to 842f)
-                pageDims.map { it ?: firstValid }
-            } catch (t: Throwable) {
-                android.util.Log.w(TAG, "importPdf failed to extract dimensions from Pdfium noteId=$noteId, using fallback", t)
-                null
-            }
-
-            for (sourcePageIndex in 0 until pageCount) {
-                try {
-                    val (width, height) = dimensions?.getOrNull(sourcePageIndex) ?: (595f to 842f)
-                    importedEntries += PageContentData(
+                val explicitExistingContents = branchPageContentStore.loadPageContents(noteId, branchId)
+                val insertedPageStart = (insertAtPageIndex ?: explicitExistingContents.size).coerceIn(0, explicitExistingContents.size)
+                val relativePath = "pdf/$targetFileName"
+                val pageIds = pageMetadataStore.allocatePageIds(noteId, pageCount)
+                val importedEntries = dimensions.mapIndexed { sourcePageIndex, (width, height) ->
+                    PageContentData(
                         pageId = pageIds[sourcePageIndex],
                         pageIndex = insertedPageStart + sourcePageIndex,
                         pageKind = NotePageKind.PDF,
@@ -826,46 +783,25 @@ class NoteContentRepository(
                             pdfSourcePageIndex = sourcePageIndex,
                             pdfSourceWidth = width,
                             pdfSourceHeight = height,
-                        ),
-                        createdAt = System.currentTimeMillis(),
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                } catch (t: Throwable) {
-                    android.util.Log.w(TAG, "importPdf page metadata fallback noteId=$noteId page=$sourcePageIndex", t)
-                    importedEntries += PageContentData(
-                        pageId = pageIds[sourcePageIndex],
-                        pageIndex = insertedPageStart + sourcePageIndex,
-                        pageKind = NotePageKind.PDF,
-                        pageSize = PageSizeData(width = 595f, height = 842f),
-                        background = PageBackgroundData(
-                            kind = PageBackgroundKind.PDF_PAGE,
-                            assetPath = relativePath,
-                            pdfSourcePageIndex = sourcePageIndex,
-                            pdfSourceWidth = 595f,
-                            pdfSourceHeight = 842f,
+                            pdfSourceMetricsVersion = 1,
                         ),
                         createdAt = System.currentTimeMillis(),
                         updatedAt = System.currentTimeMillis(),
                     )
                 }
+                val updatedPageContents = (explicitExistingContents.take(insertedPageStart) + importedEntries + explicitExistingContents.drop(insertedPageStart)).withDerivedPageIndexes()
+                branchPageContentStore.savePageContents(noteId, branchId, updatedPageContents)
+                PdfImportResult(insertedPageStart, pageCount, relativePath)
+            } catch (t: Throwable) {
+                android.util.Log.w(TAG, "importPdf failed noteId=$noteId", t)
+                null
+            } finally {
+                handle.close()
+                // An asset is visible only after the page-list commit succeeds.
+                if (!branchPageContentStore.readPageContentsForAssetScan(noteId, branchId).orEmpty().any { it.background.assetPath == "pdf/$targetFileName" }) {
+                    targetFile.delete()
+                }
             }
-
-            val updatedPageContents = (
-                explicitExistingContents.take(insertedPageStart) +
-                    importedEntries +
-                    explicitExistingContents.drop(insertedPageStart)
-                ).withDerivedPageIndexes()
-
-            branchPageContentStore.savePageContents(noteId, branchId, updatedPageContents)
-
-            handle.close()
-
-            android.util.Log.d(TAG, "importPdf success noteId=$noteId path=$relativePath insertedStart=$insertedPageStart insertedCount=$pageCount")
-            PdfImportResult(
-                insertedPageStart = insertedPageStart,
-                insertedPageCount = pageCount,
-                sourcePath = relativePath
-            )
         }
     }
 

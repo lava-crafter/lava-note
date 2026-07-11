@@ -13,8 +13,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.LinkedHashMap
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 
@@ -30,6 +28,7 @@ class StrokeBranchStore(
         // 2 MB upper bound to avoid OOM/crash when operation log is partially written after process kill.
         const val MAX_OPERATION_PAYLOAD_SIZE = 2 * 1024 * 1024
     }
+    private val snapshots = RecoverableCompressedSnapshotStore(proto)
 
     private data class StrokeBranchFiles(
         val snapshotFile: File,
@@ -54,13 +53,10 @@ class StrokeBranchStore(
                     break
                 }
                 if (size <= 0) {
-                    breakReason = "invalid-size:$size"
-                    break
+                    throw IOException("Invalid operation payload size=$size noteId=$noteId branchId=$branchId")
                 }
                 if (size > MAX_OPERATION_PAYLOAD_SIZE) {
-                    breakReason = "oversize:$size"
-                    Log.w(TAG, "readOperations invalid payload size=$size noteId=$noteId branchId=$branchId")
-                    break
+                    throw IOException("Oversize operation payload size=$size noteId=$noteId branchId=$branchId")
                 }
                 val payload = ByteArray(size)
                 try {
@@ -73,9 +69,7 @@ class StrokeBranchStore(
                 try {
                     operations += proto.decodeFromByteArray(NoteOperation.serializer(), payload)
                 } catch (exception: Exception) {
-                    breakReason = "decode-failure:${exception::class.java.simpleName}"
-                    Log.w(TAG, "readOperations decode failure noteId=$noteId branchId=$branchId", exception)
-                    break
+                    throw IOException("Invalid operation record noteId=$noteId branchId=$branchId", exception)
                 }
             }
         }
@@ -219,27 +213,11 @@ class StrokeBranchStore(
 
     private fun readSnapshot(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): NoteSnapshot? {
         val snapshotFile = branchFiles(noteId, branchId).snapshotFile
-        if (!snapshotFile.exists()) {
-            Log.d(TAG, "readSnapshot missing noteId=$noteId branchId=$branchId path=${snapshotFile.absolutePath}")
-            return null
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(snapshotFile))).use { inputStream ->
-                val bytes = inputStream.readBytes()
-                val snapshot = proto.decodeFromByteArray(NoteSnapshot.serializer(), bytes)
-                Log.d(
-                    TAG,
-                    "readSnapshot ok noteId=$noteId branchId=$branchId fileBytes=${snapshotFile.length()} decodedBytes=${bytes.size} version=${snapshot.version} strokes=${snapshot.strokes.size} pages=${strokeDataPageSummary(snapshot.strokes)}"
-                )
-                snapshot
-            }
-        } catch (exception: Exception) {
-            Log.w(
-                TAG,
-                "readSnapshot failed noteId=$noteId branchId=$branchId fileBytes=${snapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
-                exception
-            )
-            null
+        return when (val result = snapshots.read(snapshotFile, NoteSnapshot.serializer(), NoteSnapshot::version, setOf(5))) {
+            is SnapshotReadResult.Present -> result.value
+            SnapshotReadResult.Missing -> null
+            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported stroke snapshot version=${result.version} noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable stroke snapshot noteId=$noteId branchId=$branchId", result.cause)
         }
     }
 
@@ -303,62 +281,9 @@ class StrokeBranchStore(
     }
 
     private fun writeSnapshotAtomically(snapshotFile: File, operationFile: File, snapshot: NoteSnapshot) {
-        val parentFile = snapshotFile.parentFile ?: throw IOException("snapshot file missing parent directory")
-        val tempFile = File(parentFile, "snapshot.bin.tmp")
-        val backupFile = File(parentFile, "snapshot.bin.bak")
-
-        if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale snapshot backup")
-        }
-
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(NoteSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
-        Log.d(
-            TAG,
-            "writeSnapshotAtomically prepared path=${snapshotFile.absolutePath} tempBytes=${tempFile.length()} strokes=${snapshot.strokes.size}"
-        )
-
-        var replacedSnapshot = false
-        try {
-            if (snapshotFile.exists() && !snapshotFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing snapshot")
-            }
-            if (!tempFile.renameTo(snapshotFile)) {
-                throw IOException("Unable to replace snapshot")
-            }
-            replacedSnapshot = true
-
-            FileOutputStream(operationFile, false).use { }
-            Log.d(
-                TAG,
-                "writeSnapshotAtomically success path=${snapshotFile.absolutePath} snapshotBytes=${snapshotFile.length()} opsBytes=${operationFile.length()} strokes=${snapshot.strokes.size}"
-            )
-        } catch (exception: Exception) {
-            if (exception is java.util.concurrent.CancellationException) {
-                throw exception
-            }
-            Log.e(
-                TAG,
-                "writeSnapshotAtomically failed path=${snapshotFile.absolutePath} strokes=${snapshot.strokes.size}",
-                exception
-            )
-            if (replacedSnapshot) {
-                snapshotFile.delete()
-                if (backupFile.exists()) {
-                    backupFile.renameTo(snapshotFile)
-                }
-            }
-            throw exception
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
-            if (backupFile.exists() && replacedSnapshot) {
-                backupFile.delete()
-            }
-        }
+        snapshots.write(snapshotFile, NoteSnapshot.serializer(), snapshot)
+        // Snapshot install precedes log truncation: replaying an old log over a new snapshot is idempotent.
+        FileOutputStream(operationFile, false).use { }
     }
 
     private fun operationSummary(operations: List<NoteOperation>): String {

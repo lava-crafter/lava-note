@@ -214,8 +214,6 @@ internal fun BoxScope.CanvasOverlayLayer(
     onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
     onDeletePage: (pageId: Long) -> Unit,
     onMovePageAfter: (sourcePageId: Long, sourcePageIndex: Int, targetPageId: Long, targetPageIndex: Int) -> Unit,
-    onUpdatePageSize: (pageId: Long, pageSize: PageSizeData) -> Unit,
-    onUpdatePageBackground: (pageId: Long, background: PageBackgroundData) -> Unit,
     onUpdatePageDefaults: (NotePageDefaults) -> Unit,
     onSwitchNoteBranch: (String) -> Unit,
     onRenameNoteBranch: (branchId: String, name: String) -> Unit,
@@ -362,8 +360,6 @@ internal fun BoxScope.CanvasOverlayLayer(
                         onDuplicatePage = onDuplicatePage,
                         onDeletePage = onDeletePage,
                         onMovePageAfter = onMovePageAfter,
-                        onUpdatePageSize = onUpdatePageSize,
-                        onUpdatePageBackground = onUpdatePageBackground,
                         onUpdatePageDefaults = onUpdatePageDefaults,
                     )
                 },
@@ -442,8 +438,6 @@ private fun PageThumbnailList(
     onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
     onDeletePage: (pageId: Long) -> Unit,
     onMovePageAfter: (sourcePageId: Long, sourcePageIndex: Int, targetPageId: Long, targetPageIndex: Int) -> Unit,
-    onUpdatePageSize: (pageId: Long, pageSize: PageSizeData) -> Unit,
-    onUpdatePageBackground: (pageId: Long, background: PageBackgroundData) -> Unit,
     onUpdatePageDefaults: (NotePageDefaults) -> Unit,
 ) {
     if (pageLayout == null) return
@@ -452,16 +446,12 @@ private fun PageThumbnailList(
     val sharedRenderer = remember(context) { InkBackendFactory.createHistoryRenderer(context) }
     val pageContentById = pageContents.associateBy { it.pageId }
     var deleteTargetId by remember { mutableStateOf<Long?>(null) }
-    var sizeTargetId by remember { mutableStateOf<Long?>(null) }
-    var backgroundTargetId by remember { mutableStateOf<Long?>(null) }
     var editDefaults by remember { mutableStateOf(false) }
     var draggedPageId by remember { mutableStateOf<Long?>(null) }
     var dropTargetPageId by remember { mutableStateOf<Long?>(null) }
     val thumbnailBounds = remember { mutableStateMapOf<Long, androidx.compose.ui.geometry.Rect>() }
 
     val deleteTarget = deleteTargetId?.let(pageContentById::get)
-    val sizeTarget = sizeTargetId?.let(pageContentById::get)
-    val backgroundTarget = backgroundTargetId?.let(pageContentById::get)
 
     if (deleteTarget != null) {
         AlertDialog(
@@ -491,26 +481,6 @@ private fun PageThumbnailList(
         )
     }
 
-    PageSizeDialog(
-        page = sizeTarget,
-        title = "Page size",
-        enabled = !pageActionInFlight,
-        onConfirm = { pageId, size ->
-            onUpdatePageSize(pageId, size)
-            sizeTargetId = null
-        },
-        onDismiss = { sizeTargetId = null },
-    )
-    PageBackgroundDialog(
-        page = backgroundTarget,
-        title = "Page template",
-        enabled = !pageActionInFlight,
-        onConfirm = { pageId, background ->
-            onUpdatePageBackground(pageId, background)
-            backgroundTargetId = null
-        },
-        onDismiss = { backgroundTargetId = null },
-    )
     PageDefaultsDialog(
         visible = editDefaults,
         defaults = pageDefaults,
@@ -585,8 +555,6 @@ private fun PageThumbnailList(
                 onInsertAfter = { onInsertPageAfter(spec.pageId, spec.index) },
                 onDuplicate = { onDuplicatePage(spec.pageId, spec.index) },
                 onDelete = { deleteTargetId = spec.pageId },
-                onEditSize = { sizeTargetId = spec.pageId },
-                onEditBackground = { backgroundTargetId = spec.pageId },
             )
         }
     }
@@ -618,8 +586,6 @@ private fun PageThumbnailItem(
     onInsertAfter: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
-    onEditSize: () -> Unit,
-    onEditBackground: () -> Unit,
 ) {
     val context = LocalContext.current
     val thumbnailImageRenderer = remember { ImageObjectRenderer() }
@@ -765,20 +731,6 @@ private fun PageThumbnailItem(
                         menuExpanded = false
                         onDuplicate()
                     })
-                    if (com.lavacrafter.notes.BuildConfig.DEBUG) {
-                        DropdownMenuItem(text = { Text("Page size (not maintained)") }, onClick = {
-                            menuExpanded = false
-                            onEditSize()
-                        })
-                        DropdownMenuItem(
-                            text = { Text("Page template (not maintained)") },
-                            onClick = {
-                                menuExpanded = false
-                                onEditBackground()
-                            },
-                            enabled = pageContent?.pageKind != NotePageKind.PDF,
-                        )
-                    }
                     DropdownMenuItem(text = { Text("Delete") }, onClick = {
                         menuExpanded = false
                         onDelete()
@@ -817,81 +769,6 @@ private fun nearestPageIdForY(
     y: Float,
 ): Long? {
     return bounds.minByOrNull { (_, rect) -> kotlin.math.abs(rect.center.y - y) }?.key
-}
-
-@Composable
-private fun PageSizeDialog(
-    page: PageContentData?,
-    title: String,
-    enabled: Boolean,
-    onConfirm: (Long, PageSizeData) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    if (page == null) return
-    var widthText by remember(page.pageId) { mutableStateOf(page.pageSize.width.toString()) }
-    var heightText by remember(page.pageId) { mutableStateOf(page.pageSize.height.toString()) }
-    val width = widthText.toFloatOrNull()
-    val height = heightText.toFloatOrNull()
-    val valid = width != null && height != null && width.isFinite() && height.isFinite() && width > 0f && height > 0f
-    AlertDialog(
-        onDismissRequest = { if (enabled) onDismiss() },
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Canvas pixels. Existing strokes and images are not scaled.")
-                OutlinedTextField(
-                    value = widthText,
-                    onValueChange = { widthText = it },
-                    label = { Text("Width") },
-                    singleLine = true,
-                    enabled = enabled,
-                )
-                OutlinedTextField(
-                    value = heightText,
-                    onValueChange = { heightText = it },
-                    label = { Text("Height") },
-                    singleLine = true,
-                    enabled = enabled,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(page.pageId, PageSizeData(width = requireNotNull(width), height = requireNotNull(height))) },
-                enabled = enabled && valid,
-            ) { Text("Apply") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = enabled) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun PageBackgroundDialog(
-    page: PageContentData?,
-    title: String,
-    enabled: Boolean,
-    onConfirm: (Long, PageBackgroundData) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    if (page == null) return
-    var selectedKind by remember(page.pageId) { mutableStateOf(page.background.kind) }
-    AlertDialog(
-        onDismissRequest = { if (enabled) onDismiss() },
-        title = { Text(title) },
-        text = { PageTemplatePicker(selectedKind = selectedKind, enabled = enabled, onSelected = { selectedKind = it }) },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onConfirm(
-                        page.pageId,
-                        PageBackgroundData(kind = selectedKind, params = page.background.params.toMap()),
-                    )
-                },
-                enabled = enabled,
-            ) { Text("Apply") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = enabled) { Text("Cancel") } },
-    )
 }
 
 @Composable

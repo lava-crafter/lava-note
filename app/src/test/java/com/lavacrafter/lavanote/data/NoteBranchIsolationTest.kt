@@ -57,13 +57,8 @@ class NoteBranchIsolationTest {
     @Test
     fun duplicateRemapsAllPageBoundStateAndBranchesDiverge() = runBlocking {
         val sourceFirstPage = repository.loadPageContents(noteId).single()
+        repository.updatePageDefaults(noteId, NotePageDefaults(PageSizeData(420f, 640f), PageBackgroundData(PageBackgroundKind.GRID, params = mapOf("spacing" to "24"))))
         val sourceSecondPage = requireNotNull(repository.addStandardPage(noteId)).pageContents.last()
-        repository.updatePageSize(noteId, sourceSecondPage.pageId, PageSizeData(420f, 640f))
-        repository.updatePageBackground(
-            noteId,
-            sourceSecondPage.pageId,
-            PageBackgroundData(PageBackgroundKind.GRID, params = mapOf("spacing" to "24")),
-        )
 
         repository.saveImageObjects(
             noteId,
@@ -131,16 +126,11 @@ class NoteBranchIsolationTest {
         )
         assertEquals(1, repository.loadMathWidgets(noteId).count { it.storageRole == MathWidgetStorageRole.WORKSPACE })
 
-        repository.updatePageBackground(
-            noteId,
-            pageIdMap.getValue(sourceFirstPage.pageId),
-            PageBackgroundData(PageBackgroundKind.DOT),
-        )
         repository.addStandardPage(noteId)
         val unchangedSource = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
         val changedCopy = pageStore.loadPageContents(noteId, duplicated.branchId)
         assertEquals(PageBackgroundKind.BLANK, unchangedSource.first().background.kind)
-        assertEquals(PageBackgroundKind.DOT, changedCopy.first().background.kind)
+        assertEquals(PageBackgroundKind.BLANK, changedCopy.first().background.kind)
         assertEquals(2, unchangedSource.size)
         assertEquals(3, changedCopy.size)
 
@@ -157,8 +147,6 @@ class NoteBranchIsolationTest {
     @Test
     fun emptyBranchStartsWithFreshBlankPageAndDoesNotChangeSource() = runBlocking {
         val sourcePage = repository.loadPageContents(noteId).single()
-        repository.updatePageBackground(noteId, sourcePage.pageId, PageBackgroundData(PageBackgroundKind.LINED))
-
         val empty = repository.createEmptyNoteBranch(noteId, "Empty")
         val emptyContent = repository.loadNoteBranchContent(noteId, empty.branchId)
         val sourceContent = repository.loadNoteBranchContent(noteId, DEFAULT_NOTE_BRANCH_ID)
@@ -169,7 +157,7 @@ class NoteBranchIsolationTest {
         assertTrue(emptyContent.strokes.isEmpty())
         assertTrue(emptyContent.imageObjects.isEmpty())
         assertTrue(emptyContent.mathWidgets.none { it.storageRole != MathWidgetStorageRole.WORKSPACE })
-        assertEquals(PageBackgroundKind.LINED, sourceContent.pageContents.single().background.kind)
+        assertEquals(PageBackgroundKind.BLANK, sourceContent.pageContents.single().background.kind)
     }
 
     @Test
@@ -187,8 +175,8 @@ class NoteBranchIsolationTest {
 
         assertEquals(1, remaining.size)
         assertFalse(fileStore.branchDir(noteId, DEFAULT_NOTE_BRANCH_ID).exists())
-        assertTrue(pdfAsset.isFile)
-        assertTrue(imageAsset.isFile)
+        assertFalse(pdfAsset.isFile)
+        assertFalse(imageAsset.isFile)
         assertTrue(fileStore.mathSnapshotFile(noteId).isFile)
         assertEquals(1, repository.loadMathWidgets(noteId).count { it.storageRole == MathWidgetStorageRole.WORKSPACE })
     }

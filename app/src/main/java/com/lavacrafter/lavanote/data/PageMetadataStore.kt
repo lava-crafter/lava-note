@@ -1,13 +1,8 @@
 package com.lavacrafter.notes.data
 
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -17,6 +12,7 @@ class PageMetadataStore(
     private val fileStore: NoteContentFileStore,
     private val proto: ProtoBuf = ProtoBuf,
 ) {
+    private val snapshots = RecoverableCompressedSnapshotStore(proto)
     @Synchronized
     fun initializeNote(noteId: Long, defaults: NotePageDefaults): PageContentData {
         fileStore.ensureNoteDir(noteId)
@@ -66,10 +62,15 @@ class PageMetadataStore(
 
     @Synchronized
     fun readDefaults(noteId: Long): NotePageDefaults {
-        return readCompressed(
+        return when (val result = readCompressed(
             fileStore.pageDefaultsFile(noteId),
             NotePageDefaultsSnapshot.serializer(),
-        )?.defaults ?: NotePageDefaults()
+        )) {
+            is SnapshotReadResult.Present -> result.value.defaults
+            SnapshotReadResult.Missing -> NotePageDefaults()
+            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported page defaults version=${result.version}")
+            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable page defaults", result.cause)
+        }
     }
 
     @Synchronized
@@ -90,7 +91,7 @@ class PageMetadataStore(
         val current = readCompressed(
             fileStore.pageIdAllocatorFile(noteId),
             PageIdAllocatorState.serializer(),
-        ) ?: PageIdAllocatorState()
+        ).allocatorOrRecovered(noteId)
         val first = current.nextPageId.coerceAtLeast(1L)
         val next = Math.addExact(first, count.toLong())
         writeCompressedAtomically(
@@ -105,7 +106,7 @@ class PageMetadataStore(
     fun ensureNextPageIdAtLeast(noteId: Long, nextPageId: Long) {
         val targetNext = nextPageId.coerceAtLeast(1L)
         val file = fileStore.pageIdAllocatorFile(noteId)
-        val current = readCompressed(file, PageIdAllocatorState.serializer()) ?: PageIdAllocatorState()
+        val current = readCompressed(file, PageIdAllocatorState.serializer()).allocatorOrRecovered(noteId)
         if (current.nextPageId >= targetNext) return
         fileStore.ensureNoteDir(noteId)
         writeCompressedAtomically(
@@ -115,43 +116,28 @@ class PageMetadataStore(
         )
     }
 
-    private fun <T> readCompressed(file: File, serializer: KSerializer<T>): T? {
-        if (!file.exists()) return null
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
-                proto.decodeFromByteArray(serializer, input.readBytes())
-            }
-        } catch (t: Throwable) {
-            android.util.Log.w("PageMetadataStore", "Unable to read ${file.name}", t)
-            null
-        }
+    private fun <T> readCompressed(file: File, serializer: KSerializer<T>): SnapshotReadResult<T> {
+        return snapshots.read(file, serializer)
     }
 
     private fun <T> writeCompressedAtomically(target: File, serializer: KSerializer<T>, value: T) {
-        val parent = target.parentFile ?: throw IOException("Page metadata file missing parent")
-        parent.mkdirs()
-        val temp = File(parent, "${target.name}.tmp")
-        val backup = File(parent, "${target.name}.bak")
-        backup.delete()
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(temp))).use { output ->
-            output.write(proto.encodeToByteArray(serializer, value))
+        snapshots.write(target, serializer, value)
+    }
+
+    private fun SnapshotReadResult<PageIdAllocatorState>.allocatorOrRecovered(noteId: Long): PageIdAllocatorState {
+        when (this) {
+            is SnapshotReadResult.Present -> return value
+            SnapshotReadResult.Missing, is SnapshotReadResult.Unreadable, is SnapshotReadResult.UnsupportedVersion -> Unit
         }
-        var installed = false
-        try {
-            if (target.exists() && !target.renameTo(backup)) {
-                throw IOException("Unable to back up ${target.name}")
+        val pages = fileStore.branchesDir(noteId).listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .flatMap { directory ->
+                when (val result = snapshots.read(File(directory, "page_content.bin"), PageContentSnapshot.serializer(), PageContentSnapshot::version, setOf(2))) {
+                    is SnapshotReadResult.Present -> result.value.entries
+                    SnapshotReadResult.Missing -> emptyList()
+                    else -> throw IOException("Cannot recover page ID allocator: unreadable page snapshot in ${directory.name}")
+                }
             }
-            if (!temp.renameTo(target)) {
-                throw IOException("Unable to install ${target.name}")
-            }
-            installed = true
-        } finally {
-            if (!installed && backup.exists()) {
-                target.delete()
-                backup.renameTo(target)
-            }
-            temp.delete()
-            if (installed) backup.delete()
-        }
+        return PageIdAllocatorState((pages.maxOfOrNull { it.pageId } ?: 0L) + 1L)
     }
 }

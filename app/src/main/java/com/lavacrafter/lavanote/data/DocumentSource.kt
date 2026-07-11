@@ -96,10 +96,6 @@ interface DocumentSource {
 
     suspend fun copyPage(noteId: Long, pageId: Long, insertAtPageIndex: Int? = null): PageOperationResult? = null
 
-    suspend fun updatePageSize(noteId: Long, pageId: Long, pageSize: PageSizeData): PageOperationResult? = null
-
-    suspend fun updatePageBackground(noteId: Long, pageId: Long, background: PageBackgroundData): PageOperationResult? = null
-
     suspend fun loadPageDefaults(noteId: Long): NotePageDefaults = NotePageDefaults()
 
     suspend fun updatePageDefaults(noteId: Long, defaults: NotePageDefaults) {

@@ -11,14 +11,8 @@ import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
 import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
 import com.lavacrafter.notes.math.isWorkspaceWidgetForMathPage
 import com.lavacrafter.notes.math.nextMathWidgetId
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 
@@ -33,6 +27,7 @@ class SharedNoteContentStore(
     }
 
     private val pageMetadataStore = PageMetadataStore(fileStore, proto)
+    private val snapshots = RecoverableCompressedSnapshotStore(proto)
 
     fun readPageDefaults(noteId: Long): NotePageDefaults = pageMetadataStore.readDefaults(noteId)
 
@@ -296,86 +291,16 @@ class SharedNoteContentStore(
 
     private fun readMathSnapshot(noteId: Long): MathSnapshot? {
         val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
-        if (!mathSnapshotFile.exists()) {
-            android.util.Log.d(TAG, "readMathSnapshot missing noteId=$noteId path=${mathSnapshotFile.absolutePath}")
-            return null
-        }
-        return try {
-            GZIPInputStream(BufferedInputStream(FileInputStream(mathSnapshotFile))).use { inputStream ->
-                val bytes = inputStream.readBytes()
-                val snapshot = proto.decodeFromByteArray(MathSnapshot.serializer(), bytes)
-                android.util.Log.d(
-                    TAG,
-                    "readMathSnapshot ok noteId=$noteId fileBytes=${mathSnapshotFile.length()} decodedBytes=${bytes.size} widgets=${snapshot.widgets.size}",
-                )
-                snapshot
-            }
-        } catch (exception: Exception) {
-            android.util.Log.w(
-                TAG,
-                "readMathSnapshot failed noteId=$noteId fileBytes=${mathSnapshotFile.length()} error=${exception::class.java.simpleName}:${exception.message}",
-                exception,
-            )
-            null
+        return when (val result = snapshots.read(mathSnapshotFile, MathSnapshot.serializer(), MathSnapshot::version, setOf(7))) {
+            is SnapshotReadResult.Present -> result.value
+            SnapshotReadResult.Missing -> null
+            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math snapshot version=${result.version} noteId=$noteId")
+            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math snapshot noteId=$noteId", result.cause)
         }
     }
 
     private fun writeMathSnapshotAtomically(mathSnapshotFile: File, snapshot: MathSnapshot) {
-        val parentFile = mathSnapshotFile.parentFile ?: throw IOException("math snapshot file missing parent directory")
-        parentFile.mkdirs()
-        val tempFile = File(parentFile, "math_snapshot.bin.tmp")
-        val backupFile = File(parentFile, "math_snapshot.bin.bak")
-
-        if (backupFile.exists() && !backupFile.delete()) {
-            throw IOException("Unable to clear stale math snapshot backup")
-        }
-
-        GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { outputStream ->
-            outputStream.write(proto.encodeToByteArray(MathSnapshot.serializer(), snapshot))
-            outputStream.flush()
-        }
-        android.util.Log.d(
-            TAG,
-            "writeMathSnapshotAtomically prepared path=${mathSnapshotFile.absolutePath} tempBytes=${tempFile.length()} widgets=${snapshot.widgets.size}",
-        )
-
-        var replacedSnapshot = false
-        try {
-            if (mathSnapshotFile.exists() && !mathSnapshotFile.renameTo(backupFile)) {
-                throw IOException("Unable to back up existing math snapshot")
-            }
-            if (!tempFile.renameTo(mathSnapshotFile)) {
-                throw IOException("Unable to replace math snapshot")
-            }
-            replacedSnapshot = true
-            android.util.Log.d(
-                TAG,
-                "writeMathSnapshotAtomically success path=${mathSnapshotFile.absolutePath} bytes=${mathSnapshotFile.length()} widgets=${snapshot.widgets.size}",
-            )
-        } catch (exception: Exception) {
-            if (exception is java.util.concurrent.CancellationException) {
-                throw exception
-            }
-            android.util.Log.e(
-                TAG,
-                "writeMathSnapshotAtomically failed path=${mathSnapshotFile.absolutePath} widgets=${snapshot.widgets.size}",
-                exception,
-            )
-            if (replacedSnapshot) {
-                mathSnapshotFile.delete()
-                if (backupFile.exists()) {
-                    backupFile.renameTo(mathSnapshotFile)
-                }
-            }
-            throw exception
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
-            if (backupFile.exists() && replacedSnapshot) {
-                backupFile.delete()
-            }
-        }
+        snapshots.write(mathSnapshotFile, MathSnapshot.serializer(), snapshot)
     }
 
 }
