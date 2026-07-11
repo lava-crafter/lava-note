@@ -71,6 +71,9 @@ class NoteContentRepository(
     private val pageMetadataStore = PageMetadataStore(fileStore, proto)
     private val branchPageContentStore = BranchPageContentStore(context, fileStore, pageMetadataStore, proto)
     private val branchMathEmbedStore = BranchMathEmbedStore(fileStore, proto)
+    private val branchContentMutationCoordinator = BranchContentMutationCoordinator(
+        branchPageContentStore, strokeBranchStore, imageBranchStore, branchMathEmbedStore,
+    )
     private val assetGarbageCollector = NoteAssetGarbageCollector(
         fileStore = fileStore,
         scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
@@ -116,8 +119,8 @@ class NoteContentRepository(
         mutexFor(noteId).withLock {
             val noteBranches = branchStore.ensureBranches(noteId)
             val resolvedActiveBranchId = noteBranches.firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID
-            val pageContents = branchPageContentStore.loadPageContents(noteId, resolvedActiveBranchId)
-            ensureBranchOwnedFiles(noteId, resolvedActiveBranchId)
+            val branchContent = branchContentMutationCoordinator.loadAndReconcile(noteId, resolvedActiveBranchId)
+            val pageContents = branchContent.pages
             android.util.Log.d(TAG, "loadNote start noteId=$noteId branchId=$resolvedActiveBranchId")
             val pageIndexById = pageContents.mapIndexed { index, page -> page.pageId to index }.toMap()
             val rebuilt = strokeBranchStore.readMergedStrokes(noteId, resolvedActiveBranchId).map { stroke ->
@@ -129,7 +132,7 @@ class NoteContentRepository(
             }
             val operations = strokeBranchStore.readOperations(noteId, resolvedActiveBranchId)
             val mathWidgets = loadResolvedMathWidgets(noteId, resolvedActiveBranchId, pageContents)
-            val imageObjects = imageBranchStore.readImageObjects(noteId, resolvedActiveBranchId).map { image ->
+            val imageObjects = branchContent.images.map { image ->
                 val pageId = image.pageId.takeIf { it > 0L } ?: pageContents.getOrNull(image.pageIndex)?.pageId ?: 0L
                 image.copy(
                     pageId = pageId,
@@ -390,10 +393,7 @@ class NoteContentRepository(
             val updated = remaining.withDerivedPageIndexes()
             // The page list is the visibility commit point. Content cleanup may safely lag
             // because page-bound data for an absent page is orphaned and reconciled later.
-            branchPageContentStore.savePageContents(noteId, branchId, updated)
-            strokeBranchStore.deletePageElements(noteId, branchId, pageId)
-            imageBranchStore.deletePageElements(noteId, branchId, pageId)
-            branchMathEmbedStore.deletePageElements(noteId, branchId, pageId)
+            branchContentMutationCoordinator.deletePage(noteId, branchId, pageId, updated)
             collectUnreferencedAssets(noteId)
             PageOperationResult(updated, pageId)
         }
@@ -419,10 +419,11 @@ class NoteContentRepository(
             val branchIds = branchStore.ensureBranches(noteId).map { it.branchId }
             var nextStrokeId = strokeBranchStore.maxPersistedStrokeId(noteId, branchIds) + 1
             var nextImageId = imageBranchStore.maxPersistedImageObjectId(noteId, branchIds) + 1L
-            strokeBranchStore.copyPageElements(noteId, branchId, pageId, copiedPage.pageId, targetIndex) { nextStrokeId++ }
-            imageBranchStore.copyPageElements(noteId, branchId, pageId, copiedPage.pageId, targetIndex) { nextImageId++ }
-            branchMathEmbedStore.copyPageElements(noteId, branchId, pageId, copiedPage.pageId, targetIndex)
-            branchPageContentStore.savePageContents(noteId, branchId, updated)
+            branchContentMutationCoordinator.copyPage(
+                noteId, branchId, pageId, copiedPage, updated,
+                nextStrokeId = { nextStrokeId++ },
+                nextImageId = { nextImageId++ },
+            )
             strokeManager.ensureNextIdAtLeast(nextStrokeId)
             PageOperationResult(updated, copiedPage.pageId)
         }
@@ -456,14 +457,14 @@ class NoteContentRepository(
             val normalizedBranches = branchStore.ensureBranches(noteId)
             val resolvedBranchId = normalizedBranches.firstOrNull { it.branchId == branchId }?.branchId
                 ?: normalizedBranches.first { it.isActive }.branchId
-            val pages = branchPageContentStore.loadPageContents(noteId, resolvedBranchId)
-            ensureBranchOwnedFiles(noteId, resolvedBranchId)
+            val branchContent = branchContentMutationCoordinator.loadAndReconcile(noteId, resolvedBranchId)
+            val pages = branchContent.pages
             val indexById = pages.mapIndexed { index, page -> page.pageId to index }.toMap()
             val strokes = strokeBranchStore.readMergedStrokes(noteId, resolvedBranchId).map { stroke ->
                 val pageId = stroke.pageId.takeIf { it > 0L } ?: pages.getOrNull(stroke.pageIndex)?.pageId ?: 0L
                 stroke.copy(pageId = pageId, pageIndex = indexById[pageId] ?: stroke.pageIndex)
             }
-            val imageObjects = imageBranchStore.readImageObjects(noteId, resolvedBranchId).map { image ->
+            val imageObjects = branchContent.images.map { image ->
                 val pageId = image.pageId.takeIf { it > 0L } ?: pages.getOrNull(image.pageIndex)?.pageId ?: 0L
                 image.copy(pageId = pageId, pageIndex = indexById[pageId] ?: image.pageIndex)
             }
@@ -581,10 +582,10 @@ class NoteContentRepository(
                 pageIdMap = pageIdMap,
             )
 
-            branchPageContentStore.savePageContents(noteId, targetBranchId, targetPages)
             strokeBranchStore.writeSnapshot(noteId, targetBranchId, remappedStrokes)
             imageBranchStore.writeImageObjects(noteId, targetBranchId, remappedImages)
             branchMathEmbedStore.writeWidgets(noteId, targetBranchId, remappedMathWidgets)
+            branchPageContentStore.savePageContents(noteId, targetBranchId, targetPages)
         } catch (t: Throwable) {
             fileStore.deleteBranchDir(noteId, targetBranchId)
             throw t
@@ -594,20 +595,6 @@ class NoteContentRepository(
     private suspend fun collectUnreferencedAssets(noteId: Long) {
         val branchIds = branchStore.ensureBranches(noteId).map { it.branchId }
         assetGarbageCollector.collect(noteId, branchIds)
-    }
-
-    private fun ensureBranchOwnedFiles(noteId: Long, branchId: String) {
-        if (!fileStore.branchSnapshotFile(noteId, branchId).exists() &&
-            !fileStore.branchOperationFile(noteId, branchId).exists()
-        ) {
-            strokeBranchStore.initializeEmptyBranch(noteId, branchId)
-        }
-        if (!fileStore.branchImageObjectFile(noteId, branchId).exists()) {
-            imageBranchStore.initializeEmptyBranchImages(noteId, branchId)
-        }
-        if (!fileStore.branchMathEmbedFile(noteId, branchId).exists()) {
-            branchMathEmbedStore.initializeEmptyBranch(noteId, branchId)
-        }
     }
 
     private fun loadResolvedMathWidgets(

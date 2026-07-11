@@ -34,6 +34,14 @@ class NoteContentFileStore(
 
     fun branchesDir(noteId: Long): File = File(noteDir(noteId), "branches")
 
+    /** Existing branch directories are data, not a request to create a branch. */
+    fun existingBranchIds(noteId: Long): List<String> {
+        return branchesDir(noteId).listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .map { it.name }
+            .sorted()
+    }
+
     fun branchDir(noteId: Long, branchId: String): File {
         return File(branchesDir(noteId), branchId.sanitizePathSegment())
     }

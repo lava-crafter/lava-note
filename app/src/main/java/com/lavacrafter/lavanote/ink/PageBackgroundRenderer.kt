@@ -27,10 +27,12 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
+import com.lavacrafter.notes.data.hasVerifiedPdfSourceMetrics
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -91,6 +93,16 @@ class PageBackgroundRenderer(context: Context) {
         color = 0xFFE0E0E0.toInt()
         strokeWidth = 1f
     }
+    private val unavailablePdfPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0xFF9E9E9E.toInt()
+        strokeWidth = 2f
+    }
+    private val unavailablePdfTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xFF757575.toInt()
+        textSize = 22f
+    }
     private val templatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = 0xFFD7DCE1.toInt()
@@ -100,6 +112,7 @@ class PageBackgroundRenderer(context: Context) {
     private var lastLowQualityPrefetchSignature: NearbyPrefetchSignature? = null
     private val lastPdfDrawDecisionSignatureByPage = LinkedHashMap<String, String>()
     private val lastPdfDrawOutcomeSignatureByPage = LinkedHashMap<String, String>()
+    private val pdfSourceSizeValidationByKey = LinkedHashMap<String, Boolean>()
 
     val cacheRevision: Long
         get() = PdfRenderCoordinator.shared(applicationContext)?.snapshotRevision ?: 0L
@@ -109,6 +122,7 @@ class PageBackgroundRenderer(context: Context) {
         lastLowQualityPrefetchSignature = null
         lastPdfDrawDecisionSignatureByPage.clear()
         lastPdfDrawOutcomeSignatureByPage.clear()
+        pdfSourceSizeValidationByKey.clear()
     }
 
     fun renderPage(
@@ -132,6 +146,11 @@ class PageBackgroundRenderer(context: Context) {
             return
         }
 
+        if (!pageContent.background.hasVerifiedPdfSourceMetrics(pageRect.width(), pageRect.height())) {
+            drawUnreadablePdfPlaceholder(canvas, pageRect)
+            return
+        }
+
         val noteId = state.noteId
         val sourcePath = pageContent.sourcePath
         if (!BuildConfig.ENABLE_PDF_BACKEND || coordinator == null || noteId == null || sourcePath.isNullOrBlank()) {
@@ -141,6 +160,10 @@ class PageBackgroundRenderer(context: Context) {
         val sourceFile = resolveSourceFile(state.noteContentFileStore, noteId, sourcePath)
         if (sourceFile == null || !sourceFile.exists()) {
             Log.w(TAG, "Unable to resolve PDF source for noteId=$noteId sourcePath=$sourcePath")
+            return
+        }
+        if (!hasVerifiedPdfSourceSize(sourceFile, pageContent.background, pageContent.sourcePageIndex)) {
+            drawUnreadablePdfPlaceholder(canvas, pageRect)
             return
         }
 
@@ -946,6 +969,34 @@ class PageBackgroundRenderer(context: Context) {
     private fun drawPaperBackground(canvas: Canvas, pageRect: RectF) {
         canvas.drawRect(pageRect, paperFillPaint)
         canvas.drawRect(pageRect, paperStrokePaint)
+    }
+
+    private fun drawUnreadablePdfPlaceholder(canvas: Canvas, pageRect: RectF) {
+        canvas.drawLine(pageRect.left, pageRect.top, pageRect.right, pageRect.bottom, unavailablePdfPaint)
+        canvas.drawLine(pageRect.right, pageRect.top, pageRect.left, pageRect.bottom, unavailablePdfPaint)
+        canvas.drawText("PDF unavailable", pageRect.left + 20f, pageRect.top + 40f, unavailablePdfTextPaint)
+    }
+
+    /** Do not trust metadata after an asset was replaced or copied incorrectly. */
+    private fun hasVerifiedPdfSourceSize(
+        sourceFile: File,
+        background: PageBackgroundData,
+        sourcePageIndex: Int,
+    ): Boolean {
+        val expectedWidth = background.pdfSourceWidth ?: return false
+        val expectedHeight = background.pdfSourceHeight ?: return false
+        val key = "${sourceFile.absolutePath}|${sourceFile.length()}|${sourceFile.lastModified()}|$sourcePageIndex|$expectedWidth|$expectedHeight"
+        return pdfSourceSizeValidationByKey.getOrPut(key) {
+            val backend = PdfiumBackend(applicationContext)
+            val handle = runCatching { backend.openDocument(sourceFile) }.getOrNull() ?: return@getOrPut false
+            try {
+                val dimensions = backend.getPageDimensions(handle, sourcePageIndex) ?: return@getOrPut false
+                kotlin.math.abs(dimensions.width.toFloat() - expectedWidth) <= 0.5f &&
+                    kotlin.math.abs(dimensions.height.toFloat() - expectedHeight) <= 0.5f
+            } finally {
+                runCatching { handle.close() }
+            }
+        }
     }
 
     private fun drawPageTemplate(canvas: Canvas, pageRect: RectF, background: PageBackgroundData) {

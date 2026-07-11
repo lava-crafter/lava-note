@@ -134,7 +134,7 @@ class PageMetadataStore(
             .flatMap { directory ->
                 when (val result = snapshots.read(File(directory, "page_content.bin"), PageContentSnapshot.serializer(), PageContentSnapshot::version, setOf(2))) {
                     is SnapshotReadResult.Present -> result.value.entries
-                    SnapshotReadResult.Missing -> emptyList()
+                    SnapshotReadResult.Missing -> throw IOException("Cannot recover page ID allocator: missing page snapshot in ${directory.name}")
                     else -> throw IOException("Cannot recover page ID allocator: unreadable page snapshot in ${directory.name}")
                 }
             }

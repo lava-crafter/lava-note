@@ -20,7 +20,7 @@ class ImageBranchStore(
         val imageObjectFile = fileStore.branchImageObjectFile(noteId, branchId)
         return when (val result = snapshots.read(imageObjectFile, ImageObjectSnapshot.serializer(), ImageObjectSnapshot::version, setOf(2))) {
             is SnapshotReadResult.Present -> result.value.objects.normalizedImageObjects()
-            SnapshotReadResult.Missing -> emptyList()
+            SnapshotReadResult.Missing -> throw IOException("Missing image state noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported image state version=${result.version} noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.Unreadable -> throw IOException("Unreadable image state noteId=$noteId branchId=$branchId", result.cause)
         }
@@ -30,7 +30,7 @@ class ImageBranchStore(
         val imageObjectFile = fileStore.branchImageObjectFile(noteId, branchId)
         return when (val result = snapshots.read(imageObjectFile, ImageObjectSnapshot.serializer(), ImageObjectSnapshot::version, setOf(2))) {
             is SnapshotReadResult.Present -> result.value.objects
-            SnapshotReadResult.Missing -> emptyList()
+            SnapshotReadResult.Missing -> null
             else -> {
                 Log.w(TAG, "asset scan skipped unreadable image state noteId=$noteId branchId=$branchId result=$result")
                 null

@@ -2,6 +2,7 @@ package com.lavacrafter.notes.data
 
 import android.content.Context
 import com.lavacrafter.notes.manager.StrokeManager
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -29,6 +30,7 @@ class PageOperationsTest {
         repository = NoteContentRepository(context, StrokeManager())
         fileStore = NoteContentFileStore(context)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
+        PageMetadataStore(fileStore).initializeNote(noteId, NotePageDefaults())
     }
 
     @After
@@ -123,5 +125,29 @@ class PageOperationsTest {
         repository.deletePage(noteId, copiedPageId)
         val remainingImages = repository.loadNote(noteId).imageObjects
         assertEquals(listOf(source.pageId), remainingImages.map { it.pageId })
+    }
+
+    @Test
+    fun missingBranchOwnedStateFailsClosedWithoutCreatingAnEmptyReplacement() = runBlocking {
+        val imageFile = fileStore.branchImageObjectFile(noteId, DEFAULT_NOTE_BRANCH_ID)
+        assertTrue(imageFile.delete())
+
+        try {
+            repository.loadNote(noteId)
+            throw AssertionError("Expected strict branch load to fail")
+        } catch (_: IOException) {
+            assertFalse(imageFile.exists())
+        }
+    }
+
+    @Test
+    fun missingRegistryRebuildsOnlyAfterBranchPageSnapshotsVerify() = runBlocking {
+        val registry = fileStore.branchesFile(noteId)
+        assertTrue(registry.delete())
+
+        val loaded = repository.loadNoteBranches(noteId)
+
+        assertEquals(listOf(DEFAULT_NOTE_BRANCH_ID), loaded.map { it.branchId })
+        assertTrue(registry.isFile)
     }
 }

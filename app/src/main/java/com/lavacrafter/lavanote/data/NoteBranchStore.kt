@@ -147,8 +147,13 @@ class NoteBranchStore(
         val loadedSnapshot = readNoteBranchSnapshot(noteId)
         val loadedBranches = loadedSnapshot?.branches.orEmpty()
         val now = System.currentTimeMillis()
+        val recoveredBranches = if (loadedSnapshot == null && !branchesFile.exists()) {
+            rebuildRegistryFromBranchDirectories(noteId, now)
+        } else {
+            null
+        }
         val normalizedBranches = normalizeNoteBranches(
-            branches = loadedBranches,
+            branches = recoveredBranches ?: loadedBranches,
             now = now,
             preferredActiveBranchId = loadedSnapshot?.activeBranchId,
         )
@@ -168,6 +173,36 @@ class NoteBranchStore(
             fileStore.ensureBranchDir(noteId, branch.branchId)
         }
         return normalizedBranches
+    }
+
+    /** Rebuild only a registry that was lost, never a branch whose content is suspect. */
+    private fun rebuildRegistryFromBranchDirectories(noteId: Long, now: Long): List<NoteBranchMeta>? {
+        val branchIds = fileStore.existingBranchIds(noteId)
+        if (branchIds.isEmpty()) {
+            throw IOException("Missing note branch registry noteId=$noteId")
+        }
+        branchIds.forEach { branchId ->
+            when (val pages = snapshots.read(
+                fileStore.branchPageContentFile(noteId, branchId),
+                PageContentSnapshot.serializer(),
+                PageContentSnapshot::version,
+                setOf(2),
+            )) {
+                is SnapshotReadResult.Present -> if (pages.value.entries.isEmpty() || pages.value.entries.any { it.pageId <= 0L }) {
+                    throw IOException("Invalid page snapshot while rebuilding branch registry noteId=$noteId branchId=$branchId")
+                }
+                else -> throw IOException("Cannot rebuild branch registry from unreadable page snapshot noteId=$noteId branchId=$branchId")
+            }
+        }
+        return branchIds.mapIndexed { index, branchId ->
+            NoteBranchMeta(
+                branchId = branchId,
+                displayName = if (branchId == DEFAULT_NOTE_BRANCH_ID) "Main" else "Branch ${index + 1}",
+                createdAt = now,
+                updatedAt = now,
+                isActive = index == 0,
+            )
+        }
     }
 
     private fun readNoteBranchSnapshot(noteId: Long): NoteBranchSnapshot? {

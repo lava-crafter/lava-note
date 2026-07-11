@@ -1,0 +1,96 @@
+package com.lavacrafter.notes.data
+
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.nextMathWidgetId
+import com.lavacrafter.notes.math.notePageIndexForCanvas
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
+import java.io.IOException
+
+/** Coordinates branch-owned snapshots; page metadata is the visibility commit point. */
+internal class BranchContentMutationCoordinator(
+    private val pages: BranchPageContentStore,
+    private val strokes: StrokeBranchStore,
+    private val images: ImageBranchStore,
+    private val math: BranchMathEmbedStore,
+) {
+    internal data class Snapshot(
+        val pages: List<PageContentData>,
+        val strokes: List<StrokeData>,
+        val images: List<ImageObjectData>,
+        val mathWidgets: List<MathWidget>,
+    )
+
+    fun loadAndReconcile(noteId: Long, branchId: String): Snapshot {
+        val rawPages = pages.readPageContentsStrict(noteId, branchId)
+        val rawStrokes = strokes.readMergedStrokeData(noteId, branchId).values.toList()
+        val rawImages = images.readImageObjects(noteId, branchId)
+        val rawMath = math.readWidgets(noteId, branchId)
+        val normalizedPages = pages.refreshPdfPageDimensionsIfNeeded(
+            noteId,
+            rawPages.mapIndexed { index, page -> page.copy(pageIndex = index) },
+        )
+        val indexById = normalizedPages.mapIndexed { index, page -> page.pageId to index }.toMap()
+        fun resolvePageId(pageId: Long, pageIndex: Int): Long? =
+            pageId.takeIf(indexById::containsKey) ?: normalizedPages.getOrNull(pageIndex)?.pageId
+        val normalizedStrokes = rawStrokes.mapNotNull { stroke ->
+            val pageId = resolvePageId(stroke.pageId, stroke.pageIndex) ?: return@mapNotNull null
+            stroke.copy(pageId = pageId, pageIndex = indexById.getValue(pageId))
+        }
+        val normalizedImages = rawImages.mapNotNull { image ->
+            val pageId = resolvePageId(image.pageId, image.pageIndex) ?: return@mapNotNull null
+            image.copy(pageId = pageId, pageIndex = indexById.getValue(pageId))
+        }
+        val normalizedMath = rawMath.mapNotNull { widget ->
+            val pageId = widget.notePageId?.takeIf(indexById::containsKey)
+                ?: widget.notePageIndexForCanvas()?.let(normalizedPages::getOrNull)?.pageId
+                ?: return@mapNotNull null
+            widget.copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(indexById.getValue(pageId)))
+        }
+        // No reconciliation write happens before all four snapshots were read successfully.
+        if (normalizedPages != rawPages) pages.savePageContents(noteId, branchId, normalizedPages)
+        if (normalizedStrokes != rawStrokes) strokes.writeSnapshot(noteId, branchId, normalizedStrokes)
+        if (normalizedImages != rawImages) images.writeImageObjects(noteId, branchId, normalizedImages)
+        if (normalizedMath != rawMath) math.writeWidgets(noteId, branchId, normalizedMath)
+        return Snapshot(normalizedPages, normalizedStrokes, normalizedImages, normalizedMath)
+    }
+
+    fun copyPage(
+        noteId: Long, branchId: String, sourcePageId: Long, targetPage: PageContentData,
+        targetPages: List<PageContentData>, nextStrokeId: () -> Int, nextImageId: () -> Long,
+    ) {
+        val source = loadAndReconcile(noteId, branchId)
+        if (source.pages.none { it.pageId == sourcePageId }) throw IOException("Source page is absent: $sourcePageId")
+        val copiedStrokes = source.strokes.filter { it.pageId == sourcePageId }.map {
+            it.copy(id = nextStrokeId(), pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
+        }
+        val copiedImages = source.images.filter { it.pageId == sourcePageId }.map {
+            it.copy(id = nextImageId(), pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
+        }
+        val copiedMath = source.mathWidgets.filter { it.notePageId == sourcePageId }.map {
+            it.copy(id = nextMathWidgetId(), notePageId = targetPage.pageId,
+                pageIndex = notePageIndexToStoredMathPageIndex(targetPage.pageIndex))
+        }
+        try {
+            // Write content first; only the final page snapshot makes it visible.
+            strokes.writeSnapshot(noteId, branchId, source.strokes + copiedStrokes)
+            images.writeImageObjects(noteId, branchId, source.images + copiedImages)
+            math.writeWidgets(noteId, branchId, source.mathWidgets + copiedMath)
+            pages.savePageContents(noteId, branchId, targetPages)
+        } catch (failure: Throwable) {
+            runCatching { strokes.writeSnapshot(noteId, branchId, source.strokes) }
+            runCatching { images.writeImageObjects(noteId, branchId, source.images) }
+            runCatching { math.writeWidgets(noteId, branchId, source.mathWidgets) }
+            throw failure
+        }
+    }
+
+    fun deletePage(noteId: Long, branchId: String, pageId: Long, remainingPages: List<PageContentData>) {
+        val source = loadAndReconcile(noteId, branchId)
+        if (source.pages.none { it.pageId == pageId }) return
+        // Cleanup may fail after the visibility commit; a later complete load reconciles it.
+        pages.savePageContents(noteId, branchId, remainingPages)
+        strokes.writeSnapshot(noteId, branchId, source.strokes.filterNot { it.pageId == pageId })
+        images.writeImageObjects(noteId, branchId, source.images.filterNot { it.pageId == pageId })
+        math.writeWidgets(noteId, branchId, source.mathWidgets.filterNot { it.notePageId == pageId })
+    }
+}

@@ -186,6 +186,20 @@ data class PageBackgroundData(
     val pdfSourceMetricsVersion: Int = 0,
 )
 
+/** Metadata is usable only when it came from the referenced PDF and matches its page geometry. */
+fun PageBackgroundData.hasVerifiedPdfSourceMetrics(pageWidth: Float, pageHeight: Float): Boolean {
+    val width = pdfSourceWidth
+    val height = pdfSourceHeight
+    if (pdfSourceMetricsVersion < 1 || width == null || height == null ||
+        !width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f ||
+        !pageWidth.isFinite() || !pageHeight.isFinite() || pageWidth <= 0f || pageHeight <= 0f) {
+        return false
+    }
+    // A persisted page size is a rendering transform only after it has been verified against
+    // the source dimensions.  Do not use legacy/fallback dimensions as an authority.
+    return kotlin.math.abs(pageWidth - width) <= 0.5f && kotlin.math.abs(pageHeight - height) <= 0.5f
+}
+
 @Serializable
 data class NotePageDefaults(
     val defaultPageSize: PageSizeData = PageSizeData(),

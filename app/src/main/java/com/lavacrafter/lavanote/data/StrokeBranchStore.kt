@@ -38,8 +38,7 @@ class StrokeBranchStore(
     fun readOperations(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): List<NoteOperation> {
         val operationFile = branchFiles(noteId, branchId).operationFile
         if (!operationFile.exists()) {
-            Log.d(TAG, "readOperations missing noteId=$noteId branchId=$branchId path=${operationFile.absolutePath}")
-            return emptyList()
+            throw IOException("Missing stroke operation log noteId=$noteId branchId=$branchId")
         }
         val operations = mutableListOf<NoteOperation>()
         var breakReason = "eof"
@@ -215,7 +214,7 @@ class StrokeBranchStore(
         val snapshotFile = branchFiles(noteId, branchId).snapshotFile
         return when (val result = snapshots.read(snapshotFile, NoteSnapshot.serializer(), NoteSnapshot::version, setOf(5))) {
             is SnapshotReadResult.Present -> result.value
-            SnapshotReadResult.Missing -> null
+            SnapshotReadResult.Missing -> throw IOException("Missing stroke snapshot noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported stroke snapshot version=${result.version} noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.Unreadable -> throw IOException("Unreadable stroke snapshot noteId=$noteId branchId=$branchId", result.cause)
         }

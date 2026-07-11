@@ -11,6 +11,7 @@ import kotlin.math.max
 
 interface HistoryTileInvalidation {
     fun isTileDirty(
+        pageId: Long = 0L,
         tileX: Int,
         tileY: Int,
         tileDocumentRect: RectF,
@@ -19,6 +20,7 @@ interface HistoryTileInvalidation {
     ): Boolean
 
     fun onTileRendered(
+        pageId: Long = 0L,
         tileX: Int,
         tileY: Int,
         tileDocumentRect: RectF,
@@ -28,6 +30,7 @@ interface HistoryTileInvalidation {
 }
 
 data class HistoryDirtyTileKey(
+    val pageId: Long = 0L,
     val scaleBucketBits: Int,
     val tileX: Int,
     val tileY: Int,
@@ -35,6 +38,7 @@ data class HistoryDirtyTileKey(
 
 class HistoryDirtyRegionTracker : HistoryTileInvalidation {
     private data class DirtyRegion(
+        val pageId: Long,
         val rect: RectF,
         val contentRevision: Long,
     )
@@ -76,16 +80,18 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
     internal fun recordDirtyRects(
         dirtyRects: List<RectF>,
         contentRevision: Long,
+        pageId: Long = 0L,
     ) {
         if (dirtyRects.isEmpty()) {
             return
         }
         synchronized(this) {
-            recordDirtyRectsLocked(dirtyRects, contentRevision)
+            recordDirtyRectsLocked(dirtyRects, contentRevision, pageId)
         }
     }
 
     override fun isTileDirty(
+        pageId: Long,
         tileX: Int,
         tileY: Int,
         tileDocumentRect: RectF,
@@ -97,6 +103,7 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
                 return true
             }
             val tileKey = HistoryDirtyTileKey(
+                pageId = pageId,
                 scaleBucketBits = scaleBucket.toBits(),
                 tileX = tileX,
                 tileY = tileY,
@@ -108,7 +115,9 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
             val dirtyRevision = dirtyRegions
                 .asSequence()
                 .filter { dirtyRegion ->
-                    dirtyRegion.contentRevision > snapshotContentRevision && intersects(dirtyRegion.rect, tileDocumentRect)
+                    dirtyRegion.contentRevision > snapshotContentRevision &&
+                        (dirtyRegion.pageId == 0L || dirtyRegion.pageId == pageId) &&
+                        intersects(dirtyRegion.rect, tileDocumentRect)
                 }
                 .maxOfOrNull { it.contentRevision }
                 ?: return false
@@ -125,6 +134,7 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
     }
 
     override fun onTileRendered(
+        pageId: Long,
         tileX: Int,
         tileY: Int,
         tileDocumentRect: RectF,
@@ -133,6 +143,7 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
     ) {
         synchronized(this) {
             val tileKey = HistoryDirtyTileKey(
+                pageId = pageId,
                 scaleBucketBits = scaleBucket.toBits(),
                 tileX = tileX,
                 tileY = tileY,
@@ -158,19 +169,21 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
                 pageLayout = pageLayout,
                 canvasDimensions = canvasDimensions,
                 canvasConfig = canvasConfig,
-            )
+            )?.let { stroke.pageId to it }
         }
         if (dirtyRects.size != mutatedStrokes.size) {
             markFullDirtyLocked(contentRevision)
             return
         }
 
-        recordDirtyRectsLocked(dirtyRects, contentRevision)
+        dirtyRects.groupBy({ it.first }, { it.second }).forEach { (pageId, rects) ->
+            recordDirtyRectsLocked(rects, contentRevision, pageId)
+        }
     }
 
-    private fun recordDirtyRectsLocked(dirtyRects: List<RectF>, contentRevision: Long) {
+    private fun recordDirtyRectsLocked(dirtyRects: List<RectF>, contentRevision: Long, pageId: Long = 0L) {
         dirtyRects.forEach { dirtyRect ->
-            dirtyRegions += DirtyRegion(RectF(dirtyRect), contentRevision)
+            dirtyRegions += DirtyRegion(pageId, RectF(dirtyRect), contentRevision)
         }
         if (dirtyRegions.size > MAX_DIRTY_REGION_COUNT) {
             markFullDirtyLocked(contentRevision)
@@ -212,6 +225,7 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
         private const val MIN_DIRTY_INFLATION_PX = 2f
 
         fun dirtyTileKeysForRect(
+            pageId: Long = 0L,
             documentRect: RectF,
             documentBounds: RectF,
             scaleBucket: Float,
@@ -230,6 +244,7 @@ class HistoryDirtyRegionTracker : HistoryTileInvalidation {
                 snapToPixels = false,
             ).mapTo(linkedSetOf()) { tile ->
                 HistoryDirtyTileKey(
+                    pageId = pageId,
                     scaleBucketBits = scaleBucket.toBits(),
                     tileX = tile.tileX,
                     tileY = tile.tileY,

@@ -34,9 +34,8 @@ class BranchPageContentStore(
             allocatePageId = { pageMetadataStore.allocatePageIds(noteId, 1).single() },
         )
         val refreshed = refreshPdfPageDimensionsIfNeeded(noteId, normalized)
-        if (refreshed != stored) {
-            writePageContents(noteId, branchId, refreshed)
-        }
+        // Loading never repairs a single snapshot in isolation. BranchContentMutationCoordinator
+        // persists reconciliation only after pages, strokes, images, and math all read cleanly.
         return refreshed
     }
 
@@ -71,10 +70,23 @@ class BranchPageContentStore(
         val pageContentFile = fileStore.branchPageContentFile(noteId, branchId)
         return when (val result = snapshots.read(pageContentFile, PageContentSnapshot.serializer(), PageContentSnapshot::version, setOf(2))) {
             is SnapshotReadResult.Present -> result.value.entries
-            SnapshotReadResult.Missing -> emptyList()
+            SnapshotReadResult.Missing -> throw IOException("Missing page content noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported page content version=${result.version} noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.Unreadable -> throw IOException("Unreadable page content noteId=$noteId branchId=$branchId", result.cause)
         }
+    }
+
+    /**
+     * Reads an existing page snapshot without performing load-time repair.  A branch-content
+     * transaction uses this first, so no file is rewritten until every sibling snapshot has
+     * proved readable.
+     */
+    internal fun readPageContentsStrict(noteId: Long, branchId: String): List<PageContentData> {
+        val pages = readPageContents(noteId, branchId)
+        if (pages.isEmpty() || pages.any { it.pageId <= 0L }) {
+            throw IOException("Invalid page content noteId=$noteId branchId=$branchId")
+        }
+        return pages
     }
 
     internal fun readPageContentsForAssetScan(noteId: Long, branchId: String): List<PageContentData>? {
@@ -97,7 +109,7 @@ class BranchPageContentStore(
         Log.d(TAG, "savePageContents noteId=$noteId branchId=$branchId entries=${pageContents.size}")
     }
 
-    private fun refreshPdfPageDimensionsIfNeeded(
+    internal fun refreshPdfPageDimensionsIfNeeded(
         noteId: Long,
         pageContents: List<PageContentData>,
     ): List<PageContentData> {

@@ -47,6 +47,7 @@ class NoteBranchIsolationTest {
         imageStore = ImageBranchStore(fileStore, ProtoBuf)
         mathEmbedStore = BranchMathEmbedStore(fileStore, ProtoBuf)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
+        PageMetadataStore(fileStore, ProtoBuf).initializeNote(noteId, NotePageDefaults())
     }
 
     @After

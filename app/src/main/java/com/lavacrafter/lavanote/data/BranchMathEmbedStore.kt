@@ -27,7 +27,7 @@ class BranchMathEmbedStore(
         val file = fileStore.branchMathEmbedFile(noteId, branchId)
         val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7))) {
             is SnapshotReadResult.Present -> result.value
-            SnapshotReadResult.Missing -> return emptyList()
+            SnapshotReadResult.Missing -> throw IOException("Missing math embeds noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math embed version=${result.version} noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math embeds noteId=$noteId branchId=$branchId", result.cause)
         }
