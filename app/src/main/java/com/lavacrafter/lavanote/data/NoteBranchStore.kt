@@ -179,7 +179,7 @@ class NoteBranchStore(
     private fun rebuildRegistryFromBranchDirectories(noteId: Long, now: Long): List<NoteBranchMeta>? {
         val branchIds = fileStore.existingBranchIds(noteId)
         if (branchIds.isEmpty()) {
-            throw IOException("Missing note branch registry noteId=$noteId")
+            return emptyList()
         }
         branchIds.forEach { branchId ->
             when (val pages = snapshots.read(

@@ -30,8 +30,12 @@ internal class BranchContentMutationCoordinator(
             rawPages.mapIndexed { index, page -> page.copy(pageIndex = index) },
         )
         val indexById = normalizedPages.mapIndexed { index, page -> page.pageId to index }.toMap()
-        fun resolvePageId(pageId: Long, pageIndex: Int): Long? =
-            pageId.takeIf(indexById::containsKey) ?: normalizedPages.getOrNull(pageIndex)?.pageId
+        fun resolvePageId(pageId: Long, pageIndex: Int): Long? {
+            // A positive page ID is authoritative.  Falling back to its former visual index
+            // would attach orphaned content to whichever page later occupies that index.
+            if (pageId > 0L) return pageId.takeIf(indexById::containsKey)
+            return normalizedPages.getOrNull(pageIndex)?.pageId
+        }
         val normalizedStrokes = rawStrokes.mapNotNull { stroke ->
             val pageId = resolvePageId(stroke.pageId, stroke.pageIndex) ?: return@mapNotNull null
             stroke.copy(pageId = pageId, pageIndex = indexById.getValue(pageId))
@@ -41,9 +45,12 @@ internal class BranchContentMutationCoordinator(
             image.copy(pageId = pageId, pageIndex = indexById.getValue(pageId))
         }
         val normalizedMath = rawMath.mapNotNull { widget ->
-            val pageId = widget.notePageId?.takeIf(indexById::containsKey)
-                ?: widget.notePageIndexForCanvas()?.let(normalizedPages::getOrNull)?.pageId
-                ?: return@mapNotNull null
+            val explicitPageId = widget.notePageId?.takeIf { it > 0L }
+            val pageId = if (explicitPageId != null) {
+                explicitPageId.takeIf(indexById::containsKey)
+            } else {
+                widget.notePageIndexForCanvas()?.let(normalizedPages::getOrNull)?.pageId
+            } ?: return@mapNotNull null
             widget.copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(indexById.getValue(pageId)))
         }
         // No reconciliation write happens before all four snapshots were read successfully.

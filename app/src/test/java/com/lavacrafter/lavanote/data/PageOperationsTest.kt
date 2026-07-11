@@ -5,6 +5,8 @@ import com.lavacrafter.notes.manager.StrokeManager
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,9 +21,11 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
+@OptIn(ExperimentalSerializationApi::class)
 class PageOperationsTest {
     private lateinit var repository: NoteContentRepository
     private lateinit var fileStore: NoteContentFileStore
+    private lateinit var pageStore: BranchPageContentStore
     private var noteId: Long = 0L
 
     @Before
@@ -29,6 +33,7 @@ class PageOperationsTest {
         val context: Context = RuntimeEnvironment.getApplication()
         repository = NoteContentRepository(context, StrokeManager())
         fileStore = NoteContentFileStore(context)
+        pageStore = BranchPageContentStore(context, fileStore, PageMetadataStore(fileStore), ProtoBuf)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
         PageMetadataStore(fileStore).initializeNote(noteId, NotePageDefaults())
     }
@@ -89,6 +94,52 @@ class PageOperationsTest {
         assertTrue(replacement.pageId > original.pageId)
         assertEquals(NotePageKind.STANDARD, replacement.pageKind)
         assertEquals(PageBackgroundKind.BLANK, replacement.background.kind)
+    }
+
+    @Test
+    fun freshRepositoryCreatesDefaultBranchAndPage() = runBlocking {
+        val freshNoteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
+        try {
+            val pages = repository.loadPageContents(freshNoteId)
+
+            assertEquals(1, pages.size)
+            assertTrue(pages.single().pageId > 0L)
+            assertTrue(fileStore.branchesFile(freshNoteId).isFile)
+            assertTrue(fileStore.branchPageContentFile(freshNoteId, DEFAULT_NOTE_BRANCH_ID).isFile)
+        } finally {
+            fileStore.deleteNoteFiles(freshNoteId)
+        }
+    }
+
+    @Test
+    fun stalePositivePageIdIsDroppedInsteadOfBeingReboundByIndex() = runBlocking {
+        val deletedPage = repository.loadPageContents(noteId).single()
+        val remainingPage = requireNotNull(repository.addStandardPage(noteId)).pageContents.last()
+        repository.saveImageObjects(
+            noteId,
+            DEFAULT_NOTE_BRANCH_ID,
+            listOf(
+                ImageObjectData(
+                    id = 1L,
+                    pageIndex = 0,
+                    pageId = deletedPage.pageId,
+                    sourcePath = "images/stale.png",
+                    xOnPage = 0f,
+                    yOnPage = 0f,
+                    width = 10f,
+                    height = 10f,
+                ),
+            ),
+        )
+        pageStore.savePageContents(
+            noteId,
+            DEFAULT_NOTE_BRANCH_ID,
+            listOf(remainingPage.copy(pageIndex = 0)),
+        )
+
+        val loaded = repository.loadNote(noteId)
+
+        assertTrue(loaded.imageObjects.isEmpty())
     }
 
     @Test

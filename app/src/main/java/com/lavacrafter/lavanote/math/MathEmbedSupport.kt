@@ -267,12 +267,23 @@ fun upsertMathEmbedWidget(
 ): MathEmbedUpsertResult {
     val selectedRect = payload.selectedRect()
     val allWorkspaceWidgets = widgets.filter { it.isWorkspaceWidgetForMathPage() }
-    val workspaceWidgets = allWorkspaceWidgets.filter {
+    val explicitWorkspaceWidgets = allWorkspaceWidgets.filter {
         it.workspaceId == payload.returnTarget.workspaceId &&
             it.workspacePageId == payload.returnTarget.workspacePageId
-    }.ifEmpty {
-        allWorkspaceWidgets.filter { it.pageIndex == payload.returnTarget.workspacePageId.toInt() }
-            .ifEmpty { allWorkspaceWidgets }
+    }
+    // Only old snapshots without workspace IDs may use the former page-index fallback.  Never
+    // substitute widgets from a different explicitly identified workspace/page.
+    val workspaceWidgets = explicitWorkspaceWidgets.ifEmpty {
+        val legacyWorkspaceWidgets = allWorkspaceWidgets.filter {
+            it.workspaceId == null || it.workspacePageId == null
+        }
+        if (legacyWorkspaceWidgets.size == allWorkspaceWidgets.size) {
+            legacyWorkspaceWidgets.filter {
+                it.pageIndex == payload.returnTarget.workspacePageId.toInt()
+            }.ifEmpty { legacyWorkspaceWidgets }
+        } else {
+            emptyList()
+        }
     }
     val workspaceGeoObjects = collectWorkspaceGeoObjects(workspaceWidgets)
     val syncedWidgets = syncEmbedWidgetsWithWorkspaceWidgets(

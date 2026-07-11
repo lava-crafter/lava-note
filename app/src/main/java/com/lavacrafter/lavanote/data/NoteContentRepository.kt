@@ -85,6 +85,14 @@ class NoteContentRepository(
         appendMutexByNote.getOrPut(noteId) { Mutex() }
     }
 
+    /** Creates all required default-branch files only for a genuinely new, empty note directory. */
+    private fun initializeEmptyNoteIfNeeded(noteId: Long) {
+        if (fileStore.branchesFile(noteId).exists() || fileStore.existingBranchIds(noteId).isNotEmpty()) {
+            return
+        }
+        pageMetadataStore.initializeNote(noteId, NotePageDefaults())
+    }
+
     private fun operationSummary(operations: List<NoteOperation>): String {
         var addCount = 0
         var removeManyCount = 0
@@ -117,6 +125,7 @@ class NoteContentRepository(
 
     override suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
+            initializeEmptyNoteIfNeeded(noteId)
             val noteBranches = branchStore.ensureBranches(noteId)
             val resolvedActiveBranchId = noteBranches.firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID
             val branchContent = branchContentMutationCoordinator.loadAndReconcile(noteId, resolvedActiveBranchId)
@@ -311,6 +320,7 @@ class NoteContentRepository(
 
     override suspend fun loadPageContents(noteId: Long): List<PageContentData> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
+            initializeEmptyNoteIfNeeded(noteId)
             val branchId = branchStore.activeBranchId(noteId)
             branchPageContentStore.loadPageContents(noteId, branchId)
         }

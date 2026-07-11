@@ -125,6 +125,45 @@ class MathEmbedSupportTest {
     }
 
     @Test
+    fun upsertMathEmbedWidget_keepsAnExplicitlyEmptyWorkspacePageEmpty() {
+        val otherPagePoint = GeoObject.Point(3f, 4f)
+        val otherPageWidget = MathWidget(
+            id = 12L,
+            geoObjects = listOf(otherPagePoint),
+            storageRole = MathWidgetStorageRole.WORKSPACE,
+            workspaceId = 7L,
+            workspacePageId = 11L,
+        )
+        val payload = MathEmbedInsertPayload(
+            returnTarget = MathEmbedReturnTarget(
+                noteId = 1L,
+                notePageIndex = 1,
+                workspaceId = 7L,
+                workspacePageId = 12L,
+                viewportCenterDocumentX = 500f,
+                viewportCenterDocumentY = 500f,
+            ),
+            selectedRectLeft = -2f,
+            selectedRectTop = -3f,
+            selectedRectRight = 3f,
+            selectedRectBottom = 4f,
+        )
+
+        val result = upsertMathEmbedWidget(
+            widgets = listOf(otherPageWidget),
+            payload = payload,
+            notePageRect = rect(0f, 0f, 1000f, 1000f),
+            visibleDocumentRect = rect(0f, 0f, 1000f, 1000f),
+        )
+
+        val embed = result.widgets.single { it.id == result.selectedWidgetId }
+        assertTrue(embed.geoObjects.isEmpty())
+        assertTrue(embed.embedSourceMissing)
+        assertEquals(7L, embed.workspaceId)
+        assertEquals(12L, embed.workspacePageId)
+    }
+
+    @Test
     fun upsertMathEmbedWidget_updatesExistingEmbedInsteadOfAddingDuplicate() {
         val workspacePoint = GeoObject.Point(9f, 10f)
         val workspaceWidget = MathWidget(
