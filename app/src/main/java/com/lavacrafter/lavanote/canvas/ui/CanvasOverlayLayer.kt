@@ -765,18 +765,20 @@ private fun PageThumbnailItem(
                         menuExpanded = false
                         onDuplicate()
                     })
-                    DropdownMenuItem(text = { Text("Page size") }, onClick = {
-                        menuExpanded = false
-                        onEditSize()
-                    })
-                    DropdownMenuItem(
-                        text = { Text("Page template") },
-                        onClick = {
+                    if (com.lavacrafter.notes.BuildConfig.DEBUG) {
+                        DropdownMenuItem(text = { Text("Page size (not maintained)") }, onClick = {
                             menuExpanded = false
-                            onEditBackground()
-                        },
-                        enabled = pageContent?.pageKind != NotePageKind.PDF,
-                    )
+                            onEditSize()
+                        })
+                        DropdownMenuItem(
+                            text = { Text("Page template (not maintained)") },
+                            onClick = {
+                                menuExpanded = false
+                                onEditBackground()
+                            },
+                            enabled = pageContent?.pageKind != NotePageKind.PDF,
+                        )
+                    }
                     DropdownMenuItem(text = { Text("Delete") }, onClick = {
                         menuExpanded = false
                         onDelete()
