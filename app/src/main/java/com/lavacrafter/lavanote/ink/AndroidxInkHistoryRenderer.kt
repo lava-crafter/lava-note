@@ -97,6 +97,7 @@ data class HistoryTileFrameDiagnostics(
     val fallback075Count: Int = 0,
     val fallback05Count: Int = 0,
     val zoomPatchBudgetUsed: Int = 0,
+    val visiblePageIds: Set<Long> = emptySet(),
 )
 
 data class HistoryTileAppendMutation(
@@ -242,7 +243,8 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                                 RectF(visible).apply { intersect(paperRectDocument) }
                             }
                             val pageStrokes = drawingData.strokesInPage(
-                                pageIndex = pageSpec.index,
+                                pageId = pageSpec.pageId,
+                                pageIndexFallback = pageSpec.index,
                                 viewportRect = pageStrokeViewport,
                                 pageRect = paperRectDocument,
                             )
@@ -440,7 +442,8 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
 
                             val pageStrokeViewport = RectF(renderDocumentRect).apply { intersect(pageRectDocument) }
                             val pageStrokes = drawingData.strokesInPage(
-                                pageIndex = pageSpec.index,
+                                pageId = pageSpec.pageId,
+                                pageIndexFallback = pageSpec.index,
                                 viewportRect = pageStrokeViewport,
                                 pageRect = pageRectDocument,
                             )

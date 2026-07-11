@@ -2,6 +2,7 @@ package com.lavacrafter.notes.data.backup
 
 import androidx.room.Room
 import com.lavacrafter.notes.data.AppDatabase
+import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
@@ -94,7 +95,7 @@ class NoteLibraryBackupServiceTest {
             )
         )
 
-        writeFile(sourceFileStore.pageContentFile(sourceNoteId), byteArrayOf(1, 2, 3))
+        writeFile(sourceFileStore.branchPageContentFile(sourceNoteId, DEFAULT_NOTE_BRANCH_ID), byteArrayOf(1, 2, 3))
         writeFile(sourceFileStore.branchesFile(sourceNoteId), byteArrayOf(4, 5, 6))
         writeFile(File(sourceFileStore.ensureBranchDir(sourceNoteId, "main"), "snapshot.bin"), byteArrayOf(7, 8))
         writeFile(sourceFileStore.mathSnapshotFile(sourceNoteId), byteArrayOf(9, 10))
@@ -156,7 +157,7 @@ class NoteLibraryBackupServiceTest {
 
         assertArrayEquals(
             byteArrayOf(1, 2, 3),
-            targetFileStore.pageContentFile(importedRoundTripNote.id).readBytes(),
+            targetFileStore.branchPageContentFile(importedRoundTripNote.id, DEFAULT_NOTE_BRANCH_ID).readBytes(),
         )
         assertArrayEquals(
             byteArrayOf(4, 5, 6),

@@ -395,6 +395,7 @@ internal class CanvasSelectionOverlayController(
         return selectionUiController.pasteSelectionAt(
             anchorDocument = anchorDocument,
             targetPageIndex = targetPageSpec.index,
+            targetPageId = targetPageSpec.pageId,
             selectionBoundsFromStrokeData = selectionBoundsFromStrokeDataProvider,
             selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
             buildStrokeFromData = buildStrokeFromData,

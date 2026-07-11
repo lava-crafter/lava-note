@@ -26,11 +26,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.lavacrafter.notes.data.InkBranchMeta
+import com.lavacrafter.notes.data.NoteBranchMeta
 
 @Composable
-internal fun InkBranchSidebar(
-    branches: List<InkBranchMeta>,
+internal fun NoteBranchSidebar(
+    branches: List<NoteBranchMeta>,
     activeBranchId: String,
     branchActionInFlight: Boolean,
     onSwitchBranch: (String) -> Unit,
@@ -40,7 +40,7 @@ internal fun InkBranchSidebar(
     onCreateFromCurrent: (String) -> Unit,
     onCreateEmpty: (String) -> Unit,
 ) {
-    var createMode by remember { mutableStateOf<InkBranchCreateMode?>(null) }
+    var createMode by remember { mutableStateOf<NoteBranchCreateMode?>(null) }
     var branchName by remember { mutableStateOf("") }
     var renameTargetId by remember { mutableStateOf<String?>(null) }
     var duplicateTargetId by remember { mutableStateOf<String?>(null) }
@@ -60,8 +60,8 @@ internal fun InkBranchSidebar(
         onConfirm = {
             val trimmedName = branchName.trim()
             when (createMode) {
-                InkBranchCreateMode.DuplicateCurrent -> onCreateFromCurrent(trimmedName)
-                InkBranchCreateMode.NewEmpty -> onCreateEmpty(trimmedName)
+                NoteBranchCreateMode.DuplicateCurrent -> onCreateFromCurrent(trimmedName)
+                NoteBranchCreateMode.NewEmpty -> onCreateEmpty(trimmedName)
                 null -> Unit
             }
             createMode = null
@@ -79,7 +79,7 @@ internal fun InkBranchSidebar(
         confirmText = "Rename",
         branchName = branchName,
         onBranchNameChange = { branchName = it },
-        enabled = renameTarget != null && branchName.trim().isNotEmpty() && branchName.trim() != renameTarget.name && !branchActionInFlight,
+        enabled = renameTarget != null && branchName.trim().isNotEmpty() && branchName.trim() != renameTarget.displayName && !branchActionInFlight,
         onConfirm = {
             renameTarget?.let { onRenameBranch(it.branchId, branchName.trim()) }
             renameTargetId = null
@@ -118,7 +118,7 @@ internal fun InkBranchSidebar(
             },
             title = { Text("Delete branch?") },
             text = {
-                Text("Delete \"${deleteTarget.name}\"? This removes strokes and images stored only in this branch. Shared pages/PDF content will remain.")
+                Text("Delete \"${deleteTarget.displayName}\"? This removes pages and page-bound content stored only in this branch. Shared assets and math workspaces will remain.")
             },
             confirmButton = {
                 TextButton(
@@ -164,11 +164,11 @@ internal fun InkBranchSidebar(
                 canDelete = branches.size > 1,
                 onClick = { onSwitchBranch(branch.branchId) },
                 onRename = {
-                    branchName = branch.name
+                    branchName = branch.displayName
                     renameTargetId = branch.branchId
                 },
                 onDuplicate = {
-                    branchName = nextDuplicateBranchName(branch.name, branches)
+                    branchName = nextDuplicateBranchName(branch.displayName, branches)
                     duplicateTargetId = branch.branchId
                 },
                 onDelete = { deleteTargetId = branch.branchId },
@@ -181,7 +181,7 @@ internal fun InkBranchSidebar(
                 enabled = !branchActionInFlight,
                 onClick = {
                     branchName = nextDefaultBranchName(branches)
-                    createMode = InkBranchCreateMode.DuplicateCurrent
+                    createMode = NoteBranchCreateMode.DuplicateCurrent
                 },
             )
         }
@@ -192,14 +192,14 @@ internal fun InkBranchSidebar(
                 enabled = !branchActionInFlight,
                 onClick = {
                     branchName = nextDefaultBranchName(branches)
-                    createMode = InkBranchCreateMode.NewEmpty
+                    createMode = NoteBranchCreateMode.NewEmpty
                 },
             )
         }
     }
 }
 
-private enum class InkBranchCreateMode {
+private enum class NoteBranchCreateMode {
     DuplicateCurrent,
     NewEmpty,
 }
@@ -245,7 +245,7 @@ private fun BranchNameDialog(
 
 @Composable
 private fun BranchRow(
-    branch: InkBranchMeta,
+    branch: NoteBranchMeta,
     active: Boolean,
     enabled: Boolean,
     canDelete: Boolean,
@@ -280,7 +280,7 @@ private fun BranchRow(
                 modifier = Modifier.padding(end = 10.dp),
             )
             Text(
-                text = branch.name,
+                text = branch.displayName,
                 color = Color.White,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
@@ -341,8 +341,8 @@ private fun BranchActionRow(
     )
 }
 
-private fun nextDefaultBranchName(branches: List<InkBranchMeta>): String {
-    val existingNames = branches.map { it.name }.toSet()
+private fun nextDefaultBranchName(branches: List<NoteBranchMeta>): String {
+    val existingNames = branches.map { it.displayName }.toSet()
     var index = branches.size + 1
     while (true) {
         val candidate = "Branch $index"
@@ -353,8 +353,8 @@ private fun nextDefaultBranchName(branches: List<InkBranchMeta>): String {
     }
 }
 
-private fun nextDuplicateBranchName(sourceName: String, branches: List<InkBranchMeta>): String {
-    val existingNames = branches.map { it.name }.toSet()
+private fun nextDuplicateBranchName(sourceName: String, branches: List<NoteBranchMeta>): String {
+    val existingNames = branches.map { it.displayName }.toSet()
     val trimmedSourceName = sourceName.trim().ifBlank { "Branch" }
     val baseCandidate = "$trimmedSourceName Copy"
     if (baseCandidate !in existingNames) {

@@ -70,4 +70,22 @@ class HistoryTileGeometryTest {
             assertEquals(orderedTiles[index].screenRect.bottom, orderedTiles[index + 1].screenRect.top, 0f)
         }
     }
+
+    @Test
+    fun pageLocalPlanningSkipsGapsAndNarrowPageSideSpace() {
+        val pageRect = RectF(300f, 1_000f, 500f, 1_200f)
+        val tiles = HistoryTileGeometry.planVisiblePageTiles(
+            pageId = 42L,
+            pageDocumentRect = pageRect,
+            visibleDocumentRect = RectF(0f, 900f, 1_000f, 1_300f),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+            scaleBucket = 1f,
+            tileSizePx = 128,
+            snapToPixels = false,
+        )
+
+        assertTrue(tiles.isNotEmpty())
+        assertTrue(tiles.all { it.pageId == 42L && pageRect.contains(it.documentRect) })
+        assertTrue(tiles.all { it.pageLocalRect.left >= 0f && it.pageLocalRect.right <= pageRect.width() })
+    }
 }

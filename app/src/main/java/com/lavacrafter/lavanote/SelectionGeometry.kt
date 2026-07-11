@@ -125,6 +125,7 @@ fun transformImageObject(
     }
     return imageObject.copy(
         pageIndex = targetPageIndex,
+        pageId = targetPage?.pageId ?: imageObject.pageId,
         xOnPage = left - pageLeft,
         yOnPage = top - pageTop,
         width = width,

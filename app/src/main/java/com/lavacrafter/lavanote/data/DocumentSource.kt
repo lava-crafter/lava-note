@@ -49,11 +49,56 @@ interface DocumentSource {
         return loadNote(noteId).mathWidgets
     }
 
+    suspend fun loadMathWorkspaces(noteId: Long): List<MathWorkspaceData> = emptyList()
+
+    suspend fun loadMathWorkspacePages(noteId: Long, workspaceId: Long): List<MathWorkspacePageData> = emptyList()
+
+    suspend fun ensureDefaultMathWorkspacePage(noteId: Long): MathWorkspacePageData? = null
+
+    suspend fun createMathWorkspace(noteId: Long, name: String): MathWorkspaceData? = null
+
+    suspend fun createMathWorkspacePage(noteId: Long, workspaceId: Long, name: String? = null): MathWorkspacePageData? = null
+
+    suspend fun loadMathWorkspaceWidgets(noteId: Long, workspaceId: Long, workspacePageId: Long): List<MathWidget> = emptyList()
+
+    suspend fun saveMathWorkspaceWidgets(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        widgets: List<MathWidget>,
+    ): String? = null
+
+    suspend fun deleteMathWorkspace(
+        noteId: Long,
+        workspaceId: Long,
+        confirmReferencedEmbeds: Boolean = false,
+    ): MathWorkspaceDeleteResult = MathWorkspaceDeleteResult(false)
+
+    suspend fun deleteMathWorkspacePage(
+        noteId: Long,
+        workspaceId: Long,
+        workspacePageId: Long,
+        confirmReferencedEmbeds: Boolean = false,
+    ): MathWorkspaceDeleteResult = MathWorkspaceDeleteResult(false)
+
     suspend fun loadPageContents(noteId: Long): List<PageContentData> {
         return emptyList()
     }
 
     suspend fun savePageContents(noteId: Long, pageContents: List<PageContentData>) {
+    }
+
+    suspend fun addStandardPage(noteId: Long, insertAtPageIndex: Int? = null): PageOperationResult? = null
+
+    suspend fun movePage(noteId: Long, pageId: Long, targetPageIndex: Int): PageOperationResult? = null
+
+    suspend fun deletePage(noteId: Long, pageId: Long): PageOperationResult? = null
+
+    suspend fun copyPage(noteId: Long, pageId: Long, insertAtPageIndex: Int? = null): PageOperationResult? = null
+
+    suspend fun loadPageDefaults(noteId: Long): NotePageDefaults = NotePageDefaults()
+
+    suspend fun updatePageDefaults(noteId: Long, defaults: NotePageDefaults) {
     }
 
     suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int? = null): PdfImportResult? {
@@ -66,7 +111,8 @@ interface DocumentSource {
         sourceUri: Uri,
         pageIndex: Int,
         pageWidthPx: Float,
-        pageHeightPx: Float
+        pageHeightPx: Float,
+        pageId: Long? = null,
     ): ImageImportResult? {
         return null
     }
@@ -74,44 +120,46 @@ interface DocumentSource {
     suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
     }
 
-    suspend fun loadInkBranches(noteId: Long): List<InkBranchMeta> {
-        return listOf(defaultInkBranch())
+    suspend fun loadNoteBranches(noteId: Long): List<NoteBranchMeta> {
+        return listOf(defaultNoteBranch())
     }
 
-    suspend fun loadInkBranchContent(noteId: Long, branchId: String): InkBranchContent {
+    suspend fun loadNoteBranchContent(noteId: Long, branchId: String): NoteBranchContent {
         val result = loadNote(noteId)
-        return InkBranchContent(
-            branchId = result.activeInkBranchId,
+        return NoteBranchContent(
+            branchId = result.activeNoteBranchId,
+            pageContents = result.pageContents,
             strokes = result.strokes,
+            mathWidgets = result.mathWidgets,
             imageObjects = result.imageObjects,
             pendingOperationCount = result.pendingOperationCount,
         )
     }
 
-    suspend fun createInkBranch(noteId: Long, name: String): InkBranchMeta {
-        return defaultInkBranch().copy(name = name)
+    suspend fun createNoteBranch(noteId: Long, displayName: String): NoteBranchMeta {
+        return defaultNoteBranch().copy(displayName = displayName)
     }
 
-    suspend fun createEmptyInkBranch(noteId: Long, name: String): InkBranchMeta {
-        val created = createInkBranch(noteId, name)
+    suspend fun createEmptyNoteBranch(noteId: Long, displayName: String): NoteBranchMeta {
+        val created = createNoteBranch(noteId, displayName)
         appendClear(noteId, created.branchId)
         return created
     }
 
-    suspend fun renameInkBranch(noteId: Long, branchId: String, name: String): List<InkBranchMeta> {
-        return loadInkBranches(noteId)
+    suspend fun renameNoteBranch(noteId: Long, branchId: String, displayName: String): List<NoteBranchMeta> {
+        return loadNoteBranches(noteId)
     }
 
-    suspend fun duplicateInkBranch(noteId: Long, sourceBranchId: String, name: String): InkBranchMeta {
-        return createInkBranch(noteId, name)
+    suspend fun duplicateNoteBranch(noteId: Long, sourceBranchId: String, displayName: String): NoteBranchMeta {
+        return createNoteBranch(noteId, displayName)
     }
 
-    suspend fun deleteInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
-        return loadInkBranches(noteId)
+    suspend fun deleteNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> {
+        return loadNoteBranches(noteId)
     }
 
-    suspend fun setActiveInkBranch(noteId: Long, branchId: String): List<InkBranchMeta> {
-        return loadInkBranches(noteId)
+    suspend fun setActiveNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> {
+        return loadNoteBranches(noteId)
     }
 
     suspend fun appendAdd(noteId: Long, stroke: Stroke)

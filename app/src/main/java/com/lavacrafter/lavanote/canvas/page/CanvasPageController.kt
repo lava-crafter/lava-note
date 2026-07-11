@@ -19,7 +19,8 @@ limitations under the License.
 import com.lavacrafter.notes.canvas.CanvasDocumentState
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.model.PageLayout
+import com.lavacrafter.notes.data.NotePageDefaults
+import com.lavacrafter.notes.data.PageOperationResult
 import kotlinx.coroutines.Job
 
 internal class CanvasPageController(
@@ -37,41 +38,74 @@ internal class CanvasPageController(
         topAnchorY: Float,
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
-        legacyDocumentHeightPx: Float?,
-        legacyPageHeightPx: Float?,
         setOffsets: (Float, Float) -> Unit,
         clearSelectionUi: () -> Unit,
     ) {
-        val layout = viewportController.currentPageLayout() ?: return
-        val updatedPageContents = PageLayout.canonicalPageContents(
-            pageContents = documentState.pageContents.toList(),
-            minimumPageCount = layout.pageCount + 1,
-            legacyDocumentHeightPx = legacyDocumentHeightPx,
-            legacyPageHeightPx = legacyPageHeightPx,
-        )
-        documentState.pageContents.clear()
-        documentState.pageContents.addAll(updatedPageContents)
-        documentState.bumpLayoutRevision()
+        persistChanges("addStandardPage noteId=$noteId") {
+            val result = contentRepository.addStandardPage(noteId) ?: return@persistChanges
+            documentState.pageContents.clear()
+            documentState.pageContents.addAll(result.pageContents)
+            documentState.bumpLayoutRevision()
 
-        val updatedLayout = viewportController.currentPageLayout() ?: return
-        viewportController.persistCanvasMetrics()
-        clearSelectionUi()
+            val updatedLayout = viewportController.currentPageLayout() ?: return@persistChanges
+            viewportController.persistCanvasMetrics()
+            clearSelectionUi()
 
-        val newPageIndex = updatedLayout.pageCount - 1
-        val targetOffsetY = topAnchorY - updatedLayout.pageTop(newPageIndex) * currentScale
-        val normalizedOffsets = viewportController.normalizedViewportOffsets(
-            proposedOffsetX = currentOffsetX,
-            proposedOffsetY = targetOffsetY,
-            currentScale = currentScale,
-            viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight,
-            toolbarHeightPx = toolbarHeightPx,
-            canvasTopGapPx = canvasTopGapPx,
-        )
-        setOffsets(normalizedOffsets.x, normalizedOffsets.y)
+            val newPageIndex = updatedLayout.pageIndexForId(result.affectedPageId) ?: return@persistChanges
+            val targetOffsetY = topAnchorY - updatedLayout.pageTop(newPageIndex) * currentScale
+            val normalizedOffsets = viewportController.normalizedViewportOffsets(
+                proposedOffsetX = currentOffsetX,
+                proposedOffsetY = targetOffsetY,
+                currentScale = currentScale,
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                toolbarHeightPx = toolbarHeightPx,
+                canvasTopGapPx = canvasTopGapPx,
+            )
+            setOffsets(normalizedOffsets.x, normalizedOffsets.y)
+        }
+    }
 
-        persistChanges("savePageContents noteId=$noteId") {
-            contentRepository.savePageContents(noteId, updatedPageContents)
+    fun addStandardPage(insertAtPageIndex: Int, clearSelectionUi: () -> Unit): Job {
+        return performPageOperationAndReload("addStandardPage insertAt=$insertAtPageIndex", clearSelectionUi) {
+            contentRepository.addStandardPage(noteId, insertAtPageIndex)
+        }
+    }
+
+    fun movePage(pageId: Long, targetPageIndex: Int, clearSelectionUi: () -> Unit): Job {
+        return performPageOperationAndReload("movePage pageId=$pageId", clearSelectionUi) {
+            contentRepository.movePage(noteId, pageId, targetPageIndex)
+        }
+    }
+
+    fun deletePage(pageId: Long, clearSelectionUi: () -> Unit): Job {
+        return performPageOperationAndReload("deletePage pageId=$pageId", clearSelectionUi) {
+            contentRepository.deletePage(noteId, pageId)
+        }
+    }
+
+    fun copyPage(pageId: Long, insertAtPageIndex: Int? = null, clearSelectionUi: () -> Unit): Job {
+        return performPageOperationAndReload("copyPage pageId=$pageId", clearSelectionUi) {
+            contentRepository.copyPage(noteId, pageId, insertAtPageIndex)
+        }
+    }
+
+    fun updatePageDefaults(defaults: NotePageDefaults): Job {
+        return persistChanges("updatePageDefaults noteId=$noteId") {
+            contentRepository.updatePageDefaults(noteId, defaults)
+        }
+    }
+
+    private fun performPageOperationAndReload(
+        label: String,
+        clearSelectionUi: () -> Unit,
+        operation: suspend () -> PageOperationResult?,
+    ): Job {
+        return persistChanges("$label noteId=$noteId") {
+            operation() ?: return@persistChanges
+            documentState.applyLoadResult(contentRepository.loadNote(noteId))
+            viewportController.persistCanvasMetrics()
+            clearSelectionUi()
         }
     }
 }

@@ -8,9 +8,11 @@ import kotlin.math.min
 import kotlin.math.round
 
 internal data class HistoryRenderTile(
+    val pageId: Long,
     val tileX: Int,
     val tileY: Int,
     val documentRect: RectF,
+    val pageLocalRect: RectF,
     val screenRect: RectF,
     val tileOriginDocumentX: Double,
     val tileOriginDocumentY: Double,
@@ -82,9 +84,11 @@ internal object HistoryTileGeometry {
                 }
 
                 tiles += HistoryRenderTile(
+                    pageId = 0L,
                     tileX = tileX,
                     tileY = tileY,
                     documentRect = documentRect,
+                    pageLocalRect = RectF(documentRect),
                     screenRect = screenRect,
                     tileOriginDocumentX = documentLeft,
                     tileOriginDocumentY = documentTop,
@@ -92,6 +96,54 @@ internal object HistoryTileGeometry {
             }
         }
 
+        return tiles
+    }
+
+    /** Plans coordinates relative to one physical page, never over document gaps or side space. */
+    fun planVisiblePageTiles(
+        pageId: Long,
+        pageDocumentRect: RectF,
+        visibleDocumentRect: RectF,
+        viewportTransform: CanvasViewportTransform,
+        scaleBucket: Float,
+        tileSizePx: Int,
+        snapToPixels: Boolean,
+    ): List<HistoryRenderTile> {
+        val clipped = RectF(pageDocumentRect)
+        if (tileSizePx <= 0 || !clipped.intersect(visibleDocumentRect)) return emptyList()
+        val scale = scaleBucket.coerceAtLeast(0.001f).toDouble()
+        val size = tileSizePx / scale
+        val localLeft = clipped.left - pageDocumentRect.left
+        val localTop = clipped.top - pageDocumentRect.top
+        val localRight = clipped.right - pageDocumentRect.left
+        val localBottom = clipped.bottom - pageDocumentRect.top
+        val startX = floor(localLeft / size).toInt()
+        val endX = floor((localRight - 0.0001f) / size).toInt()
+        val startY = floor(localTop / size).toInt()
+        val endY = floor((localBottom - 0.0001f) / size).toInt()
+        val tiles = ArrayList<HistoryRenderTile>()
+        for (tileX in startX..endX) for (tileY in startY..endY) {
+            val left = max(0.0, tileX * size)
+            val top = max(0.0, tileY * size)
+            val right = min(pageDocumentRect.width().toDouble(), left + size)
+            val bottom = min(pageDocumentRect.height().toDouble(), top + size)
+            if (right <= left || bottom <= top) continue
+            val pageLocalRect = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+            val documentRect = RectF(
+                pageDocumentRect.left + pageLocalRect.left,
+                pageDocumentRect.top + pageLocalRect.top,
+                pageDocumentRect.left + pageLocalRect.right,
+                pageDocumentRect.top + pageLocalRect.bottom,
+            )
+            val screenRect = screenRectForDocumentRect(
+                documentRect.left.toDouble(), documentRect.top.toDouble(), documentRect.right.toDouble(), documentRect.bottom.toDouble(),
+                viewportTransform, snapToPixels,
+            )
+            if (screenRect.width() > 0f && screenRect.height() > 0f) {
+                tiles += HistoryRenderTile(pageId, tileX, tileY, documentRect, pageLocalRect, screenRect,
+                    documentRect.left.toDouble(), documentRect.top.toDouble())
+            }
+        }
         return tiles
     }
 

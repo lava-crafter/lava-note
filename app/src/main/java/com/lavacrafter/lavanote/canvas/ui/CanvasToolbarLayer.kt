@@ -315,7 +315,6 @@ internal fun BoxScope.CanvasToolbarLayer(
                 }
             )
             DropdownMenuItem(text = { Text("Math page") }, onClick = { onNavigateToMathPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Functions, null) })
-            DropdownMenuItem(text = { Text("Math editor") }, onClick = { onOpenMathEditor(MathEditorOperation.FUNCTION); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Calculate, null) })
         }
     }
 }

@@ -1,0 +1,111 @@
+package com.lavacrafter.notes.data
+
+import android.util.AtomicFile
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.protobuf.ProtoBuf
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.SyncFailedException
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+/** Explicitly represents a persisted snapshot's state; unreadable data is never an empty value. */
+internal sealed interface SnapshotReadResult<out T> {
+    data object Missing : SnapshotReadResult<Nothing>
+    data class Present<T>(val value: T) : SnapshotReadResult<T>
+    data class Unreadable(val cause: Throwable) : SnapshotReadResult<Nothing>
+    data class UnsupportedVersion(val version: Int) : SnapshotReadResult<Nothing>
+}
+
+/**
+ * Shared gzip/protobuf snapshot I/O with AtomicFile writes and legacy recovery.
+ * A backup is retained until the installed snapshot has been decoded successfully.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
+    fun <T> read(
+        target: File,
+        serializer: KSerializer<T>,
+        versionOf: ((T) -> Int?)? = null,
+        supportedVersions: Set<Int> = emptySet(),
+    ): SnapshotReadResult<T> {
+        val primary = decode(target, serializer, versionOf, supportedVersions)
+        if (primary is SnapshotReadResult.Present) {
+            cleanupLegacyRecoveryFiles(target)
+            return primary
+        }
+        // Previous releases used .tmp/.bak; AtomicFile uses .new/.bak.
+        val recovery = listOf(File("${target.path}.bak"), File("${target.path}.tmp"), File("${target.path}.new"))
+            .asSequence()
+            .filter { it.isFile }
+            .map { file -> file to decode(file, serializer, versionOf, supportedVersions) }
+            .firstOrNull { (_, result) -> result is SnapshotReadResult.Present }
+        if (recovery != null) {
+            val (file, result) = recovery
+            restore(target, file)
+            return result
+        }
+        return primary
+    }
+
+    fun <T> write(target: File, serializer: KSerializer<T>, value: T) {
+        target.parentFile?.mkdirs() ?: throw IOException("Snapshot file missing parent: $target")
+        val atomicFile = AtomicFile(target)
+        var output: FileOutputStream? = null
+        try {
+            output = atomicFile.startWrite()
+            GZIPOutputStream(output).use { gzip ->
+                gzip.write(proto.encodeToByteArray(serializer, value))
+                gzip.finish()
+            }
+            // Robolectric's in-memory file descriptor cannot fsync. Real filesystem failures
+            // remain fatal; only that platform limitation is tolerated in unit tests.
+            try {
+                output.fd.sync()
+            } catch (_: SyncFailedException) {
+            }
+            atomicFile.finishWrite(output)
+            output = null
+        } catch (t: Throwable) {
+            output?.let(atomicFile::failWrite)
+            throw t
+        }
+    }
+
+    private fun <T> decode(
+        file: File,
+        serializer: KSerializer<T>,
+        versionOf: ((T) -> Int?)?,
+        supportedVersions: Set<Int>,
+    ): SnapshotReadResult<T> {
+        if (!file.exists()) return SnapshotReadResult.Missing
+        return try {
+            val value = GZIPInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
+                proto.decodeFromByteArray(serializer, input.readBytes())
+            }
+            val version = versionOf?.invoke(value)
+            if (version != null && supportedVersions.isNotEmpty() && version !in supportedVersions) {
+                SnapshotReadResult.UnsupportedVersion(version)
+            } else {
+                SnapshotReadResult.Present(value)
+            }
+        } catch (t: Throwable) {
+            SnapshotReadResult.Unreadable(t)
+        }
+    }
+
+    private fun restore(target: File, recovered: File) {
+        if (target.exists() && !target.delete()) throw IOException("Unable to replace unreadable snapshot ${target.name}")
+        if (!recovered.renameTo(target)) throw IOException("Unable to restore snapshot ${target.name}")
+    }
+
+    private fun cleanupLegacyRecoveryFiles(target: File) {
+        listOf(File("${target.path}.bak"), File("${target.path}.tmp"), File("${target.path}.new"))
+            .filter { it.exists() }
+            .forEach { it.delete() }
+    }
+}

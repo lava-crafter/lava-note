@@ -23,17 +23,17 @@ import com.lavacrafter.notes.canvas.CanvasPersistenceController
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.data.InkBranchMeta
+import com.lavacrafter.notes.data.NoteBranchMeta
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal data class InkBranchSwitchResult(
-    val branches: List<InkBranchMeta>,
+internal data class NoteBranchSwitchResult(
+    val branches: List<NoteBranchMeta>,
     val activeBranchId: String,
     val pendingOperationCount: Int,
 )
 
-internal class InkBranchController(
+internal class NoteBranchController(
     private val noteId: Long,
     private val contentRepository: DocumentSource,
     private val documentState: CanvasDocumentState,
@@ -46,25 +46,25 @@ internal class InkBranchController(
 ) {
     private val switchMutex = Mutex()
 
-    suspend fun createAndSwitchTo(name: String): InkBranchSwitchResult {
+    suspend fun createAndSwitchTo(name: String): NoteBranchSwitchResult {
         return switchMutex.withLock {
             persistenceController.flushForBranchMutation()
-            val created = contentRepository.createInkBranch(noteId, name)
+            val created = contentRepository.createNoteBranch(noteId, name)
             loadAndApply(created.branchId)
         }
     }
 
-    suspend fun createEmptyAndSwitchTo(name: String): InkBranchSwitchResult {
+    suspend fun createEmptyAndSwitchTo(name: String): NoteBranchSwitchResult {
         return switchMutex.withLock {
             persistenceController.flushForBranchMutation()
-            val created = contentRepository.createEmptyInkBranch(noteId, name)
+            val created = contentRepository.createEmptyNoteBranch(noteId, name)
             loadAndApply(created.branchId)
         }
     }
 
-    suspend fun switchTo(branchId: String): InkBranchSwitchResult? {
+    suspend fun switchTo(branchId: String): NoteBranchSwitchResult? {
         return switchMutex.withLock {
-            if (branchId == documentState.activeInkBranchId) {
+            if (branchId == documentState.activeNoteBranchId) {
                 return@withLock null
             }
             persistenceController.flushForBranchMutation()
@@ -72,57 +72,57 @@ internal class InkBranchController(
         }
     }
 
-    suspend fun rename(branchId: String, name: String): InkBranchSwitchResult? {
+    suspend fun rename(branchId: String, name: String): NoteBranchSwitchResult? {
         return switchMutex.withLock {
             persistenceController.flushForBranchMutation()
-            val currentBranches = documentState.inkBranches.toList()
-            val updatedBranches = contentRepository.renameInkBranch(noteId, branchId, name)
+            val currentBranches = documentState.noteBranches.toList()
+            val updatedBranches = contentRepository.renameNoteBranch(noteId, branchId, name)
             if (updatedBranches == currentBranches) {
                 return@withLock null
             }
-            documentState.applyInkBranches(updatedBranches)
-            InkBranchSwitchResult(
+            documentState.applyNoteBranches(updatedBranches)
+            NoteBranchSwitchResult(
                 branches = updatedBranches,
-                activeBranchId = documentState.activeInkBranchId,
+                activeBranchId = documentState.activeNoteBranchId,
                 pendingOperationCount = persistenceController.pendingOperationCount.get(),
             )
         }
     }
 
-    suspend fun duplicate(branchId: String, name: String): InkBranchSwitchResult {
+    suspend fun duplicate(branchId: String, name: String): NoteBranchSwitchResult {
         return switchMutex.withLock {
             persistenceController.flushForBranchMutation()
-            val created = contentRepository.duplicateInkBranch(noteId, branchId, name)
+            val created = contentRepository.duplicateNoteBranch(noteId, branchId, name)
             loadAndApply(created.branchId)
         }
     }
 
-    suspend fun delete(branchId: String): InkBranchSwitchResult? {
+    suspend fun delete(branchId: String): NoteBranchSwitchResult? {
         return switchMutex.withLock {
-            val currentBranches = documentState.inkBranches.toList()
+            val currentBranches = documentState.noteBranches.toList()
             if (currentBranches.size <= 1) {
                 return@withLock null
             }
-            val deletingActive = branchId == documentState.activeInkBranchId
+            val deletingActive = branchId == documentState.activeNoteBranchId
             persistenceController.flushForBranchMutation()
-            val updatedBranches = contentRepository.deleteInkBranch(noteId, branchId)
+            val updatedBranches = contentRepository.deleteNoteBranch(noteId, branchId)
             if (updatedBranches.size == currentBranches.size) {
                 return@withLock null
             }
             if (!deletingActive) {
-                documentState.applyInkBranches(updatedBranches)
-                return@withLock InkBranchSwitchResult(
+                documentState.applyNoteBranches(updatedBranches)
+                return@withLock NoteBranchSwitchResult(
                     branches = updatedBranches,
-                    activeBranchId = documentState.activeInkBranchId,
+                    activeBranchId = documentState.activeNoteBranchId,
                     pendingOperationCount = persistenceController.pendingOperationCount.get(),
                 )
             }
-            val fallbackActiveBranchId = updatedBranches.firstOrNull { it.active }?.branchId ?: return@withLock null
-            val content = contentRepository.loadInkBranchContent(noteId, fallbackActiveBranchId)
-            documentState.applyInkBranchContent(content, updatedBranches)
+            val fallbackActiveBranchId = updatedBranches.firstOrNull { it.isActive }?.branchId ?: return@withLock null
+            val content = contentRepository.loadNoteBranchContent(noteId, fallbackActiveBranchId)
+            documentState.applyNoteBranchContent(content, updatedBranches)
             persistenceController.setPendingOperationCount(content.pendingOperationCount)
             clearTransientEditState()
-            InkBranchSwitchResult(
+            NoteBranchSwitchResult(
                 branches = updatedBranches,
                 activeBranchId = content.branchId,
                 pendingOperationCount = content.pendingOperationCount,
@@ -130,14 +130,14 @@ internal class InkBranchController(
         }
     }
 
-    private suspend fun loadAndApply(branchId: String): InkBranchSwitchResult {
-        val updatedBranches = contentRepository.setActiveInkBranch(noteId, branchId)
-        val activeBranchId = updatedBranches.firstOrNull { it.active }?.branchId ?: branchId
-        val content = contentRepository.loadInkBranchContent(noteId, activeBranchId)
-        documentState.applyInkBranchContent(content, updatedBranches)
+    private suspend fun loadAndApply(branchId: String): NoteBranchSwitchResult {
+        val updatedBranches = contentRepository.setActiveNoteBranch(noteId, branchId)
+        val activeBranchId = updatedBranches.firstOrNull { it.isActive }?.branchId ?: branchId
+        val content = contentRepository.loadNoteBranchContent(noteId, activeBranchId)
+        documentState.applyNoteBranchContent(content, updatedBranches)
         persistenceController.setPendingOperationCount(content.pendingOperationCount)
         clearTransientEditState()
-        return InkBranchSwitchResult(
+        return NoteBranchSwitchResult(
             branches = updatedBranches,
             activeBranchId = content.branchId,
             pendingOperationCount = content.pendingOperationCount,
@@ -149,6 +149,6 @@ internal class InkBranchController(
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()
-        historyRedrawScheduler.flushNow("ink-branch-switch")
+        historyRedrawScheduler.flushNow("note-branch-switch")
     }
 }

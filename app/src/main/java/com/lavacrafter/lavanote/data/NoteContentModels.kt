@@ -43,6 +43,7 @@ data class StrokeData(
     val epsilon: Float = 0.1f,
     val strokeUnitLengthCm: Float = StrokeInput.NO_STROKE_UNIT_LENGTH,
     val pageIndex: Int,
+    val pageId: Long = 0L,
     val coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
 )
 
@@ -69,7 +70,7 @@ enum class OpType {
 
 @Serializable
 data class NoteSnapshot(
-    val version: Int = 4,
+    val version: Int = 5,
     val strokes: List<StrokeData>,
     val viewportX: Float = 0f,
     val viewportY: Float = 0f,
@@ -81,48 +82,54 @@ data class NoteLoadResult(
     val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val pageContents: List<PageContentData> = emptyList(),
     val imageObjects: List<ImageObjectData> = emptyList(),
-    val inkBranches: List<InkBranchMeta> = listOf(defaultInkBranch()),
-    val activeInkBranchId: String = DEFAULT_INK_BRANCH_ID,
+    val noteBranches: List<NoteBranchMeta> = listOf(defaultNoteBranch()),
+    val activeNoteBranchId: String = DEFAULT_NOTE_BRANCH_ID,
     val pendingOperationCount: Int
 )
 
-data class InkBranchContent(
+data class NoteBranchContent(
     val branchId: String,
+    val pageContents: List<PageContentData> = emptyList(),
     val strokes: List<com.lavacrafter.notes.manager.Stroke> = emptyList(),
+    val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
     val imageObjects: List<ImageObjectData> = emptyList(),
     val pendingOperationCount: Int = 0,
 )
 
-data class InkBranchDeleteResult(
-    val branches: List<InkBranchMeta>,
+data class NoteBranchDeleteResult(
+    val branches: List<NoteBranchMeta>,
     val deletedBranchId: String?,
     val activeBranchId: String,
 )
 
-const val DEFAULT_INK_BRANCH_ID = "main"
+const val DEFAULT_NOTE_BRANCH_ID = "main"
 
 @Serializable
-data class InkBranchMeta(
+data class NoteBranchMeta(
     val branchId: String,
-    val name: String,
+    val displayName: String,
     val createdAt: Long,
     val updatedAt: Long,
-    val active: Boolean = false,
+    val sourceBranchId: String? = null,
+    val icon: String? = null,
+    val color: String? = null,
+    val isActive: Boolean = false,
 )
 
 @Serializable
-data class InkBranchSnapshot(
-    val version: Int = 1,
-    val branches: List<InkBranchMeta> = emptyList(),
+data class NoteBranchSnapshot(
+    val version: Int = 2,
+    val activeBranchId: String = DEFAULT_NOTE_BRANCH_ID,
+    val branches: List<NoteBranchMeta> = emptyList(),
 )
 
-fun defaultInkBranch(now: Long = System.currentTimeMillis()): InkBranchMeta {
-    return InkBranchMeta(
-        branchId = DEFAULT_INK_BRANCH_ID,
-        name = "Main",
+fun defaultNoteBranch(now: Long = System.currentTimeMillis()): NoteBranchMeta {
+    return NoteBranchMeta(
+        branchId = DEFAULT_NOTE_BRANCH_ID,
+        displayName = "Main",
         createdAt = now,
         updatedAt = now,
-        active = true,
+        isActive = true,
     )
 }
 
@@ -133,19 +140,153 @@ enum class PageContentType {
 }
 
 @Serializable
-data class PageContentData(
-    val pageIndex: Int,
-    val type: PageContentType = PageContentType.STANDARD,
-    val sourcePath: String? = null,
-    val sourcePageIndex: Int = 0,
-    val sourcePageWidth: Float = 0f,
-    val sourcePageHeight: Float = 0f
+enum class NotePageKind {
+    STANDARD,
+    PDF,
+}
+
+@Serializable
+enum class PageSizeUnit {
+    CANVAS_PX,
+}
+
+@Serializable
+data class PageSizeData(
+    val width: Float = DEFAULT_PAGE_WIDTH_PX,
+    val height: Float = DEFAULT_PAGE_HEIGHT_PX,
+    val unit: PageSizeUnit = PageSizeUnit.CANVAS_PX,
+) {
+    init {
+        require(width > 0f && width.isFinite())
+        require(height > 0f && height.isFinite())
+    }
+}
+
+@Serializable
+enum class PageBackgroundKind {
+    BLANK,
+    LINED,
+    GRID,
+    DOT,
+    CORNELL,
+    CUSTOM_IMAGE,
+    PDF_PAGE,
+}
+
+@Serializable
+data class PageBackgroundData(
+    val kind: PageBackgroundKind = PageBackgroundKind.BLANK,
+    val templateId: String? = null,
+    val params: Map<String, String> = emptyMap(),
+    val assetPath: String? = null,
+    val pdfSourcePageIndex: Int? = null,
+    val pdfSourceWidth: Float? = null,
+    val pdfSourceHeight: Float? = null,
+    /** 1 means the dimensions were read from the referenced PDF. */
+    val pdfSourceMetricsVersion: Int = 0,
+)
+
+/** Metadata is usable only when it came from the referenced PDF and matches its page geometry. */
+fun PageBackgroundData.hasVerifiedPdfSourceMetrics(pageWidth: Float, pageHeight: Float): Boolean {
+    val width = pdfSourceWidth
+    val height = pdfSourceHeight
+    if (pdfSourceMetricsVersion < 1 || width == null || height == null ||
+        !width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f ||
+        !pageWidth.isFinite() || !pageHeight.isFinite() || pageWidth <= 0f || pageHeight <= 0f) {
+        return false
+    }
+    // A persisted page size is a rendering transform only after it has been verified against
+    // the source dimensions.  Do not use legacy/fallback dimensions as an authority.
+    return kotlin.math.abs(pageWidth - width) <= 0.5f && kotlin.math.abs(pageHeight - height) <= 0.5f
+}
+
+@Serializable
+data class NotePageDefaults(
+    val defaultPageSize: PageSizeData = PageSizeData(),
+    val defaultBackground: PageBackgroundData = PageBackgroundData(),
+) {
+    init {
+        require(defaultBackground.kind != PageBackgroundKind.PDF_PAGE) {
+            "PDF backgrounds require a page-specific source"
+        }
+        require(defaultBackground.kind != PageBackgroundKind.CUSTOM_IMAGE) {
+            "Asset-backed backgrounds cannot be used as page defaults"
+        }
+    }
+}
+
+@Serializable
+data class PageIdAllocatorState(
+    val nextPageId: Long = 1L,
 )
 
 @Serializable
+data class PageContentData(
+    val pageId: Long = 0L,
+    val pageIndex: Int = 0,
+    val pageKind: NotePageKind = NotePageKind.STANDARD,
+    val pageSize: PageSizeData = PageSizeData(),
+    val background: PageBackgroundData = PageBackgroundData(),
+    val createdAt: Long = 0L,
+    val updatedAt: Long = createdAt,
+) {
+    constructor(
+        pageIndex: Int,
+        type: PageContentType,
+        sourcePath: String? = null,
+        sourcePageIndex: Int = 0,
+        sourcePageWidth: Float = 0f,
+        sourcePageHeight: Float = 0f,
+    ) : this(
+        pageIndex = pageIndex,
+        pageKind = if (type == PageContentType.PDF) NotePageKind.PDF else NotePageKind.STANDARD,
+        pageSize = PageSizeData(
+            width = sourcePageWidth.takeIf { it > 0f } ?: DEFAULT_PAGE_WIDTH_PX,
+            height = sourcePageHeight.takeIf { it > 0f } ?: DEFAULT_PAGE_HEIGHT_PX,
+        ),
+        background = if (type == PageContentType.PDF) {
+            PageBackgroundData(
+                kind = PageBackgroundKind.PDF_PAGE,
+                assetPath = sourcePath,
+                pdfSourcePageIndex = sourcePageIndex,
+                pdfSourceWidth = sourcePageWidth.takeIf { it > 0f },
+                pdfSourceHeight = sourcePageHeight.takeIf { it > 0f },
+            )
+        } else {
+            PageBackgroundData()
+        },
+    )
+
+    val type: PageContentType
+        get() = if (pageKind == NotePageKind.PDF || background.kind == PageBackgroundKind.PDF_PAGE) {
+            PageContentType.PDF
+        } else {
+            PageContentType.STANDARD
+        }
+
+    val sourcePath: String?
+        get() = background.assetPath
+
+    val sourcePageIndex: Int
+        get() = background.pdfSourcePageIndex ?: 0
+
+    val sourcePageWidth: Float
+        get() = background.pdfSourceWidth ?: 0f
+
+    val sourcePageHeight: Float
+        get() = background.pdfSourceHeight ?: 0f
+}
+
+@Serializable
 data class PageContentSnapshot(
-    val version: Int = 1,
+    val version: Int = 2,
     val entries: List<PageContentData> = emptyList()
+)
+
+@Serializable
+data class NotePageDefaultsSnapshot(
+    val version: Int = 1,
+    val defaults: NotePageDefaults = NotePageDefaults(),
 )
 
 data class PdfImportResult(
@@ -163,6 +304,7 @@ data class ImageImportResult(
 data class ImageObjectData(
     val id: Long,
     val pageIndex: Int,
+    val pageId: Long = 0L,
     val sourcePath: String,
     val xOnPage: Float,
     val yOnPage: Float,
@@ -172,9 +314,17 @@ data class ImageObjectData(
     val intrinsicHeight: Int = 0,
 )
 
+data class PageOperationResult(
+    val pageContents: List<PageContentData>,
+    val affectedPageId: Long,
+)
+
+const val DEFAULT_PAGE_WIDTH_PX = 794f
+const val DEFAULT_PAGE_HEIGHT_PX = 1123f
+
 @Serializable
 data class ImageObjectSnapshot(
-    val version: Int = 1,
+    val version: Int = 2,
     val objects: List<ImageObjectData> = emptyList()
 )
 

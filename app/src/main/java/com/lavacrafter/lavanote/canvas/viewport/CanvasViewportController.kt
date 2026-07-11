@@ -103,10 +103,7 @@ internal class CanvasViewportController(
         val mathWidgets = mathWidgetsProvider()
         val minimumPageCount = maxOf(
             1,
-            (pageContents.maxOfOrNull { it.pageIndex } ?: -1) + 1,
-            (imageObjects.maxOfOrNull { it.pageIndex } ?: -1) + 1,
-            (mathWidgets.mapNotNull { it.notePageIndexForCanvas() }.maxOrNull() ?: -1) + 1,
-            strokePageCount
+            pageContents.size,
         )
         val cacheKey = PageLayoutCacheKey(
             pageWidthPx = pageWidthPx,
@@ -127,8 +124,6 @@ internal class CanvasViewportController(
             defaultPageHeightPx = pageHeightPx,
             pageGapPx = pageGapPx,
             minimumPageCount = minimumPageCount,
-            legacyDocumentHeightPx = state.savedCanvasHeight,
-            legacyPageHeightPx = state.savedCanvasPageHeight
         ).also { layout ->
             cachedPageLayoutKey = cacheKey
             cachedPageLayout = layout

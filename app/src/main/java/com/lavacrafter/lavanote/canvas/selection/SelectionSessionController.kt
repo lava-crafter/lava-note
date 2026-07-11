@@ -89,6 +89,7 @@ internal class SelectionSessionController(
     fun pasteSelectionAt(
         anchorDocument: Offset,
         targetPageIndex: Int,
+        targetPageId: Long,
         selectionBoundsFromStrokeData: (List<StrokeData>) -> SelectionBounds?,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
         buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
@@ -101,7 +102,11 @@ internal class SelectionSessionController(
         val translationX = anchorDocument.x - sourceBounds.centerX
         val translationY = anchorDocument.y - sourceBounds.centerY
         val pastedStrokes = clipboardStrokeData.mapNotNull { strokeData ->
-            buildStrokeFromData(strokeData.copy(pageIndex = targetPageIndex), translationX, translationY)
+            buildStrokeFromData(
+                strokeData.copy(pageIndex = targetPageIndex, pageId = targetPageId),
+                translationX,
+                translationY,
+            )
         }
         if (pastedStrokes.isEmpty()) {
             return null

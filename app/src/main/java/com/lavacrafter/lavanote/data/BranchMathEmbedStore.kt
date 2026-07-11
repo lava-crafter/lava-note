@@ -1,0 +1,121 @@
+package com.lavacrafter.notes.data
+
+import android.util.Log
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
+import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
+import com.lavacrafter.notes.math.isWorkspaceWidgetForMathPage
+import com.lavacrafter.notes.math.nextMathWidgetId
+import com.lavacrafter.notes.math.notePageIndexForCanvas
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
+import java.io.File
+import java.io.IOException
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
+
+@OptIn(ExperimentalSerializationApi::class)
+class BranchMathEmbedStore(
+    private val fileStore: NoteContentFileStore,
+    private val proto: ProtoBuf,
+) {
+    private companion object {
+        const val TAG = "BranchMathEmbedStore"
+    }
+    private val snapshots = RecoverableCompressedSnapshotStore(proto)
+
+    fun readWidgets(noteId: Long, branchId: String): List<MathWidget> {
+        val file = fileStore.branchMathEmbedFile(noteId, branchId)
+        val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7))) {
+            is SnapshotReadResult.Present -> result.value
+            SnapshotReadResult.Missing -> throw IOException("Missing math embeds noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math embed version=${result.version} noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math embeds noteId=$noteId branchId=$branchId", result.cause)
+        }
+        val widgets = snapshot.widgets.map { it.toMathWidget() }.filterNot { it.isWorkspaceWidgetForMathPage() }
+        ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull { it.id } ?: 0L) + 1L)
+        ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
+        return widgets
+    }
+
+    fun writeWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>) {
+        fileStore.ensureBranchDir(noteId, branchId)
+        writeSnapshotAtomically(
+            fileStore.branchMathEmbedFile(noteId, branchId),
+            MathSnapshot(widgets = widgets.filterNot { it.isWorkspaceWidgetForMathPage() }.map { it.toSnapshot() }),
+        )
+    }
+
+    fun initializeEmptyBranch(noteId: Long, branchId: String) {
+        writeWidgets(noteId, branchId, emptyList())
+    }
+
+    fun deletePageElements(noteId: Long, branchId: String, pageId: Long) {
+        writeWidgets(noteId, branchId, readWidgets(noteId, branchId).filterNot { it.notePageId == pageId })
+    }
+
+    fun referencesWorkspacePage(
+        noteId: Long,
+        branchId: String,
+        workspaceId: Long,
+        workspacePageId: Long? = null,
+    ): List<MathWidget> {
+        return readWidgets(noteId, branchId).filter { widget ->
+            widget.workspaceId == workspaceId && (workspacePageId == null || widget.workspacePageId == workspacePageId)
+        }
+    }
+
+    fun deleteWorkspaceReferences(
+        noteId: Long,
+        branchId: String,
+        workspaceId: Long,
+        workspacePageId: Long? = null,
+    ) {
+        writeWidgets(noteId, branchId, readWidgets(noteId, branchId).filterNot { widget ->
+            widget.workspaceId == workspaceId && (workspacePageId == null || widget.workspacePageId == workspacePageId)
+        })
+    }
+
+    fun copyPageElements(
+        noteId: Long,
+        branchId: String,
+        sourcePageId: Long,
+        targetPageId: Long,
+        targetPageIndex: Int,
+    ) {
+        val existing = readWidgets(noteId, branchId)
+        val copied = existing.filter { it.notePageId == sourcePageId }.map { widget ->
+            widget.copy(
+                id = nextMathWidgetId(),
+                notePageId = targetPageId,
+                pageIndex = notePageIndexToStoredMathPageIndex(targetPageIndex),
+            )
+        }
+        writeWidgets(noteId, branchId, existing + copied)
+    }
+
+    fun remapForBranchCopy(
+        widgets: List<MathWidget>,
+        sourcePages: List<PageContentData>,
+        pageIdMap: Map<Long, Long>,
+    ): List<MathWidget> {
+        val sourcePageIdByIndex = sourcePages.associate { it.pageIndex to it.pageId }
+        val targetIndexById = sourcePages.mapNotNull { page ->
+            pageIdMap[page.pageId]?.let { targetId -> targetId to page.pageIndex }
+        }.toMap()
+        return widgets.mapNotNull { widget ->
+            val sourcePageId = widget.notePageId
+                ?: widget.notePageIndexForCanvas()?.let(sourcePageIdByIndex::get)
+                ?: return@mapNotNull null
+            val targetPageId = pageIdMap[sourcePageId] ?: return@mapNotNull null
+            val targetPageIndex = targetIndexById[targetPageId] ?: return@mapNotNull null
+            widget.copy(
+                notePageId = targetPageId,
+                pageIndex = notePageIndexToStoredMathPageIndex(targetPageIndex),
+            )
+        }
+    }
+
+    private fun writeSnapshotAtomically(file: File, snapshot: MathSnapshot) {
+        snapshots.write(file, MathSnapshot.serializer(), snapshot)
+    }
+}

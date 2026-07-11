@@ -103,6 +103,8 @@ import com.lavacrafter.notes.math.MathPointDefinitionMode
 import com.lavacrafter.notes.math.MathWidgetPickTarget
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_ID
+import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_PAGE_ID
 import com.lavacrafter.notes.math.applyCanvasSelection
 import com.lavacrafter.notes.math.asPreview
 import com.lavacrafter.notes.math.defaultMathEditorRequest
@@ -124,7 +126,6 @@ import com.lavacrafter.notes.math.northSouthAngleDegrees
 import com.lavacrafter.notes.math.resolveAngleLengthLineEnd
 import com.lavacrafter.notes.math.shortestAngleDelta
 import com.lavacrafter.notes.math.snapIntegerPointForStylus
-import com.lavacrafter.notes.math.syncEmbedWidgetsWithWorkspaceWidgets
 import com.lavacrafter.notes.math.widgetIndexOrNull
 import com.lavacrafter.notes.math.toMathEditorRequest
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -194,7 +195,9 @@ private fun rebuildDependentMathWidgets(
                         widget.copy(
                             id = oldWidgets[index].id,
                             measurementDisplayMode = oldWidgets[index].measurementDisplayMode,
-                            pageIndex = oldWidgets[index].pageIndex
+                            pageIndex = oldWidgets[index].pageIndex,
+                            workspaceId = oldWidgets[index].workspaceId,
+                            workspacePageId = oldWidgets[index].workspacePageId,
                         )
                     )
                 } else {
@@ -268,6 +271,8 @@ private fun fitViewportToTargetRect(
 @Composable
 fun MathPageScreen(
     noteId: Long,
+    workspaceId: Long,
+    workspacePageId: Long,
     contentRepository: DocumentSource,
     returnTarget: MathEmbedReturnTarget?,
     onConfirmEmbedSelection: (MathEmbedInsertPayload) -> Unit,
@@ -280,10 +285,10 @@ fun MathPageScreen(
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     val density = LocalDensity.current
     val mathHitRadiusPx = with(density) { 40.dp.toPx() }
+    // The editor has one routed source page. pageIndex remains a local renderer convenience only.
     val mathPageIndex = 0
-    val mathWidgets = remember(noteId) { mutableStateListOf<MathWidget>() }
+    val mathWidgets = remember(noteId, workspaceId, workspacePageId) { mutableStateListOf<MathWidget>() }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
-    var persistedNonWorkspaceWidgets by remember(noteId) { mutableStateOf<List<MathWidget>>(emptyList()) }
     var selectedWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var scale by remember(noteId) { mutableStateOf(-1f) }
@@ -368,17 +373,18 @@ fun MathPageScreen(
             normalizeMathWorkspaceWidget(widget).copy(
                 pageIndex = mathPageIndex,
                 storageRole = MathWidgetStorageRole.WORKSPACE,
+                workspaceId = workspaceId,
+                workspacePageId = workspacePageId,
             )
         }
-        val syncedNonWorkspaceWidgets = syncEmbedWidgetsWithWorkspaceWidgets(
-            widgets = persistedNonWorkspaceWidgets,
-            workspaceWidgets = workspaceWidgets,
-        )
-        val widgetsSnapshot = workspaceWidgets + syncedNonWorkspaceWidgets
-        persistedNonWorkspaceWidgets = syncedNonWorkspaceWidgets
         persistenceScope.launch {
             try {
-                val previewPath = contentRepository.saveMathWidgets(noteId, widgetsSnapshot)
+                val previewPath = contentRepository.saveMathWorkspaceWidgets(
+                    noteId = noteId,
+                    workspaceId = workspaceId,
+                    workspacePageId = workspacePageId,
+                    widgets = workspaceWidgets,
+                )
                 onPreviewPathUpdated(previewPath)
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
@@ -462,7 +468,11 @@ fun MathPageScreen(
     }
 
     fun addMathWidget(widget: MathWidget) {
-        mathWidgets.add(normalizeMathWorkspaceWidget(widget).copy(pageIndex = mathPageIndex))
+        mathWidgets.add(normalizeMathWorkspaceWidget(widget).copy(
+            pageIndex = mathPageIndex,
+            workspaceId = workspaceId,
+            workspacePageId = workspacePageId,
+        ))
         selectedWidgetIndex = mathWidgets.lastIndex
         refreshOverlay()
         persistMathWidgets()
@@ -472,7 +482,11 @@ fun MathPageScreen(
         if (index !in mathWidgets.indices) {
             return
         }
-        mathWidgets[index] = normalizeMathWorkspaceWidget(updater(mathWidgets[index])).copy(pageIndex = mathPageIndex)
+        mathWidgets[index] = normalizeMathWorkspaceWidget(updater(mathWidgets[index])).copy(
+            pageIndex = mathPageIndex,
+            workspaceId = workspaceId,
+            workspacePageId = workspacePageId,
+        )
         selectedWidgetIndex = index
         refreshOverlay()
         persistMathWidgets()
@@ -682,6 +696,8 @@ fun MathPageScreen(
                         mathWidgets[targetIndex] = updater(mathWidgets[targetIndex]).copy(
                             pageIndex = mathPageIndex,
                             storageRole = MathWidgetStorageRole.WORKSPACE,
+                            workspaceId = workspaceId,
+                            workspacePageId = workspacePageId,
                         )
                     }
                 },
@@ -762,25 +778,28 @@ fun MathPageScreen(
         }
     }
 
-    LaunchedEffect(noteId) {
+    LaunchedEffect(noteId, workspaceId, workspacePageId) {
         val result = try {
-            contentRepository.loadNote(noteId)
+            if (workspaceId == DEFAULT_MATH_WORKSPACE_ID && workspacePageId == DEFAULT_MATH_WORKSPACE_PAGE_ID) {
+                contentRepository.ensureDefaultMathWorkspacePage(noteId)
+            }
+            contentRepository.loadMathWorkspaceWidgets(noteId, workspaceId, workspacePageId)
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
             }
             android.util.Log.e("MathPageScreen", "loadNote failed noteId=$noteId", t)
-            com.lavacrafter.notes.data.NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pendingOperationCount = 0)
+            emptyList()
         }
 
-        persistedNonWorkspaceWidgets = result.mathWidgets.filterNot { it.isWorkspaceWidgetForMathPage() }
         mathWidgets.clear()
-        val workspaceWidgets = result.mathWidgets
-            .filter { it.isWorkspaceWidgetForMathPage() }
+        val workspaceWidgets = result
             .map {
                 normalizeMathWorkspaceWidget(it).copy(
                     pageIndex = mathPageIndex,
                     storageRole = MathWidgetStorageRole.WORKSPACE,
+                    workspaceId = workspaceId,
+                    workspacePageId = workspacePageId,
                 )
             }
         mathWidgets.addAll(workspaceWidgets)

@@ -489,7 +489,12 @@ data class MathWidget(
     val interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.DIRECT,
     val dependency: MathWidgetDependencySpec? = null,
     val pageIndex: Int = 0,
+    val notePageId: Long? = null,
     val storageRole: MathWidgetStorageRole = MathWidgetStorageRole.LEGACY,
+    /** Note-level source workspace ownership. Null is retained only for obsolete snapshots. */
+    val workspaceId: Long? = null,
+    /** Stable workspace-page ownership. Null is retained only for obsolete snapshots. */
+    val workspacePageId: Long? = null,
     val embedSourceWorkspacePageIndex: Int? = null,
     val embedSourceWidgetIds: List<Long> = emptyList(),
     val embedSourceMissing: Boolean = false,
