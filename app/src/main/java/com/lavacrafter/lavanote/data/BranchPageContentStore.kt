@@ -86,6 +86,28 @@ class BranchPageContentStore(
         }
     }
 
+    internal fun readPageContentsForAssetScan(noteId: Long, branchId: String): List<PageContentData>? {
+        val pageContentFile = fileStore.branchPageContentFile(noteId, branchId)
+        if (!pageContentFile.exists()) {
+            Log.w(TAG, "asset scan skipped missing page content noteId=$noteId branchId=$branchId")
+            return null
+        }
+        return try {
+            GZIPInputStream(BufferedInputStream(FileInputStream(pageContentFile))).use { input ->
+                val snapshot = proto.decodeFromByteArray(PageContentSnapshot.serializer(), input.readBytes())
+                if (snapshot.version != 2) {
+                    Log.w(TAG, "asset scan skipped unsupported page content version=${snapshot.version} noteId=$noteId branchId=$branchId")
+                    null
+                } else {
+                    snapshot.entries
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "asset scan failed reading page content noteId=$noteId branchId=$branchId", t)
+            null
+        }
+    }
+
     private fun writePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
         fileStore.ensureBranchDir(noteId, branchId)
         writePageContentSnapshotAtomically(

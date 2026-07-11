@@ -38,6 +38,27 @@ class ImageBranchStore(
         }
     }
 
+    internal fun readImageObjectsForAssetScan(noteId: Long, branchId: String): List<ImageObjectData>? {
+        val imageObjectFile = fileStore.branchImageObjectFile(noteId, branchId)
+        if (!imageObjectFile.exists()) {
+            return emptyList()
+        }
+        return try {
+            GZIPInputStream(BufferedInputStream(FileInputStream(imageObjectFile))).use { input ->
+                val snapshot = proto.decodeFromByteArray(ImageObjectSnapshot.serializer(), input.readBytes())
+                if (snapshot.version != 2) {
+                    Log.w(TAG, "asset scan skipped unsupported image state version=${snapshot.version} noteId=$noteId branchId=$branchId")
+                    null
+                } else {
+                    snapshot.objects
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "asset scan failed reading image state noteId=$noteId branchId=$branchId", t)
+            null
+        }
+    }
+
     fun writeImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
         fileStore.ensureNoteDir(noteId)
         fileStore.ensureBranchDir(noteId, branchId)
@@ -57,10 +78,12 @@ class ImageBranchStore(
     }
 
     fun deletePageElements(noteId: Long, branchId: String, pageId: Long) {
+        val existing = readImageObjectsForAssetScan(noteId, branchId)
+            ?: throw IOException("Unable to delete page images because image state is unreadable")
         writeImageObjects(
             noteId,
             branchId,
-            readImageObjects(noteId, branchId).filterNot { it.pageId == pageId },
+            existing.filterNot { it.pageId == pageId },
         )
     }
 

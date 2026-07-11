@@ -71,6 +71,10 @@ class NoteContentRepository(
     private val pageMetadataStore = PageMetadataStore(fileStore, proto)
     private val branchPageContentStore = BranchPageContentStore(context, fileStore, pageMetadataStore, proto)
     private val branchMathEmbedStore = BranchMathEmbedStore(fileStore, proto)
+    private val assetGarbageCollector = NoteAssetGarbageCollector(
+        fileStore = fileStore,
+        scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
+    )
     private val appendMutexByNote = mutableMapOf<Long, Mutex>()
     private val mathWidgetRenderer = MathWidgetRenderer()
 
@@ -314,6 +318,7 @@ class NoteContentRepository(
             mutexFor(noteId).withLock {
                 val branchId = branchStore.activeBranchId(noteId)
                 branchPageContentStore.savePageContents(noteId, branchId, pageContents)
+                collectUnreferencedAssets(noteId)
             }
         }
     }
@@ -387,6 +392,7 @@ class NoteContentRepository(
             }
             val updated = remaining.withDerivedPageIndexes()
             branchPageContentStore.savePageContents(noteId, branchId, updated)
+            collectUnreferencedAssets(noteId)
             PageOperationResult(updated, pageId)
         }
     }
@@ -424,7 +430,7 @@ class NoteContentRepository(
         updatePageMetadata(noteId, pageId) { page -> page.copy(pageSize = pageSize.copy(), updatedAt = System.currentTimeMillis()) }
 
     override suspend fun updatePageBackground(noteId: Long, pageId: Long, background: PageBackgroundData): PageOperationResult? =
-        updatePageMetadata(noteId, pageId) { page ->
+        updatePageMetadata(noteId, pageId, collectAssetsAfterUpdate = true) { page ->
             page.copy(
                 pageKind = if (background.kind == PageBackgroundKind.PDF_PAGE) NotePageKind.PDF else page.pageKind,
                 background = background.copy(params = background.params.toMap()),
@@ -435,6 +441,7 @@ class NoteContentRepository(
     private suspend fun updatePageMetadata(
         noteId: Long,
         pageId: Long,
+        collectAssetsAfterUpdate: Boolean = false,
         update: (PageContentData) -> PageContentData,
     ): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
@@ -443,6 +450,9 @@ class NoteContentRepository(
             if (pages.none { it.pageId == pageId }) return@withLock null
             val updated = pages.map { page -> if (page.pageId == pageId) update(page) else page }.withDerivedPageIndexes()
             branchPageContentStore.savePageContents(noteId, branchId, updated)
+            if (collectAssetsAfterUpdate) {
+                collectUnreferencedAssets(noteId)
+            }
             PageOperationResult(updated, pageId)
         }
     }
@@ -459,6 +469,7 @@ class NoteContentRepository(
                         image.copy(pageId = pageId)
                     },
                 )
+                collectUnreferencedAssets(noteId)
             }
         }
     }
@@ -555,6 +566,7 @@ class NoteContentRepository(
             val result = branchStore.deleteBranch(noteId, branchId)
             if (result.deletedBranchId != null) {
                 fileStore.deleteBranchDir(noteId, result.deletedBranchId)
+                assetGarbageCollector.collect(noteId, result.branches.map { it.branchId })
             }
             result.branches
         }
@@ -606,6 +618,11 @@ class NoteContentRepository(
             fileStore.deleteBranchDir(noteId, targetBranchId)
             throw t
         }
+    }
+
+    private suspend fun collectUnreferencedAssets(noteId: Long) {
+        val branchIds = branchStore.ensureBranches(noteId).map { it.branchId }
+        assetGarbageCollector.collect(noteId, branchIds)
     }
 
     private fun ensureBranchOwnedFiles(noteId: Long, branchId: String) {
@@ -662,16 +679,21 @@ class NoteContentRepository(
                 return@withLock null
             }
             val imageAssetsDir = fileStore.ensureImageAssetsDir(noteId)
-            val targetFileName = "image_${UUID.randomUUID()}.$imageExtension"
+            val targetFileName = imageAssetsDir.uniqueFileName("image_${UUID.randomUUID()}.$imageExtension")
             val targetFile = File(imageAssetsDir, targetFileName)
 
             try {
+                if (!targetFile.createNewFile()) {
+                    android.util.Log.w(TAG, "importImage refused existing immutable target file=${targetFile.absolutePath}")
+                    return@withLock null
+                }
                 context.contentResolver.openInputStream(sourceUri)?.use { input ->
                     FileOutputStream(targetFile).use { output ->
                         input.copyTo(output)
                     }
                 } ?: run {
                     android.util.Log.w(TAG, "importImage failed: cannot open input stream uri=$sourceUri")
+                    targetFile.delete()
                     return@withLock null
                 }
             } catch (t: Throwable) {
@@ -729,12 +751,17 @@ class NoteContentRepository(
             val targetFile = File(pdfAssetsDir, targetFileName)
 
             try {
+                if (!targetFile.createNewFile()) {
+                    android.util.Log.w(TAG, "importPdf refused existing immutable target file=${targetFile.absolutePath}")
+                    return@withLock null
+                }
                 context.contentResolver.openInputStream(sourceUri)?.use { input ->
                     FileOutputStream(targetFile).use { output ->
                         input.copyTo(output)
                     }
                 } ?: run {
                     android.util.Log.w(TAG, "importPdf failed: cannot open input stream uri=$sourceUri")
+                    targetFile.delete()
                     return@withLock null
                 }
             } catch (t: Throwable) {

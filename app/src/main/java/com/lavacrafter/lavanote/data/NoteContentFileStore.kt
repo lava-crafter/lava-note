@@ -18,10 +18,12 @@ limitations under the License.
 
 import android.content.Context
 import java.io.File
+import java.io.IOException
 
 class NoteContentFileStore(
     private val context: Context,
     private val notesRootOverride: File? = null,
+    private val immutableAssetCopier: (File, File) -> AssetCopyMode = ::linkOrCopyImmutableAsset,
 ) {
     private val notesRoot: File
         get() = notesRootOverride ?: File(context.filesDir, "notes")
@@ -107,15 +109,57 @@ class NoteContentFileStore(
         if (!sourceDir.exists()) {
             return
         }
-        val targetDir = ensureNoteDir(targetNoteId)
-        sourceDir.listFiles()?.forEach { file ->
-            val target = File(targetDir, file.name)
-            if (file.isDirectory) {
-                file.copyRecursively(target = target, overwrite = true)
-            } else if (file.isFile) {
-                file.copyTo(target, overwrite = true)
+        val targetDir = noteDir(targetNoteId)
+        require(sourceDir.canonicalFile != targetDir.canonicalFile) {
+            "Source and target note directories must differ."
+        }
+
+        preflightImmutableAssetTargets(sourceDir, targetDir)
+        targetDir.mkdirs()
+        sourceDir.listFiles().orEmpty().sortedBy { it.name }.forEach { source ->
+            val target = File(targetDir, source.name)
+            if (source.isDirectory && source.name in IMMUTABLE_ASSET_DIRECTORY_NAMES) {
+                copyImmutableAssetTree(source, target)
+            } else if (source.isDirectory) {
+                if (!source.copyRecursively(target = target, overwrite = true)) {
+                    throw IOException("Unable to copy note directory: ${source.absolutePath}")
+                }
+            } else if (source.isFile) {
+                source.copyTo(target, overwrite = true)
             }
         }
+    }
+
+    private fun preflightImmutableAssetTargets(sourceDir: File, targetDir: File) {
+        IMMUTABLE_ASSET_DIRECTORY_NAMES.forEach { directoryName ->
+            val sourceAssetDir = File(sourceDir, directoryName)
+            if (!sourceAssetDir.isDirectory) return@forEach
+            sourceAssetDir.walkTopDown().filter { it.isFile }.forEach { sourceAsset ->
+                val relativePath = sourceAsset.relativeTo(sourceAssetDir)
+                val targetAsset = File(File(targetDir, directoryName), relativePath.path)
+                if (targetAsset.exists()) {
+                    throw IOException("Refusing to overwrite immutable asset: ${targetAsset.absolutePath}")
+                }
+            }
+        }
+    }
+
+    private fun copyImmutableAssetTree(sourceDir: File, targetDir: File) {
+        targetDir.mkdirs()
+        sourceDir.listFiles().orEmpty().sortedBy { it.name }.forEach { source ->
+            val target = File(targetDir, source.name)
+            if (source.isDirectory) {
+                copyImmutableAssetTree(source, target)
+            } else if (source.isFile && source.isImmutableNoteAssetFile()) {
+                immutableAssetCopier(source, target)
+            } else if (source.isFile) {
+                source.copyTo(target, overwrite = false)
+            }
+        }
+    }
+
+    private companion object {
+        val IMMUTABLE_ASSET_DIRECTORY_NAMES = setOf("pdf", "images")
     }
 }
 
