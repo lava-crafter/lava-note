@@ -184,6 +184,7 @@ internal fun rememberCanvasSelectionSession(
             buildStrokeFromData = buildStrokeFromData,
             selectionBoundsFromStrokeDataProvider = selectionBoundsFromStrokeDataProvider,
             selectionBoundsFromStrokesProvider = selectionBoundsFromStrokesProvider,
+            selectionSessionController = selectionSessionController,
         )
     }
 

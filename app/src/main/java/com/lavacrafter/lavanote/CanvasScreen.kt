@@ -1427,7 +1427,6 @@ fun CanvasScreen(
                     pageDefaults = pageDefaults,
                     noteContentFileStore = noteContentFileStore,
                 ),
-                onDismissSelectionMenu = { selectionMenuVisible = false },
                 onCutSelection = {
                     selectionUiController.copySelection(
                         selectedImageObjectId = selectedImageObjectId,

@@ -16,7 +16,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import android.view.View
 import android.graphics.Matrix
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.HistoryCanvasView
@@ -94,7 +93,11 @@ internal class CanvasSelectionController(
         selectionMenuAnchorSetter(null)
         setHistoryHiddenStrokeIds(emptySet())
         selectionOverlayViewProvider()?.clearSelection()
-        selectionOverlayViewProvider()?.visibility = View.GONE
+        activeLassoPageIndexSetter(null)
+        refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
+    }
+
+    fun clearActiveLassoPageIndex() {
         activeLassoPageIndexSetter(null)
     }
 

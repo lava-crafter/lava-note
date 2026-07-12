@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -85,7 +86,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.canvas.input.EraserRadius
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
@@ -205,7 +205,6 @@ internal data class CanvasOverlayUiState(
 @Composable
 internal fun BoxScope.CanvasOverlayLayer(
     state: CanvasOverlayUiState,
-    onDismissSelectionMenu: () -> Unit,
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
     onDeleteSelection: () -> Unit,
@@ -306,18 +305,18 @@ internal fun BoxScope.CanvasOverlayLayer(
                     androidx.compose.ui.unit.IntOffset(menuAnchor.x.toInt(), menuAnchor.y.toInt())
                 }
         ) {
-            DropdownMenu(
-                expanded = true,
-                onDismissRequest = onDismissSelectionMenu,
-                offset = androidx.compose.ui.unit.DpOffset(0.dp, 0.dp),
-                // Keep the action menu from owning the input window. A new lasso gesture can
-                // then reach SelectionOverlayView immediately without reselecting the tool.
-                properties = PopupProperties(focusable = false)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+                shadowElevation = 6.dp,
             ) {
                 val imageSelected = selectedImageObjectId != null
-                DropdownMenuItem(text = { Text("剪切") }, onClick = onCutSelection, enabled = !imageSelected)
-                DropdownMenuItem(text = { Text("复制") }, onClick = onCopySelection, enabled = !imageSelected)
-                DropdownMenuItem(text = { Text("删除") }, onClick = onDeleteSelection)
+                Row(modifier = Modifier.padding(horizontal = 4.dp)) {
+                    TextButton(onClick = onCutSelection, enabled = !imageSelected) { Text("剪切") }
+                    TextButton(onClick = onCopySelection, enabled = !imageSelected) { Text("复制") }
+                    TextButton(onClick = onDeleteSelection) { Text("删除") }
+                }
             }
         }
     }
