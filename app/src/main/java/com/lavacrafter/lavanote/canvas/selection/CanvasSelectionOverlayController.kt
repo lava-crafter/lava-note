@@ -278,6 +278,7 @@ internal class CanvasSelectionOverlayController(
             onBeginSelectionMoveOrTransform = ::beginSelectionMoveOrTransform,
             onSelectImageObject = { selectImageObject(it, showMenu = true) },
             onBeginNewLasso = ::beginNewLasso,
+            onAppendLassoPoint = ::appendLassoPoint,
             onTransformingMove = {
                 updateTransformingMove(it, currentPageLayoutProvider)
             },
@@ -294,14 +295,12 @@ internal class CanvasSelectionOverlayController(
             onClearActiveLassoPageIndex = { selectionUiController.clearActiveLassoPageIndex() },
             selectionHandleTouchRadiusPx = input.selectionHandleTouchRadiusPx,
         )
-        if (input.event.actionMasked != MotionEvent.ACTION_MOVE) {
-            Log.d(
-                LASSO_INPUT_LOG_TAG,
-                "action=${input.event.actionMasked} handled=$handled toolLasso=${input.selectedToolIsLasso} " +
-                    "mode=$modeBefore->${selectionController.mode} pointer=$activePointerId " +
-                    "overlay=${selectionOverlayViewProvider()?.visibility}",
-            )
-        }
+        Log.d(
+            LASSO_INPUT_LOG_TAG,
+            "action=${input.event.actionMasked} handled=$handled toolLasso=${input.selectedToolIsLasso} " +
+                "mode=$modeBefore->${selectionController.mode} pointer=$activePointerId " +
+                "points=${selectionController.lassoPoints.size} overlay=${selectionOverlayViewProvider()?.visibility}",
+        )
         return handled
     }
 

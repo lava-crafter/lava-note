@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.canvas.selection
 
 import androidx.compose.ui.geometry.Offset
+import android.view.MotionEvent
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.SelectionMode
 import org.junit.Assert.assertEquals
@@ -58,5 +59,27 @@ class SelectionOverlayVisibilityPolicyTest {
 
         assertEquals(SelectionMode.LASSOING, controller.mode)
         assertEquals(listOf(Offset(20f, 20f)), controller.lassoPoints)
+    }
+
+    @Test
+    fun validatedActivePointerContinuesWhenMoveToolClassificationChanges() {
+        assertTrue(
+            shouldContinueActiveLassoGesture(
+                actionMasked = MotionEvent.ACTION_MOVE,
+                activePointerId = 7,
+                activePointerIndex = 0,
+            ),
+        )
+    }
+
+    @Test
+    fun gestureDoesNotContinueWithoutAnActivePointer() {
+        assertFalse(
+            shouldContinueActiveLassoGesture(
+                actionMasked = MotionEvent.ACTION_MOVE,
+                activePointerId = -1,
+                activePointerIndex = -1,
+            ),
+        )
     }
 }
