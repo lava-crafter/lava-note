@@ -10,12 +10,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 internal enum class CanvasSidebarMode {
+    Notes,
     Pages,
     Branches,
 }
@@ -24,6 +31,7 @@ internal enum class CanvasSidebarMode {
 internal fun CanvasSidebar(
     mode: CanvasSidebarMode,
     onModeChange: (CanvasSidebarMode) -> Unit,
+    notesContent: @Composable () -> Unit,
     pagesContent: @Composable () -> Unit,
     branchesContent: @Composable () -> Unit,
 ) {
@@ -34,22 +42,40 @@ internal fun CanvasSidebar(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
-            CanvasSidebarTab(
-                label = "Pages",
-                selected = mode == CanvasSidebarMode.Pages,
-                onClick = { onModeChange(CanvasSidebarMode.Pages) },
-                modifier = Modifier.weight(1f),
-            )
-            CanvasSidebarTab(
-                label = "Branches",
-                selected = mode == CanvasSidebarMode.Branches,
-                onClick = { onModeChange(CanvasSidebarMode.Branches) },
-                modifier = Modifier.weight(1f),
-            )
+            CanvasSidebarMode.entries.forEach { item ->
+                val icon = when (item) {
+                    CanvasSidebarMode.Notes -> Icons.Default.FolderOpen
+                    CanvasSidebarMode.Pages -> Icons.Default.Description
+                    CanvasSidebarMode.Branches -> Icons.Default.AccountTree
+                }
+                IconButton(
+                    onClick = { onModeChange(item) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(
+                            if (mode == item) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            MaterialTheme.shapes.small,
+                        ),
+                ) {
+                    Icon(icon, contentDescription = item.name)
+                }
+            }
         }
+
+        Text(
+            text = when (mode) {
+                CanvasSidebarMode.Notes -> "笔记"
+                CanvasSidebarMode.Pages -> "页面"
+                CanvasSidebarMode.Branches -> "分支"
+            },
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        )
 
         Box(modifier = Modifier.fillMaxSize()) {
             when (mode) {
+                CanvasSidebarMode.Notes -> notesContent()
                 CanvasSidebarMode.Pages -> pagesContent()
                 CanvasSidebarMode.Branches -> branchesContent()
             }

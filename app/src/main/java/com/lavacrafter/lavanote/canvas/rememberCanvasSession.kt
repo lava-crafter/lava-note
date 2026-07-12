@@ -72,8 +72,10 @@ internal fun rememberCanvasSession(
     finishActiveStrokeForCompaction: () -> Stroke?,
     onPreviewPathUpdated: (String?) -> Unit,
     scope: CoroutineScope,
+    retainedDocumentState: CanvasDocumentState? = null,
 ): CanvasSession {
-    val documentState = rememberCanvasDocumentState(noteId)
+    val rememberedDocumentState = rememberCanvasDocumentState(noteId)
+    val documentState = retainedDocumentState ?: rememberedDocumentState
     val brushState = rememberCanvasBrushState(noteId)
     val selectionController = remember(noteId) { SelectionController() }
     val strokeSelectionState = remember(noteId) { StrokeSelectionState() }

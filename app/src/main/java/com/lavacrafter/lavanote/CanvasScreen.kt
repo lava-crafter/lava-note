@@ -106,7 +106,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun CanvasScreen(
+internal fun CanvasScreen(
     noteId: Long,
     strokeManager: StrokeManager,
     contentRepository: DocumentSource,
@@ -115,7 +115,12 @@ fun CanvasScreen(
     onConsumePendingMathEmbedInsert: () -> Unit = {},
     mathRefreshToken: Long = 0L,
     onNavigateToMathPage: (MathEmbedReturnTarget) -> Unit = {},
-    onNavigateBack: () -> Unit = {}
+    onNavigateBack: () -> Unit = {},
+    handleSystemBack: Boolean = true,
+    notesSidebarContent: (@Composable () -> Unit)? = null,
+    retainedDocumentState: com.lavacrafter.notes.canvas.CanvasDocumentState? = null,
+    retainedCanvasUiState: com.lavacrafter.notes.canvas.CanvasUiState? = null,
+    retainedLoadCoordinator: com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator? = null,
 ) {
     // --- State Management ---
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
@@ -141,10 +146,11 @@ fun CanvasScreen(
     val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
-    val canvasUiState = rememberCanvasUiState(
+    val rememberedCanvasUiState = rememberCanvasUiState(
         noteId = noteId,
         initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
     )
+    val canvasUiState = retainedCanvasUiState ?: rememberedCanvasUiState
     val noteDao = remember(context.applicationContext) { com.lavacrafter.notes.data.AppDatabase.getDatabase(context.applicationContext).noteDao() }
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
@@ -167,6 +173,7 @@ fun CanvasScreen(
         finishActiveStrokeForCompaction = { strokeSessionRef.get()?.finishActiveStrokeForCompaction() },
         onPreviewPathUpdated = onPreviewPathUpdated,
         scope = scope,
+        retainedDocumentState = retainedDocumentState,
     )
     val documentState = session.documentState
     val drawingData = documentState.drawingData
@@ -542,6 +549,8 @@ fun CanvasScreen(
         }
     }
     LaunchedEffect(noteId, pdfImport.refreshToken) {
+        val refreshToken = pdfImport.refreshToken
+        if (retainedLoadCoordinator?.begin(refreshToken) == false) return@LaunchedEffect
         noteLoading = true
         try {
             val loadResult = loadController.loadNote()
@@ -550,6 +559,10 @@ fun CanvasScreen(
                 loadResult = loadResult,
                 defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
             )
+            retainedLoadCoordinator?.complete(refreshToken)
+        } catch (t: Throwable) {
+            retainedLoadCoordinator?.fail(refreshToken, t)
+            throw t
         } finally {
             noteLoading = false
         }
@@ -841,6 +854,7 @@ fun CanvasScreen(
         compactNow = ::compactNow,
         flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
         onNavigateBack = onNavigateBack,
+        backHandlerEnabled = handleSystemBack,
     )
 
     val pageLayout = viewportController.currentPageLayout()
@@ -1619,6 +1633,7 @@ fun CanvasScreen(
                         }
                     }
                 },
+                notesContent = notesSidebarContent,
             )
         },
         chromeLayer = {

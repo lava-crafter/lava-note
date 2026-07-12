@@ -20,6 +20,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -32,6 +33,13 @@ import com.lavacrafter.notes.manager.StrokeManager
 import android.util.Log
 import androidx.ink.nativeloader.NativeLoader
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewModelScope
@@ -45,6 +53,10 @@ import com.lavacrafter.notes.math.MATH_EMBED_RETURN_TARGET_STATE_KEY
 import com.lavacrafter.notes.math.MathEmbedInsertPayload
 import com.lavacrafter.notes.math.MathEmbedReturnTarget
 import kotlinx.coroutines.launch
+import com.lavacrafter.notes.workspace.OpenNoteResult
+import com.lavacrafter.notes.workspace.WorkspaceEvent
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.workspace.ui.WorkspaceScreen
 
 @OptIn(androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi::class)
 class MainActivity : ComponentActivity() {
@@ -83,6 +95,8 @@ class MainActivity : ComponentActivity() {
                     val strokeManager = remember { StrokeManager() }
                     val contentRepository = remember { NoteContentRepository(applicationContext, strokeManager) }
                     val navController = rememberNavController()
+                    val workspaceViewModel: WorkspaceViewModel = viewModel()
+                    val snackbarHostState = remember { SnackbarHostState() }
                     val updatePreviewPath: (Long, String?) -> Unit = { targetNoteId, previewPath ->
                         lifecycleScope.launch {
                             try {
@@ -98,13 +112,35 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                    LaunchedEffect(workspaceViewModel, navController) {
+                        workspaceViewModel.events.collect { event ->
+                            when (event) {
+                                WorkspaceEvent.MaxDocuments -> snackbarHostState.showSnackbar("最多只能打开 5 个笔记")
+                                WorkspaceEvent.TabClosed -> {
+                                    val result = snackbarHostState.showSnackbar(
+                                        message = "tab 已关闭",
+                                        actionLabel = "还原",
+                                        withDismissAction = true,
+                                    )
+                                    if (result == SnackbarResult.ActionPerformed && workspaceViewModel.restore()) {
+                                        navController.navigate("workspace") { launchSingleTop = true }
+                                    } else {
+                                        workspaceViewModel.dismissRecentlyClosed()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Box(Modifier.fillMaxSize()) {
                     NavHost(navController = navController, startDestination = "home") {
                         composable("home") {
                             HomeScreen(
                                 windowWidthSizeClass = windowSizeClass.widthSizeClass,
                                 onNavigateToCanvas = { noteId ->
-                                    Log.d("LavaNote", "Navigating to canvas: $noteId")
-                                    navController.navigate("canvas/$noteId")
+                                    Log.d("LavaNote", "Opening workspace note: $noteId")
+                                    if (workspaceViewModel.openNote(noteId) != OpenNoteResult.MaxDocuments) {
+                                        navController.navigate("workspace") { launchSingleTop = true }
+                                    }
                                 },
                                 onNavigateToSettings = {
                                     navController.navigate("settings")
@@ -114,74 +150,22 @@ class MainActivity : ComponentActivity() {
                         composable("settings") {
                             SettingsScreen(onNavigateBack = { navController.popBackStack() })
                         }
-                        composable(
-                            route = "canvas/{noteId}",
-                            arguments = listOf(navArgument("noteId") { type = NavType.LongType })
-                        ) { backStackEntry ->
-                            val noteId = backStackEntry.arguments?.getLong("noteId") ?: return@composable
-                            val pendingMathEmbedInsert by backStackEntry.savedStateHandle
-                                .getStateFlow<MathEmbedInsertPayload?>(MATH_EMBED_RESULT_STATE_KEY, null)
-                                .collectAsState()
-                            val mathRefreshToken by backStackEntry.savedStateHandle
-                                .getStateFlow(MATH_EMBED_REFRESH_TOKEN_STATE_KEY, 0L)
-                                .collectAsState()
-                            CanvasScreen(
-                                noteId = noteId,
+                        composable("workspace") {
+                            WorkspaceScreen(
+                                workspaceViewModel = workspaceViewModel,
                                 strokeManager = strokeManager,
                                 contentRepository = contentRepository,
-                                pendingMathEmbedInsert = pendingMathEmbedInsert,
-                                onConsumePendingMathEmbedInsert = {
-                                    backStackEntry.savedStateHandle[MATH_EMBED_RESULT_STATE_KEY] = null
-                                    backStackEntry.savedStateHandle.remove<MathEmbedInsertPayload>(MATH_EMBED_RESULT_STATE_KEY)
+                                onPreviewPathUpdated = updatePreviewPath,
+                                onWorkspaceEmpty = {
+                                    navController.popBackStack("home", inclusive = false)
                                 },
-                                mathRefreshToken = mathRefreshToken,
-                                onNavigateToMathPage = { returnTarget ->
-                                    backStackEntry.savedStateHandle[MATH_EMBED_RETURN_TARGET_STATE_KEY] = returnTarget
-                                    navController.navigate(
-                                        "math/$noteId/${returnTarget.workspaceId}/${returnTarget.workspacePageId}"
-                                    )
-                                },
-                                onNavigateBack = { navController.popBackStack() },
-                                onPreviewPathUpdated = { previewPath: String? -> updatePreviewPath(noteId, previewPath) },
                             )
                         }
-                        composable(
-                            route = "math/{noteId}/{workspaceId}/{workspacePageId}",
-                            arguments = listOf(
-                                navArgument("noteId") { type = NavType.LongType },
-                                navArgument("workspaceId") { type = NavType.LongType },
-                                navArgument("workspacePageId") { type = NavType.LongType },
-                            )
-                        ) { backStackEntry ->
-                            val noteId = backStackEntry.arguments?.getLong("noteId") ?: return@composable
-                            val workspaceId = backStackEntry.arguments?.getLong("workspaceId") ?: return@composable
-                            val workspacePageId = backStackEntry.arguments?.getLong("workspacePageId") ?: return@composable
-                            MathPageScreen(
-                                noteId = noteId,
-                                workspaceId = workspaceId,
-                                workspacePageId = workspacePageId,
-                                contentRepository = contentRepository,
-                                returnTarget = navController.previousBackStackEntry
-                                    ?.savedStateHandle
-                                    ?.get<MathEmbedReturnTarget>(MATH_EMBED_RETURN_TARGET_STATE_KEY),
-                                onConfirmEmbedSelection = { payload ->
-                                    navController.previousBackStackEntry
-                                        ?.savedStateHandle
-                                        ?.set(MATH_EMBED_RESULT_STATE_KEY, payload)
-                                    navController.previousBackStackEntry
-                                        ?.savedStateHandle
-                                        ?.set(MATH_EMBED_REFRESH_TOKEN_STATE_KEY, System.currentTimeMillis())
-                                    navController.popBackStack()
-                                },
-                                onNavigateBack = {
-                                    navController.previousBackStackEntry
-                                        ?.savedStateHandle
-                                        ?.set(MATH_EMBED_REFRESH_TOKEN_STATE_KEY, System.currentTimeMillis())
-                                    navController.popBackStack()
-                                },
-                                onPreviewPathUpdated = { previewPath -> updatePreviewPath(noteId, previewPath) }
-                            )
-                        }
+                    }
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.align(Alignment.BottomStart),
+                    )
                     }
                 }
             }

@@ -221,6 +221,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     onDeleteNoteBranch: (branchId: String) -> Unit,
     onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
+    notesContent: (@Composable () -> Unit)? = null,
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
@@ -245,7 +246,9 @@ internal fun BoxScope.CanvasOverlayLayer(
     val activeNoteBranchId = state.activeNoteBranchId
     val branchActionInFlight = state.branchActionInFlight
     val noteContentFileStore = state.noteContentFileStore
-    var sidebarMode by remember { mutableStateOf(CanvasSidebarMode.Pages) }
+    var sidebarMode by remember {
+        mutableStateOf(if (notesContent != null) CanvasSidebarMode.Notes else CanvasSidebarMode.Pages)
+    }
 
     if (pageLayout != null && pageCount > 0 && fastScrollVisible) {
         val density = LocalDensity.current
@@ -342,6 +345,7 @@ internal fun BoxScope.CanvasOverlayLayer(
             CanvasSidebar(
                 mode = sidebarMode,
                 onModeChange = { sidebarMode = it },
+                notesContent = notesContent ?: {},
                 pagesContent = {
                     PageThumbnailList(
                         pageLayout = pageLayout,

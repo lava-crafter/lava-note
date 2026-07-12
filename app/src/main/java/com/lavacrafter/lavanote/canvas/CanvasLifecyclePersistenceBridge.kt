@@ -36,8 +36,9 @@ internal fun CanvasLifecyclePersistenceBridge(
     compactNow: () -> Job?,
     flushPendingShapeStrokes: (String) -> Unit,
     onNavigateBack: () -> Unit,
+    backHandlerEnabled: Boolean = true,
 ) {
-    BackHandler {
+    BackHandler(enabled = backHandlerEnabled) {
         if (!exitNavigationInProgress.compareAndSet(false, true)) {
             return@BackHandler
         }
