@@ -33,7 +33,6 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Calculate
-import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
@@ -71,6 +70,7 @@ import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.MaterialLassoSelect
+import com.lavacrafter.notes.ui.toolbar.MaterialInkEraser
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
@@ -184,7 +184,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.ERASER -> {
                 ToolButtonWithMenu(
-                    icon = Icons.Default.CleaningServices,
+                    icon = MaterialInkEraser,
                     isSelected = selectedToolType == ToolType.ERASER,
                     onClick = {
                         if (selectedToolType == ToolType.ERASER) onActiveMenuToolChange(ToolType.ERASER)

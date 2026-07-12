@@ -39,13 +39,13 @@ class SelectionOverlayView @JvmOverloads constructor(
         color = android.graphics.Color.parseColor("#2196F3")
         style = Paint.Style.STROKE
         strokeWidth = 2f
-        pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(8f, 5f), 0f)
     }
     private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.parseColor("#2196F3")
         style = Paint.Style.STROKE
         strokeWidth = 3f
-        pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(7f, 4f), 0f)
     }
     private val selectionFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.argb(18, 33, 150, 243)

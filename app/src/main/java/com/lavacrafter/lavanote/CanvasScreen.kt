@@ -138,7 +138,9 @@ fun CanvasScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val appPreferences = remember(context.applicationContext) { AppPreferences(context.applicationContext) }
-    val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(initial = CanvasConfig())
+    val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(
+        initial = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
+    )
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
     val canvasUiState = rememberCanvasUiState(

@@ -67,6 +67,7 @@ class NoteLibraryBackupService(
                     name = folder.name,
                     parentId = folder.parentId,
                     iconName = folder.iconName,
+                    iconColor = folder.iconColor,
                 )
             },
             notes = notes.map { note ->
@@ -136,6 +137,7 @@ class NoteLibraryBackupService(
                                 name = folder.name,
                                 parentId = remappedParentId,
                                 iconName = folder.iconName.takeIf { it.isNotBlank() } ?: "folder",
+                                iconColor = folder.iconColor.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#1976D2",
                             )
                         )
                         folderIdMap[sourceId] = newFolderId

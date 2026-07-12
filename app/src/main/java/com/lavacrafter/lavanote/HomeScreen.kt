@@ -88,7 +88,7 @@ fun HomeScreen(
                             viewModel.selectFolder(it)
                             scope.launch { drawerState.close() }
                         },
-                        onAddFolder = { name, parentId, iconName -> viewModel.addFolder(name, parentId, iconName) },
+                        onAddFolder = { name, parentId, iconName, iconColor -> viewModel.addFolder(name, parentId, iconName, iconColor) },
                         onSettingsClick = onNavigateToSettings
                     )
                 }
@@ -122,7 +122,7 @@ fun HomeScreen(
                         selectedFolderId = selectedFolderId,
                         isExpanded = isSidebarExpanded,
                         onFolderSelected = { viewModel.selectFolder(it) },
-                        onAddFolder = { name, parentId, iconName -> viewModel.addFolder(name, parentId, iconName) },
+                        onAddFolder = { name, parentId, iconName, iconColor -> viewModel.addFolder(name, parentId, iconName, iconColor) },
                         onSettingsClick = onNavigateToSettings
                     )
                 }
@@ -509,7 +509,11 @@ fun FolderPickerDialog(
                                     if (node.depth > 0) {
                                         Spacer(modifier = Modifier.width((node.depth * 16).dp))
                                     }
-                                    Icon(folderIconOption(folder.iconName).icon, null)
+                                    Icon(
+                                        folderIconOption(folder.iconName).icon,
+                                        contentDescription = null,
+                                        tint = folderIconColor(folder.iconColor),
+                                    )
                                 }
                             },
                             modifier = Modifier.clickable { onFolderSelected(folder.id) }

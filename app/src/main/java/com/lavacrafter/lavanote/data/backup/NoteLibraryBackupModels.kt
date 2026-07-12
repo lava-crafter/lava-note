@@ -21,6 +21,7 @@ data class ArchivedFolder(
     val name: String,
     val parentId: Long? = null,
     val iconName: String = "folder",
+    val iconColor: String = "#1976D2",
 )
 
 @Serializable

@@ -24,5 +24,6 @@ data class FolderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val parentId: Long? = null,
-    val iconName: String = "folder"
+    val iconName: String = "folder",
+    val iconColor: String = "#1976D2",
 )
