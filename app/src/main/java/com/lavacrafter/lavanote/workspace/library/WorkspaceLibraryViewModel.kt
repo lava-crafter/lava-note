@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 
 class WorkspaceLibraryViewModel(application: Application) : AndroidViewModel(application) {
@@ -19,16 +18,8 @@ class WorkspaceLibraryViewModel(application: Application) : AndroidViewModel(app
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val _selectedFolderId = MutableStateFlow<Long?>(null)
     val selectedFolderId = _selectedFolderId.asStateFlow()
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val notes: StateFlow<List<NoteEntity>> = _selectedFolderId.flatMapLatest { folderId ->
-        when (folderId) {
-            null -> dao.getAllNotes()
-            RECENT_FOLDER_ID -> dao.getRecentNotes()
-            else -> dao.getNotesInFolder(folderId)
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val notes: StateFlow<List<NoteEntity>> = dao.getAllNotes()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun selectFolder(folderId: Long?) { _selectedFolderId.value = folderId }
-
-    companion object { const val RECENT_FOLDER_ID = -1L }
 }
