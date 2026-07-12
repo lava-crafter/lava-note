@@ -165,6 +165,8 @@ class HistoryCanvasView : View {
     private var applyingRenderInputs: Boolean = false
     private var allowInteractiveTileMissRenders: Boolean = false
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
+    private var renderingActive: Boolean = true
+    private var snapshotListenersRegistered: Boolean = false
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
@@ -325,10 +327,47 @@ class HistoryCanvasView : View {
                 Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "HistoryCanvasView forcing software layer")
             }
         }
+        registerSnapshotListeners()
+    }
+
+    /**
+     * Suspends this view's render runtime while its workspace tab is not visible.
+     * Logical document and viewport state stay intact, but shared cache callbacks
+     * must not wake an inactive PDF canvas.
+     */
+    fun setRenderingActive(active: Boolean) {
+        if (renderingActive == active) return
+        renderingActive = active
+        if (active) {
+            registerSnapshotListeners()
+            rebuildHistory(HistoryInvalidationScope.Full)
+        } else {
+            unregisterSnapshotListeners()
+            cancelSnapshotInvalidate()
+            cancelSettleInvalidate()
+            cancelStableRenderScaleApply()
+            cancelDeferredHistoryCatchUp()
+            cancelFastScrollSettle()
+            cancelIdleHistoryPrefetch("runtime-inactive")
+        }
+    }
+
+    private fun registerSnapshotListeners() {
+        if (snapshotListenersRegistered) return
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)
             ?.addOnSnapshotCachedListener(pdfSnapshotCachedListener)
         com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared()
             .addOnSnapshotCachedListener(imageSnapshotCachedListener)
+        snapshotListenersRegistered = true
+    }
+
+    private fun unregisterSnapshotListeners() {
+        if (!snapshotListenersRegistered) return
+        com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)
+            ?.removeOnSnapshotCachedListener(pdfSnapshotCachedListener)
+        com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared()
+            .removeOnSnapshotCachedListener(imageSnapshotCachedListener)
+        snapshotListenersRegistered = false
     }
 
     fun initData(data: DrawingData) {
@@ -706,6 +745,7 @@ class HistoryCanvasView : View {
 
     fun rebuildHistory(invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full) {
         recordHistoryInvalidation(invalidationScope)
+        if (!renderingActive) return
         logDebug("rebuildHistory: invalidate")
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             invalidate()
@@ -716,6 +756,7 @@ class HistoryCanvasView : View {
 
     override fun onDraw(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
+        if (!renderingActive) return
         historyFrameId += 1L
         val currentDrawingData = drawingData
         val currentRevision = currentDrawingData?.contentRevision ?: 0L
@@ -913,11 +954,13 @@ class HistoryCanvasView : View {
         canvas.drawRect(left, top, right, bottom, outsideCanvasBackgroundPaint)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (renderingActive) registerSnapshotListeners()
+    }
+
     override fun onDetachedFromWindow() {
-        com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)
-            ?.removeOnSnapshotCachedListener(pdfSnapshotCachedListener)
-        com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared()
-            .removeOnSnapshotCachedListener(imageSnapshotCachedListener)
+        unregisterSnapshotListeners()
         cancelSnapshotInvalidate()
         cancelSettleInvalidate()
         cancelStableRenderScaleApply()
@@ -931,6 +974,7 @@ class HistoryCanvasView : View {
     }
 
     private fun scheduleDeferredHistoryCatchUp() {
+        if (!renderingActive) return
         deferredHistoryCatchUpWanted = true
         if (pendingDeferredHistoryCatchUp) {
             return
@@ -942,6 +986,7 @@ class HistoryCanvasView : View {
     }
 
     private fun schedulePdfHighQualityCatchUp() {
+        if (!renderingActive) return
         when {
             isRealtimeInputActive() -> {
                 logDebug("pdfSettleRefresh: scheduled reason=realtime_defer")
@@ -993,7 +1038,7 @@ class HistoryCanvasView : View {
     }
 
     private fun requestLegacyInvalidate(reason: String) {
-        if (externalInvalidationDisabled || applyingRenderInputs) {
+        if (!renderingActive || externalInvalidationDisabled || applyingRenderInputs) {
             return
         }
         postInvalidate()
@@ -1046,7 +1091,7 @@ class HistoryCanvasView : View {
     }
 
     private fun scheduleSettleInvalidateIfNeeded() {
-        if (isInteracting || pendingSettleInvalidate) {
+        if (!renderingActive || isInteracting || pendingSettleInvalidate) {
             return
         }
         val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
@@ -1057,7 +1102,7 @@ class HistoryCanvasView : View {
     }
 
     private fun scheduleStableRenderScaleApplyIfNeeded() {
-        if (pendingStableRenderScaleApply || renderScaleBucket == requestedRenderScaleBucket) {
+        if (!renderingActive || pendingStableRenderScaleApply || renderScaleBucket == requestedRenderScaleBucket) {
             return
         }
         val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
@@ -1076,6 +1121,7 @@ class HistoryCanvasView : View {
     }
 
     private fun scheduleSnapshotInvalidate() {
+        if (!renderingActive) return
         if (shouldDeferSnapshotInvalidate()) {
             scheduleSettleInvalidateIfNeeded()
             return

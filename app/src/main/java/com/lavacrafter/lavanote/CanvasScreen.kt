@@ -121,6 +121,7 @@ internal fun CanvasScreen(
     retainedDocumentState: com.lavacrafter.notes.canvas.CanvasDocumentState? = null,
     retainedCanvasUiState: com.lavacrafter.notes.canvas.CanvasUiState? = null,
     retainedLoadCoordinator: com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator? = null,
+    runtimeActive: Boolean = true,
 ) {
     // --- State Management ---
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
@@ -1329,6 +1330,7 @@ internal fun CanvasScreen(
                     useAndroidxInkBackend = useAndroidxInkBackend,
                     inputRouteState = inputRouteState,
                     selectedToolType = selectedToolTypeState.value,
+                    runtimeActive = runtimeActive,
                 ),
                 callbacks = CanvasSurfaceCallbacks(
                     onAppliedLoadVersionChange = { appliedLoadVersion = it },

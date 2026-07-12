@@ -106,6 +106,7 @@ fun WorkspaceScreen(
                     retainedDocumentState = retainedDocument.canvasDocumentState,
                     retainedCanvasUiState = retainedPane.canvasUiState,
                     retainedLoadCoordinator = retainedDocument.loadCoordinator,
+                    runtimeActive = active && viewState.destination is PaneDestination.Canvas,
                 )
                 val destination = viewState.destination
                 if (destination is PaneDestination.MathPage) {

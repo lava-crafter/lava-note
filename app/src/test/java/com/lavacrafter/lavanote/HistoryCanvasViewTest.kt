@@ -37,6 +37,24 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class HistoryCanvasViewTest {
     @Test
+    fun inactiveRuntimeDoesNotRenderUntilReactivated() {
+        var renderCount = 0
+        val view = testHistoryCanvasView(
+            historyRenderer = FakeHistoryRenderer { renderCount += 1 },
+        )
+        view.layout(0, 0, 4, 4)
+        val canvas = Canvas(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888))
+
+        view.setRenderingActive(false)
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+        assertEquals(0, renderCount)
+
+        view.setRenderingActive(true)
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+        assertEquals(1, renderCount)
+    }
+
+    @Test
     fun defaultLayerTypeIsNotForcedSoftware() {
         val view = testHistoryCanvasView()
 

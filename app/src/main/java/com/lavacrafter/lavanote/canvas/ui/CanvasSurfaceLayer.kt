@@ -124,6 +124,7 @@ internal data class CanvasSurfaceRenderState(
     val inProgressStrokeClipBounds: android.graphics.Rect?,
     val inProgressOverlayVisible: Boolean,
     val selectedToolType: ToolType,
+    val runtimeActive: Boolean,
 ) {
     companion object {
         fun from(
@@ -136,6 +137,7 @@ internal data class CanvasSurfaceRenderState(
             useAndroidxInkBackend: Boolean,
             inputRouteState: CanvasInputRouteState,
             selectedToolType: ToolType,
+            runtimeActive: Boolean,
         ): CanvasSurfaceRenderState {
             return CanvasSurfaceRenderState(
                 viewportTransform = viewportTransform,
@@ -148,6 +150,7 @@ internal data class CanvasSurfaceRenderState(
                 inProgressStrokeClipBounds = inputRouteState.inProgressStrokeClipBounds(viewportTransform),
                 inProgressOverlayVisible = inputRouteState.inProgressOverlayVisible,
                 selectedToolType = selectedToolType,
+                runtimeActive = runtimeActive,
             )
         }
     }
@@ -191,6 +194,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
         modifier = modifier,
         factory = { ctx ->
             HistoryCanvasView(ctx).apply {
+                setRenderingActive(renderState.runtimeActive)
                 setBackgroundColor(Color.rgb(232, 232, 234))
                 isClickable = false
                 isFocusable = false
@@ -202,10 +206,11 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { view ->
+            view.setRenderingActive(renderState.runtimeActive)
             view.setViewportTransformPresentation(null)
             view.setInteracting(renderState.isTransforming)
             val changed = view.applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData))
-            if (renderState.appliedLoadVersion != renderState.loadVersion || changed || renderState.isTransforming) {
+            if (renderState.runtimeActive && (renderState.appliedLoadVersion != renderState.loadVersion || changed || renderState.isTransforming)) {
                 view.invalidate()
             }
             callbacks.onPageBackgroundCanvasViewCreated(view)
@@ -260,18 +265,22 @@ internal fun BoxScope.CanvasSurfaceLayer(
         modifier = modifier,
         factory = { ctx ->
             HistoryCanvasView(ctx).apply {
+                setRenderingActive(renderState.runtimeActive)
                 externalInvalidationDisabled = true
                 applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
                 callbacks.onHistoryCanvasViewCreated(this)
             }
         },
         update = { view ->
+            view.setRenderingActive(renderState.runtimeActive)
             view.externalInvalidationDisabled = true
             view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             view.setInteracting(renderState.isTransforming)
             view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
-            if (renderState.appliedLoadVersion != renderState.loadVersion) {
+            if (!renderState.runtimeActive) {
+                // Keep retained inputs current without scheduling work for a hidden tab.
+            } else if (renderState.appliedLoadVersion != renderState.loadVersion) {
                 callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
                 callbacks.onRequestHistoryRedraw("surface-load-version", true)
             } else if (changed) {
