@@ -72,7 +72,8 @@ The app is still a single `:app` module, but most code already lives in separate
 - `ui/toolbar/*`
 - `ui/system/*`
 
-See `docs/architecture.md` for the target split and `storage.md` for the current file layout.
+See `docs/current-architecture.md` for the implemented architecture,
+`docs/architecture.md` for the target boundaries, and `storage.md` for storage lifecycle notes.
 
 ## Tooling
 
@@ -109,6 +110,7 @@ See `docs/performance.md` and `docs/testing.md`.
 
 ## Documentation index
 
+- `docs/current-architecture.md`
 - `docs/architecture.md`
 - `docs/storage-format.md`
 - `docs/pdf-annotation-model.md`

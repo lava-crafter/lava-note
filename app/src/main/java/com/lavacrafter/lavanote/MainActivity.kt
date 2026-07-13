@@ -1,4 +1,5 @@
 package com.lavacrafter.notes
+
 /*
 Copyright 2026 The Lava Note Authors
 
@@ -15,161 +16,33 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.lifecycleScope
-import androidx.navigation.NavType
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
-import com.lavacrafter.notes.data.AppDatabase
-import com.lavacrafter.notes.data.NoteContentRepository
-import com.lavacrafter.notes.manager.StrokeManager
-import android.util.Log
-import androidx.ink.nativeloader.NativeLoader
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
-import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
-import com.lavacrafter.notes.math.MATH_EMBED_RESULT_STATE_KEY
-import com.lavacrafter.notes.math.MATH_EMBED_REFRESH_TOKEN_STATE_KEY
-import com.lavacrafter.notes.math.MATH_EMBED_RETURN_TARGET_STATE_KEY
-import com.lavacrafter.notes.math.MathEmbedInsertPayload
-import com.lavacrafter.notes.math.MathEmbedReturnTarget
-import kotlinx.coroutines.launch
-import com.lavacrafter.notes.workspace.OpenNoteResult
-import com.lavacrafter.notes.workspace.WorkspaceEvent
-import com.lavacrafter.notes.workspace.WorkspaceViewModel
-import com.lavacrafter.notes.workspace.ui.WorkspaceScreen
+import androidx.ink.nativeloader.NativeLoader
+import com.lavacrafter.notes.app.AppContainer
+import com.lavacrafter.notes.app.LavaNoteApp
 
-@OptIn(androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi::class)
 class MainActivity : ComponentActivity() {
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")
         NativeLoader.load()
-        val noteDao = AppDatabase.getDatabase(this).noteDao()
+        val appContainer = AppContainer(applicationContext)
+
         try {
             setContent {
-                val windowSizeClass = calculateWindowSizeClass(this)
-                val settingsViewModel: SettingsViewModel = viewModel()
-                val settingsState by settingsViewModel.uiState.collectAsState()
-                
-                val accentColor = androidx.compose.ui.graphics.Color(
-                    android.graphics.Color.parseColor(settingsState.accentColor)
+                LavaNoteApp(
+                    appContainer = appContainer,
+                    windowWidthSizeClass = calculateWindowSizeClass(this).widthSizeClass,
                 )
-                
-                val colorScheme = if (settingsState.isDarkMode) {
-                    androidx.compose.material3.darkColorScheme(
-                        primary = accentColor,
-                        primaryContainer = Color(0xFF0D47A1),
-                        onPrimaryContainer = Color(0xFFD6E4FF),
-                        secondary = Color(0xFF90CAF9),
-                        secondaryContainer = Color(0xFF153E5C),
-                        tertiary = Color(0xFF81D4FA),
-                        tertiaryContainer = Color(0xFF0B4054),
-                        surface = Color(0xFF1F1F21),
-                        surfaceVariant = Color(0xFF2A2A2D),
-                        background = Color(0xFF1F1F21),
-                    )
-                } else {
-                    androidx.compose.material3.lightColorScheme(
-                        primary = accentColor,
-                        primaryContainer = Color(0xFFD6E4FF),
-                        onPrimaryContainer = Color(0xFF001B3F),
-                        secondary = Color(0xFF1976D2),
-                        secondaryContainer = Color(0xFFD7E9FF),
-                        tertiary = Color(0xFF0277BD),
-                        tertiaryContainer = Color(0xFFCBEAFF),
-                        surface = Color(0xFFF7F7F8),
-                        surfaceVariant = Color(0xFFE5EFFA),
-                        background = Color(0xFFF7F7F8),
-                    )
-                }
-
-                MaterialTheme(colorScheme = colorScheme) {
-                    val strokeManager = remember { StrokeManager() }
-                    val contentRepository = remember { NoteContentRepository(applicationContext, strokeManager) }
-                    val navController = rememberNavController()
-                    val workspaceViewModel: WorkspaceViewModel = viewModel()
-                    val snackbarHostState = remember { SnackbarHostState() }
-                    val updatePreviewPath: (Long, String?) -> Unit = { targetNoteId, previewPath ->
-                        lifecycleScope.launch {
-                            try {
-                                val note = noteDao.getNoteById(targetNoteId)
-                                if (note != null && note.previewPath != previewPath) {
-                                    noteDao.updateNote(note.copy(previewPath = previewPath))
-                                }
-                            } catch (t: Throwable) {
-                                if (t is java.util.concurrent.CancellationException) {
-                                    throw t
-                                }
-                                Log.e("LavaNote", "Failed to update preview path for noteId=$targetNoteId", t)
-                            }
-                        }
-                    }
-                    LaunchedEffect(workspaceViewModel, navController) {
-                        workspaceViewModel.events.collect { event ->
-                            when (event) {
-                                WorkspaceEvent.MaxDocuments -> snackbarHostState.showSnackbar("最多只能打开 5 个笔记")
-                            }
-                        }
-                    }
-                    Box(Modifier.fillMaxSize()) {
-                    NavHost(navController = navController, startDestination = "home") {
-                        composable("home") {
-                            HomeScreen(
-                                windowWidthSizeClass = windowSizeClass.widthSizeClass,
-                                onNavigateToCanvas = { noteId ->
-                                    Log.d("LavaNote", "Opening workspace note: $noteId")
-                                    if (workspaceViewModel.openNote(noteId) != OpenNoteResult.MaxDocuments) {
-                                        navController.navigate("workspace") { launchSingleTop = true }
-                                    }
-                                },
-                                onNavigateToSettings = {
-                                    navController.navigate("settings")
-                                }
-                            )
-                        }
-                        composable("settings") {
-                            SettingsScreen(onNavigateBack = { navController.popBackStack() })
-                        }
-                        composable("workspace") {
-                            WorkspaceScreen(
-                                workspaceViewModel = workspaceViewModel,
-                                strokeManager = strokeManager,
-                                contentRepository = contentRepository,
-                                onPreviewPathUpdated = updatePreviewPath,
-                                onWorkspaceEmpty = {
-                                    navController.popBackStack("home", inclusive = false)
-                                },
-                            )
-                        }
-                    }
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier.align(Alignment.BottomStart),
-                    )
-                    }
-                }
             }
-        } catch (e: Exception) {
-            Log.e("LavaNote", "Error in setContent", e)
+        } catch (error: Exception) {
+            Log.e("LavaNote", "Error in setContent", error)
         }
     }
 }
