@@ -45,6 +45,9 @@ class NoteBranchStore(
             if (existingBranches.none { it.branchId == branchId }) {
                 return@withLock existingBranches
             }
+            if (existingBranches.firstOrNull { it.isActive }?.branchId == branchId) {
+                return@withLock existingBranches
+            }
             val now = System.currentTimeMillis()
             val updatedBranches = normalizeNoteBranches(
                 existingBranches.map { branch ->

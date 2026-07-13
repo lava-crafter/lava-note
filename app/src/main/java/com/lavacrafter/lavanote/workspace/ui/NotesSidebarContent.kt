@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -110,6 +111,10 @@ private fun NoteRow(
 ) {
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var dragPosition by remember { mutableStateOf(Offset.Zero) }
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDragCancel by rememberUpdatedState(onDragCancel)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -118,15 +123,15 @@ private fun NoteRow(
                 detectDragGesturesAfterLongPress(
                     onDragStart = { localOffset ->
                         dragPosition = localOffset
-                        coordinates?.localToRoot(localOffset)?.let { onDragStart(note.id, note.title, it) }
+                        coordinates?.localToRoot(localOffset)?.let { currentOnDragStart(note.id, note.title, it) }
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
                         dragPosition += dragAmount
-                        coordinates?.localToRoot(dragPosition)?.let(onDrag)
+                        coordinates?.localToRoot(dragPosition)?.let(currentOnDrag)
                     },
-                    onDragEnd = onDragEnd,
-                    onDragCancel = onDragCancel,
+                    onDragEnd = currentOnDragEnd,
+                    onDragCancel = currentOnDragCancel,
                 )
             }
             .clickable(onClick = onClick)

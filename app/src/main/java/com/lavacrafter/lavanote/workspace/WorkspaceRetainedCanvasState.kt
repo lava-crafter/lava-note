@@ -7,6 +7,9 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator
 import com.lavacrafter.notes.canvas.history.CanvasHistoryState
 import com.lavacrafter.notes.math.MathPaneViewportState
 import com.lavacrafter.notes.math.MathWorkspacePageSession
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 /** Logical state retained by the Activity ViewModel; it deliberately owns no View. */
 internal class WorkspaceRetainedDocumentState {
@@ -36,6 +39,7 @@ internal class WorkspaceRetainedPaneState {
     val canvasUiState = CanvasUiState(initialSavedCanvasPageHeight = null)
     private val histories = mutableMapOf<String, CanvasHistoryState>()
     private val mathViewports = mutableMapOf<Triple<Long, Long, Long>, MathPaneViewportState>()
+    var sidebarDragSourceRetained by mutableStateOf(false)
 
     fun historyState(branchId: String, coordinator: CanvasHistoryCoordinator): CanvasHistoryState =
         histories.getOrPut(branchId) {

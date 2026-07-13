@@ -48,6 +48,8 @@ import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
 import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
+import com.lavacrafter.notes.canvas.CanvasLoadResult
+import com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator
 import com.lavacrafter.notes.canvas.rememberCanvasController
 import com.lavacrafter.notes.canvas.CanvasImportExportUiState
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportLaunchActions
@@ -130,6 +132,8 @@ internal fun CanvasScreen(
     onBranchDeleted: (String, String) -> Unit = { _, _ -> },
     applySystemBarsInsets: Boolean = true,
     manageWindowExperience: Boolean = true,
+    keepSidebarComposed: Boolean = false,
+    onDocumentInteractionStart: () -> Unit = {},
 ) {
     // --- State Management ---
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
@@ -582,19 +586,58 @@ internal fun CanvasScreen(
     }
     LaunchedEffect(noteId, pdfImport.refreshToken) {
         val refreshToken = pdfImport.refreshToken
-        if (retainedLoadCoordinator?.begin(refreshToken) == false) return@LaunchedEffect
+        val loadCoordinator = retainedLoadCoordinator
         noteLoading = true
         try {
-            val loadResult = loadController.loadNote()
-            clearFinishedStrokeHandoffOverlay()
-            loadUiResetController.resetAfterLoad(
-                loadResult = loadResult,
-                defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
-            )
-            retainedLoadCoordinator?.complete(refreshToken)
-        } catch (t: Throwable) {
-            retainedLoadCoordinator?.fail(refreshToken, t)
-            throw t
+            fun resetAfterLoad(loadResult: CanvasLoadResult) {
+                clearFinishedStrokeHandoffOverlay()
+                loadUiResetController.resetAfterLoad(
+                    loadResult = loadResult,
+                    defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
+                )
+            }
+
+            var loadComplete = false
+            while (!loadComplete) {
+                when (val lease = loadCoordinator?.acquire(refreshToken)) {
+                    is CanvasDocumentLoadCoordinator.Lease.Follower -> {
+                        Log.d("CanvasLoad", "note=$noteId token=$refreshToken lease=follower")
+                        when (val result = loadCoordinator.await(lease)) {
+                            is CanvasDocumentLoadCoordinator.AwaitResult.Completed -> {
+                                resetAfterLoad(result.loadResult)
+                                Log.d("CanvasLoad", "note=$noteId token=$refreshToken shared-load-complete")
+                                loadComplete = true
+                            }
+                            CanvasDocumentLoadCoordinator.AwaitResult.Retry -> Unit
+                            is CanvasDocumentLoadCoordinator.AwaitResult.Failed -> throw result.cause
+                        }
+                    }
+                    is CanvasDocumentLoadCoordinator.Lease.Loaded -> {
+                        Log.d("CanvasLoad", "note=$noteId token=$refreshToken lease=loaded")
+                        resetAfterLoad(lease.loadResult)
+                        loadComplete = true
+                    }
+                    is CanvasDocumentLoadCoordinator.Lease.Owner -> {
+                        Log.d("CanvasLoad", "note=$noteId token=$refreshToken lease=owner")
+                        try {
+                            val loadResult = loadController.loadNote()
+                            resetAfterLoad(loadResult)
+                            loadCoordinator.complete(lease, loadResult)
+                            Log.d("CanvasLoad", "note=$noteId token=$refreshToken owner-load-complete")
+                            loadComplete = true
+                        } catch (t: Throwable) {
+                            loadCoordinator.fail(lease, t)
+                            Log.w("CanvasLoad", "note=$noteId token=$refreshToken owner-load-failed", t)
+                            throw t
+                        }
+                    }
+                    null -> {
+                        val loadResult = loadController.loadNote()
+                        resetAfterLoad(loadResult)
+                        loadComplete = true
+                    }
+                }
+            }
         } finally {
             noteLoading = false
         }
@@ -1405,6 +1448,9 @@ internal fun CanvasScreen(
                         } else if (handleCanvasEmbedTouchEvent(rawEvent)) {
                             true
                         } else {
+                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                                onDocumentInteractionStart()
+                            }
                             lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                         }
                         }
@@ -1460,6 +1506,7 @@ internal fun CanvasScreen(
                     fastScrollVisible = fastScrollState.visible,
                     scrollProgress = scrollProgress,
                     sidebarVisible = toolbarRouteBindings.sidebarVisible,
+                    keepSidebarComposed = keepSidebarComposed,
                     drawingData = drawingData,
                     canvasConfig = canvasConfig,
                     canvasPageGapPx = canvasPageGapPx,

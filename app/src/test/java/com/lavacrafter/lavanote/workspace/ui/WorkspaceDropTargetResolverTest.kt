@@ -6,6 +6,7 @@ import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.SplitDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkspaceDropTargetResolverTest {
@@ -50,5 +51,18 @@ class WorkspaceDropTargetResolverTest {
                 allowedDirections = { SplitDirection.entries.toSet() },
             ),
         )
+    }
+
+    @Test fun `release position resolves the enabled target independently of an earlier preview`() {
+        val hit = resolveWorkspaceDropTarget(
+            pointer = Offset(890f, 400f),
+            workspaceBounds = workspace,
+            paneBounds = panes,
+            cancelAreaHeightPx = 50f,
+            allowedDirections = { setOf(SplitDirection.Right) },
+        ) as WorkspaceDropHit.Pane
+
+        assertEquals(SplitDirection.Right, hit.direction)
+        assertTrue(hit.enabled)
     }
 }

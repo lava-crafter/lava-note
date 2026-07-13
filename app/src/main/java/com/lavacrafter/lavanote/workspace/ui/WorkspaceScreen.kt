@@ -2,6 +2,7 @@ package com.lavacrafter.notes.workspace.ui
 
 import android.view.MotionEvent
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -97,6 +98,7 @@ private data class WorkspaceNoteDrag(
 )
 
 private val paneColors = listOf(Color(0xFF4EA3FF), Color(0xFFFF8A4E), Color(0xFF70D68C))
+private const val WORKSPACE_DRAG_LOG_TAG = "WorkspaceDrag"
 
 @Composable
 fun WorkspaceScreen(
@@ -178,9 +180,30 @@ fun WorkspaceScreen(
 
     fun finishDrag(commit: Boolean) {
         val activeDrag = drag
-        val hit = dropHit
-        if (commit && activeDrag != null && hit is WorkspaceDropHit.Pane && hit.enabled) {
-            workspaceViewModel.splitPaneWithNote(hit.paneId, hit.direction, activeDrag.noteId)
+        val finalHit = activeDrag?.let {
+            resolveWorkspaceDropTarget(
+                pointer = it.pointer,
+                workspaceBounds = workspaceBounds,
+                paneBounds = paneBounds,
+                cancelAreaHeightPx = cancelHeightPx,
+                allowedDirections = { paneId -> workspaceViewModel.allowedDropTargets(paneId, it.noteId) },
+            )
+        } ?: WorkspaceDropHit.None
+        val splitPaneId = if (commit && activeDrag != null && finalHit is WorkspaceDropHit.Pane && finalHit.enabled) {
+            workspaceViewModel.splitPaneWithNote(finalHit.paneId, finalHit.direction, activeDrag.noteId)
+        } else {
+            null
+        }
+        if (activeDrag != null) {
+            val target = when (finalHit) {
+                is WorkspaceDropHit.Pane -> "pane=${finalHit.paneId.value} direction=${finalHit.direction} enabled=${finalHit.enabled}"
+                WorkspaceDropHit.Cancel -> "cancel"
+                WorkspaceDropHit.None -> "none"
+            }
+            Log.d(
+                WORKSPACE_DRAG_LOG_TAG,
+                "finish note=${activeDrag.noteId} commit=$commit target=$target splitPane=${splitPaneId?.value}",
+            )
         }
         drag = null
     }
@@ -204,7 +227,10 @@ fun WorkspaceScreen(
             onFolderSelected = libraryViewModel::selectFolder,
             onPreviewPathUpdated = onPreviewPathUpdated,
             onPaneBounds = { paneId, bounds -> paneBounds[paneId] = bounds },
-            onDragStart = { noteId, title, pointer -> drag = WorkspaceNoteDrag(noteId, title, pointer) },
+            onDragStart = { noteId, title, pointer ->
+                drag = WorkspaceNoteDrag(noteId, title, pointer)
+                Log.d(WORKSPACE_DRAG_LOG_TAG, "start note=$noteId pointer=$pointer")
+            },
             onDrag = { pointer -> drag = drag?.copy(pointer = pointer) },
             onDragEnd = { finishDrag(commit = true) },
             onDragCancel = { finishDrag(commit = false) },
@@ -391,7 +417,6 @@ private fun WorkspacePaneHost(
     val noteId = pane.activeNoteId
     val focused = state.focusedPaneId == paneId
     val scope = rememberCoroutineScope()
-    val activeBranchId = noteId?.let { state.viewStates[PaneDocumentKey(paneId, it)]?.activeBranchId }
     val color = paneColors[pane.colorSlot.mod(paneColors.size)]
     Box(
         Modifier
@@ -402,9 +427,6 @@ private fun WorkspacePaneHost(
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         if (!focused) workspaceViewModel.focusPane(paneId)
-                        if (noteId != null && activeBranchId != null) {
-                            scope.launch { contentRepository.setActiveNoteBranch(noteId, activeBranchId) }
-                        }
                     }
                     MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                         if (!focused) workspaceViewModel.focusPane(paneId)
@@ -449,12 +471,19 @@ private fun WorkspacePaneHost(
                             onFolderSelected = onFolderSelected,
                             onNoteSelected = workspaceViewModel::openNote,
                             onNoteDragStart = { draggedNoteId, title, pointer ->
+                                retainedPane.sidebarDragSourceRetained = true
                                 retainedPane.canvasUiState.tool.sidebarVisible = false
                                 onDragStart(draggedNoteId, title, pointer)
                             },
                             onNoteDrag = onDrag,
-                            onNoteDragEnd = onDragEnd,
-                            onNoteDragCancel = onDragCancel,
+                            onNoteDragEnd = {
+                                retainedPane.sidebarDragSourceRetained = false
+                                onDragEnd()
+                            },
+                            onNoteDragCancel = {
+                                retainedPane.sidebarDragSourceRetained = false
+                                onDragCancel()
+                            },
                         )
                     }
                 } else null,
@@ -474,6 +503,13 @@ private fun WorkspacePaneHost(
                 showWorkspaceChrome = focused && viewState.destination is PaneDestination.Canvas,
                 applySystemBarsInsets = false,
                 manageWindowExperience = false,
+                keepSidebarComposed = retainedPane.sidebarDragSourceRetained,
+                onDocumentInteractionStart = {
+                    workspaceViewModel.focusPane(paneId)
+                    scope.launch {
+                        contentRepository.setActiveNoteBranch(noteId, viewState.activeBranchId)
+                    }
+                },
             )
             val destination = viewState.destination
             if (destination is PaneDestination.MathPage) {

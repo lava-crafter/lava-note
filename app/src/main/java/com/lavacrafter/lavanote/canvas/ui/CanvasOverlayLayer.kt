@@ -25,6 +25,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -127,6 +128,7 @@ internal data class CanvasOverlayUiState(
     val fastScrollVisible: Boolean,
     val scrollProgress: Float,
     val sidebarVisible: Boolean,
+    val keepSidebarComposed: Boolean,
     val drawingData: DrawingData,
     val canvasConfig: CanvasConfig,
     val canvasPageGapPx: Float,
@@ -156,6 +158,7 @@ internal data class CanvasOverlayUiState(
             fastScrollVisible: Boolean,
             scrollProgress: Float,
             sidebarVisible: Boolean,
+            keepSidebarComposed: Boolean,
             drawingData: DrawingData,
             canvasConfig: CanvasConfig,
             canvasPageGapPx: Float,
@@ -185,6 +188,7 @@ internal data class CanvasOverlayUiState(
                 fastScrollVisible = fastScrollVisible,
                 scrollProgress = scrollProgress,
                 sidebarVisible = sidebarVisible,
+                keepSidebarComposed = keepSidebarComposed,
                 drawingData = drawingData,
                 canvasConfig = canvasConfig,
                 canvasPageGapPx = canvasPageGapPx,
@@ -336,14 +340,15 @@ internal fun BoxScope.CanvasOverlayLayer(
     )
 
     AnimatedVisibility(
-        visible = sidebarVisible,
+        visible = sidebarVisible || state.keepSidebarComposed,
         enter = slideInHorizontally(initialOffsetX = { -it }),
         exit = slideOutHorizontally(targetOffsetX = { -it })
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(280.dp),
+                .width(280.dp)
+                .alpha(if (sidebarVisible) 1f else 0f),
             color = MaterialTheme.colorScheme.surface
         ) {
             CanvasSidebar(
