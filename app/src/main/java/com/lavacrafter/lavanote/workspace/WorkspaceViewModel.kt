@@ -47,7 +47,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
         return result
     }
-    fun focusPane(paneId: PaneId) { controller.focusPane(paneId); publish() }
+    fun focusPane(paneId: PaneId) {
+        if (controller.focusPane(paneId)) publish()
+    }
     fun splitPaneWithNote(paneId: PaneId, direction: SplitDirection, noteId: Long): PaneId? {
         val newPaneId = controller.splitPaneWithNote(paneId, direction, noteId)
         publish()

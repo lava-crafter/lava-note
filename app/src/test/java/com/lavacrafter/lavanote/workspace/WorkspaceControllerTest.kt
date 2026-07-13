@@ -99,4 +99,28 @@ class WorkspaceControllerTest {
         controller.closeTab(ROOT_PANE_ID, 3L)
         assertEquals(1L, controller.state.panes.getValue(ROOT_PANE_ID).activeNoteId)
     }
+
+    @Test fun `focusing the already focused pane does not replace workspace state`() {
+        val controller = WorkspaceController()
+        val before = controller.state
+
+        assertFalse(controller.focusPane(ROOT_PANE_ID))
+
+        assertSame(before, controller.state)
+    }
+
+    @Test fun `focusing another pane changes focus once`() {
+        val controller = WorkspaceController().also { it.openNote(1L) }
+        val second = requireNotNull(controller.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 2L))
+        val before = controller.state
+
+        assertTrue(controller.focusPane(ROOT_PANE_ID))
+        val focused = controller.state
+
+        assertEquals(ROOT_PANE_ID, focused.focusedPaneId)
+        assertNotSame(before, focused)
+        assertFalse(controller.focusPane(ROOT_PANE_ID))
+        assertSame(focused, controller.state)
+        assertTrue(controller.focusPane(second))
+    }
 }

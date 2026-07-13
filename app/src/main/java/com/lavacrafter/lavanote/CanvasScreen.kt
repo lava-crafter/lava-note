@@ -1422,6 +1422,9 @@ internal fun CanvasScreen(
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
                     onMathOverlayTouchEvent = { event ->
                         if (modalUiVisible || documentMutationBlocked) {
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                                Log.d("CanvasInput", "route=math-overlay-blocked note=$noteId loading=$noteLoading pdfImport=${pdfImport.inFlight} modal=$modalUiVisible")
+                            }
                             true
                         } else {
                             handleCanvasEmbedTouchEvent(event)
@@ -1433,6 +1436,9 @@ internal fun CanvasScreen(
                     onInProgressViewCreated = { inProgressViewRef.value = it },
                     onLowLatencyTouchEvent = { inkView, rawEvent ->
                         if (documentMutationBlocked) {
+                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                                Log.d("CanvasInput", "route=document-blocked note=$noteId loading=$noteLoading pdfImport=${pdfImport.inFlight}")
+                            }
                             true
                         } else {
                         val position = Offset(rawEvent.x, rawEvent.y)
@@ -1444,14 +1450,21 @@ internal fun CanvasScreen(
                             fastScrollDragging = fastScrollState.dragging,
                         )
                         if (fastScrollHit) {
+                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                                Log.d("CanvasInput", "route=fast-scroll note=$noteId")
+                            }
                             false
                         } else if (handleCanvasEmbedTouchEvent(rawEvent)) {
+                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                                Log.d("CanvasInput", "route=math-embed note=$noteId")
+                            }
                             true
                         } else {
+                            val handled = lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                             if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
                                 onDocumentInteractionStart()
                             }
-                            lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                            handled
                         }
                         }
                     },

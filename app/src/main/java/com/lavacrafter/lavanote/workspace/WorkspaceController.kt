@@ -41,6 +41,7 @@ class WorkspaceController(initialState: WorkspaceState = WorkspaceState()) {
 
     fun focusPane(paneId: PaneId): Boolean {
         if (paneId !in state.panes) return false
+        if (state.focusedPaneId == paneId) return false
         state = state.copy(focusedPaneId = paneId)
         return true
     }

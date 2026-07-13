@@ -61,6 +61,15 @@ internal class LowLatencyTouchDispatcher(
         val isStylusLikeTool = isStylusLikeToolType(toolType) || isStylusSource || isSamsungSpenLike(event)
         val isStylusOnlyNavigationCandidate = environment.palmRejectionEnabled() && environment.selectedToolType() != ToolType.LASSO
 
+        logInputClassification(
+            event = event,
+            toolType = toolType,
+            isStylusSource = isStylusSource,
+            isStylusLikeTool = isStylusLikeTool,
+            palmRejectionEnabled = environment.palmRejectionEnabled(),
+            selectedToolType = environment.selectedToolType(),
+        )
+
         val isActivePointerStylus = if (activePointerId != -1) {
             val idx = event.findPointerIndex(activePointerId)
             if (idx != -1) isStylusLikeToolType(event.getToolType(idx)) else false
@@ -77,6 +86,7 @@ internal class LowLatencyTouchDispatcher(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN,
                 MotionEvent.ACTION_POINTER_DOWN -> {
+                    logInputRoute("touch-navigation")
                     beginTouchNavigationInteractionIfNeeded()
                     touchNavigationController.onNavigationPointersChanged(event)
                     return true
@@ -113,11 +123,13 @@ internal class LowLatencyTouchDispatcher(
         }
 
         if (environment.selectedToolType() == ToolType.LASSO) {
+            logInputRoute("lasso")
             clearActiveStrokeState()
             return false
         }
 
         if (rawEvent.pointerCount >= 2 && !isStylusLikeTool && !isActivePointerStylus) {
+            logInputRoute("multi-touch")
             clearActiveStrokeState()
             return false
         }
@@ -148,6 +160,10 @@ internal class LowLatencyTouchDispatcher(
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (state.inProgressInkId == null) {
                     logInputDown(rawEvent, actionIndex, documentPoint, pageGeometry, viewport)
+                    logInputRoute(
+                        if (effectivelyEraser) "eraser" else "ink",
+                        "pageIndex=${pageGeometry?.pageIndex}",
+                    )
                     if (effectivelyEraser) {
                         val resolvedPageGeometry = pageGeometry ?: return false.also { documentEvent.recycle() }
                         eraserController.handleDown(
@@ -302,6 +318,31 @@ internal class LowLatencyTouchDispatcher(
             LONG_NOTE_INK_EXPERIMENT_TAG,
             "inputDown: raw=(${rawEvent.getX(actionIndex)},${rawEvent.getY(actionIndex)}) doc=(${documentPoint.x},${documentPoint.y}) pageIndex=${pageGeometry?.pageIndex} visualPageRect=$visualPageRect inputAcceptRect=$inputAcceptRect clip=$screenClipRect scale=${viewport.safeScale} offset=(${viewport.offsetX},${viewport.offsetY})"
         )
+    }
+
+    private fun logInputClassification(
+        event: MotionEvent,
+        toolType: Int,
+        isStylusSource: Boolean,
+        isStylusLikeTool: Boolean,
+        palmRejectionEnabled: Boolean,
+        selectedToolType: ToolType,
+    ) {
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED || event.actionMasked != MotionEvent.ACTION_DOWN) {
+            return
+        }
+        Log.d(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "inputClassification: toolType=$toolType source=0x${Integer.toHexString(event.source)} deviceId=${event.deviceId} deviceName=${event.device?.name} stylusSource=$isStylusSource stylusLike=$isStylusLikeTool palmRejection=$palmRejectionEnabled selectedTool=$selectedToolType pointerCount=${event.pointerCount}",
+        )
+    }
+
+    private fun logInputRoute(route: String, detail: String = "") {
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            return
+        }
+        val suffix = detail.takeIf(String::isNotEmpty)?.let { " $it" }.orEmpty()
+        Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "inputRoute: route=$route$suffix")
     }
 
     private fun logInputMoveDropped(

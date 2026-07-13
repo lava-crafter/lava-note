@@ -1,6 +1,5 @@
 package com.lavacrafter.notes.workspace.ui
 
-import android.view.MotionEvent
 import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
@@ -422,18 +421,7 @@ private fun WorkspacePaneHost(
         Modifier
             .fillMaxSize()
             .onGloballyPositioned { onPaneBounds(paneId, it.boundsInRoot()) }
-            .border(if (focused) 3.dp else 1.dp, color.copy(alpha = if (focused) 0.95f else 0.35f))
-            .pointerInteropFilter { event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        if (!focused) workspaceViewModel.focusPane(paneId)
-                    }
-                    MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
-                        if (!focused) workspaceViewModel.focusPane(paneId)
-                    }
-                }
-                false
-            },
+            .border(if (focused) 3.dp else 1.dp, color.copy(alpha = if (focused) 0.95f else 0.35f)),
     ) {
         if (noteId != null) key(paneId, noteId) {
             val viewState = state.viewStates[PaneDocumentKey(paneId, noteId)]

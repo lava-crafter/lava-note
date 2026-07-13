@@ -410,7 +410,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             update = { host ->
                 val inkView = host.inProgressView
                 val requestedClipRect = renderState.inProgressStrokeClipBounds
-                val shouldBeVisible = renderState.inProgressOverlayVisible
+                val shouldRender = renderState.inProgressOverlayVisible && !renderState.isTransforming
                 val previousClipRect = inkView.clipBounds?.let(::AndroidRect)
                 val outsideHost = requestedClipRect != null && (
                     requestedClipRect.right <= 0 ||
@@ -418,7 +418,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                         requestedClipRect.left >= host.width ||
                         requestedClipRect.top >= host.height
                     )
-                val invalidClip = shouldBeVisible && requestedClipRect != null && (requestedClipRect.isEmpty || outsideHost)
+                val invalidClip = shouldRender && requestedClipRect != null && (requestedClipRect.isEmpty || outsideHost)
                 if (invalidClip && !host.lastClipStateInvalid && LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
                     Log.w(
                         LONG_NOTE_INK_EXPERIMENT_TAG,
@@ -426,14 +426,14 @@ internal fun BoxScope.CanvasSurfaceLayer(
                     )
                 }
                 host.lastClipStateInvalid = invalidClip
-                val appliedClipRect = if (shouldBeVisible && !invalidClip) requestedClipRect else null
+                val appliedClipRect = if (shouldRender && !invalidClip) requestedClipRect else null
                 if (!sameRect(previousClipRect, appliedClipRect)) {
                     host.setClipRect(appliedClipRect)
                 }
                 inkView.clipBounds = appliedClipRect
                 inkView.maskPath = appliedClipRect.toInProgressStrokeMaskPath(host.width, host.height)
                 host.visibility = android.view.View.VISIBLE
-                host.alpha = if (shouldBeVisible) 1f else 0f
+                host.alpha = if (shouldRender) 1f else 0f
                 inkView.visibility = android.view.View.VISIBLE
             }
         )
