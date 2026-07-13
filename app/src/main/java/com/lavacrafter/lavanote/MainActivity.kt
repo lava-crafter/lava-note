@@ -35,7 +35,6 @@ import androidx.ink.nativeloader.NativeLoader
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
@@ -128,18 +127,6 @@ class MainActivity : ComponentActivity() {
                         workspaceViewModel.events.collect { event ->
                             when (event) {
                                 WorkspaceEvent.MaxDocuments -> snackbarHostState.showSnackbar("最多只能打开 5 个笔记")
-                                WorkspaceEvent.TabClosed -> {
-                                    val result = snackbarHostState.showSnackbar(
-                                        message = "tab 已关闭",
-                                        actionLabel = "还原",
-                                        withDismissAction = true,
-                                    )
-                                    if (result == SnackbarResult.ActionPerformed && workspaceViewModel.restore()) {
-                                        navController.navigate("workspace") { launchSingleTop = true }
-                                    } else {
-                                        workspaceViewModel.dismissRecentlyClosed()
-                                    }
-                                }
                             }
                         }
                     }

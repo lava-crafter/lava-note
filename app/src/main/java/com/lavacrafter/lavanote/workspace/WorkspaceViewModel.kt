@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppDatabase
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.math.MathEmbedInsertPayload
 import com.lavacrafter.notes.math.MathEmbedReturnTarget
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -13,20 +15,26 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 sealed interface WorkspaceEvent {
-    data object TabClosed : WorkspaceEvent
     data object MaxDocuments : WorkspaceEvent
 }
 
 class WorkspaceViewModel(application: Application) : AndroidViewModel(application) {
     private val controller = WorkspaceController()
     private val noteDao = AppDatabase.getDatabase(application).noteDao()
+    private val appPreferences = AppPreferences(application)
     private val _state = MutableStateFlow(controller.state)
     val state = _state.asStateFlow()
     private val _events = MutableSharedFlow<WorkspaceEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
+    private val _rememberedBackAction = MutableStateFlow<WorkspaceBackAction?>(null)
+    val rememberedBackAction = _rememberedBackAction.asStateFlow()
+
+    init {
+        viewModelScope.launch { appPreferences.workspaceBackAction.collect { _rememberedBackAction.value = it } }
+    }
 
     fun openNote(noteId: Long): OpenNoteResult {
-        val result = controller.openNote(noteId)
+        val result = controller.openNoteInFocusedPane(noteId)
         publish()
         if (result == OpenNoteResult.MaxDocuments) _events.tryEmit(WorkspaceEvent.MaxDocuments)
         if (result == OpenNoteResult.Opened) {
@@ -39,29 +47,60 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
         return result
     }
-
-    fun activate(noteId: Long) { controller.activate(ROOT_PANE_ID, noteId); publish() }
-    fun setTabBarCollapsed(collapsed: Boolean) { controller.setTabBarCollapsed(ROOT_PANE_ID, collapsed); publish() }
-    fun close(noteId: Long) {
-        if (controller.closeTab(ROOT_PANE_ID, noteId)) {
-            publish()
-            _events.tryEmit(WorkspaceEvent.TabClosed)
+    fun focusPane(paneId: PaneId) { controller.focusPane(paneId); publish() }
+    fun splitPaneWithNote(paneId: PaneId, direction: SplitDirection, noteId: Long): PaneId? {
+        val newPaneId = controller.splitPaneWithNote(paneId, direction, noteId)
+        publish()
+        if (newPaneId != null && state.value.documents[noteId]?.title == "笔记 $noteId") {
+            viewModelScope.launch {
+                noteDao.getNoteById(noteId)?.title?.let {
+                    controller.updateDocumentTitle(noteId, it)
+                    publish()
+                }
+            }
         }
+        return newPaneId
     }
-    fun restore(): Boolean = controller.restoreRecentlyClosed().also { publish() }
-    fun dismissRecentlyClosed() { controller.dismissRecentlyClosed(); publish() }
-    fun openMath(noteId: Long, target: MathEmbedReturnTarget) {
-        controller.updateViewState(ROOT_PANE_ID, noteId) {
+    fun allowedDropTargets(paneId: PaneId, noteId: Long): Set<SplitDirection> =
+        controller.allowedDropTargets(paneId, noteId)
+    fun updateSplitRatio(path: WorkspaceLayoutPath, ratio: Float) {
+        controller.updateSplitRatio(path, ratio)
+        publish()
+    }
+    fun switchPaneBranch(paneId: PaneId, noteId: Long, branchId: String) {
+        controller.switchPaneBranch(paneId, noteId, branchId)
+        publish()
+    }
+    fun initializePaneBranch(paneId: PaneId, noteId: Long, branchId: String) {
+        if (controller.initializePaneBranch(paneId, noteId, branchId)) publish()
+    }
+    fun handleBranchDeleted(noteId: Long, deletedBranchId: String, fallbackBranchId: String) {
+        controller.replaceDeletedBranch(noteId, deletedBranchId, fallbackBranchId)
+        (controller.state.documents[noteId]?.sessionIdentity as? WorkspaceRetainedDocumentState)
+            ?.removeBranch(deletedBranchId)
+        publish()
+    }
+    fun closeWorkspace() { controller.closeWorkspace(); publish() }
+    fun rememberBackAction(action: WorkspaceBackAction) {
+        _rememberedBackAction.value = action
+        viewModelScope.launch { appPreferences.setWorkspaceBackAction(action) }
+    }
+
+    fun activate(tab: WorkspaceTabRef) { controller.activateTab(tab); publish() }
+    fun setTabBarCollapsed(collapsed: Boolean) { controller.setTabBarCollapsed(collapsed); publish() }
+    fun close(tab: WorkspaceTabRef) { controller.closeTab(tab); publish() }
+    fun openMath(paneId: PaneId, noteId: Long, target: MathEmbedReturnTarget) {
+        controller.updateViewState(paneId, noteId) {
             it.copy(destination = PaneDestination.MathPage(target.workspaceId, target.workspacePageId, target))
         }
         publish()
     }
-    fun showCanvas(noteId: Long) {
-        controller.updateViewState(ROOT_PANE_ID, noteId) { it.copy(destination = PaneDestination.Canvas) }
+    fun showCanvas(paneId: PaneId, noteId: Long) {
+        controller.updateViewState(paneId, noteId) { it.copy(destination = PaneDestination.Canvas) }
         publish()
     }
-    fun confirmMathEmbed(noteId: Long, payload: MathEmbedInsertPayload) {
-        controller.updateViewState(ROOT_PANE_ID, noteId) {
+    fun confirmMathEmbed(paneId: PaneId, noteId: Long, payload: MathEmbedInsertPayload) {
+        controller.updateViewState(paneId, noteId) {
             it.copy(
                 destination = PaneDestination.Canvas,
                 pendingMathEmbedInsert = payload,
@@ -70,8 +109,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
         publish()
     }
-    fun consumeMathEmbed(noteId: Long) {
-        controller.updateViewState(ROOT_PANE_ID, noteId) { it.copy(pendingMathEmbedInsert = null) }
+    fun consumeMathEmbed(paneId: PaneId, noteId: Long) {
+        controller.updateViewState(paneId, noteId) { it.copy(pendingMathEmbedInsert = null) }
         publish()
     }
     private fun publish() { _state.value = controller.state }

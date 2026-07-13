@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class CanvasPdfImportController(
     private val noteId: Long,
     private val contentRepository: DocumentSource,
+    private val currentBranchId: () -> String,
     private val flushPersistence: suspend () -> Unit,
     private val scope: CoroutineScope,
 ) {
@@ -62,6 +63,7 @@ internal class CanvasPdfImportController(
                 val result = withContext(Dispatchers.IO) {
                     contentRepository.importPdf(
                         noteId = noteId,
+                        branchId = currentBranchId(),
                         sourceUri = sourceUri,
                         insertAtPageIndex = insertionPageIndex,
                     )

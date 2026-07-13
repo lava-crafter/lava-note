@@ -385,9 +385,6 @@ class DrawingData {
         revisionCounter.incrementAndGet()
         Unit
     })
-    val undoStack = mutableListOf<HistoryAction>()
-    val redoStack = mutableListOf<HistoryAction>()
-
     fun strokesInPage(pageIndex: Int, viewportRect: RectF? = null, pageRect: RectF? = null): List<Stroke> {
         return strokes.strokesInPage(pageIndex, viewportRect, pageRect)
     }

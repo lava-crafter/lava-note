@@ -26,6 +26,7 @@ internal class CanvasLoadController(
     private val selectionController: SelectionController,
     private val strokeSelectionState: StrokeSelectionState,
     private val persistenceController: CanvasPersistenceController,
+    private val currentBranchId: () -> String,
     private val historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
 ) {
     suspend fun loadNote(): CanvasLoadResult {
@@ -35,7 +36,7 @@ internal class CanvasLoadController(
         val savedCanvasPageHeight = noteEntity?.canvasPageHeight
 
         val loadResult = try {
-            contentRepository.loadNote(noteId)
+            contentRepository.loadNote(noteId, currentBranchId())
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t

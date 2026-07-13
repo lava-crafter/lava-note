@@ -121,7 +121,15 @@ internal fun CanvasScreen(
     retainedDocumentState: com.lavacrafter.notes.canvas.CanvasDocumentState? = null,
     retainedCanvasUiState: com.lavacrafter.notes.canvas.CanvasUiState? = null,
     retainedLoadCoordinator: com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator? = null,
+    retainedHistoryStateProvider: ((String) -> com.lavacrafter.notes.canvas.history.CanvasHistoryState)? = null,
+    retainedHistoryCoordinator: com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator? = null,
     runtimeActive: Boolean = true,
+    showWorkspaceChrome: Boolean = true,
+    branchDocumentStateProvider: ((String) -> com.lavacrafter.notes.canvas.CanvasDocumentState)? = null,
+    onBranchActivated: (String) -> Unit = {},
+    onBranchDeleted: (String, String) -> Unit = { _, _ -> },
+    applySystemBarsInsets: Boolean = true,
+    manageWindowExperience: Boolean = true,
 ) {
     // --- State Management ---
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
@@ -177,7 +185,28 @@ internal fun CanvasScreen(
         onPreviewPathUpdated = onPreviewPathUpdated,
         scope = scope,
         retainedDocumentState = retainedDocumentState,
+        retainedHistoryStateProvider = retainedHistoryStateProvider,
+        retainedHistoryCoordinator = retainedHistoryCoordinator,
+        branchDocumentStateProvider = branchDocumentStateProvider,
+        onBranchActivated = onBranchActivated,
+        onBranchDeleted = onBranchDeleted,
     )
+    DisposableEffect(retainedHistoryCoordinator, session.documentState.activeNoteBranchId, session.historyRedrawScheduler) {
+        val coordinator = retainedHistoryCoordinator
+        if (coordinator == null) {
+            onDispose { }
+        } else {
+            val branchId = session.documentState.activeNoteBranchId
+            val runtimeId = Any()
+            coordinator.registerRuntime(branchId, runtimeId) {
+                session.historyRedrawScheduler.requestRedraw(
+                    reason = "shared-branch-mutation",
+                    invalidationScope = com.lavacrafter.notes.ink.HistoryInvalidationScope.Full,
+                )
+            }
+            onDispose { coordinator.unregisterRuntime(branchId, runtimeId) }
+        }
+    }
     val documentState = session.documentState
     val drawingData = documentState.drawingData
     val mathWidgets = documentState.mathWidgets
@@ -539,8 +568,8 @@ internal fun CanvasScreen(
         statusBarHeightPx = statusBarHeight
     }
     
-    DisposableEffect(activity) {
-        if (activity == null) {
+    DisposableEffect(activity, manageWindowExperience) {
+        if (activity == null || !manageWindowExperience) {
             onDispose { }
         } else {
             val immersiveSession = WindowExperienceController.enterImmersive(activity)
@@ -578,7 +607,7 @@ internal fun CanvasScreen(
             ?.let { index -> mathController.currentMainNoteWidgets().getOrNull(index) }
             ?.id
         val refreshedMathWidgets = try {
-            contentRepository.loadMathWidgets(noteId)
+            contentRepository.loadMathWidgets(noteId, documentState.activeNoteBranchId)
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
@@ -1025,14 +1054,15 @@ internal fun CanvasScreen(
                 ?: payload.returnTarget.notePageIndex
             val notePageRect = layout.pageRect(targetPageIndex) ?: return@LaunchedEffect
             try {
-                val latestWidgets = contentRepository.loadMathWidgets(noteId)
+                val branchId = documentState.activeNoteBranchId
+                val latestWidgets = contentRepository.loadMathWidgets(noteId, branchId)
                 val upsertResult = upsertMathEmbedWidget(
                     widgets = latestWidgets,
                     payload = payload,
                     notePageRect = notePageRect,
                     visibleDocumentRect = viewportRect,
                 )
-                val previewPath = contentRepository.saveMathWidgets(noteId, upsertResult.widgets)
+                val previewPath = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
                 onPreviewPathUpdated(previewPath)
                 documentState.replaceMathWidgets(upsertResult.widgets)
                 val insertedWidgets = mathController.currentMainNoteWidgets()
@@ -1234,7 +1264,7 @@ internal fun CanvasScreen(
     CanvasRouteSlots(
         modifier = Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.systemBars)
+            .then(if (applySystemBarsInsets) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier)
             .pointerInput(palmRejectionEnabled, selectedToolType, modalUiVisible) {
                 handleViewportGestures(
                     state = canvasUiState,
@@ -1640,6 +1670,7 @@ internal fun CanvasScreen(
             )
         },
         chromeLayer = {
+            if (!showWorkspaceChrome) return@CanvasRouteSlots
             val toolbarActions = rememberCanvasToolbarActions(
                 toolbarConfig = toolbarConfig,
                 onToolbarConfigChange = { newConfig ->

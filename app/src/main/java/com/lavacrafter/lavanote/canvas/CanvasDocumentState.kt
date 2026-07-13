@@ -41,13 +41,13 @@ import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.manager.Stroke
 
 @Stable
-internal class CanvasDocumentState {
+internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_BRANCH_ID) {
     val drawingData = DrawingData()
     val mathWidgets = mutableStateListOf<MathWidget>()
     val pageContents = mutableStateListOf<PageContentData>()
     val imageObjects = mutableStateListOf<ImageObjectData>()
     val noteBranches = mutableStateListOf<NoteBranchMeta>()
-    var activeNoteBranchId by mutableStateOf(DEFAULT_NOTE_BRANCH_ID)
+    var activeNoteBranchId by mutableStateOf(initialActiveBranchId)
     var layoutRevision by mutableIntStateOf(0)
         private set
 
@@ -58,8 +58,6 @@ internal class CanvasDocumentState {
     fun clearForReload() {
         synchronized(drawingData.lock) {
             drawingData.strokes.clear()
-            drawingData.undoStack.clear()
-            drawingData.redoStack.clear()
         }
         mathWidgets.clear()
         pageContents.clear()
@@ -72,8 +70,6 @@ internal class CanvasDocumentState {
     fun applyLoadResult(result: NoteLoadResult) {
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(result.strokes)
-            drawingData.undoStack.clear()
-            drawingData.redoStack.clear()
         }
         mathWidgets.clear()
         mathWidgets.addAll(result.mathWidgets)
@@ -93,8 +89,6 @@ internal class CanvasDocumentState {
     ) {
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(content.strokes)
-            drawingData.undoStack.clear()
-            drawingData.redoStack.clear()
         }
         mathWidgets.clear()
         mathWidgets.addAll(content.mathWidgets)

@@ -33,6 +33,7 @@ internal class CanvasMathController(
     private val state: CanvasMathState,
     private val documentState: CanvasDocumentState,
     private val contentRepository: DocumentSource,
+    private val currentBranchId: () -> String,
     private val persistChanges: (String, suspend () -> Unit) -> Job,
     private val scope: CoroutineScope,
 ) {
@@ -109,7 +110,7 @@ internal class CanvasMathController(
 
     fun persistMathWidgets() {
         persistChanges("saveMathWidgets noteId=$noteId") {
-            contentRepository.saveMathWidgets(noteId, documentState.mathWidgets.toList())
+            contentRepository.saveMathWidgets(noteId, currentBranchId(), documentState.mathWidgets.toList())
         }
     }
 }

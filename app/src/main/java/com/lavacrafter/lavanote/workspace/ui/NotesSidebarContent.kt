@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.workspace.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,7 +16,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.buildFolderTree
@@ -29,6 +37,10 @@ fun NotesSidebarContent(
     selectedFolderId: Long?,
     onFolderSelected: (Long?) -> Unit,
     onNoteSelected: (Long) -> Unit,
+    onNoteDragStart: (Long, String, Offset) -> Unit = { _, _, _ -> },
+    onNoteDrag: (Offset) -> Unit = {},
+    onNoteDragEnd: () -> Unit = {},
+    onNoteDragCancel: () -> Unit = {},
 ) {
     val folderTree = remember(folders) { buildFolderTree(folders) }
     val notesByFolder = remember(notes) { notes.groupBy(NoteEntity::folderId) }
@@ -37,7 +49,7 @@ fun NotesSidebarContent(
         notesByFolder[null].orEmpty().takeIf { it.isNotEmpty() }?.let { unfiledNotes ->
             item { SidebarSectionLabel("未分类笔记") }
             items(unfiledNotes, key = { "note-${it.id}" }) { note ->
-                NoteRow(note = note, depth = 0, onClick = { onNoteSelected(note.id) })
+                NoteRow(note, 0, { onNoteSelected(note.id) }, onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
             }
         }
 
@@ -52,7 +64,7 @@ fun NotesSidebarContent(
                     )
                 }
                 items(notesByFolder[node.folder.id].orEmpty(), key = { "note-${it.id}" }) { note ->
-                    NoteRow(note = note, depth = node.depth + 1, onClick = { onNoteSelected(note.id) })
+                    NoteRow(note, node.depth + 1, { onNoteSelected(note.id) }, onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
                 }
             }
         }
@@ -87,10 +99,36 @@ private fun FolderRow(
 }
 
 @Composable
-private fun NoteRow(note: NoteEntity, depth: Int, onClick: () -> Unit) {
+private fun NoteRow(
+    note: NoteEntity,
+    depth: Int,
+    onClick: () -> Unit,
+    onDragStart: (Long, String, Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+) {
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var dragPosition by remember { mutableStateOf(Offset.Zero) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coordinates = it }
+            .pointerInput(note.id) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localOffset ->
+                        dragPosition = localOffset
+                        coordinates?.localToRoot(localOffset)?.let { onDragStart(note.id, note.title, it) }
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        dragPosition += dragAmount
+                        coordinates?.localToRoot(dragPosition)?.let(onDrag)
+                    },
+                    onDragEnd = onDragEnd,
+                    onDragCancel = onDragCancel,
+                )
+            }
             .clickable(onClick = onClick)
             .padding(start = 16.dp + 16.dp * depth, end = 16.dp, top = 9.dp, bottom = 9.dp),
     ) {

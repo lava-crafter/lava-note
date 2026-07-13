@@ -269,7 +269,7 @@ private fun fitViewportToTargetRect(
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun MathPageScreen(
+internal fun MathPageScreen(
     noteId: Long,
     workspaceId: Long,
     workspacePageId: Long,
@@ -277,7 +277,10 @@ fun MathPageScreen(
     returnTarget: MathEmbedReturnTarget?,
     onConfirmEmbedSelection: (MathEmbedInsertPayload) -> Unit,
     onNavigateBack: () -> Unit,
-    onPreviewPathUpdated: (String?) -> Unit
+    onPreviewPathUpdated: (String?) -> Unit,
+    sharedSession: com.lavacrafter.notes.math.MathWorkspacePageSession? = null,
+    retainedViewportState: com.lavacrafter.notes.math.MathPaneViewportState? = null,
+    manageWindowExperience: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -287,13 +290,18 @@ fun MathPageScreen(
     val mathHitRadiusPx = with(density) { 40.dp.toPx() }
     // The editor has one routed source page. pageIndex remains a local renderer convenience only.
     val mathPageIndex = 0
-    val mathWidgets = remember(noteId, workspaceId, workspacePageId) { mutableStateListOf<MathWidget>() }
+    val rememberedMathWidgets = remember(noteId, workspaceId, workspacePageId) { mutableStateListOf<MathWidget>() }
+    val mathWidgets = sharedSession?.widgets ?: rememberedMathWidgets
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
     var selectedWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
     var mathSelectionPreviewWidgetIndex by remember(noteId) { mutableStateOf<Int?>(null) }
-    var scale by remember(noteId) { mutableStateOf(-1f) }
-    var offsetX by remember(noteId) { mutableStateOf(0f) }
-    var offsetY by remember(noteId) { mutableStateOf(0f) }
+    val rememberedViewportState = remember(noteId, workspaceId, workspacePageId) {
+        com.lavacrafter.notes.math.MathPaneViewportState()
+    }
+    val viewportState = retainedViewportState ?: rememberedViewportState
+    var scale by viewportState::scale
+    var offsetX by viewportState::offsetX
+    var offsetY by viewportState::offsetY
     var appliedReturnTargetFocus by remember(
         noteId,
         returnTarget?.editingEmbedId,
@@ -331,8 +339,8 @@ fun MathPageScreen(
     var lastTransformCentroid by remember(noteId) { mutableStateOf(Offset.Zero) }
     var lastTransformSpan by remember(noteId) { mutableStateOf(0f) }
 
-    DisposableEffect(activity) {
-        if (activity == null) {
+    DisposableEffect(activity, manageWindowExperience) {
+        if (activity == null || !manageWindowExperience) {
             onDispose { }
         } else {
             val immersiveSession = WindowExperienceController.enterImmersive(activity)
@@ -379,12 +387,15 @@ fun MathPageScreen(
         }
         persistenceScope.launch {
             try {
-                val previewPath = contentRepository.saveMathWorkspaceWidgets(
-                    noteId = noteId,
-                    workspaceId = workspaceId,
-                    workspacePageId = workspacePageId,
-                    widgets = workspaceWidgets,
-                )
+                val save: suspend (List<MathWidget>) -> String? = { widgets ->
+                    contentRepository.saveMathWorkspaceWidgets(
+                        noteId = noteId,
+                        workspaceId = workspaceId,
+                        workspacePageId = workspacePageId,
+                        widgets = widgets,
+                    )
+                }
+                val previewPath = sharedSession?.persist(workspaceWidgets, save) ?: save(workspaceWidgets)
                 onPreviewPathUpdated(previewPath)
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
@@ -783,7 +794,10 @@ fun MathPageScreen(
             if (workspaceId == DEFAULT_MATH_WORKSPACE_ID && workspacePageId == DEFAULT_MATH_WORKSPACE_PAGE_ID) {
                 contentRepository.ensureDefaultMathWorkspacePage(noteId)
             }
-            contentRepository.loadMathWorkspaceWidgets(noteId, workspaceId, workspacePageId)
+            val loader: suspend () -> List<MathWidget> = {
+                contentRepository.loadMathWorkspaceWidgets(noteId, workspaceId, workspacePageId)
+            }
+            sharedSession?.loadOnce(loader) ?: loader()
         } catch (t: Throwable) {
             if (t is java.util.concurrent.CancellationException) {
                 throw t
@@ -792,7 +806,6 @@ fun MathPageScreen(
             emptyList()
         }
 
-        mathWidgets.clear()
         val workspaceWidgets = result
             .map {
                 normalizeMathWorkspaceWidget(it).copy(
@@ -802,7 +815,13 @@ fun MathPageScreen(
                     workspacePageId = workspacePageId,
                 )
             }
-        mathWidgets.addAll(workspaceWidgets)
+        if (sharedSession == null) {
+            mathWidgets.clear()
+            mathWidgets.addAll(workspaceWidgets)
+        } else if (mathWidgets != workspaceWidgets) {
+            mathWidgets.clear()
+            mathWidgets.addAll(workspaceWidgets)
+        }
         selectedWidgetIndex = workspaceWidgets.lastIndex.takeIf { workspaceWidgets.isNotEmpty() }
         refreshOverlay()
     }

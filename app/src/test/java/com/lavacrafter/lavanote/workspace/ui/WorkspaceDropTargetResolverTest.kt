@@ -1,0 +1,54 @@
+package com.lavacrafter.notes.workspace.ui
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import com.lavacrafter.notes.workspace.PaneId
+import com.lavacrafter.notes.workspace.SplitDirection
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+
+class WorkspaceDropTargetResolverTest {
+    private val paneId = PaneId("pane")
+    private val workspace = Rect(0f, 0f, 1000f, 800f)
+    private val panes = mapOf(paneId to Rect(100f, 100f, 900f, 700f))
+
+    @Test fun `nearest normalized pane edge selects direction`() {
+        val hit = resolveWorkspaceDropTarget(
+            pointer = Offset(110f, 400f),
+            workspaceBounds = workspace,
+            paneBounds = panes,
+            cancelAreaHeightPx = 50f,
+            allowedDirections = { SplitDirection.entries.toSet() },
+        ) as WorkspaceDropHit.Pane
+
+        assertEquals(SplitDirection.Left, hit.direction)
+        assertEquals(Rect(100f, 100f, 500f, 700f), hit.previewBounds)
+    }
+
+    @Test fun `disabled target remains visible but cannot be committed`() {
+        val hit = resolveWorkspaceDropTarget(
+            pointer = Offset(890f, 400f),
+            workspaceBounds = workspace,
+            paneBounds = panes,
+            cancelAreaHeightPx = 50f,
+            allowedDirections = { setOf(SplitDirection.Top) },
+        ) as WorkspaceDropHit.Pane
+
+        assertEquals(SplitDirection.Right, hit.direction)
+        assertFalse(hit.enabled)
+    }
+
+    @Test fun `bottom cancel area wins over pane hit`() {
+        assertEquals(
+            WorkspaceDropHit.Cancel,
+            resolveWorkspaceDropTarget(
+                pointer = Offset(500f, 775f),
+                workspaceBounds = workspace,
+                paneBounds = mapOf(paneId to workspace),
+                cancelAreaHeightPx = 50f,
+                allowedDirections = { SplitDirection.entries.toSet() },
+            ),
+        )
+    }
+}

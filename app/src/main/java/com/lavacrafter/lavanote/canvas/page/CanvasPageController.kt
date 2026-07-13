@@ -28,6 +28,7 @@ internal class CanvasPageController(
     private val documentState: CanvasDocumentState,
     private val viewportController: CanvasViewportController,
     private val contentRepository: DocumentSource,
+    private val currentBranchId: () -> String,
     private val persistChanges: (String, suspend () -> Unit) -> Job,
 ) {
     fun addNextPageAndScrollToIt(
@@ -42,7 +43,7 @@ internal class CanvasPageController(
         clearSelectionUi: () -> Unit,
     ) {
         persistChanges("addStandardPage noteId=$noteId") {
-            val result = contentRepository.addStandardPage(noteId) ?: return@persistChanges
+            val result = contentRepository.addStandardPage(noteId, currentBranchId()) ?: return@persistChanges
             documentState.pageContents.clear()
             documentState.pageContents.addAll(result.pageContents)
             documentState.bumpLayoutRevision()
@@ -68,25 +69,25 @@ internal class CanvasPageController(
 
     fun addStandardPage(insertAtPageIndex: Int, clearSelectionUi: () -> Unit): Job {
         return performPageOperationAndReload("addStandardPage insertAt=$insertAtPageIndex", clearSelectionUi) {
-            contentRepository.addStandardPage(noteId, insertAtPageIndex)
+            contentRepository.addStandardPage(noteId, currentBranchId(), insertAtPageIndex)
         }
     }
 
     fun movePage(pageId: Long, targetPageIndex: Int, clearSelectionUi: () -> Unit): Job {
         return performPageOperationAndReload("movePage pageId=$pageId", clearSelectionUi) {
-            contentRepository.movePage(noteId, pageId, targetPageIndex)
+            contentRepository.movePage(noteId, currentBranchId(), pageId, targetPageIndex)
         }
     }
 
     fun deletePage(pageId: Long, clearSelectionUi: () -> Unit): Job {
         return performPageOperationAndReload("deletePage pageId=$pageId", clearSelectionUi) {
-            contentRepository.deletePage(noteId, pageId)
+            contentRepository.deletePage(noteId, currentBranchId(), pageId)
         }
     }
 
     fun copyPage(pageId: Long, insertAtPageIndex: Int? = null, clearSelectionUi: () -> Unit): Job {
         return performPageOperationAndReload("copyPage pageId=$pageId", clearSelectionUi) {
-            contentRepository.copyPage(noteId, pageId, insertAtPageIndex)
+            contentRepository.copyPage(noteId, currentBranchId(), pageId, insertAtPageIndex)
         }
     }
 
@@ -103,7 +104,7 @@ internal class CanvasPageController(
     ): Job {
         return persistChanges("$label noteId=$noteId") {
             operation() ?: return@persistChanges
-            documentState.applyLoadResult(contentRepository.loadNote(noteId))
+            documentState.applyLoadResult(contentRepository.loadNote(noteId, currentBranchId()))
             viewportController.persistCanvasMetrics()
             clearSelectionUi()
         }

@@ -107,7 +107,7 @@ internal class CanvasStrokeController(
             historyController.addUndoAction(HistoryAction.AddStroke(stroke))
             historyController.clearRedo()
             logDiagnostics(
-                "commitFinishedStroke: stored strokeId=${stroke.id} totalStrokes=${drawingData.strokes.size} contentRevision=${drawingData.contentRevision} undo=${drawingData.undoStack.size} redo=${drawingData.redoStack.size}"
+                "commitFinishedStroke: stored strokeId=${stroke.id} totalStrokes=${drawingData.strokes.size} contentRevision=${drawingData.contentRevision}"
             )
         }
         historyRedrawScheduler.requestRedrawAfterInputIdle(

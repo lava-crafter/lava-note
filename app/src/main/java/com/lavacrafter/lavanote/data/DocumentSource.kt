@@ -29,10 +29,19 @@ data class DocumentPageSnapshot(
 interface DocumentSource {
     suspend fun loadNote(noteId: Long): NoteLoadResult
 
+    suspend fun loadNote(noteId: Long, branchId: String): NoteLoadResult = loadNote(noteId)
+
     suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot
+
+    suspend fun loadPage(noteId: Long, branchId: String, pageIndex: Int): DocumentPageSnapshot =
+        loadPage(noteId, pageIndex)
 
     suspend fun loadPages(noteId: Long, pageIndices: IntRange): List<DocumentPageSnapshot> {
         return pageIndices.map { pageIndex -> loadPage(noteId, pageIndex) }
+    }
+
+    suspend fun loadPages(noteId: Long, branchId: String, pageIndices: IntRange): List<DocumentPageSnapshot> {
+        return pageIndices.map { pageIndex -> loadPage(noteId, branchId, pageIndex) }
     }
 
     suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? {
@@ -43,11 +52,20 @@ interface DocumentSource {
         return previewPath
     }
 
+    suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): String? =
+        saveMathWidgets(noteId, widgets)
+
     suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String?
+
+    suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): String? =
+        saveMathWidgets(noteId, pageIndex, widgets)
 
     suspend fun loadMathWidgets(noteId: Long): List<MathWidget> {
         return loadNote(noteId).mathWidgets
     }
+
+    suspend fun loadMathWidgets(noteId: Long, branchId: String): List<MathWidget> =
+        loadNote(noteId, branchId).mathWidgets
 
     suspend fun loadMathWorkspaces(noteId: Long): List<MathWorkspaceData> = emptyList()
 
@@ -85,16 +103,35 @@ interface DocumentSource {
         return emptyList()
     }
 
+    suspend fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> =
+        loadPageContents(noteId)
+
     suspend fun savePageContents(noteId: Long, pageContents: List<PageContentData>) {
+    }
+
+    suspend fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
+        savePageContents(noteId, pageContents)
     }
 
     suspend fun addStandardPage(noteId: Long, insertAtPageIndex: Int? = null): PageOperationResult? = null
 
+    suspend fun addStandardPage(noteId: Long, branchId: String, insertAtPageIndex: Int? = null): PageOperationResult? =
+        addStandardPage(noteId, insertAtPageIndex)
+
     suspend fun movePage(noteId: Long, pageId: Long, targetPageIndex: Int): PageOperationResult? = null
+
+    suspend fun movePage(noteId: Long, branchId: String, pageId: Long, targetPageIndex: Int): PageOperationResult? =
+        movePage(noteId, pageId, targetPageIndex)
 
     suspend fun deletePage(noteId: Long, pageId: Long): PageOperationResult? = null
 
+    suspend fun deletePage(noteId: Long, branchId: String, pageId: Long): PageOperationResult? =
+        deletePage(noteId, pageId)
+
     suspend fun copyPage(noteId: Long, pageId: Long, insertAtPageIndex: Int? = null): PageOperationResult? = null
+
+    suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int? = null): PageOperationResult? =
+        copyPage(noteId, pageId, insertAtPageIndex)
 
     suspend fun loadPageDefaults(noteId: Long): NotePageDefaults = NotePageDefaults()
 
@@ -104,6 +141,9 @@ interface DocumentSource {
     suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int? = null): PdfImportResult? {
         return null
     }
+
+    suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int? = null): PdfImportResult? =
+        importPdf(noteId, sourceUri, insertAtPageIndex)
 
     suspend fun importImage(
         noteId: Long,

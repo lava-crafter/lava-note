@@ -2,9 +2,10 @@ package com.lavacrafter.notes.workspace
 
 import com.lavacrafter.notes.math.MathEmbedInsertPayload
 import com.lavacrafter.notes.math.MathEmbedReturnTarget
+import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 
 const val MAX_OPEN_DOCUMENTS = 5
-const val MAX_VISIBLE_PANES_FUTURE = 3
+const val MAX_VISIBLE_PANES = 3
 
 @JvmInline
 value class PaneId(val value: String)
@@ -12,6 +13,16 @@ value class PaneId(val value: String)
 val ROOT_PANE_ID = PaneId("root")
 
 data class PaneDocumentKey(val paneId: PaneId, val noteId: Long)
+
+data class WorkspaceTabRef(val paneId: PaneId, val noteId: Long)
+
+data class PaneBranchHistoryKey(
+    val paneId: PaneId,
+    val noteId: Long,
+    val branchId: String,
+)
+
+enum class SplitDirection { Left, Right, Top, Bottom }
 
 enum class SplitOrientation { Horizontal, Vertical }
 
@@ -36,6 +47,8 @@ sealed interface PaneDestination {
 
 data class PaneDocumentViewState(
     val destination: PaneDestination = PaneDestination.Canvas,
+    val activeBranchId: String = DEFAULT_NOTE_BRANCH_ID,
+    val branchInitialized: Boolean = false,
     val pendingMathEmbedInsert: MathEmbedInsertPayload? = null,
     val mathRefreshToken: Long = 0L,
     val retainedPaneIdentity: Any = WorkspaceRetainedPaneState(),
@@ -53,15 +66,7 @@ data class WorkspacePaneState(
     val paneId: PaneId,
     val tabs: List<Long> = emptyList(),
     val activeNoteId: Long? = null,
-    val isTabBarCollapsed: Boolean = false,
-)
-
-data class ClosedTabSnapshot(
-    val paneId: PaneId,
-    val originalIndex: Int,
-    val noteId: Long,
-    val viewState: PaneDocumentViewState,
-    val document: WorkspaceDocument,
+    val colorSlot: Int = 0,
 )
 
 data class WorkspaceState(
@@ -72,7 +77,7 @@ data class WorkspaceState(
     val viewStates: Map<PaneDocumentKey, PaneDocumentViewState> = emptyMap(),
     val layout: WorkspaceLayoutNode = WorkspaceLayoutNode.Pane(ROOT_PANE_ID),
     val focusedPaneId: PaneId = ROOT_PANE_ID,
-    val recentlyClosed: ClosedTabSnapshot? = null,
+    val isTabBarCollapsed: Boolean = false,
 )
 
 sealed interface OpenNoteResult {

@@ -93,6 +93,13 @@ class NoteContentRepository(
         pageMetadataStore.initializeNote(noteId, NotePageDefaults())
     }
 
+    private suspend fun activeBranchIdForOperation(noteId: Long): String = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            initializeEmptyNoteIfNeeded(noteId)
+            branchStore.activeBranchId(noteId)
+        }
+    }
+
     private fun operationSummary(operations: List<NoteOperation>): String {
         var addCount = 0
         var removeManyCount = 0
@@ -123,11 +130,15 @@ class NoteContentRepository(
             .joinToString(prefix = "[", postfix = "]") { entry -> "p${entry.key}:${entry.value}" }
     }
 
-    override suspend fun loadNote(noteId: Long): NoteLoadResult = withContext(Dispatchers.IO) {
+    override suspend fun loadNote(noteId: Long): NoteLoadResult =
+        loadNote(noteId, activeBranchIdForOperation(noteId))
+
+    override suspend fun loadNote(noteId: Long, branchId: String): NoteLoadResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             initializeEmptyNoteIfNeeded(noteId)
             val noteBranches = branchStore.ensureBranches(noteId)
-            val resolvedActiveBranchId = noteBranches.firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID
+            require(noteBranches.any { it.branchId == branchId }) { "Unknown branch $branchId for note $noteId" }
+            val resolvedActiveBranchId = branchId
             val branchContent = branchContentMutationCoordinator.loadAndReconcile(noteId, resolvedActiveBranchId)
             val pageContents = branchContent.pages
             android.util.Log.d(TAG, "loadNote start noteId=$noteId branchId=$resolvedActiveBranchId")
@@ -168,8 +179,11 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot = withContext(Dispatchers.IO) {
-        val result = loadNote(noteId)
+    override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot =
+        loadPage(noteId, activeBranchIdForOperation(noteId), pageIndex)
+
+    override suspend fun loadPage(noteId: Long, branchId: String, pageIndex: Int): DocumentPageSnapshot = withContext(Dispatchers.IO) {
+        val result = loadNote(noteId, branchId)
         val pageSnapshot = DocumentPageSnapshot(
             pageIndex = pageIndex,
             strokes = result.strokes.filter { it.pageIndex == pageIndex },
@@ -184,9 +198,11 @@ class NoteContentRepository(
         pageSnapshot
     }
 
-    override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
+    override suspend fun saveMathWidgets(noteId: Long, widgets: List<MathWidget>): String? =
+        saveMathWidgets(noteId, activeBranchIdForOperation(noteId), widgets)
+
+    override suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val branchId = branchStore.activeBranchId(noteId)
             val pages = branchPageContentStore.loadPageContents(noteId, branchId)
             val resolvedWidgets = resolveMathEmbedWidgets(widgets.map { it.withResolvedNotePageIdentity(pages) })
             sharedContentStore.writeMathWorkspaceWidgets(noteId, resolvedWidgets)
@@ -208,9 +224,11 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun loadMathWidgets(noteId: Long): List<MathWidget> = withContext(Dispatchers.IO) {
+    override suspend fun loadMathWidgets(noteId: Long): List<MathWidget> =
+        loadMathWidgets(noteId, activeBranchIdForOperation(noteId))
+
+    override suspend fun loadMathWidgets(noteId: Long, branchId: String): List<MathWidget> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val branchId = branchStore.activeBranchId(noteId)
             loadResolvedMathWidgets(noteId, branchId, branchPageContentStore.loadPageContents(noteId, branchId))
         }
     }
@@ -318,18 +336,22 @@ class NoteContentRepository(
 
     override fun noteContentFileStore(): NoteContentFileStore = fileStore
 
-    override suspend fun loadPageContents(noteId: Long): List<PageContentData> = withContext(Dispatchers.IO) {
+    override suspend fun loadPageContents(noteId: Long): List<PageContentData> =
+        loadPageContents(noteId, activeBranchIdForOperation(noteId))
+
+    override suspend fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             initializeEmptyNoteIfNeeded(noteId)
-            val branchId = branchStore.activeBranchId(noteId)
             branchPageContentStore.loadPageContents(noteId, branchId)
         }
     }
 
-    override suspend fun savePageContents(noteId: Long, pageContents: List<PageContentData>) {
+    override suspend fun savePageContents(noteId: Long, pageContents: List<PageContentData>) =
+        savePageContents(noteId, activeBranchIdForOperation(noteId), pageContents)
+
+    override suspend fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                val branchId = branchStore.activeBranchId(noteId)
                 branchPageContentStore.savePageContents(noteId, branchId, pageContents)
                 collectUnreferencedAssets(noteId)
             }
@@ -346,9 +368,11 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun addStandardPage(noteId: Long, insertAtPageIndex: Int?): PageOperationResult = withContext(Dispatchers.IO) {
+    override suspend fun addStandardPage(noteId: Long, insertAtPageIndex: Int?): PageOperationResult =
+        addStandardPage(noteId, activeBranchIdForOperation(noteId), insertAtPageIndex)
+
+    override suspend fun addStandardPage(noteId: Long, branchId: String, insertAtPageIndex: Int?): PageOperationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val branchId = branchStore.activeBranchId(noteId)
             val pages = branchPageContentStore.loadPageContents(noteId, branchId)
             val defaults = sharedContentStore.readPageDefaults(noteId)
             val index = (insertAtPageIndex ?: pages.size).coerceIn(0, pages.size)
@@ -367,9 +391,11 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun movePage(noteId: Long, pageId: Long, targetPageIndex: Int): PageOperationResult? = withContext(Dispatchers.IO) {
+    override suspend fun movePage(noteId: Long, pageId: Long, targetPageIndex: Int): PageOperationResult? =
+        movePage(noteId, activeBranchIdForOperation(noteId), pageId, targetPageIndex)
+
+    override suspend fun movePage(noteId: Long, branchId: String, pageId: Long, targetPageIndex: Int): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val branchId = branchStore.activeBranchId(noteId)
             val pages = branchPageContentStore.loadPageContents(noteId, branchId)
             val sourceIndex = pages.indexOfFirst { it.pageId == pageId }
             if (sourceIndex < 0) return@withLock null
@@ -382,9 +408,11 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun deletePage(noteId: Long, pageId: Long): PageOperationResult? = withContext(Dispatchers.IO) {
+    override suspend fun deletePage(noteId: Long, pageId: Long): PageOperationResult? =
+        deletePage(noteId, activeBranchIdForOperation(noteId), pageId)
+
+    override suspend fun deletePage(noteId: Long, branchId: String, pageId: Long): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val branchId = branchStore.activeBranchId(noteId)
             val pages = branchPageContentStore.loadPageContents(noteId, branchId)
             if (pages.none { it.pageId == pageId }) return@withLock null
             val remaining = pages.filterNot { it.pageId == pageId }.toMutableList()
@@ -409,9 +437,11 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun copyPage(noteId: Long, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? = withContext(Dispatchers.IO) {
+    override suspend fun copyPage(noteId: Long, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? =
+        copyPage(noteId, activeBranchIdForOperation(noteId), pageId, insertAtPageIndex)
+
+    override suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val branchId = branchStore.activeBranchId(noteId)
             val pages = branchPageContentStore.loadPageContents(noteId, branchId)
             val sourceIndex = pages.indexOfFirst { it.pageId == pageId }
             if (sourceIndex < 0) return@withLock null
@@ -705,9 +735,11 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
+    override suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
+        importPdf(noteId, activeBranchIdForOperation(noteId), sourceUri, insertAtPageIndex)
+
+    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val branchId = branchStore.activeBranchId(noteId)
             val pdfAssetsDir = fileStore.ensurePdfAssetsDir(noteId)
             val sourceFileName = try {
                 resolveSourceFileName(sourceUri)
@@ -802,9 +834,11 @@ class NoteContentRepository(
         }
     }
 
-    override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
+    override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): String? =
+        saveMathWidgets(noteId, activeBranchIdForOperation(noteId), pageIndex, widgets)
+
+    override suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): String? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val branchId = branchStore.activeBranchId(noteId)
             saveMathWidgetsLocked(noteId, branchId, pageIndex, widgets)
         }
     }

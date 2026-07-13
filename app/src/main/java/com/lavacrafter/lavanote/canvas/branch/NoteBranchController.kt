@@ -43,6 +43,9 @@ internal class NoteBranchController(
     private val strokeSelectionState: StrokeSelectionState,
     private val persistenceController: CanvasPersistenceController,
     private val historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
+    private val branchDocumentStateProvider: (String) -> CanvasDocumentState = { documentState },
+    private val onBranchActivated: (String) -> Unit = {},
+    private val onBranchDeleted: (deletedBranchId: String, fallbackBranchId: String) -> Unit = { _, _ -> },
 ) {
     private val switchMutex = Mutex()
 
@@ -109,6 +112,10 @@ internal class NoteBranchController(
             if (updatedBranches.size == currentBranches.size) {
                 return@withLock null
             }
+            val fallbackBranchId = updatedBranches.firstOrNull { it.isActive }?.branchId
+                ?: updatedBranches.firstOrNull()?.branchId
+                ?: return@withLock null
+            onBranchDeleted(branchId, fallbackBranchId)
             if (!deletingActive) {
                 documentState.applyNoteBranches(updatedBranches)
                 return@withLock NoteBranchSwitchResult(
@@ -117,9 +124,10 @@ internal class NoteBranchController(
                     pendingOperationCount = persistenceController.pendingOperationCount.get(),
                 )
             }
-            val fallbackActiveBranchId = updatedBranches.firstOrNull { it.isActive }?.branchId ?: return@withLock null
+            val fallbackActiveBranchId = fallbackBranchId
             val content = contentRepository.loadNoteBranchContent(noteId, fallbackActiveBranchId)
-            documentState.applyNoteBranchContent(content, updatedBranches)
+            branchDocumentStateProvider(fallbackActiveBranchId).applyNoteBranchContent(content, updatedBranches)
+            onBranchActivated(fallbackActiveBranchId)
             persistenceController.setPendingOperationCount(content.pendingOperationCount)
             clearTransientEditState()
             NoteBranchSwitchResult(
@@ -134,7 +142,8 @@ internal class NoteBranchController(
         val updatedBranches = contentRepository.setActiveNoteBranch(noteId, branchId)
         val activeBranchId = updatedBranches.firstOrNull { it.isActive }?.branchId ?: branchId
         val content = contentRepository.loadNoteBranchContent(noteId, activeBranchId)
-        documentState.applyNoteBranchContent(content, updatedBranches)
+        branchDocumentStateProvider(activeBranchId).applyNoteBranchContent(content, updatedBranches)
+        onBranchActivated(activeBranchId)
         persistenceController.setPendingOperationCount(content.pendingOperationCount)
         clearTransientEditState()
         return NoteBranchSwitchResult(
@@ -145,7 +154,6 @@ internal class NoteBranchController(
     }
 
     private fun clearTransientEditState() {
-        historyController.clearHistory()
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()
         historyCanvasViewProvider()?.hiddenStrokeIds = emptySet()

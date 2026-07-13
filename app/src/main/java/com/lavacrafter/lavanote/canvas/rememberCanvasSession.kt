@@ -28,6 +28,8 @@ import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.CanvasLoadController
 import com.lavacrafter.notes.canvas.history.CoalescingHistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
+import com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator
+import com.lavacrafter.notes.canvas.history.CanvasHistoryState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
@@ -73,16 +75,31 @@ internal fun rememberCanvasSession(
     onPreviewPathUpdated: (String?) -> Unit,
     scope: CoroutineScope,
     retainedDocumentState: CanvasDocumentState? = null,
+    retainedHistoryStateProvider: ((String) -> CanvasHistoryState)? = null,
+    retainedHistoryCoordinator: CanvasHistoryCoordinator? = null,
+    branchDocumentStateProvider: ((String) -> CanvasDocumentState)? = null,
+    onBranchActivated: (String) -> Unit = {},
+    onBranchDeleted: (String, String) -> Unit = { _, _ -> },
 ): CanvasSession {
     val rememberedDocumentState = rememberCanvasDocumentState(noteId)
     val documentState = retainedDocumentState ?: rememberedDocumentState
     val brushState = rememberCanvasBrushState(noteId)
     val selectionController = remember(noteId) { SelectionController() }
     val strokeSelectionState = remember(noteId) { StrokeSelectionState() }
-    val historyController = remember(noteId, documentState.drawingData, documentState.imageObjects) {
+    val localHistoryStates = remember(noteId) { mutableMapOf<String, CanvasHistoryState>() }
+    val historyCoordinator = retainedHistoryCoordinator ?: remember(noteId) { CanvasHistoryCoordinator() }
+    val historyStateProvider: (String) -> CanvasHistoryState = retainedHistoryStateProvider ?: { branchId ->
+        localHistoryStates.getOrPut(branchId) {
+            historyCoordinator.register(branchId, CanvasHistoryState())
+        }
+    }
+    val historyController = remember(noteId, documentState.drawingData, documentState.imageObjects, historyStateProvider, historyCoordinator) {
         CanvasHistoryController(
             drawingData = documentState.drawingData,
             imageObjects = documentState.imageObjects,
+            historyStateProvider = { historyStateProvider(documentState.activeNoteBranchId) },
+            currentBranchId = { documentState.activeNoteBranchId },
+            coordinator = historyCoordinator,
         )
     }
     val historyRedrawBridge = remember(noteId, historyCanvasViewProvider) {
@@ -131,6 +148,7 @@ internal fun rememberCanvasSession(
         CanvasPdfImportController(
             noteId = noteId,
             contentRepository = contentRepository,
+            currentBranchId = { documentState.activeNoteBranchId },
             flushPersistence = { persistenceController.flushForBranchMutation() },
             scope = scope,
         )
@@ -146,6 +164,7 @@ internal fun rememberCanvasSession(
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             persistenceController = persistenceController,
+            currentBranchId = { documentState.activeNoteBranchId },
             historyCanvasViewProvider = historyCanvasViewProvider,
         )
     }
@@ -182,6 +201,7 @@ internal fun rememberCanvasSession(
             documentState = documentState,
             viewportController = viewportController,
             contentRepository = contentRepository,
+            currentBranchId = { documentState.activeNoteBranchId },
             persistChanges = persistenceController::persistChanges,
         )
     }
@@ -196,6 +216,9 @@ internal fun rememberCanvasSession(
             strokeSelectionState = strokeSelectionState,
             persistenceController = persistenceController,
             historyCanvasViewProvider = historyCanvasViewProvider,
+            branchDocumentStateProvider = branchDocumentStateProvider ?: { documentState },
+            onBranchActivated = onBranchActivated,
+            onBranchDeleted = onBranchDeleted,
         )
     }
     val imageImportController = remember(noteId, contentRepository, documentState, historyController, historyCanvasViewProvider, historyRedrawScheduler, persistenceController, scope) {
@@ -217,6 +240,7 @@ internal fun rememberCanvasSession(
             state = mathState,
             documentState = documentState,
             contentRepository = contentRepository,
+            currentBranchId = { documentState.activeNoteBranchId },
             persistChanges = persistenceController::persistChanges,
             scope = scope,
         )

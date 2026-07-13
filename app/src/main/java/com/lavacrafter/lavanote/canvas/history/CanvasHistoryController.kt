@@ -34,21 +34,25 @@ internal data class HistoryMutationResult(
 internal class CanvasHistoryController(
     private val drawingData: DrawingData,
     private val imageObjects: MutableList<ImageObjectData>,
+    historyStateProvider: (() -> CanvasHistoryState)? = null,
+    private val currentBranchId: () -> String = { "default" },
+    private val coordinator: CanvasHistoryCoordinator = CanvasHistoryCoordinator(),
 ) {
+    private val fallbackHistoryState = CanvasHistoryState()
+    private val historyState: () -> CanvasHistoryState = historyStateProvider ?: { fallbackHistoryState }
     fun addUndoAction(action: HistoryAction) {
-        drawingData.undoStack.add(action)
-        while (drawingData.undoStack.size > MAX_UNDO_STEPS) {
-            drawingData.undoStack.removeAt(0)
-        }
+        coordinator.clearRedo(currentBranchId())
+        appendUndo(action)
+        coordinator.notifyDocumentChanged(currentBranchId())
     }
 
     fun clearRedo() {
-        drawingData.redoStack.clear()
+        coordinator.clearRedo(currentBranchId())
     }
 
     fun clearHistory() {
-        drawingData.undoStack.clear()
-        drawingData.redoStack.clear()
+        historyState().undoStack.clear()
+        historyState().redoStack.clear()
     }
 
     fun removeStrokeById(id: Int) {
@@ -68,10 +72,8 @@ internal class CanvasHistoryController(
 
     fun performUndo(): HistoryMutationResult? {
         synchronized(drawingData.lock) {
-            if (drawingData.undoStack.isEmpty()) {
-                return null
-            }
-            val action = drawingData.undoStack.removeAt(drawingData.undoStack.size - 1)
+            val state = historyState()
+            val action = popLastValid(state.undoStack, ::canUndo) ?: return null
             val result = when (action) {
                 is HistoryAction.AddStroke -> {
                     removeStrokeById(action.stroke.id)
@@ -111,17 +113,16 @@ internal class CanvasHistoryController(
                     HistoryMutationResult(imageObjectsChanged = true)
                 }
             }
-            drawingData.redoStack.add(action)
+            state.redoStack.add(action)
+            coordinator.notifyDocumentChanged(currentBranchId())
             return result
         }
     }
 
     fun performRedo(): HistoryMutationResult? {
         synchronized(drawingData.lock) {
-            if (drawingData.redoStack.isEmpty()) {
-                return null
-            }
-            val action = drawingData.redoStack.removeAt(drawingData.redoStack.size - 1)
+            val state = historyState()
+            val action = popLastValid(state.redoStack, ::canRedo) ?: return null
             val result = when (action) {
                 is HistoryAction.AddStroke -> {
                     drawingData.strokes.add(action.stroke)
@@ -161,9 +162,45 @@ internal class CanvasHistoryController(
                     HistoryMutationResult(imageObjectsChanged = true)
                 }
             }
-            addUndoAction(action)
+            appendUndo(action)
+            coordinator.notifyDocumentChanged(currentBranchId())
             return result
         }
+    }
+
+    private fun appendUndo(action: HistoryAction) {
+        val undoStack = historyState().undoStack
+        undoStack.add(action)
+        while (undoStack.size > MAX_UNDO_STEPS) undoStack.removeAt(0)
+    }
+
+    private fun popLastValid(
+        stack: MutableList<HistoryAction>,
+        isValid: (HistoryAction) -> Boolean,
+    ): HistoryAction? {
+        while (stack.isNotEmpty()) {
+            val action = stack.removeAt(stack.lastIndex)
+            if (isValid(action)) return action
+        }
+        return null
+    }
+
+    private fun canUndo(action: HistoryAction): Boolean = when (action) {
+        is HistoryAction.AddStroke -> drawingData.strokes.any { it.id == action.stroke.id }
+        is HistoryAction.RemoveStrokes -> action.strokes.none { removed -> drawingData.strokes.any { it.id == removed.id } }
+        is HistoryAction.ReplaceStrokes -> action.added.all { added -> drawingData.strokes.any { it.id == added.id } }
+        is HistoryAction.AddImageObject -> imageObjects.any { it.id == action.imageObject.id }
+        is HistoryAction.RemoveImageObjects -> action.imageObjects.none { removed -> imageObjects.any { it.id == removed.id } }
+        is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.after.id }
+    }
+
+    private fun canRedo(action: HistoryAction): Boolean = when (action) {
+        is HistoryAction.AddStroke -> drawingData.strokes.none { it.id == action.stroke.id }
+        is HistoryAction.RemoveStrokes -> action.strokes.any { removed -> drawingData.strokes.any { it.id == removed.id } }
+        is HistoryAction.ReplaceStrokes -> action.removed.all { removed -> drawingData.strokes.any { it.id == removed.id } }
+        is HistoryAction.AddImageObject -> imageObjects.none { it.id == action.imageObject.id }
+        is HistoryAction.RemoveImageObjects -> action.imageObjects.any { removed -> imageObjects.any { it.id == removed.id } }
+        is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.before.id }
     }
 
     private fun replaceImageObject(updated: ImageObjectData) {

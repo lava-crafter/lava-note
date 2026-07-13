@@ -35,6 +35,8 @@ import kotlinx.serialization.protobuf.ProtoBuf
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
+enum class WorkspaceBackAction { CloseFocusedTab, CloseWorkspace }
+
 class AppPreferences(private val context: Context) {
 
     companion object {
@@ -45,6 +47,7 @@ class AppPreferences(private val context: Context) {
         val BRUSH_SETTINGS = stringPreferencesKey("brush_settings")
         val TOOLBAR_CONFIG = stringPreferencesKey("toolbar_config")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
+        val WORKSPACE_BACK_ACTION = stringPreferencesKey("workspace_back_action")
     }
 
     val isStylusOnly: Flow<Boolean> = context.dataStore.data
@@ -81,6 +84,12 @@ class AppPreferences(private val context: Context) {
         .map { preferences ->
             preferences[ACCENT_COLOR] ?: "#1976D2"
         }
+
+    val workspaceBackAction: Flow<WorkspaceBackAction?> = context.dataStore.data.map { preferences ->
+        preferences[WORKSPACE_BACK_ACTION]?.let { stored ->
+            WorkspaceBackAction.entries.firstOrNull { it.name == stored }
+        }
+    }
 
     suspend fun setStylusOnly(enabled: Boolean) {
         context.dataStore.edit { preferences ->
@@ -121,6 +130,13 @@ class AppPreferences(private val context: Context) {
     suspend fun setAccentColor(color: String) {
         context.dataStore.edit { preferences ->
             preferences[ACCENT_COLOR] = color
+        }
+    }
+
+    suspend fun setWorkspaceBackAction(action: WorkspaceBackAction?) {
+        context.dataStore.edit { preferences ->
+            if (action == null) preferences.remove(WORKSPACE_BACK_ACTION)
+            else preferences[WORKSPACE_BACK_ACTION] = action.name
         }
     }
 
