@@ -66,9 +66,16 @@ class NoteLibraryBackupServiceTest {
     fun exportAndImportRoundTripPreservesMetadataAndRebasesPreviewPath() = runBlocking {
         val sourceDao = sourceDatabase.noteDao()
         val sourceFileStore = NoteContentFileStore(context, sourceNotesRoot)
-        val sourceParentFolderId = sourceDao.insertFolder(FolderEntity(name = "Parent", iconName = "work"))
+        val sourceParentFolderId = sourceDao.insertFolder(
+            FolderEntity(name = "Parent", iconName = "work", iconColor = "#D32F2F"),
+        )
         val sourceChildFolderId = sourceDao.insertFolder(
-            FolderEntity(name = "Child", parentId = sourceParentFolderId, iconName = "school")
+            FolderEntity(
+                name = "Child",
+                parentId = sourceParentFolderId,
+                iconName = "school",
+                iconColor = "#00897B",
+            )
         )
         val sourceNoteId = sourceDao.insertNote(
             NoteEntity(
@@ -138,6 +145,8 @@ class NoteLibraryBackupServiceTest {
         assertEquals(importedParent.id, importedChild.parentId)
         assertEquals("work", importedParent.iconName)
         assertEquals("school", importedChild.iconName)
+        assertEquals("#D32F2F", importedParent.iconColor)
+        assertEquals("#00897B", importedChild.iconColor)
 
         val importedNotes = targetDao.getAllNotesSnapshot()
         assertEquals(3, importedNotes.size)

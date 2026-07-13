@@ -227,6 +227,7 @@ internal class SelectionSessionController(
         onBeginSelectionMoveOrTransform: (SelectionHandle, Offset) -> Unit,
         onSelectImageObject: (ImageObjectData) -> Unit,
         onBeginNewLasso: (Offset, Int) -> Unit,
+        onAppendLassoPoint: (Offset) -> Unit,
         onTransformingMove: (Offset) -> Unit,
         onFinalizeLassoSelection: () -> Unit,
         onCommitSelectionTransform: () -> Unit,
@@ -243,7 +244,20 @@ internal class SelectionSessionController(
             else -> actionIndex
         }
 
-        if (!isAllowedLassoInput(event, toolCheckIndex, selectedToolIsLasso, palmRejectionEnabled, isSamsungSpenLike)) {
+        if (activePointerId != -1 && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            // Keep the validated stylus gesture active when a palm or another pointer touches
+            // the screen. Switching to the new pointer leaves the lasso at its initial point.
+            return true
+        }
+
+        val continuingActiveGesture = shouldContinueActiveLassoGesture(
+            actionMasked = event.actionMasked,
+            activePointerId = activePointerId,
+            activePointerIndex = event.findPointerIndex(activePointerId),
+        )
+        if (!continuingActiveGesture &&
+            !isAllowedLassoInput(event, toolCheckIndex, selectedToolIsLasso, palmRejectionEnabled, isSamsungSpenLike)
+        ) {
             return false
         }
 
@@ -292,7 +306,7 @@ internal class SelectionSessionController(
                     if (pointerIndex != -1) {
                         val movePoint = screenToDocument(Offset(event.getX(pointerIndex), event.getY(pointerIndex)))
                         when (selectionController.mode) {
-                            SelectionMode.LASSOING -> appendLassoPoint(movePoint)
+                            SelectionMode.LASSOING -> onAppendLassoPoint(movePoint)
                             SelectionMode.TRANSFORMING -> {
                                 val gestureStart = selectionController.gestureStart
                                 if (gestureStart != null) {
@@ -386,4 +400,15 @@ internal class SelectionSessionController(
             bounds = bounds,
         )
     }
+}
+
+internal fun shouldContinueActiveLassoGesture(
+    actionMasked: Int,
+    activePointerId: Int,
+    activePointerIndex: Int,
+): Boolean {
+    if (activePointerId == -1) {
+        return false
+    }
+    return actionMasked == MotionEvent.ACTION_CANCEL || activePointerIndex != -1
 }

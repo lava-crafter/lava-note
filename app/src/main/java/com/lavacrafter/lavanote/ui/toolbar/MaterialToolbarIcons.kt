@@ -8,6 +8,27 @@ import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.unit.dp
 
 private var materialLassoSelect: ImageVector? = null
+private var materialInkEraser: ImageVector? = null
+
+val MaterialInkEraser: ImageVector
+    get() {
+        materialInkEraser?.let { return it }
+
+        return ImageVector.Builder(
+            name = "MaterialInkEraser",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                fill = SolidColor(Color.Black),
+                pathData = PathParser().parsePathString(
+                    "M16.24 3.56a2 2 0 0 0-2.83 0L3.56 13.41a2 2 0 0 0 0 2.83L7.32 20H12l8.44-8.44a2 2 0 0 0 0-2.83l-4.2-5.17ZM10.83 18H8.15l-3.18-3.18 4.38-4.38L14.91 16l-4.08 2Zm5.49-3.49-5.56-5.56 4.07-4.07 4.76 4.76-3.27 4.87ZM13 20h8v-2h-6l-2 2Z"
+                ).toNodes(),
+            )
+        }.build().also { materialInkEraser = it }
+    }
 
 val MaterialLassoSelect: ImageVector
     get() {

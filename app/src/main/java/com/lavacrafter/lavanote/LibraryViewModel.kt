@@ -56,7 +56,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _selectedFolderId.value = folderId
     }
 
-    fun addFolder(name: String, parentId: Long? = null, iconName: String = "folder") {
+    fun addFolder(
+        name: String,
+        parentId: Long? = null,
+        iconName: String = "folder",
+        iconColor: String = "#1976D2",
+    ) {
         val trimmedName = name.trim()
         if (trimmedName.isBlank()) {
             return
@@ -67,6 +72,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     name = trimmedName,
                     parentId = parentId,
                     iconName = iconName.takeIf { it.isNotBlank() } ?: "folder",
+                    iconColor = iconColor.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#1976D2",
                 )
             )
         }

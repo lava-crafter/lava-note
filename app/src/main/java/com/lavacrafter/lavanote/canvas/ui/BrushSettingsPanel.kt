@@ -140,7 +140,7 @@ internal fun BrushSettingsPanel(
     onClose: () -> Unit
 ) {
     val configuration = LocalConfiguration.current
-    val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(240.dp, 560.dp)
+    val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(280.dp, 760.dp)
     val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(320.dp)
     val useStackedLayout = panelMaxWidth < 420.dp
     val presets = when (toolType) {
@@ -172,7 +172,7 @@ internal fun BrushSettingsPanel(
 
     Column(
         modifier = Modifier
-            .widthIn(max = panelMaxWidth)
+            .width(panelMaxWidth)
             .heightIn(max = panelMaxHeight)
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
@@ -267,7 +267,7 @@ internal fun BrushSettingsPanel(
             }
         } else {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                Column(modifier = Modifier.width(132.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.width(156.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("笔刷", fontSize = 12.sp)
                     presets.forEach { preset ->
                         BrushPresetChip(

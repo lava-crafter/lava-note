@@ -15,6 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Note
@@ -66,7 +68,7 @@ fun AppSidebar(
     selectedFolderId: Long?,
     isExpanded: Boolean,
     onFolderSelected: (Long?) -> Unit,
-    onAddFolder: (String, Long?, String) -> Unit,
+    onAddFolder: (String, Long?, String, String) -> Unit,
     onSettingsClick: () -> Unit
 ) {
     var showAddFolderDialog by remember { mutableStateOf(false) }
@@ -167,7 +169,11 @@ fun AppSidebar(
                             if (isExpanded && node.depth > 0) {
                                 Spacer(modifier = Modifier.width((node.depth * 14).dp))
                             }
-                            Icon(folderIconOption(folder.iconName).icon, contentDescription = null)
+                            Icon(
+                                folderIconOption(folder.iconName).icon,
+                                contentDescription = null,
+                                tint = folderIconColor(folder.iconColor),
+                            )
                         }
                     },
                     badge = {
@@ -209,8 +215,8 @@ fun AppSidebar(
             folders = folders,
             initialParentId = addFolderParentId,
             onDismiss = { showAddFolderDialog = false },
-            onAddFolder = { name, parentId, iconName ->
-                onAddFolder(name, parentId, iconName)
+            onAddFolder = { name, parentId, iconName, iconColor ->
+                onAddFolder(name, parentId, iconName, iconColor)
                 showAddFolderDialog = false
             },
         )
@@ -222,11 +228,12 @@ private fun AddFolderDialog(
     folders: List<FolderEntity>,
     initialParentId: Long?,
     onDismiss: () -> Unit,
-    onAddFolder: (String, Long?, String) -> Unit,
+    onAddFolder: (String, Long?, String, String) -> Unit,
 ) {
     var newFolderName by remember { mutableStateOf("") }
     var selectedParentId by remember(initialParentId) { mutableStateOf(initialParentId) }
     var selectedIconName by remember { mutableStateOf(DEFAULT_FOLDER_ICON_NAME) }
+    var selectedIconColor by remember { mutableStateOf(DEFAULT_FOLDER_ICON_COLOR) }
     val folderTree = remember(folders) { buildFolderTree(folders) }
     val trimmedName = newFolderName.trim()
 
@@ -269,7 +276,12 @@ private fun AddFolderDialog(
                             selected = selectedParentId == node.folder.id,
                             onClick = { selectedParentId = node.folder.id },
                         )
-                        Icon(folderIconOption(node.folder.iconName).icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(
+                            folderIconOption(node.folder.iconName).icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = folderIconColor(node.folder.iconColor),
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(node.folder.name)
                     }
@@ -282,8 +294,36 @@ private fun AddFolderDialog(
                                 FilterChip(
                                     selected = selectedIconName == option.name,
                                     onClick = { selectedIconName = option.name },
-                                    label = { Text(option.label) },
-                                    leadingIcon = { Icon(option.icon, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    label = {},
+                                    leadingIcon = {
+                                        Icon(
+                                            option.icon,
+                                            contentDescription = option.label,
+                                            modifier = Modifier.size(22.dp),
+                                            tint = folderIconColor(selectedIconColor),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                Text("Color", style = MaterialTheme.typography.labelMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FolderIconColors.chunked(4).forEach { colors ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            colors.forEach { colorValue ->
+                                FilterChip(
+                                    selected = selectedIconColor == colorValue,
+                                    onClick = { selectedIconColor = colorValue },
+                                    label = {},
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .background(folderIconColor(colorValue), CircleShape),
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -293,7 +333,7 @@ private fun AddFolderDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onAddFolder(trimmedName, selectedParentId, selectedIconName) },
+                onClick = { onAddFolder(trimmedName, selectedParentId, selectedIconName, selectedIconColor) },
                 enabled = trimmedName.isNotBlank(),
             ) {
                 Text("Create")

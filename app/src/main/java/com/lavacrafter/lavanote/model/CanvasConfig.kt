@@ -56,18 +56,18 @@ fun CanvasConfig.toPreferenceValue(): String = "${format.name}$CANVAS_PREF_DELIM
 
 fun canvasConfigFromPreference(value: String?): CanvasConfig {
     if (value.isNullOrBlank()) {
-        return CanvasConfig()
+        return CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT)
     }
 
     val parts = value.split(CANVAS_PREF_DELIMITER)
     if (parts.size != 2) {
-        return CanvasConfig()
+        return CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT)
     }
 
     val format = try {
         CanvasFormat.valueOf(parts[0])
     } catch (_: IllegalArgumentException) {
-        CanvasFormat.INFINITE
+        CanvasFormat.A4
     }
 
     val orientation = try {

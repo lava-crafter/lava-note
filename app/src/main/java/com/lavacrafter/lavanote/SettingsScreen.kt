@@ -239,7 +239,7 @@ private fun SettingsMainScreen(
 }
 
 private val defaultCanvasOptions = listOf(
-    "Infinite" to CanvasConfig(),
+    "Infinite" to CanvasConfig(CanvasFormat.INFINITE, CanvasOrientation.PORTRAIT),
     "A4 (Portrait)" to CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
     "A4 (Landscape)" to CanvasConfig(CanvasFormat.A4, CanvasOrientation.LANDSCAPE),
     "US Letter (Portrait)" to CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.PORTRAIT),

@@ -28,16 +28,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,7 +86,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.canvas.input.EraserRadius
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
@@ -202,7 +205,6 @@ internal data class CanvasOverlayUiState(
 @Composable
 internal fun BoxScope.CanvasOverlayLayer(
     state: CanvasOverlayUiState,
-    onDismissSelectionMenu: () -> Unit,
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
     onDeleteSelection: () -> Unit,
@@ -306,16 +308,18 @@ internal fun BoxScope.CanvasOverlayLayer(
                     androidx.compose.ui.unit.IntOffset(menuAnchor.x.toInt(), menuAnchor.y.toInt())
                 }
         ) {
-            DropdownMenu(
-                expanded = true,
-                onDismissRequest = onDismissSelectionMenu,
-                offset = androidx.compose.ui.unit.DpOffset(0.dp, 0.dp),
-                properties = PopupProperties(focusable = true)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+                shadowElevation = 6.dp,
             ) {
                 val imageSelected = selectedImageObjectId != null
-                DropdownMenuItem(text = { Text("剪切") }, onClick = onCutSelection, enabled = !imageSelected)
-                DropdownMenuItem(text = { Text("复制") }, onClick = onCopySelection, enabled = !imageSelected)
-                DropdownMenuItem(text = { Text("删除") }, onClick = onDeleteSelection)
+                Row(modifier = Modifier.padding(horizontal = 4.dp)) {
+                    TextButton(onClick = onCutSelection, enabled = !imageSelected) { Text("剪切") }
+                    TextButton(onClick = onCopySelection, enabled = !imageSelected) { Text("复制") }
+                    TextButton(onClick = onDeleteSelection) { Text("删除") }
+                }
             }
         }
     }
@@ -340,7 +344,7 @@ internal fun BoxScope.CanvasOverlayLayer(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(280.dp),
-            color = ComposeColor(0xFFF7F7F8)
+            color = MaterialTheme.colorScheme.surface
         ) {
             CanvasSidebar(
                 mode = sidebarMode,
@@ -389,9 +393,13 @@ internal fun BoxScope.CanvasOverlayLayer(
         modifier = Modifier
             .align(Alignment.TopStart)
             .padding(top = 12.dp, start = 12.dp)
-            .background(ComposeColor(0xFFF7F7F8).copy(alpha = 0.6f), CircleShape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape)
     ) {
-        Icon(Icons.Default.GridView, contentDescription = "Toggle Sidebar", tint = ComposeColor(0xFF202124))
+        Icon(
+            Icons.Default.GridView,
+            contentDescription = "Toggle Sidebar",
+            tint = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -786,7 +794,19 @@ private fun PageDefaultsDialog(
     if (!visible) return
     var widthText by remember(defaults) { mutableStateOf(defaults.defaultPageSize.width.toString()) }
     var heightText by remember(defaults) { mutableStateOf(defaults.defaultPageSize.height.toString()) }
-    var selectedKind by remember(defaults) { mutableStateOf(defaults.defaultBackground.kind) }
+    var selectedSizeLabel by remember(defaults) {
+        mutableStateOf(
+            PageSizePresets.firstOrNull {
+                it.width == defaults.defaultPageSize.width && it.height == defaults.defaultPageSize.height
+            }?.label ?: "Custom",
+        )
+    }
+    var selectedKind by remember(defaults) {
+        mutableStateOf(
+            defaults.defaultBackground.kind.takeIf { it in AllowedDefaultPageTemplates }
+                ?: PageBackgroundKind.DOT,
+        )
+    }
     val width = widthText.toFloatOrNull()
     val height = heightText.toFloatOrNull()
     val valid = width != null && height != null && width.isFinite() && height.isFinite() && width > 0f && height > 0f
@@ -794,22 +814,48 @@ private fun PageDefaultsDialog(
         onDismissRequest = { if (enabled) onDismiss() },
         title = { Text("New page defaults") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text("Only future standard pages use these values. Existing pages are unchanged.")
-                OutlinedTextField(
-                    value = widthText,
-                    onValueChange = { widthText = it },
-                    label = { Text("Default width (canvas px)") },
-                    singleLine = true,
+                Text("Size", style = MaterialTheme.typography.labelLarge)
+                PageSizePresets.forEach { preset ->
+                    TextButton(
+                        onClick = {
+                            selectedSizeLabel = preset.label
+                            widthText = preset.width.toString()
+                            heightText = preset.height.toString()
+                        },
+                        enabled = enabled,
+                    ) {
+                        Text(if (preset.label == selectedSizeLabel) "✓ ${preset.label}" else preset.label)
+                    }
+                }
+                TextButton(
+                    onClick = { selectedSizeLabel = "Custom" },
                     enabled = enabled,
-                )
-                OutlinedTextField(
-                    value = heightText,
-                    onValueChange = { heightText = it },
-                    label = { Text("Default height (canvas px)") },
-                    singleLine = true,
-                    enabled = enabled,
-                )
+                ) {
+                    Text(if (selectedSizeLabel == "Custom") "✓ Custom" else "Custom")
+                }
+                if (selectedSizeLabel == "Custom") {
+                    OutlinedTextField(
+                        value = widthText,
+                        onValueChange = { widthText = it },
+                        label = { Text("Default width (canvas px)") },
+                        singleLine = true,
+                        enabled = enabled,
+                    )
+                    OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { heightText = it },
+                        label = { Text("Default height (canvas px)") },
+                        singleLine = true,
+                        enabled = enabled,
+                    )
+                }
                 PageTemplatePicker(selectedKind = selectedKind, enabled = enabled, onSelected = { selectedKind = it })
             }
         },
@@ -839,11 +885,9 @@ private fun PageTemplatePicker(
     Column {
         Text("Template", style = MaterialTheme.typography.labelLarge)
         listOf(
-            PageBackgroundKind.BLANK to "Blank",
+            PageBackgroundKind.DOT to "Dots",
             PageBackgroundKind.LINED to "Lined",
-            PageBackgroundKind.GRID to "Grid",
-            PageBackgroundKind.DOT to "Dot",
-            PageBackgroundKind.CORNELL to "Cornell",
+            PageBackgroundKind.GRID to "Graph",
         ).forEach { (kind, label) ->
             TextButton(onClick = { onSelected(kind) }, enabled = enabled) {
                 Text(if (kind == selectedKind) "✓ $label" else label)
@@ -851,3 +895,24 @@ private fun PageTemplatePicker(
         }
     }
 }
+
+private data class PageSizePreset(
+    val label: String,
+    val width: Float,
+    val height: Float,
+)
+
+private val PageSizePresets = listOf(
+    PageSizePreset("A4 portrait", 794f, 1123f),
+    PageSizePreset("A4 landscape", 1123f, 794f),
+    PageSizePreset("US Letter portrait", 816f, 1056f),
+    PageSizePreset("US Letter landscape", 1056f, 816f),
+    PageSizePreset("US Legal portrait", 816f, 1344f),
+    PageSizePreset("US Legal landscape", 1344f, 816f),
+)
+
+private val AllowedDefaultPageTemplates = setOf(
+    PageBackgroundKind.DOT,
+    PageBackgroundKind.LINED,
+    PageBackgroundKind.GRID,
+)

@@ -23,6 +23,8 @@ import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasFormat
+import com.lavacrafter.notes.model.CanvasOrientation
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
@@ -37,9 +39,9 @@ data class SettingsUiState(
     val isStylusOnly: Boolean = false,
     val isDarkMode: Boolean = false,
     val gridType: String = "Graph",
-    val defaultCanvasConfig: CanvasConfig = CanvasConfig(),
+    val defaultCanvasConfig: CanvasConfig = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
     val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
-    val accentColor: String = "#5F6368",
+    val accentColor: String = "#1976D2",
     val isBackupBusy: Boolean = false,
     val backupStatusMessage: String? = null,
 )

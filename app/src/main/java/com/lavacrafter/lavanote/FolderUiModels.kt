@@ -28,9 +28,20 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
 import com.lavacrafter.notes.data.FolderEntity
 
 internal const val DEFAULT_FOLDER_ICON_NAME = "folder"
+internal const val DEFAULT_FOLDER_ICON_COLOR = "#1976D2"
+
+internal val FolderIconColors = listOf(
+    "#1976D2", "#0288D1", "#00897B", "#43A047",
+    "#F9A825", "#EF6C00", "#D32F2F", "#7B1FA2",
+)
+
+internal fun folderIconColor(value: String?): Color = runCatching {
+    Color(android.graphics.Color.parseColor(value))
+}.getOrDefault(Color(0xFF1976D2))
 
 internal data class FolderIconOption(
     val name: String,
