@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -67,6 +68,7 @@ internal fun WorkspaceRoute(
     val paneBounds = remember { mutableStateMapOf<PaneId, Rect>() }
     var workspaceBounds by remember { mutableStateOf(Rect.Zero) }
     var drag by remember { mutableStateOf<WorkspaceNoteDrag?>(null) }
+    var workspaceChromeContent by remember { mutableStateOf<(@Composable BoxScope.() -> Unit)?>(null) }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -166,7 +168,9 @@ internal fun WorkspaceRoute(
             onDrag = { pointer -> drag = drag?.copy(pointer = pointer) },
             onDragEnd = { finishDrag(commit = true) },
             onDragCancel = { finishDrag(commit = false) },
+            onWorkspaceChromeContent = { workspaceChromeContent = it },
         )
+        workspaceChromeContent?.invoke(this)
         WorkspaceTabBar(
             state = state,
             collapsed = state.isTabBarCollapsed,

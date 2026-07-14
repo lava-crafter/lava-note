@@ -3,6 +3,7 @@ package com.lavacrafter.notes.workspace.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,12 +52,13 @@ internal fun WorkspaceLayoutHost(
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
     onDragCancel: () -> Unit,
+    onWorkspaceChromeContent: ((@Composable BoxScope.() -> Unit)?) -> Unit,
 ) {
     when (node) {
         is WorkspaceLayoutNode.Pane -> WorkspacePaneHost(
             node.paneId, state, workspaceViewModel, strokeManager, contentRepository, appPreferences,
             noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
-            onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
+            onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel, onWorkspaceChromeContent,
         )
         is WorkspaceLayoutNode.Split -> BoxWithConstraints(Modifier.fillMaxSize()) {
             val extentPx = with(LocalDensity.current) {
@@ -66,14 +68,14 @@ internal fun WorkspaceLayoutHost(
                 WorkspaceLayoutHost(
                     node.first, WorkspaceLayoutPath(path.childIndices + 0), state, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
-                    onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
+                    onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel, onWorkspaceChromeContent,
                 )
             }
             val second: @Composable () -> Unit = {
                 WorkspaceLayoutHost(
                     node.second, WorkspaceLayoutPath(path.childIndices + 1), state, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
-                    onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
+                    onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel, onWorkspaceChromeContent,
                 )
             }
             if (node.orientation == SplitOrientation.Horizontal) {

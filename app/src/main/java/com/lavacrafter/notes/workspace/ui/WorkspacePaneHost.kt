@@ -2,6 +2,7 @@ package com.lavacrafter.notes.workspace.ui
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -12,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
@@ -52,6 +54,7 @@ internal fun WorkspacePaneHost(
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
     onDragCancel: () -> Unit,
+    onWorkspaceChromeContent: ((@Composable BoxScope.() -> Unit)?) -> Unit,
 ) {
     val pane = state.panes[paneId] ?: return
     val noteId = pane.activeNoteId
@@ -61,6 +64,7 @@ internal fun WorkspacePaneHost(
     Box(
         Modifier
             .fillMaxSize()
+            .clipToBounds()
             .onGloballyPositioned { onPaneBounds(paneId, it.boundsInRoot()) }
             .border(if (focused) 3.dp else 1.dp, color.copy(alpha = if (focused) 0.95f else 0.35f)),
     ) {
@@ -135,6 +139,8 @@ internal fun WorkspacePaneHost(
                         applySystemBarsInsets = false,
                         manageWindowExperience = false,
                         keepSidebarComposed = retainedPane.sidebarDragSourceRetained,
+                        hostWorkspaceChrome = true,
+                        onWorkspaceChromeContent = onWorkspaceChromeContent,
                         onDocumentInteractionStart = {
                             workspaceViewModel.focusPane(paneId)
                             scope.launch { contentRepository.setActiveNoteBranch(noteId, viewState.activeBranchId) }

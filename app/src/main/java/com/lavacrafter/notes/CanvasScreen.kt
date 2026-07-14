@@ -77,6 +77,7 @@ import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
 import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayTouchInput
 import com.lavacrafter.notes.canvas.selection.rememberCanvasSelectionSession
 import com.lavacrafter.notes.canvas.ui.CanvasChromeLayer
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
@@ -137,6 +138,8 @@ internal fun CanvasScreen(
     applySystemBarsInsets: Boolean = true,
     manageWindowExperience: Boolean = true,
     keepSidebarComposed: Boolean = false,
+    hostWorkspaceChrome: Boolean = false,
+    onWorkspaceChromeContent: ((@Composable BoxScope.() -> Unit)?) -> Unit = {},
     onDocumentInteractionStart: () -> Unit = {},
 ) {
     // --- State Management ---
@@ -169,6 +172,7 @@ internal fun CanvasScreen(
         initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
     )
     val canvasUiState = retainedCanvasUiState ?: rememberedCanvasUiState
+    val effectiveToolbarConfig = toolbarConfig
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
@@ -1614,12 +1618,17 @@ internal fun CanvasScreen(
                     }
                 },
                 notesContent = notesSidebarContent,
+                showSidebarToggle = !hostWorkspaceChrome,
             )
         },
         chromeLayer = {
-            if (!showWorkspaceChrome) return@CanvasRouteSlots
+            if (!showWorkspaceChrome) {
+                if (hostWorkspaceChrome) SideEffect { onWorkspaceChromeContent(null) }
+                return@CanvasRouteSlots
+            }
+            val workspaceChrome: @Composable BoxScope.() -> Unit = {
             val toolbarActions = rememberCanvasToolbarActions(
-                toolbarConfig = toolbarConfig,
+                toolbarConfig = effectiveToolbarConfig,
                 onToolbarConfigChange = { newConfig ->
                     scope.launch { appPreferences.setToolbarConfig(newConfig) }
                 },
@@ -1704,10 +1713,14 @@ internal fun CanvasScreen(
                 dialogActions = dialogActions,
             )
 
+            CanvasSidebarToggle(
+                sidebarVisible = toolbarRouteBindings.sidebarVisible,
+                onSidebarVisibleChange = { toolbarRouteBindings.sidebarVisible = it },
+            )
             CanvasChromeLayer(
                 controller = canvasController,
                 toolbarUiState = CanvasRouteLayerStateFactory.toolbar(
-                    toolbarConfig = toolbarConfig,
+                    toolbarConfig = effectiveToolbarConfig,
                     routeBindings = toolbarRouteBindings,
                     brushState = brushState,
                     pdfImportInFlight = pdfImport.inFlight,
@@ -1761,6 +1774,16 @@ internal fun CanvasScreen(
             when {
                 noteLoading -> CanvasBlockingStatusOverlay("正在加载笔记...")
                 pdfImport.inFlight -> CanvasBlockingStatusOverlay("正在导入 PDF...")
+            }
+            }
+            if (hostWorkspaceChrome) {
+                val latestWorkspaceChrome by rememberUpdatedState(workspaceChrome)
+                val hostedWorkspaceChrome: @Composable BoxScope.() -> Unit = remember {
+                    { latestWorkspaceChrome() }
+                }
+                SideEffect { onWorkspaceChromeContent(hostedWorkspaceChrome) }
+            } else {
+                workspaceChrome()
             }
         },
     )

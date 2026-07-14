@@ -228,6 +228,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
+    showSidebarToggle: Boolean = true,
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
@@ -393,12 +394,25 @@ internal fun BoxScope.CanvasOverlayLayer(
         }
     }
 
+    if (showSidebarToggle) {
+        CanvasSidebarToggle(
+            sidebarVisible = sidebarVisible,
+            onSidebarVisibleChange = onSidebarVisibleChange,
+        )
+    }
+}
+
+@Composable
+internal fun BoxScope.CanvasSidebarToggle(
+    sidebarVisible: Boolean,
+    onSidebarVisibleChange: (Boolean) -> Unit,
+) {
     IconButton(
         onClick = { onSidebarVisibleChange(!sidebarVisible) },
         modifier = Modifier
             .align(Alignment.TopStart)
             .padding(top = 12.dp, start = 12.dp)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape),
     ) {
         Icon(
             Icons.Default.GridView,
