@@ -105,7 +105,7 @@ See `docs/performance.md` and `docs/testing.md`.
 ## Notes
 
 - `CanvasScreen` is still the main coordinator, but canvas state and layers are already split out.
-- Current storage uses `page_content.bin`, `branches.bin`, branch snapshots, `math_snapshot.bin`, `preview.png`, `pdf/`, and `images/`.
+- Current storage uses branch-local `page_content.bin`, stroke/image/math-embed branch payloads, note-owned math workspace data, `branches.bin`, `preview.png`, `pdf/`, and `images/`.
 - PDF rendering and annotation rendering should stay independent.
 
 ## Documentation index

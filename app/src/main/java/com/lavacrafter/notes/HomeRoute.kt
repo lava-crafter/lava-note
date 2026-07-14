@@ -1,0 +1,168 @@
+package com.lavacrafter.notes
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.data.NoteEntity
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeRoute(
+    onNavigateToCanvas: (Long) -> Unit,
+    onNavigateToSettings: () -> Unit,
+    windowWidthSizeClass: WindowWidthSizeClass,
+    viewModel: LibraryViewModel,
+) {
+    val folders by viewModel.folders.collectAsState()
+    val notes by viewModel.notes.collectAsState()
+    val selectedFolderId by viewModel.selectedFolderId.collectAsState()
+    val scope = rememberCoroutineScope()
+    var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
+    var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
+    var showCreateNoteDialog by remember { mutableStateOf(false) }
+    var showFolderPicker by remember { mutableStateOf(false) }
+    var folderPickerMode by remember { mutableStateOf(PickerMode.Move) }
+
+    HomeSidebar(
+        folders = folders,
+        selectedFolderId = selectedFolderId,
+        windowWidthSizeClass = windowWidthSizeClass,
+        onFolderSelected = viewModel::selectFolder,
+        onAddFolder = viewModel::addFolder,
+        onSettingsClick = onNavigateToSettings,
+    ) { onToggleSidebar ->
+        Scaffold(
+            topBar = {
+                LargeTopAppBar(
+                    title = { Text(homeTitle(selectedFolderId, folders)) },
+                    navigationIcon = {
+                        IconButton(onClick = onToggleSidebar) {
+                            Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar")
+                        }
+                    },
+                    colors = TopAppBarDefaults.largeTopAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            },
+            floatingActionButton = {
+                FloatingActionButton(onClick = { showCreateNoteDialog = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "New Note")
+                }
+            },
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .padding(padding)
+                    .background(MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    NoteGrid(
+                        notes = notes,
+                        onNoteClick = { note ->
+                            if (note.deletedAt == null) onNavigateToCanvas(note.id)
+                        },
+                        onNoteLongClick = { noteForOptions = it },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
+                }
+            }
+        }
+    }
+
+    noteForOptions?.let { note ->
+        NoteOptionsDialog(
+            note = note,
+            onDismiss = { noteForOptions = null },
+            onDuplicate = { viewModel.duplicateNote(note); noteForOptions = null },
+            onRename = { noteForRename = note; noteForOptions = null },
+            onDelete = { viewModel.deleteNote(note); noteForOptions = null },
+            onRestore = { viewModel.restoreNote(note); noteForOptions = null },
+            onMove = { folderPickerMode = PickerMode.Move; showFolderPicker = true },
+            onCopy = { folderPickerMode = PickerMode.Copy; showFolderPicker = true },
+        )
+    }
+
+    if (showCreateNoteDialog) {
+        NoteNameDialog(
+            title = "New Note",
+            initialName = "New Note",
+            confirmLabel = "Create",
+            onDismiss = { showCreateNoteDialog = false },
+            onConfirm = { noteTitle ->
+                showCreateNoteDialog = false
+                scope.launch {
+                    val targetFolderId = selectedFolderId?.takeIf { it >= 0L }
+                    viewModel.createNote(noteTitle, targetFolderId).collect(onNavigateToCanvas)
+                }
+            },
+        )
+    }
+
+    noteForRename?.let { note ->
+        NoteNameDialog(
+            title = "Rename Note",
+            initialName = note.title,
+            confirmLabel = "Rename",
+            onDismiss = { noteForRename = null },
+            onConfirm = { title -> viewModel.renameNote(note, title); noteForRename = null },
+        )
+    }
+
+    if (showFolderPicker) {
+        noteForOptions?.let { note ->
+            FolderPickerDialog(
+                folders = folders,
+                onDismiss = { showFolderPicker = false; noteForOptions = null },
+                onFolderSelected = { targetFolderId ->
+                    if (folderPickerMode == PickerMode.Move) {
+                        viewModel.moveNote(note, targetFolderId)
+                    } else {
+                        viewModel.copyNoteToFolder(note, targetFolderId)
+                    }
+                    showFolderPicker = false
+                    noteForOptions = null
+                },
+            )
+        }
+    }
+}
+
+private fun homeTitle(selectedFolderId: Long?, folders: List<com.lavacrafter.notes.data.FolderEntity>): String = when (selectedFolderId) {
+    null -> "All Notes"
+    RECENT_FOLDER_ID -> "Recent"
+    TRASH_FOLDER_ID -> "Trash"
+    else -> folders.find { it.id == selectedFolderId }?.name ?: "Folder"
+}
+
+private const val RECENT_FOLDER_ID = -1L
+private const val TRASH_FOLDER_ID = -2L

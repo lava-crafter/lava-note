@@ -33,7 +33,7 @@ The expected lifecycle is:
 
 1. `DocumentSource.importPdf(noteId, sourceUri, insertAtPageIndex)` imports the PDF.
 2. The default path copies the PDF into `noteDir/pdf/`.
-3. `page_content.bin` records the per-page metadata and document binding.
+3. The target branch's `page_content.bin` records per-page metadata and document binding.
 4. `PdfImportResult` reports the inserted range via `insertedPageStart` and `insertedPageCount`.
 5. `NoteContentFileStore` owns later copy/delete/orphan-cleanup behavior.
 

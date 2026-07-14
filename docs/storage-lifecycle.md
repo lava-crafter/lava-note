@@ -16,7 +16,7 @@ limitations under the License.
 
 # Storage and PDF lifecycle
 
-This app keeps note data in a private note directory owned by `NoteContentFileStore` (`noteDir(noteId)` and `pdfAssetsDir(noteId)`). The key rule is that `page_content.bin` is the source of truth for per-page document metadata; renderers and import code should not infer page ownership from preview files or PDF cache state.
+This app keeps note data in a private note directory owned by `NoteContentFileStore` (`noteDir(noteId)` and `pdfAssetsDir(noteId)`). Each branch's `branches/<branchId>/page_content.bin` is the source of truth for that branch's ordered page metadata; renderers and import code must not infer page ownership from previews or PDF cache state.
 
 Ink branch storage is a breaking on-disk change. Before testing the current branch implementation, clear app data instead of expecting legacy note data to migrate.
 
@@ -24,11 +24,14 @@ Ink branch storage is a breaking on-disk change. Before testing the current bran
 
 | Path | Role |
 | --- | --- |
-| `page_content.bin` | Canonical per-page metadata for the note. Stores `PageContentData` / `PageContentSnapshot` entries, including document type (`PDF` or `STANDARD`) and the reference needed to resolve each page's content. |
 | `branches.bin` | Branch metadata, including the current active branch. |
+| `page_id_allocator.bin` / `page_defaults.bin` | Note-owned stable page-ID allocation and default page settings. |
 | `branches/<branchId>/snapshot.bin` | Branch-local stroke snapshot. |
 | `branches/<branchId>/operation.bin` | Branch-local stroke operation log. |
+| `branches/<branchId>/page_content.bin` | Canonical ordered page metadata and PDF bindings for one branch. |
 | `branches/<branchId>/image_objects.bin` | Branch-local image placements for the active annotation layer. |
+| `branches/<branchId>/note_math_embeds.bin` | Branch-local math embeds placed on note pages. |
+| `math/math_snapshot.bin` | Note-owned math workspace source data shared by branches. |
 | `noteDir/pdf/` | Default home for imported PDF assets. Files here are sandbox-local copies owned by the note. |
 | `noteDir/images/` | Shared binary asset pool for imported images. Placement remains branch-local. |
 | Snapshot / operation / math / preview files | Derived note sidecars managed by `NoteContentFileStore`. They are not the source of truth for document binding. |
@@ -41,7 +44,7 @@ Default behavior:
 1. Read the source PDF from `sourceUri`.
 2. Extract page dimensions in PDF points (72 DPI) using `PdfiumBackend.getPageDimensions()`.
 3. Copy the file into `noteDir/pdf/`.
-4. Create the corresponding `PageContentData` / `PageContentSnapshot` entries in `page_content.bin` with `sourcePageWidth` and `sourcePageHeight` stored in points.
+4. Create the corresponding entries in the target branch's `page_content.bin`, with `sourcePageWidth` and `sourcePageHeight` stored in points.
 5. Return `PdfImportResult` with `insertedPageStart`, `insertedPageCount`, and `sourcePath`.
 
 The default strategy is a sandbox copy so the imported PDF remains available even if the original URI changes, is revoked, or lives outside the app's lifetime.
@@ -68,10 +71,10 @@ The default remains the sandbox-copy strategy because it gives predictable lifet
 
 `NoteContentFileStore` owns note copying and deletion behavior.
 
-- **Copying a note** copies `page_content.bin` and any referenced PDF assets into the destination note directory.
+- **Copying a note** copies branch-local page metadata and referenced PDF assets into the destination note directory.
 - **Deleting a note** removes the note directory and its owned `pdf/` assets.
 - **Deleting pages** must also clear any now-unreferenced PDF assets.
-- **Orphan cleanup** should remove copied PDF files that are no longer referenced by any page metadata in `page_content.bin`.
+- **Orphan cleanup** removes copied assets only when no branch-local page/image metadata references them.
 
 The important guarantee is that the on-disk PDF payload follows page metadata, not the other way around.
 

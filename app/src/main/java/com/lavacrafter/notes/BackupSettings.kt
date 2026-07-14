@@ -1,0 +1,61 @@
+package com.lavacrafter.notes
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun BackupSettingsGroup(
+    uiState: BackupUiState,
+    suggestedFileName: () -> String,
+    onExport: (android.net.Uri?) -> Unit,
+    onImport: (android.net.Uri?) -> Unit,
+) {
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+        onResult = onExport,
+    )
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = onImport,
+    )
+    SettingsGroup(title = "Backup") {
+        SettingsClickableItem(
+            title = "Export Note Library",
+            description = "Create a .zip backup of notes and folders",
+            icon = Icons.Default.Download,
+            enabled = !uiState.isBusy,
+            onClick = { exportBackupLauncher.launch(suggestedFileName()) },
+        )
+        SettingsClickableItem(
+            title = "Import Note Library",
+            description = "Add notes and folders from a .zip backup",
+            icon = Icons.Default.Upload,
+            enabled = !uiState.isBusy,
+            onClick = { importBackupLauncher.launch(arrayOf("application/zip")) },
+        )
+        if (uiState.isBusy) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+        uiState.statusMessage?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+    }
+}

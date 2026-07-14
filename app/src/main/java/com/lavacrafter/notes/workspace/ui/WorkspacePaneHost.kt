@@ -1,0 +1,163 @@
+package com.lavacrafter.notes.workspace.ui
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.CanvasScreen
+import com.lavacrafter.notes.MathPageScreen
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.NoteDao
+import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.workspace.PaneDestination
+import com.lavacrafter.notes.workspace.PaneDocumentKey
+import com.lavacrafter.notes.workspace.PaneId
+import com.lavacrafter.notes.workspace.WorkspaceState
+import com.lavacrafter.notes.workspace.WorkspaceTabRef
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import kotlinx.coroutines.launch
+
+private val workspacePaneColors = listOf(Color(0xFF4EA3FF), Color(0xFFFF8A4E), Color(0xFF70D68C))
+
+@Composable
+internal fun WorkspacePaneHost(
+    paneId: PaneId,
+    state: WorkspaceState,
+    workspaceViewModel: WorkspaceViewModel,
+    strokeManager: StrokeManager,
+    contentRepository: DocumentSource,
+    appPreferences: AppPreferences,
+    noteDao: NoteDao,
+    folders: List<FolderEntity>,
+    notes: List<NoteEntity>,
+    selectedFolderId: Long?,
+    onFolderSelected: (Long?) -> Unit,
+    onPreviewPathUpdated: (Long, String?) -> Unit,
+    onPaneBounds: (PaneId, Rect) -> Unit,
+    onDragStart: (Long, String, Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+) {
+    val pane = state.panes[paneId] ?: return
+    val noteId = pane.activeNoteId
+    val focused = state.focusedPaneId == paneId
+    val scope = rememberCoroutineScope()
+    val color = workspacePaneColors[pane.colorSlot.mod(workspacePaneColors.size)]
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { onPaneBounds(paneId, it.boundsInRoot()) }
+            .border(if (focused) 3.dp else 1.dp, color.copy(alpha = if (focused) 0.95f else 0.35f)),
+    ) {
+        if (noteId != null) key(paneId, noteId) {
+            val viewState = state.viewStates[PaneDocumentKey(paneId, noteId)]
+            val document = state.documents[noteId]
+            if (viewState != null && document != null) {
+                LaunchedEffect(paneId, noteId, viewState.branchInitialized) {
+                    if (!viewState.branchInitialized) {
+                        val branchId = contentRepository.loadNoteBranches(noteId)
+                            .firstOrNull { it.isActive }
+                            ?.branchId
+                            ?: viewState.activeBranchId
+                        workspaceViewModel.initializePaneBranch(paneId, noteId, branchId)
+                    }
+                }
+                if (viewState.branchInitialized) {
+                    val retainedDocument = workspaceViewModel.documentSession(noteId)
+                    val retainedPane = workspaceViewModel.paneSession(PaneDocumentKey(paneId, noteId))
+                    CanvasScreen(
+                        noteId = noteId,
+                        strokeManager = strokeManager,
+                        contentRepository = contentRepository,
+                        appPreferences = appPreferences,
+                        noteDao = noteDao,
+                        pendingMathEmbedInsert = viewState.pendingMathEmbedInsert,
+                        onConsumePendingMathEmbedInsert = { workspaceViewModel.consumeMathEmbed(paneId, noteId) },
+                        mathRefreshToken = viewState.mathRefreshToken,
+                        onNavigateToMathPage = { workspaceViewModel.openMath(paneId, noteId, it) },
+                        onNavigateBack = { workspaceViewModel.close(WorkspaceTabRef(paneId, noteId)) },
+                        onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
+                        handleSystemBack = false,
+                        notesSidebarContent = if (focused && viewState.destination is PaneDestination.Canvas) {
+                            {
+                                NotesSidebarContent(
+                                    folders = folders,
+                                    notes = notes,
+                                    selectedFolderId = selectedFolderId,
+                                    onFolderSelected = onFolderSelected,
+                                    onNoteSelected = workspaceViewModel::openNote,
+                                    onNoteDragStart = { draggedNoteId, title, pointer ->
+                                        retainedPane.sidebarDragSourceRetained = true
+                                        retainedPane.canvasUiState.tool.sidebarVisible = false
+                                        onDragStart(draggedNoteId, title, pointer)
+                                    },
+                                    onNoteDrag = onDrag,
+                                    onNoteDragEnd = {
+                                        retainedPane.sidebarDragSourceRetained = false
+                                        onDragEnd()
+                                    },
+                                    onNoteDragCancel = {
+                                        retainedPane.sidebarDragSourceRetained = false
+                                        onDragCancel()
+                                    },
+                                )
+                            }
+                        } else null,
+                        retainedDocumentState = retainedDocument.branchDocumentState(viewState.activeBranchId),
+                        retainedCanvasUiState = retainedPane.canvasUiState,
+                        retainedLoadCoordinator = retainedDocument.loadCoordinator(viewState.activeBranchId),
+                        retainedHistoryStateProvider = { branchId ->
+                            retainedPane.historyState(branchId, retainedDocument.historyCoordinator)
+                        },
+                        retainedHistoryCoordinator = retainedDocument.historyCoordinator,
+                        branchDocumentStateProvider = retainedDocument::branchDocumentState,
+                        onBranchActivated = { branchId -> workspaceViewModel.switchPaneBranch(paneId, noteId, branchId) },
+                        onBranchDeleted = { deletedBranchId, fallbackBranchId ->
+                            workspaceViewModel.handleBranchDeleted(noteId, deletedBranchId, fallbackBranchId)
+                        },
+                        runtimeActive = viewState.destination is PaneDestination.Canvas,
+                        showWorkspaceChrome = focused && viewState.destination is PaneDestination.Canvas,
+                        applySystemBarsInsets = false,
+                        manageWindowExperience = false,
+                        keepSidebarComposed = retainedPane.sidebarDragSourceRetained,
+                        onDocumentInteractionStart = {
+                            workspaceViewModel.focusPane(paneId)
+                            scope.launch { contentRepository.setActiveNoteBranch(noteId, viewState.activeBranchId) }
+                        },
+                    )
+                    val destination = viewState.destination
+                    if (destination is PaneDestination.MathPage) {
+                        MathPageScreen(
+                            noteId = noteId,
+                            workspaceId = destination.workspaceId,
+                            workspacePageId = destination.workspacePageId,
+                            contentRepository = contentRepository,
+                            returnTarget = destination.returnTarget,
+                            onConfirmEmbedSelection = { workspaceViewModel.confirmMathEmbed(paneId, noteId, it) },
+                            onNavigateBack = { workspaceViewModel.showCanvas(paneId, noteId) },
+                            onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
+                            sharedSession = retainedDocument.mathWorkspaceSession(destination.workspaceId, destination.workspacePageId),
+                            retainedViewportState = retainedPane.mathViewport(noteId, destination.workspaceId, destination.workspacePageId),
+                            manageWindowExperience = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

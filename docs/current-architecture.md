@@ -16,12 +16,18 @@ home -> workspace -> canvas or math page per pane
 ```
 
 Dependencies are assembled manually. There is no Hilt or Koin container.
+`AppContainer` owns application-scoped dependencies and `AppViewModelFactory`
+injects them into root and route-level ViewModels.
 
 ## Library metadata
 
 Room owns folder and note metadata through `AppDatabase` and `NoteDao`. This
 includes title, folder, deletion state, preview path, and legacy/default canvas
 dimensions. Heavy note content is not stored in Room.
+
+`LibraryRepository` centralizes folder/note queries, note initialization,
+copy/move/delete operations, and is shared by the home and workspace library
+ViewModels.
 
 DataStore-backed `AppPreferences` owns app preferences, brush settings, toolbar
 configuration, and the remembered workspace back action.
@@ -32,9 +38,10 @@ configuration, and the remembered workspace back action.
 state state machine. `WorkspaceViewModel` publishes controller state and handles
 Android-facing concerns such as note title loading and saved preferences.
 
-`WorkspaceScreen` hosts one active canvas or math page per visible pane. Retained
-document state owns document data, load coordination, and history coordination;
-retained pane state owns viewport and other pane-local UI state.
+`WorkspaceRoute` hosts one active canvas or math page per visible pane through
+focused layout, pane, tab, drag, and back-handler composables. Runtime document
+and pane sessions live in `WorkspaceSessionRegistry`, outside the pure
+`WorkspaceState`/`WorkspaceController` model.
 
 ## Canvas runtime
 
@@ -90,6 +97,34 @@ Ownership rules:
 should be added to a focused store or service rather than directly expanding the
 repository.
 
+`NotePageService`, `MathWorkspaceService`, and `StrokeMutationService` own page,
+math-workspace, and stroke-mutation behavior behind focused `DocumentSource`
+interfaces. The repository remains the IO/locking/preview facade.
+
+`NotePreviewGenerator` owns preview bounds, bitmap rendering, and `preview.png`
+writing. `NoteContentRepository` only decides when a document mutation should
+request a new preview.
+
+`NoteDocumentLoader` owns branch load/reconciliation, current page-index
+resolution, pending-operation reporting, and runtime stroke-ID advancement.
+`NoteContentRepository` retains coroutine dispatching and per-note locking around
+that loader.
+
+`NoteBranchService` coordinates complete branch creation, duplication, loading,
+renaming, deletion, active selection, page-ID remapping, and branch-directory
+cleanup. `NoteBranchStore` remains responsible only for the `branches.bin`
+registry.
+
+`ImageImportService` validates image sources, copies immutable assets into the
+note, computes fitted placement size, allocates an object ID across branches,
+and writes the branch-local image placement. The repository retains locking and
+IO dispatch around the import.
+
+`PdfImportService` copies immutable PDF assets, delegates page inspection to a
+`PdfSourceInspector`, allocates stable page IDs, and commits branch-local PDF
+page metadata. The copied asset is retained only after the page-list visibility
+commit succeeds.
+
 ## Rendering
 
 The visible canvas is layered as:
@@ -107,6 +142,20 @@ page/PDF background
 and prefetch. `PdfRenderCoordinator` owns asynchronous PDF rendering and
 multi-quality bitmap caches. Predicted strokes are transient and never enter
 history or storage.
+
+Cache eviction, prefetch selection, PDF queue policy, bitmap retirement, and
+render diagnostics are isolated as testable rendering-policy helpers. Android
+View callback timing remains in `HistoryCanvasView`.
+
+## Module boundary decision
+
+The project intentionally remains a single `:app` module for now. Workspace,
+storage, and rendering now have clearer package/API seams, but Android and model
+dependencies still cross the proposed module boundaries. Creating
+`:core:workspace`, `:core:storage`, or `:core:rendering` before those APIs are
+fully platform-neutral would add cyclic or implementation dependencies rather
+than enforce architecture. Re-evaluate modules after these package seams remain
+stable through device regression and performance testing.
 
 ## Dependency direction
 

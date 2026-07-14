@@ -1,0 +1,74 @@
+package com.lavacrafter.notes
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.library.LibraryRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class LibraryViewModel(
+    private val repository: LibraryRepository,
+) : ViewModel() {
+    val folders: StateFlow<List<FolderEntity>> = repository.folders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _selectedFolderId = MutableStateFlow<Long?>(null)
+    val selectedFolderId: StateFlow<Long?> = _selectedFolderId.asStateFlow()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val notes: StateFlow<List<NoteEntity>> = _selectedFolderId
+        .flatMapLatest(repository::notesForSelection)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun selectFolder(folderId: Long?) {
+        _selectedFolderId.value = folderId
+    }
+
+    fun addFolder(name: String, parentId: Long? = null, iconName: String = "folder", iconColor: String = "#1976D2") {
+        viewModelScope.launch { repository.addFolder(name, parentId, iconName, iconColor) }
+    }
+
+    fun deleteFolder(folder: FolderEntity) {
+        viewModelScope.launch {
+            repository.deleteFolder(folder)
+            if (_selectedFolderId.value == folder.id) _selectedFolderId.value = null
+        }
+    }
+
+    fun createNote(title: String, folderId: Long?): Flow<Long> = flow {
+        emit(repository.createNote(title, folderId))
+    }
+
+    fun deleteNote(note: NoteEntity) {
+        viewModelScope.launch { repository.deleteNote(note) }
+    }
+
+    fun restoreNote(note: NoteEntity) {
+        viewModelScope.launch { repository.restoreNote(note) }
+    }
+
+    fun renameNote(note: NoteEntity, title: String) {
+        viewModelScope.launch { repository.renameNote(note, title) }
+    }
+
+    fun duplicateNote(note: NoteEntity) {
+        viewModelScope.launch { repository.duplicateNote(note) }
+    }
+
+    fun moveNote(note: NoteEntity, targetFolderId: Long?) {
+        viewModelScope.launch { repository.moveNote(note, targetFolderId) }
+    }
+
+    fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
+        viewModelScope.launch { repository.copyNoteToFolder(note, targetFolderId) }
+    }
+}

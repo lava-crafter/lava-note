@@ -1,0 +1,230 @@
+package com.lavacrafter.notes.workspace.ui
+
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.NoteDao
+import com.lavacrafter.notes.data.WorkspaceBackAction
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.workspace.PaneDocumentKey
+import com.lavacrafter.notes.workspace.PaneId
+import com.lavacrafter.notes.workspace.WorkspaceLayoutPath
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.workspace.library.WorkspaceLibraryViewModel
+import com.lavacrafter.notes.ui.system.WindowExperienceController
+import kotlinx.coroutines.launch
+
+private const val WORKSPACE_DRAG_LOG_TAG = "WorkspaceDrag"
+
+@Composable
+internal fun WorkspaceRoute(
+    workspaceViewModel: WorkspaceViewModel,
+    strokeManager: StrokeManager,
+    contentRepository: DocumentSource,
+    appPreferences: AppPreferences,
+    noteDao: NoteDao,
+    onPreviewPathUpdated: (Long, String?) -> Unit,
+    onWorkspaceEmpty: () -> Unit,
+    libraryViewModel: WorkspaceLibraryViewModel,
+) {
+    val state by workspaceViewModel.state.collectAsState()
+    val rememberedBackAction by workspaceViewModel.rememberedBackAction.collectAsState()
+    val folders by libraryViewModel.folders.collectAsState()
+    val notes by libraryViewModel.notes.collectAsState()
+    val selectedFolderId by libraryViewModel.selectedFolderId.collectAsState()
+    val paneBounds = remember { mutableStateMapOf<PaneId, Rect>() }
+    var workspaceBounds by remember { mutableStateOf(Rect.Zero) }
+    var drag by remember { mutableStateOf<WorkspaceNoteDrag?>(null) }
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val activity = context as? ComponentActivity
+    val cancelHeightPx = with(density) { 72.dp.toPx() }
+    val focusedPane = state.panes[state.focusedPaneId]
+    val focusedNoteId = focusedPane?.activeNoteId
+    val focusedDestination = focusedNoteId?.let {
+        state.viewStates[PaneDocumentKey(state.focusedPaneId, it)]?.destination
+    }
+    var showBackChoiceDialog by remember { mutableStateOf(false) }
+    var rememberBackChoice by remember { mutableStateOf(false) }
+    var backResetSignal by remember { mutableStateOf(0) }
+
+    LaunchedEffect(state.panes.keys) { paneBounds.keys.retainAll(state.panes.keys) }
+    DisposableEffect(activity) {
+        if (activity == null) {
+            onDispose { }
+        } else {
+            val immersiveSession = WindowExperienceController.enterImmersive(activity)
+            val refreshSession = WindowExperienceController.enterHighestRefreshRate(activity)
+            onDispose {
+                refreshSession.restore()
+                immersiveSession.restore()
+            }
+        }
+    }
+
+    WorkspaceBackHandler(
+        focusedPaneId = state.focusedPaneId,
+        focusedNoteId = focusedNoteId,
+        focusedDestination = focusedDestination,
+        rememberedAction = rememberedBackAction,
+        workspaceViewModel = workspaceViewModel,
+        resetSignal = backResetSignal,
+        onShowChoiceDialog = { showBackChoiceDialog = true },
+    )
+
+    val dropHit = drag?.let { activeDrag ->
+        resolveWorkspaceDropTarget(
+            pointer = activeDrag.pointer,
+            workspaceBounds = workspaceBounds,
+            paneBounds = paneBounds,
+            cancelAreaHeightPx = cancelHeightPx,
+            allowedDirections = { paneId -> workspaceViewModel.allowedDropTargets(paneId, activeDrag.noteId) },
+        )
+    } ?: WorkspaceDropHit.None
+
+    fun finishDrag(commit: Boolean) {
+        val activeDrag = drag
+        val finalHit = activeDrag?.let {
+            resolveWorkspaceDropTarget(
+                pointer = it.pointer,
+                workspaceBounds = workspaceBounds,
+                paneBounds = paneBounds,
+                cancelAreaHeightPx = cancelHeightPx,
+                allowedDirections = { paneId -> workspaceViewModel.allowedDropTargets(paneId, it.noteId) },
+            )
+        } ?: WorkspaceDropHit.None
+        val splitPaneId = if (commit && activeDrag != null && finalHit is WorkspaceDropHit.Pane && finalHit.enabled) {
+            workspaceViewModel.splitPaneWithNote(finalHit.paneId, finalHit.direction, activeDrag.noteId)
+        } else null
+        if (activeDrag != null) {
+            val target = when (finalHit) {
+                is WorkspaceDropHit.Pane -> "pane=${finalHit.paneId.value} direction=${finalHit.direction} enabled=${finalHit.enabled}"
+                WorkspaceDropHit.Cancel -> "cancel"
+                WorkspaceDropHit.None -> "none"
+            }
+            Log.d(WORKSPACE_DRAG_LOG_TAG, "finish note=${activeDrag.noteId} commit=$commit target=$target splitPane=${splitPaneId?.value}")
+        }
+        drag = null
+    }
+
+    Box(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)
+            .onGloballyPositioned { workspaceBounds = it.boundsInRoot() },
+    ) {
+        WorkspaceLayoutHost(
+            node = state.layout,
+            path = WorkspaceLayoutPath(),
+            state = state,
+            workspaceViewModel = workspaceViewModel,
+            strokeManager = strokeManager,
+            contentRepository = contentRepository,
+            appPreferences = appPreferences,
+            noteDao = noteDao,
+            folders = folders,
+            notes = notes,
+            selectedFolderId = selectedFolderId,
+            onFolderSelected = libraryViewModel::selectFolder,
+            onPreviewPathUpdated = onPreviewPathUpdated,
+            onPaneBounds = { paneId, bounds -> paneBounds[paneId] = bounds },
+            onDragStart = { noteId, title, pointer ->
+                drag = WorkspaceNoteDrag(noteId, title, pointer)
+                Log.d(WORKSPACE_DRAG_LOG_TAG, "start note=$noteId pointer=$pointer")
+            },
+            onDrag = { pointer -> drag = drag?.copy(pointer = pointer) },
+            onDragEnd = { finishDrag(commit = true) },
+            onDragCancel = { finishDrag(commit = false) },
+        )
+        WorkspaceTabBar(
+            state = state,
+            collapsed = state.isTabBarCollapsed,
+            onActivate = { tab ->
+                workspaceViewModel.activate(tab)
+                val branchId = state.viewStates[PaneDocumentKey(tab.paneId, tab.noteId)]?.activeBranchId
+                if (branchId != null) scope.launch { contentRepository.setActiveNoteBranch(tab.noteId, branchId) }
+            },
+            onClose = workspaceViewModel::close,
+            onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
+            modifier = Modifier.align(Alignment.TopCenter).zIndex(10f),
+        )
+        if (drag != null) {
+            WorkspaceDragLayer(
+                drag = requireNotNull(drag), hit = dropHit, workspaceBounds = workspaceBounds,
+                cancelHeightPx = cancelHeightPx, modifier = Modifier.fillMaxSize().zIndex(20f),
+            )
+        }
+    }
+
+    if (showBackChoiceDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showBackChoiceDialog = false
+                rememberBackChoice = false
+                backResetSignal += 1
+            },
+            title = { Text("关闭工作区") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = rememberBackChoice, onCheckedChange = { rememberBackChoice = it })
+                    Text("不再询问")
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseFocusedTab)
+                        showBackChoiceDialog = false
+                        executeWorkspaceBackAction(WorkspaceBackAction.CloseFocusedTab, state.focusedPaneId, focusedNoteId, workspaceViewModel)
+                    }) { Text("关闭当前 tab") }
+                    Button(onClick = {
+                        if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseWorkspace)
+                        showBackChoiceDialog = false
+                        executeWorkspaceBackAction(WorkspaceBackAction.CloseWorkspace, state.focusedPaneId, focusedNoteId, workspaceViewModel)
+                    }) { Text("关闭工作区") }
+                }
+            },
+            dismissButton = {
+                Button(onClick = {
+                    showBackChoiceDialog = false
+                    rememberBackChoice = false
+                    backResetSignal += 1
+                }) { Text("取消") }
+            },
+        )
+    }
+    LaunchedEffect(state.panes.values.all { it.tabs.isEmpty() }) {
+        if (state.panes.values.all { it.tabs.isEmpty() }) onWorkspaceEmpty()
+    }
+}
