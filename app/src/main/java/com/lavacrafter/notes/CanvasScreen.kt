@@ -1281,6 +1281,7 @@ internal fun CanvasScreen(
         surfaceLayer = {
             val surfaceLayerState = CanvasRouteLayerStateFactory.surface(
                 drawingData = drawingData,
+                activeBranchId = documentState.activeNoteBranchId,
                 canvasConfig = canvasConfig,
                 canvasDimensions = canvasDimensions,
                 pageLayout = pageLayout,

@@ -132,7 +132,7 @@ internal fun rememberCanvasSession(
             historyController = historyController,
         )
     }
-    val persistenceController = remember(noteId, scope, contentRepository, finishActiveStrokeForCompaction, onPreviewPathUpdated) {
+    val persistenceController = remember(noteId, documentState, scope, contentRepository, finishActiveStrokeForCompaction, onPreviewPathUpdated) {
         CanvasPersistenceController(
             noteId = noteId,
             persistenceScope = scope,

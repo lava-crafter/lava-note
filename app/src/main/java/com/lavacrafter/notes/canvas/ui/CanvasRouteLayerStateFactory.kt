@@ -28,6 +28,7 @@ internal data class CanvasRouteSurfaceLayerState(
 internal object CanvasRouteLayerStateFactory {
     fun surface(
         drawingData: DrawingData,
+        activeBranchId: String,
         canvasConfig: CanvasConfig,
         canvasDimensions: Size?,
         pageLayout: PageLayout?,
@@ -52,6 +53,7 @@ internal object CanvasRouteLayerStateFactory {
         return CanvasRouteSurfaceLayerState(
             content = CanvasSurfaceContentState.from(
                 drawingData = drawingData,
+                activeBranchId = activeBranchId,
                 canvasConfig = canvasConfig,
                 canvasDimensions = canvasDimensions,
                 pageLayout = pageLayout,

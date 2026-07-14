@@ -54,6 +54,7 @@ import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskPath
 
 internal data class CanvasSurfaceContentState(
     val drawingData: DrawingData,
+    val activeBranchId: String,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: android.util.Size?,
     val pageLayout: PageLayout?,
@@ -66,6 +67,7 @@ internal data class CanvasSurfaceContentState(
     companion object {
         fun from(
             drawingData: DrawingData,
+            activeBranchId: String,
             canvasConfig: CanvasConfig,
             canvasDimensions: android.util.Size?,
             pageLayout: PageLayout?,
@@ -77,6 +79,7 @@ internal data class CanvasSurfaceContentState(
         ): CanvasSurfaceContentState {
             return CanvasSurfaceContentState(
                 drawingData = drawingData,
+                activeBranchId = activeBranchId,
                 canvasConfig = canvasConfig,
                 canvasDimensions = canvasDimensions,
                 pageLayout = pageLayout,
@@ -493,6 +496,7 @@ private fun historyCanvasRenderInputs(
 ): HistoryCanvasRenderInputs {
     return HistoryCanvasRenderInputs(
         drawingData = contentState.drawingData,
+        activeBranchId = contentState.activeBranchId,
         allowInteractiveTileMissRenders = renderState.selectedToolType.allowsInteractiveTileMissRenders(),
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
@@ -516,6 +520,7 @@ private fun backgroundHistoryCanvasRenderInputs(
 ): HistoryCanvasRenderInputs {
     return HistoryCanvasRenderInputs(
         drawingData = backgroundDrawingData,
+        activeBranchId = contentState.activeBranchId,
         allowInteractiveTileMissRenders = false,
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,

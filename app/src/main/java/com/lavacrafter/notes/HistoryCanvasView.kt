@@ -55,6 +55,7 @@ import kotlin.math.roundToInt
 
 data class HistoryCanvasRenderInputs(
     val drawingData: DrawingData,
+    val activeBranchId: String,
     val allowInteractiveTileMissRenders: Boolean,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size?,
@@ -120,6 +121,7 @@ class HistoryCanvasView : View {
     }
 
     private var drawingData: DrawingData? = null
+    private var activeBranchId: String? = null
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var presentedViewportTransformBase: CanvasViewportTransform? = null
     private var renderScaleBucket: Float = 1f
@@ -381,6 +383,13 @@ class HistoryCanvasView : View {
         var changed = false
         applyingRenderInputs = true
         try {
+            if (activeBranchId != inputs.activeBranchId) {
+                if (activeBranchId != null) {
+                    clearBranchRenderCache()
+                }
+                activeBranchId = inputs.activeBranchId
+                changed = true
+            }
             if (drawingData !== inputs.drawingData) {
                 drawingData = inputs.drawingData
                 changed = true
@@ -440,6 +449,15 @@ class HistoryCanvasView : View {
             applyingRenderInputs = false
         }
         return changed
+    }
+
+    private fun clearBranchRenderCache() {
+        historyRenderer.clearCache()
+        pageBackgroundRenderer.clearPrefetchState()
+        historyDirtyRegionTracker.clear()
+        pendingHistoryInvalidationScope = HistoryInvalidationScope.Full
+        viewportGeneration += 1L
+        cancelIdleHistoryPrefetch("branch-change")
     }
 
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {

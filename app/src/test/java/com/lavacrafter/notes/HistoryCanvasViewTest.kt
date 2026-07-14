@@ -263,6 +263,20 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun applyRenderInputsClearsHistoryCacheWhenActiveBranchChanges() {
+        val renderer = FakeHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = renderer)
+        val inputs = renderInputs(DrawingData())
+
+        view.applyRenderInputs(inputs)
+
+        assertTrue(view.applyRenderInputs(inputs.copy(activeBranchId = "empty-branch")))
+        assertEquals(1, renderer.clearCacheCount)
+        assertFalse(view.applyRenderInputs(inputs.copy(activeBranchId = "empty-branch")))
+        assertEquals(1, renderer.clearCacheCount)
+    }
+
+    @Test
     fun externalInvalidationDisabledSuppressesLegacySetterInvalidation() {
         val view = testHistoryCanvasView()
         val shadow = shadowOf(view)
@@ -503,6 +517,7 @@ class HistoryCanvasViewTest {
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
         return HistoryCanvasRenderInputs(
             drawingData = drawingData,
+            activeBranchId = "main",
             allowInteractiveTileMissRenders = false,
             canvasConfig = CanvasConfig(),
             canvasDimensions = Size(100, 100),
@@ -628,12 +643,18 @@ class HistoryCanvasViewTest {
     private class FakeHistoryRenderer(
         private val onRender: (() -> Unit)? = null,
     ) : InkHistoryRenderer {
+        var clearCacheCount = 0
+
         override fun render(
             canvas: Canvas,
             state: InkHistoryRenderState,
             strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         ) {
             onRender?.invoke()
+        }
+
+        override fun clearCache() {
+            clearCacheCount += 1
         }
     }
 
