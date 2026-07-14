@@ -99,6 +99,7 @@ internal fun CanvasWindowExperienceEffect(
 @Composable
 internal fun CanvasDocumentLoadEffect(
     noteId: Long,
+    activeBranchId: String,
     refreshToken: Int,
     retainedLoadCoordinator: CanvasDocumentLoadCoordinator?,
     loadController: CanvasLoadController,
@@ -107,7 +108,7 @@ internal fun CanvasDocumentLoadEffect(
     clearFinishedStrokeHandoffOverlay: () -> Unit,
     onLoadingChanged: (Boolean) -> Unit,
 ) {
-    LaunchedEffect(noteId, refreshToken) {
+    LaunchedEffect(noteId, activeBranchId, refreshToken) {
         onLoadingChanged(true)
         try {
             fun resetAfterLoad(loadResult: CanvasLoadResult) {

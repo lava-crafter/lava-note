@@ -267,7 +267,8 @@ internal fun CanvasScreen(
     val pdfImport = dialogState.pdfImport
     val imageImport = dialogState.imageImport
     val pdfExport = dialogState.pdfExport
-    var noteLoading by remember(noteId) { mutableStateOf(true) }
+    val activeBranchId = documentState.activeNoteBranchId
+    var noteLoading by remember(noteId, activeBranchId) { mutableStateOf(true) }
     val documentMutationBlocked = noteLoading || pdfImport.inFlight
     val documentMutationBlockedMessage = when {
         noteLoading -> "笔记还没加载好，请稍候。"
@@ -558,6 +559,7 @@ internal fun CanvasScreen(
     CanvasWindowExperienceEffect(activity, manageWindowExperience)
     CanvasDocumentLoadEffect(
         noteId = noteId,
+        activeBranchId = activeBranchId,
         refreshToken = pdfImport.refreshToken,
         retainedLoadCoordinator = retainedLoadCoordinator,
         loadController = loadController,
