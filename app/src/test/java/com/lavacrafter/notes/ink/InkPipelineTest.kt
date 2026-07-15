@@ -5,7 +5,7 @@ import org.junit.Test
 
 class InkPipelineTest {
     @Test
-    fun resolveHistoryTilePresentationModeTargetsObservedAffectedSamsungPublicDeviceFamilies() {
+    fun resolveHistoryTilePresentationModeTemporarilyDisablesSamsungWorkaround() {
         listOf(
             "SM-X730", // Galaxy Tab S11
             "SM-X736B", // Galaxy Tab S11 cellular variant
@@ -20,7 +20,7 @@ class InkPipelineTest {
         ).forEach { model ->
             assertEquals(
                 model,
-                TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE,
+                TiledInkHistoryRenderer.PresentationMode.LEGACY,
                 InkBackendFactory.resolveHistoryTilePresentationMode(
                     manufacturer = "Samsung",
                     model = model,
@@ -29,7 +29,7 @@ class InkPipelineTest {
         }
 
         assertEquals(
-            TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE,
+            TiledInkHistoryRenderer.PresentationMode.LEGACY,
             InkBackendFactory.resolveHistoryTilePresentationMode(
                 manufacturer = " samsung ",
                 model = " sm-x730 ",

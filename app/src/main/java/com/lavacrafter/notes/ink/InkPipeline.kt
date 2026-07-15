@@ -255,6 +255,8 @@ object InkBackendFactory {
     private const val HISTORY_TILE_SIZE_PX = 512
     private const val HISTORY_CACHE_MIN_KB = 64 * 1024 // Keep multi-scale zoom-out fallback tiles resident on lower-memory devices.
     private const val HISTORY_CACHE_MAX_KB = 320 * 1024 // Allow high-memory tablets to retain visible high plus same-page fallback ladders.
+    // Temporarily disable the Samsung-specific history-tile presentation workaround.
+    private const val SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRK_ENABLED = false
 
     // A 512 MiB per-app heap is common on tablets; /8 kept history at 64 MiB and
     // made fallback tiles churn. /2 gives those devices 256 MiB while still clamping
@@ -303,7 +305,8 @@ object InkBackendFactory {
     ): TiledInkHistoryRenderer.PresentationMode {
         val normalizedManufacturer = manufacturer?.trim()?.uppercase()
         val normalizedModel = model?.trim()?.uppercase()
-        val hasSamsungHistoryTilePresentationQuirk = normalizedManufacturer == "SAMSUNG" &&
+        val hasSamsungHistoryTilePresentationQuirk = SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRK_ENABLED &&
+            normalizedManufacturer == "SAMSUNG" &&
             normalizedModel != null &&
             SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRKS.any { quirk ->
                 quirk.modelPrefixes.any { prefix -> normalizedModel.startsWith(prefix) }
