@@ -177,6 +177,7 @@ internal class CanvasStrokeController(
         )
         for ((inkId, inkStroke) in finishedEntries) {
             val pendingStroke = pendingStrokesByInkId[inkId]
+            logSdkPendingBounds(inkId, inkStroke, pendingStroke)
             val shouldCommit = markCommittedOnce(inkId)
             var removedStrokeId: Int? = pendingStroke?.id
             var committedStrokeId: Int? = null
@@ -449,7 +450,6 @@ internal class CanvasStrokeController(
         } else {
             queueFinishedInkRemovalAfterHistoryRender(inkView, pendingStroke.id, inkId, cleanupEvent)
         }
-        onLowLatencyHostRender()
         scheduleHideOverlayAfterHandoff()
         return true
     }
@@ -927,6 +927,7 @@ internal class CanvasStrokeController(
         if (!state.inProgressOverlayVisible) {
             return
         }
+        state.inProgressStrokeClipBounds = null
         state.inProgressOverlayVisible = false
         onRefreshInProgressOverlayVisibility()
         onLowLatencyHostRender()
@@ -981,6 +982,36 @@ internal class CanvasStrokeController(
         Log.d(
             LONG_NOTE_INK_EXPERIMENT_TAG,
             "pageLocalStrokeCommit: strokeId=${stroke.id} pageIndex=${stroke.pageIndex} coordinateSpace=${stroke.coordinateSpace} pointCount=${stroke.points.size} committedBounds=${stroke.bounds} pendingBounds=$pendingBounds sdkBounds=$sdkBounds viewportScale=${state.scale} viewportOrigin=(${state.preciseScreenOriginDocumentX},${state.preciseScreenOriginDocumentY})"
+        )
+    }
+
+    private fun logSdkPendingBounds(
+        inkId: InProgressStrokeId,
+        inkStroke: InkStroke,
+        pendingStroke: Stroke?,
+    ) {
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            return
+        }
+        val sdkBounds = runCatching {
+            inkStroke.shape.computeBoundingBox()?.let { box ->
+                android.graphics.RectF(box.xMin, box.yMin, box.xMax, box.yMax)
+            }
+        }.getOrNull()
+        val pendingBounds = pendingStroke?.bounds
+        val bottomDelta = if (sdkBounds != null && pendingBounds != null) {
+            sdkBounds.bottom - pendingBounds.bottom
+        } else {
+            null
+        }
+        val heightDelta = if (sdkBounds != null && pendingBounds != null) {
+            sdkBounds.height() - pendingBounds.height()
+        } else {
+            null
+        }
+        Log.d(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "sdkPendingBounds: inkId=$inkId strokeId=${pendingStroke?.id} sdkBounds=$sdkBounds pendingBounds=$pendingBounds bottomDelta=$bottomDelta heightDelta=$heightDelta",
         )
     }
 

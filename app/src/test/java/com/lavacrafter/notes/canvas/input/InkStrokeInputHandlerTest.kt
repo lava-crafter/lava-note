@@ -35,7 +35,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class InkStrokeInputHandlerTest {
     @Test
-    fun actionUpCommitsPendingStrokeBeforeSdkFinishedDrain() {
+    fun actionUpCommitsPendingStrokeAndQueuesCanonicalHandoffWithoutFinishingSdkStroke() {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null)
         val dispatcher = TestInkStrokeInputCallbackDispatcher()
         val inkId = InProgressStrokeId()
@@ -45,6 +45,7 @@ class InkStrokeInputHandlerTest {
         )
         val commitCalls = mutableListOf<Pair<InProgressStrokeId, StrokeCommitSource>>()
         val handoffCalls = mutableListOf<InProgressStrokeId>()
+        val handoffCleanupActions = mutableListOf<Int>()
         val drainCalls = mutableListOf<Set<InProgressStrokeId>>()
         val handler = testHandler(
             state = state,
@@ -57,6 +58,7 @@ class InkStrokeInputHandlerTest {
             },
             queueCommittedPendingStrokeHandoff = { _, queuedInkId, cleanupEvent ->
                 handoffCalls += queuedInkId
+                cleanupEvent?.let { handoffCleanupActions += it.actionMasked }
                 cleanupEvent?.recycle()
                 true
             },
@@ -67,13 +69,17 @@ class InkStrokeInputHandlerTest {
             },
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        state.inProgressStrokeClipBounds = RectF(0f, 0f, 100f, 100f)
 
         finishStroke(handler, state, inkView, inkId, 101)
 
         assertEquals(listOf(inkId to StrokeCommitSource.PendingOnUp), commitCalls)
         assertEquals(listOf(inkId), handoffCalls)
+        assertEquals(listOf(MotionEvent.ACTION_CANCEL), handoffCleanupActions)
         assertEquals(emptyList<Set<InProgressStrokeId>>(), drainCalls)
-        assertEquals(1, dispatcher.scheduledTaskCount())
+        assertEquals(emptyList<InProgressStrokeId>(), backend.finishInkStrokeCalls)
+        assertEquals(0, dispatcher.scheduledTaskCount())
+        assertEquals(RectF(0f, 0f, 100f, 100f), state.inProgressStrokeClipBounds)
     }
 
     @Test
@@ -202,6 +208,7 @@ class InkStrokeInputHandlerTest {
         assertEquals(0f, capturedPageBounds.top, 0.001f)
         assertEquals(612f, capturedPageBounds.right, 0.001f)
         assertEquals(792f, capturedPageBounds.bottom, 0.001f)
+        assertEquals(listOf(5L), backend.preparedHandoffDebounceMs)
         assertNotNull(state.inProgressStrokeId)
     }
 
@@ -307,8 +314,11 @@ class InkStrokeInputHandlerTest {
             private set
         var capturedCoordinateSpace: StrokeCoordinateSpace? = null
             private set
+        val preparedHandoffDebounceMs = mutableListOf<Long>()
 
-        override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) = Unit
+        override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) {
+            preparedHandoffDebounceMs += handoffDebounceTimeMs
+        }
 
         override fun createInkBrush(brush: Brush): InkBrush {
             throw StopAfterStartStroke()
@@ -387,6 +397,7 @@ class InkStrokeInputHandlerTest {
         override val name: String = "test"
         override val displayName: String = "Test"
         val cancelInkStrokeCalls = mutableListOf<InProgressStrokeId>()
+        val finishInkStrokeCalls = mutableListOf<InProgressStrokeId>()
 
         override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) = Unit
         override fun createInkBrush(brush: Brush): InkBrush = throw UnsupportedOperationException()
@@ -446,6 +457,7 @@ class InkStrokeInputHandlerTest {
             predictedEvent: MotionEvent?,
         ) = Unit
         override fun finishInkStroke(view: InProgressStrokesView, event: MotionEvent, pointerId: Int, strokeId: InProgressStrokeId) {
+            finishInkStrokeCalls += strokeId
             if (throwOnFinishInkStroke) {
                 throw IllegalStateException("finish failed")
             }

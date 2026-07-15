@@ -98,6 +98,19 @@ internal class InkStrokeInputHandler(
 ) {
     private var activeStrokePageId: Long = 0L
 
+    private data class InputSampleDiagnostics(
+        val eventTimeMs: Long,
+        val rawX: Float,
+        val rawY: Float,
+        val documentX: Float?,
+        val documentY: Float?,
+        val pressure: Float,
+        val historySize: Int,
+    )
+
+    private var lastActualInputSample: InputSampleDiagnostics? = null
+    private var lastPredictedInputSample: InputSampleDiagnostics? = null
+
     private data class PendingSdkFinishedDrain(
         val inkView: InProgressStrokesView,
         val cleanupEvent: MotionEvent?,
@@ -276,8 +289,11 @@ internal class InkStrokeInputHandler(
                         isStylusInput = isStylusLikeTool,
                         isSamsungSpenLike = isSamsungSpenLike(event),
                     )
+                    inkBackend.prepareInProgressView(inkView, predictionProfile.handoffDebounceMs)
                     onActivePredictionSessionChanged(if (predictionProfile.enabled) StrokePredictionSession(predictionProfile) else null)
-                    state.activePredictionSession?.record(event)
+                    state.activePredictionSession?.record(event)?.recycle()
+                    lastActualInputSample = captureInputSampleDiagnostics(event, pointerId, documentEvent)
+                    lastPredictedInputSample = null
                     onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
                     activeStrokePageId = resolvedPageGeometry.pageId
                     onActiveStrokePageBoundsChanged(RectF(resolvedPageGeometry.visualPageRect))
@@ -349,9 +365,17 @@ internal class InkStrokeInputHandler(
                     val pointerIndex = event.findPointerIndex(activePointerId)
                     if (pointerIndex != -1) {
                         val predictionEvent = state.activePredictionSession?.record(event)
+                        lastActualInputSample = captureInputSampleDiagnostics(event, activePointerId, documentEvent)
+                        lastPredictedInputSample = predictionEvent?.let { predicted ->
+                            captureInputSampleDiagnostics(predicted, activePointerId, documentEvent = null)
+                        }
                         state.inProgressInkId?.let { inkId ->
                             if (predictionEvent != null) {
-                                inkBackend.addToInkStroke(inkView, event, activePointerId, inkId, predictionEvent)
+                                try {
+                                    inkBackend.addToInkStroke(inkView, event, activePointerId, inkId, predictionEvent)
+                                } finally {
+                                    predictionEvent.recycle()
+                                }
                             } else {
                                 inkBackend.addToInkStroke(inkView, event, activePointerId, inkId)
                             }
@@ -371,6 +395,7 @@ internal class InkStrokeInputHandler(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (pointerId == activePointerId) {
                     try {
+                        logStrokeReleaseInput(event, documentEvent, activePointerId)
                         val inkId = state.inProgressInkId
                         if (inkId != null) {
                             val finishedStroke = state.inProgressStrokeId?.let { strokeId ->
@@ -384,24 +409,33 @@ internal class InkStrokeInputHandler(
                             if (finishedStroke != null) {
                                 pendingStrokesByInkId[inkId] = finishedStroke
                                 pendingFinishedInkIds[inkId] = true
-                                commitPendingStrokeOnce(inkId, StrokeCommitSource.PendingOnUp)
                             }
-                            state.activePredictionSession?.record(event)
-                            val handoffCleanupEvent = if (finishedStroke != null) MotionEvent.obtain(event) else null
-                            try {
-                                inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
-                                onLowLatencyHostRender()
-                                if (finishedStroke != null) {
-                                    queueCommittedPendingStrokeHandoff(inkView, inkId, handoffCleanupEvent)
+                            state.activePredictionSession?.record(event)?.recycle()
+
+                            val committedPendingStroke = finishedStroke != null &&
+                                commitPendingStrokeOnce(inkId, StrokeCommitSource.PendingOnUp)
+                            val queuedCanonicalHandoff = if (committedPendingStroke) {
+                                queueCommittedPendingStrokeHandoff(
+                                    inkView,
+                                    inkId,
+                                    obtainCancelEvent(event),
+                                )
+                            } else {
+                                false
+                            }
+
+                            if (!queuedCanonicalHandoff) {
+                                try {
+                                    inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
+                                    onLowLatencyHostRender()
+                                    scheduleSdkFinishedDrain(inkView, inkId, MotionEvent.obtain(event))
+                                } catch (error: Throwable) {
+                                    Log.w("CanvasScreen", "finishInkStroke failed on ACTION_UP inkId=$inkId", error)
+                                    cleanupRealtimeInkStroke(inkView, inkId, event, "finish-ink-stroke-failed")
+                                    inProgressInkBrushes.remove(inkId)
+                                    pendingStrokesByInkId.remove(inkId)
+                                    pendingFinishedInkIds.remove(inkId)
                                 }
-                                scheduleSdkFinishedDrain(inkView, inkId, MotionEvent.obtain(event))
-                            } catch (error: Throwable) {
-                                recycleCleanupEvent(handoffCleanupEvent)
-                                Log.w("CanvasScreen", "finishInkStroke failed on ACTION_UP inkId=$inkId", error)
-                                cleanupRealtimeInkStroke(inkView, inkId, event, "finish-ink-stroke-failed")
-                                inProgressInkBrushes.remove(inkId)
-                                pendingStrokesByInkId.remove(inkId)
-                                pendingFinishedInkIds.remove(inkId)
                             }
                         }
                         onActivePredictionSessionChanged(null)
@@ -412,9 +446,13 @@ internal class InkStrokeInputHandler(
                         onActiveStrokePageBoundsChanged(null)
                         onActiveStrokeCoordinateSpaceChanged(null)
                         state.activeStrokeInputBounds = null
-                        state.inProgressStrokeClipBounds = null
+                        // Keep the realtime clip stable until the canonical overlay has drawn and
+                        // the SDK stroke is canceled. Clearing it here requests a front-buffer
+                        // handoff while the just-finished realtime stroke is still visible.
                         onActivePointerIdChanged(-1)
                         onActiveStrokeEventToDocumentMatrixChanged(null)
+                        lastActualInputSample = null
+                        lastPredictedInputSample = null
                     } finally {
                         notifyPotentialRealtimeInputEnded()
                     }
@@ -433,7 +471,7 @@ internal class InkStrokeInputHandler(
                             strokeEvent.recycle()
                         }
                     }
-                    state.activePredictionSession?.record(event)
+                    state.activePredictionSession?.record(event)?.recycle()
                     if (canceledInkId != null && canceledStroke != null) {
                         pendingStrokesByInkId[canceledInkId] = canceledStroke
                         pendingFinishedInkIds[canceledInkId] = true
@@ -476,6 +514,8 @@ internal class InkStrokeInputHandler(
                     onActiveStrokeEventToDocumentMatrixChanged(null)
                     onInProgressOverlayVisibleChanged(false)
                     onRefreshInProgressOverlayVisibility()
+                    lastActualInputSample = null
+                    lastPredictedInputSample = null
                 } finally {
                     notifyPotentialRealtimeInputEnded()
                 }
@@ -493,8 +533,62 @@ internal class InkStrokeInputHandler(
         }
     }
 
+    private fun captureInputSampleDiagnostics(
+        event: MotionEvent,
+        pointerId: Int,
+        documentEvent: MotionEvent?,
+    ): InputSampleDiagnostics? {
+        val pointerIndex = event.findPointerIndex(pointerId)
+        if (pointerIndex == -1) {
+            return null
+        }
+        val documentPointerIndex = documentEvent?.findPointerIndex(pointerId) ?: -1
+        return InputSampleDiagnostics(
+            eventTimeMs = event.eventTime,
+            rawX = event.getX(pointerIndex),
+            rawY = event.getY(pointerIndex),
+            documentX = if (documentPointerIndex != -1) documentEvent?.getX(documentPointerIndex) else null,
+            documentY = if (documentPointerIndex != -1) documentEvent?.getY(documentPointerIndex) else null,
+            pressure = event.getPressure(pointerIndex),
+            historySize = event.historySize,
+        )
+    }
+
+    private fun logStrokeReleaseInput(
+        event: MotionEvent,
+        documentEvent: MotionEvent,
+        pointerId: Int,
+    ) {
+        if (!LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            return
+        }
+        val up = captureInputSampleDiagnostics(event, pointerId, documentEvent)
+        val actual = lastActualInputSample
+        val predicted = lastPredictedInputSample
+        val upDelta = if (up != null && actual != null) {
+            "(${up.rawX - actual.rawX},${up.rawY - actual.rawY})"
+        } else {
+            "null"
+        }
+        val predictionDelta = if (predicted != null && actual != null) {
+            "(${predicted.rawX - actual.rawX},${predicted.rawY - actual.rawY})"
+        } else {
+            "null"
+        }
+        Log.d(
+            LONG_NOTE_INK_EXPERIMENT_TAG,
+            "strokeReleaseInput: strokeId=${state.inProgressStrokeId} inkId=${state.inProgressInkId} pointerId=$pointerId lastActual=$actual lastPrediction=$predicted up=$up upDeltaRaw=$upDelta predictionDeltaRaw=$predictionDelta",
+        )
+    }
+
     private fun recycleCleanupEvent(event: MotionEvent?) {
         runCatching { event?.recycle() }
+    }
+
+    private fun obtainCancelEvent(event: MotionEvent): MotionEvent {
+        return MotionEvent.obtain(event).apply {
+            action = MotionEvent.ACTION_CANCEL
+        }
     }
 
     private fun notifyRealtimeInputStarted() {
