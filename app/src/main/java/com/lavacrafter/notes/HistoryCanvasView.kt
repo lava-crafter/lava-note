@@ -505,6 +505,11 @@ class HistoryCanvasView : View {
         }
     }
 
+    /** True while this view is displaying its retained content through a presentation transform. */
+    internal fun isViewportTransformPresentationActive(): Boolean {
+        return presentedViewportTransformBase != null
+    }
+
     fun setRenderScaleBucket(scaleBucket: Float) {
         applyRenderScaleBucket(scaleBucket, requestInvalidate = !externalInvalidationDisabled && !applyingRenderInputs)
     }

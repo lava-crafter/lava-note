@@ -29,6 +29,8 @@ import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.hasVerifiedPdfSourceMetrics
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
+import com.lavacrafter.notes.ink.pdf.PdfPageTilePlanner
+import com.lavacrafter.notes.ink.pdf.PdfPageTileRect
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
@@ -37,7 +39,6 @@ import java.io.File
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 class PageBackgroundRenderer(context: Context) {
@@ -49,7 +50,6 @@ class PageBackgroundRenderer(context: Context) {
         private const val MEDIUM_QUALITY_WHOLE_PAGE_SCALE: Float = 2.0f
         private const val MEDIUM_QUALITY_PREFETCH_RADIUS: Int = 2
         private const val LOW_QUALITY_PREFETCH_RADIUS: Int = 4
-        private const val MAX_TILE_RENDER_DIMENSION: Int = 4096
         private const val MAX_HIGH_QUALITY_REQUESTS_PER_PAGE_PER_DRAW: Int = 2
     }
 
@@ -232,7 +232,7 @@ class PageBackgroundRenderer(context: Context) {
             viewportScaleUnsettled = state.viewportScaleUnsettled,
             policy = policy,
             visibleRect = visibleRect,
-            tileCount = if (policy.preferWholePageFallback) 0 else visibleRectTiles(visibleRect, renderRequest.scaleBucket).size,
+            tileCount = if (policy.preferWholePageFallback) 0 else visibleRectTiles(pageRect, visibleRect, renderRequest.scaleBucket).size,
         )
 
         drawPdfPage(
@@ -269,7 +269,7 @@ class PageBackgroundRenderer(context: Context) {
         onCacheMissDeferred: (() -> Unit)?,
         onPdfHighQualityCatchUpNeeded: (() -> Unit)?,
     ) {
-        val tileRects = prioritizeHighQualityTiles(visibleRectTiles(visibleRect, scaleBucket), visibleRect)
+        val tileRects = prioritizeHighQualityTiles(visibleRectTiles(pageRect, visibleRect, scaleBucket), visibleRect)
         var deferredCacheMissTriggered = false
         if (policy.preferWholePageFallback) {
             val fallbackResolution = resolveWholePageFallbackSnapshot(
@@ -304,6 +304,7 @@ class PageBackgroundRenderer(context: Context) {
                 sourcePageIndex = sourcePageIndex,
                 canvasPageIndex = canvasPageIndex,
                 tileRects = tileRects,
+                visibleRect = visibleRect,
                 scaleBucket = scaleBucket,
             )
             val catchUpReason = policy.followUpCatchUpReason(
@@ -369,41 +370,30 @@ class PageBackgroundRenderer(context: Context) {
                 visibleRect = tileRect,
                 scaleBucket = scaleBucket,
             ) ?: return@forEach
+            var highQualityCoverage = coordinator.resolveHighQualityCoverage(request)
             val allowHighQualityRequest = policy.mayRequestHighQualityViewportTiles &&
+                highQualityCoverage.uncoveredRegions.isNotEmpty() &&
                 requestedHighQualityTiles < MAX_HIGH_QUALITY_REQUESTS_PER_PAGE_PER_DRAW
-            val exactHighQualitySnapshot = if (allowHighQualityRequest) {
-                coordinator.requestSnapshot(request).also { snapshot ->
-                    if (snapshot == null) {
-                        requestedHighQualityTiles += 1
-                    }
-                }
-            } else {
-                null
+            if (allowHighQualityRequest && coordinator.requestSnapshot(request) == null) {
+                requestedHighQualityTiles += 1
             }
-            val cachedHighQualitySnapshot = exactHighQualitySnapshot
-                ?: coordinator.peekHighQualitySnapshot(request)
-            if (cachedHighQualitySnapshot != null) {
+            highQualityCoverage = coordinator.resolveHighQualityCoverage(request)
+            if (highQualityCoverage.isComplete) {
                 highQualityCacheHits += 1
             } else {
                 missingHighQualityTiles += 1
             }
-            val resolvedSnapshot = cachedHighQualitySnapshot ?: coordinator.peekSnapshot(request)
-            if (resolvedSnapshot == null) {
-                if (policy.shouldDeferCacheMisses) {
-                    deferredCacheMissTriggered = true
-                    onCacheMissDeferred?.invoke()
-                }
-                return@forEach
+            if (highQualityCoverage.coveredRegions.isNotEmpty()) {
+                drawHighQualityCoverage(
+                    coverage = highQualityCoverage.coveredRegions,
+                    canvas = canvas,
+                    pageRect = pageRect,
+                    visibleRect = visibleRect,
+                )
+            } else if (wholePageFallbackKey == null && policy.shouldDeferCacheMisses) {
+                deferredCacheMissTriggered = true
+                onCacheMissDeferred?.invoke()
             }
-            if (wholePageFallbackKey != null && resolvedSnapshot.cacheKey == wholePageFallbackKey) {
-                return@forEach
-            }
-            drawTileBitmap(
-                canvas = canvas,
-                snapshot = resolvedSnapshot,
-                pageRect = pageRect,
-                destinationRect = tileRect,
-            )
         }
         val catchUpReason = policy.followUpCatchUpReason(
             missingHighQualityTiles = missingHighQualityTiles,
@@ -429,6 +419,31 @@ class PageBackgroundRenderer(context: Context) {
         )
     }
 
+    private fun drawHighQualityCoverage(
+        coverage: List<com.lavacrafter.notes.ink.pdf.PdfResolvedSnapshotCoverage>,
+        canvas: Canvas,
+        pageRect: RectF,
+        visibleRect: RectF,
+    ) {
+        coverage.forEach { covered ->
+            val destinationRect = RectF(
+                pageRect.left + covered.region.left,
+                pageRect.top + covered.region.top,
+                pageRect.left + covered.region.right,
+                pageRect.top + covered.region.bottom,
+            )
+            if (!destinationRect.intersect(visibleRect)) {
+                return@forEach
+            }
+            drawTileBitmap(
+                canvas = canvas,
+                snapshot = covered.snapshot,
+                pageRect = pageRect,
+                destinationRect = destinationRect,
+            )
+        }
+    }
+
     private fun drawCachedHighQualityPdfTiles(
         canvas: Canvas,
         pageRect: RectF,
@@ -439,6 +454,7 @@ class PageBackgroundRenderer(context: Context) {
         sourcePageIndex: Int,
         canvasPageIndex: Int,
         tileRects: List<RectF>,
+        visibleRect: RectF,
         scaleBucket: Float,
     ): PdfHighQualityOverlayResult {
         var drawnTileCount = 0
@@ -453,14 +469,9 @@ class PageBackgroundRenderer(context: Context) {
                 visibleRect = tileRect,
                 scaleBucket = scaleBucket,
             ) ?: return@forEach
-            val snapshot = coordinator.peekHighQualitySnapshot(request) ?: return@forEach
-            drawnTileCount += 1
-            drawTileBitmap(
-                canvas = canvas,
-                snapshot = snapshot,
-                pageRect = pageRect,
-                destinationRect = tileRect,
-            )
+            val coverage = coordinator.resolveHighQualityCoverage(request)
+            if (coverage.isComplete) drawnTileCount += 1
+            drawHighQualityCoverage(coverage.coveredRegions, canvas, pageRect, visibleRect)
         }
         return PdfHighQualityOverlayResult(
             drawnTileCount = drawnTileCount,
@@ -1118,26 +1129,26 @@ class PageBackgroundRenderer(context: Context) {
         )
     }
 
-    private fun visibleRectTiles(visibleRect: RectF, renderScale: Float): List<RectF> {
-        val safeScale = renderScale.coerceAtLeast(0.001f)
-        val maxDocWidth = (MAX_TILE_RENDER_DIMENSION / safeScale).coerceAtLeast(1f)
-        val maxDocHeight = (MAX_TILE_RENDER_DIMENSION / safeScale).coerceAtLeast(1f)
-        if (visibleRect.width() * safeScale <= MAX_TILE_RENDER_DIMENSION && visibleRect.height() * safeScale <= MAX_TILE_RENDER_DIMENSION) {
-            return listOf(RectF(visibleRect))
+    private fun visibleRectTiles(pageRect: RectF, visibleRect: RectF, renderScale: Float): List<RectF> {
+        val pageLocalVisible = PdfPageTileRect(
+            left = visibleRect.left - pageRect.left,
+            top = visibleRect.top - pageRect.top,
+            right = visibleRect.right - pageRect.left,
+            bottom = visibleRect.bottom - pageRect.top,
+        )
+        return PdfPageTilePlanner.tilesForVisiblePage(
+            visiblePageLocal = pageLocalVisible,
+            pageWidthPoints = pageRect.width(),
+            pageHeightPoints = pageRect.height(),
+            renderScale = renderScale,
+        ).map { tile ->
+            val local = tile.pageLocalRect()
+            RectF(
+                pageRect.left + local.left,
+                pageRect.top + local.top,
+                pageRect.left + local.right,
+                pageRect.top + local.bottom,
+            )
         }
-
-        val tiles = ArrayList<RectF>()
-        var top = visibleRect.top
-        while (top < visibleRect.bottom - 0.001f) {
-            val bottom = min(visibleRect.bottom, top + maxDocHeight)
-            var left = visibleRect.left
-            while (left < visibleRect.right - 0.001f) {
-                val right = min(visibleRect.right, left + maxDocWidth)
-                tiles += RectF(left, top, right, bottom)
-                left = right
-            }
-            top = bottom
-        }
-        return tiles
     }
 }

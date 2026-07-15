@@ -209,13 +209,57 @@ class InkStrokeInputHandlerTest {
         assertEquals(612f, capturedPageBounds.right, 0.001f)
         assertEquals(792f, capturedPageBounds.bottom, 0.001f)
         assertEquals(listOf(5L), backend.preparedHandoffDebounceMs)
+        assertEquals(false, backend.capturedPostStrokeCorrectionEnabled)
         assertNotNull(state.inProgressStrokeId)
+    }
+
+    @Test
+    fun actionDownSnapshotsPostStrokeCorrectionSettingForTheStroke() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val backend = CapturingStartStrokeBackend()
+        var correctionEnabled = false
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            postStrokeCorrectionEnabled = { correctionEnabled },
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val event = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
+
+        try {
+            try {
+                handler.handleTouchEvent(
+                    inkView = inkView,
+                    event = event,
+                    rawEvent = event,
+                    activePointerId = -1,
+                    actionIndex = 0,
+                    pointerId = 0,
+                    documentEvent = event,
+                    pageGeometry = PageGeometry(
+                        pageIndex = 0,
+                        visualPageRect = RectF(0f, 0f, 100f, 100f),
+                        inputAcceptRect = RectF(0f, 0f, 100f, 100f),
+                    ),
+                    eventToDocumentMatrix = Matrix(),
+                    isStylusLikeTool = true,
+                )
+            } catch (_: StopAfterStartStroke) {
+                // Expected: backend stops immediately after startStroke capture.
+            }
+            correctionEnabled = true
+        } finally {
+            event.recycle()
+        }
+
+        assertEquals(false, backend.capturedPostStrokeCorrectionEnabled)
     }
 
     private fun testHandler(
         state: CanvasUiState,
         backend: InkInputBackend,
         currentBrush: () -> Brush = { Brush(type = ToolType.HIGHLIGHTER, color = Color.YELLOW, size = 10f) },
+        postStrokeCorrectionEnabled: () -> Boolean = { false },
         callbackDispatcher: InkStrokeInputCallbackDispatcher = TestInkStrokeInputCallbackDispatcher(),
         clock: () -> Long = { 0L },
         commitPendingStrokeOnce: (InProgressStrokeId, StrokeCommitSource) -> Boolean = { _: InProgressStrokeId, _: StrokeCommitSource -> false },
@@ -228,6 +272,7 @@ class InkStrokeInputHandlerTest {
         return InkStrokeInputHandler(
             state = state,
             currentBrush = currentBrush,
+            postStrokeCorrectionEnabled = postStrokeCorrectionEnabled,
             currentStrokeUnitLengthCm = { 0.01f },
             displayRefreshRate = { 60f },
             isSamsungSpenLike = { false },
@@ -314,6 +359,8 @@ class InkStrokeInputHandlerTest {
             private set
         var capturedCoordinateSpace: StrokeCoordinateSpace? = null
             private set
+        var capturedPostStrokeCorrectionEnabled: Boolean? = null
+            private set
         val preparedHandoffDebounceMs = mutableListOf<Long>()
 
         override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) {
@@ -331,9 +378,11 @@ class InkStrokeInputHandlerTest {
             pageBounds: RectF,
             strokeUnitLengthCm: Float,
             coordinateSpace: StrokeCoordinateSpace,
+            postStrokeCorrectionEnabled: Boolean,
         ): Int {
             capturedPageBounds = RectF(pageBounds)
             capturedCoordinateSpace = coordinateSpace
+            capturedPostStrokeCorrectionEnabled = postStrokeCorrectionEnabled
             return 42
         }
 
@@ -408,6 +457,7 @@ class InkStrokeInputHandlerTest {
             pageBounds: RectF,
             strokeUnitLengthCm: Float,
             coordinateSpace: StrokeCoordinateSpace,
+            postStrokeCorrectionEnabled: Boolean,
         ): Int = throw UnsupportedOperationException()
 
         override fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int) = Unit

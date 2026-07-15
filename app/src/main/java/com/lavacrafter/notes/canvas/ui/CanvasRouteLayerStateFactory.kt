@@ -24,6 +24,18 @@ internal data class CanvasRouteSurfaceLayerState(
     val render: CanvasSurfaceRenderState,
 )
 
+/** Resolves the single viewport presented by every retained canvas layer during a gesture. */
+internal object CanvasHistoryPresentationPolicy {
+    fun resolve(
+        isTransforming: Boolean,
+        viewportTransform: CanvasViewportTransform,
+        historyPresentationTransform: CanvasViewportTransform?,
+    ): CanvasViewportTransform? {
+        if (!isTransforming) return null
+        return historyPresentationTransform ?: viewportTransform
+    }
+}
+
 /** Builds the typed state snapshots consumed by CanvasScreen's visual layers. */
 internal object CanvasRouteLayerStateFactory {
     fun surface(
@@ -95,6 +107,7 @@ internal object CanvasRouteLayerStateFactory {
         selectionMenuAnchor: Offset?,
         selectedImageObjectId: Long?,
         fastScrollVisible: Boolean,
+        fastScrollInteractive: Boolean,
         scrollProgress: Float,
         sidebarVisible: Boolean,
         keepSidebarComposed: Boolean,
@@ -124,6 +137,7 @@ internal object CanvasRouteLayerStateFactory {
             selectionMenuAnchor = selectionMenuAnchor,
             selectedImageObjectId = selectedImageObjectId,
             fastScrollVisible = fastScrollVisible,
+            fastScrollInteractive = fastScrollInteractive,
             scrollProgress = scrollProgress,
             sidebarVisible = sidebarVisible,
             keepSidebarComposed = keepSidebarComposed,

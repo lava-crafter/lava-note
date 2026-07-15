@@ -39,6 +39,7 @@ internal class CanvasStrokeSession(
     historyController: CanvasHistoryController,
     val historyRedrawScheduler: HistoryRedrawScheduler,
     currentBrushProvider: () -> Brush,
+    postStrokeCorrectionEnabledProvider: () -> Boolean,
     eraserSizeProvider: () -> Float,
     currentStrokeUnitLengthCmProvider: () -> Float,
     currentBranchIdProvider: () -> String,
@@ -101,6 +102,7 @@ internal class CanvasStrokeSession(
         isSamsungSpenLike = isSamsungSpenLike,
         displayRefreshRate = displayRefreshRateProvider,
         currentBrush = currentBrushProvider,
+        postStrokeCorrectionEnabled = postStrokeCorrectionEnabledProvider,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
         commitPendingStrokeOnce = { inkId, source -> commitPendingStrokeOnce(inkId, source) },
         queueCommittedPendingStrokeHandoff = { inkView, inkId, cleanupEvent ->

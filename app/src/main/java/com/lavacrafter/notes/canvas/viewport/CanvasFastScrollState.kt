@@ -16,30 +16,27 @@ See the License for the specific language governing permissions and
 limitations under the License.
  */
 
-import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+import com.lavacrafter.notes.canvas.ui.canvasFastScrollPresentation
 
 @Stable
 internal class CanvasFastScrollState(
     visibleState: androidx.compose.runtime.MutableState<Boolean>,
+    interactiveState: androidx.compose.runtime.MutableState<Boolean>,
     draggingState: androidx.compose.runtime.MutableState<Boolean>,
-    visibleUntilMsState: androidx.compose.runtime.MutableLongState,
-    lastScrollSampleTimeMsState: androidx.compose.runtime.MutableLongState,
     lastScrollSampleOffsetYState: androidx.compose.runtime.MutableState<Float>,
 ) {
     var visible by visibleState
+    var interactive by interactiveState
     var dragging by draggingState
-    private var visibleUntilMs by visibleUntilMsState
-    private var lastScrollSampleTimeMs by lastScrollSampleTimeMsState
     private var lastScrollSampleOffsetY by lastScrollSampleOffsetYState
+    private var verticalDragActive = false
 
     fun scrollProgress(
         viewportTopDocument: Double,
@@ -60,18 +57,15 @@ internal class CanvasFastScrollState(
         }
     }
 
-    fun updateVisibility(offsetY: Float, isTransforming: Boolean, flingActive: Boolean, nowMs: Long = SystemClock.uptimeMillis()) {
-        val dt = (nowMs - lastScrollSampleTimeMs).coerceAtLeast(1L)
-        val dy = kotlin.math.abs(offsetY - lastScrollSampleOffsetY)
-        val velocityPxPerSec = dy * 1000f / dt
-        if (velocityPxPerSec >= 1400f || flingActive) {
-            visible = true
-            visibleUntilMs = nowMs + 700L
-        } else if (nowMs > visibleUntilMs && !isTransforming) {
-            visible = false
+    fun updateScrollState(offsetY: Float, isTransforming: Boolean, flingActive: Boolean) {
+        val offsetChanged = offsetY != lastScrollSampleOffsetY
+        if (isTransforming && !flingActive) {
+            verticalDragActive = verticalDragActive || offsetChanged
+        } else if (!isTransforming && !flingActive) {
+            verticalDragActive = false
         }
-        lastScrollSampleTimeMs = nowMs
         lastScrollSampleOffsetY = offsetY
+        applyPresentation(verticalScrollActive = verticalDragActive || flingActive)
     }
 
     fun onDragStateChange(
@@ -83,6 +77,7 @@ internal class CanvasFastScrollState(
         if (dragging) {
             cancelViewportFling()
         }
+        applyPresentation(verticalScrollActive = false)
         setHistoryCanvasInteracting(dragging)
     }
 
@@ -96,7 +91,6 @@ internal class CanvasFastScrollState(
         canvasTopGapPx: Float,
         resolveOffset: (Float, Float, Float, Float, Float, Float, Float) -> Offset?,
         setOffsets: (Offset) -> Unit,
-        nowMs: Long = SystemClock.uptimeMillis(),
     ) {
         resolveOffset(
             progress,
@@ -107,14 +101,7 @@ internal class CanvasFastScrollState(
             toolbarHeightPx,
             canvasTopGapPx,
         )?.let { nextOffset ->
-            visible = true
             setOffsets(nextOffset)
-            updateVisibility(
-                offsetY = nextOffset.y,
-                isTransforming = false,
-                flingActive = true,
-                nowMs = nowMs,
-            )
         }
     }
 
@@ -127,7 +114,6 @@ internal class CanvasFastScrollState(
         canvasTopGapPx: Float,
         viewportController: CanvasViewportController,
         applyViewportPosition: (PreciseViewportPosition) -> Unit,
-        nowMs: Long = SystemClock.uptimeMillis(),
     ) {
         viewportController.positionForFastScrollProgress(
             progress = progress,
@@ -137,14 +123,7 @@ internal class CanvasFastScrollState(
             toolbarHeightPx = toolbarHeightPx,
             canvasTopGapPx = canvasTopGapPx,
         )?.let { position ->
-            visible = true
             applyViewportPosition(position)
-            updateVisibility(
-                offsetY = PreciseViewport.offsetY(position),
-                isTransforming = false,
-                flingActive = true,
-                nowMs = nowMs,
-            )
         }
     }
 
@@ -193,21 +172,28 @@ internal class CanvasFastScrollState(
                 onPageSelectedCallback()
         }
     }
+
+    private fun applyPresentation(verticalScrollActive: Boolean) {
+        val presentation = canvasFastScrollPresentation(
+            verticalScrollActive = verticalScrollActive,
+            fastScrollDragActive = dragging,
+        )
+        visible = presentation.visible
+        interactive = presentation.interactive
+    }
 }
 
 @Composable
 internal fun rememberCanvasFastScrollState(): CanvasFastScrollState {
     val visibleState = remember { mutableStateOf(false) }
+    val interactiveState = remember { mutableStateOf(false) }
     val draggingState = remember { mutableStateOf(false) }
-    val visibleUntilMsState = remember { mutableLongStateOf(0L) }
-    val lastScrollSampleTimeMsState = remember { mutableLongStateOf(0L) }
     val lastScrollSampleOffsetYState = remember { mutableStateOf(0f) }
     return remember {
         CanvasFastScrollState(
             visibleState = visibleState,
+            interactiveState = interactiveState,
             draggingState = draggingState,
-            visibleUntilMsState = visibleUntilMsState,
-            lastScrollSampleTimeMsState = lastScrollSampleTimeMsState,
             lastScrollSampleOffsetYState = lastScrollSampleOffsetYState,
         )
     }

@@ -204,6 +204,7 @@ class StrokeManager {
         pageBounds: RectF,
         strokeUnitLengthCm: Float,
         coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+        postStrokeCorrectionEnabled: Boolean = false,
     ): Int {
         val id = nextId.getAndIncrement()
         val pointerIndex = event.actionIndex
@@ -229,7 +230,8 @@ class StrokeManager {
             raw = captureInputSample(event, pointerIndex, 0L, isStylusLike),
             brush = brush,
             isStylusLike = isStylusLike,
-            previousState = null
+            previousState = null,
+            postStrokeCorrectionEnabled = postStrokeCorrectionEnabled,
         )
         val initialSample = processedInitialSample.sample
         
@@ -248,6 +250,7 @@ class StrokeManager {
             pageBounds = pageBounds,
             strokeUnitLengthCm = strokeUnitLengthCm,
             coordinateSpace = coordinateSpace,
+            postStrokeCorrectionEnabled = postStrokeCorrectionEnabled,
             inProgressStroke = inProgressStroke,
             points = mutableListOf(
                 createStrokePoint(initialSample)
@@ -281,7 +284,8 @@ class StrokeManager {
                 raw = captureInputSample(event, pointerIndex, elapsedTimeMillis, isStylusLike, historyIndex = i),
                 brush = data.brush,
                 isStylusLike = isStylusLike,
-                previousState = filterState
+                previousState = filterState,
+                postStrokeCorrectionEnabled = data.postStrokeCorrectionEnabled,
             )
             val sample = processedSample.sample
             if (sample.x < data.pageBounds.left || sample.x > data.pageBounds.right || sample.y < data.pageBounds.top || sample.y >= data.pageBounds.bottom) {
@@ -302,7 +306,8 @@ class StrokeManager {
             raw = captureInputSample(event, pointerIndex, currentElapsedTimeMillis, isStylusLike),
             brush = data.brush,
             isStylusLike = isStylusLike,
-            previousState = filterState
+            previousState = filterState,
+            postStrokeCorrectionEnabled = data.postStrokeCorrectionEnabled,
         )
         val currentSample = processedCurrentSample.sample
         if (currentSample.x < data.pageBounds.left || currentSample.x > data.pageBounds.right || currentSample.y < data.pageBounds.top || currentSample.y >= data.pageBounds.bottom) {
@@ -679,13 +684,14 @@ class StrokeManager {
         )
     }
 
-    private fun processInputSample(
+    internal fun processInputSample(
         raw: InputSample,
         brush: Brush,
         isStylusLike: Boolean,
-        previousState: StrokeFilterState?
+        previousState: StrokeFilterState?,
+        postStrokeCorrectionEnabled: Boolean,
     ): ProcessedInputSample {
-        if (!isStylusLike || brush.type != ToolType.PEN) {
+        if (!postStrokeCorrectionEnabled || !isStylusLike || brush.type != ToolType.PEN) {
             val pressure = raw.pressure.coerceIn(0f, 1f)
             return ProcessedInputSample(
                 sample = raw.copy(pressure = pressure),
@@ -781,6 +787,7 @@ data class InProgressStrokeData(
     val pageBounds: RectF,
     val strokeUnitLengthCm: Float,
     val coordinateSpace: StrokeCoordinateSpace,
+    val postStrokeCorrectionEnabled: Boolean,
     val inProgressStroke: InProgressStroke,
     val points: MutableList<StrokePoint>
 )
@@ -794,7 +801,7 @@ data class InputSample(
     val elapsedTimeMillis: Long
 )
 
-private data class ProcessedInputSample(
+internal data class ProcessedInputSample(
     val sample: InputSample,
     val filterState: StrokeFilterState
 )
@@ -806,7 +813,7 @@ private fun InputSample?.hasSamePositionAndElapsedTime(other: InputSample): Bool
     return x == other.x && y == other.y && elapsedTimeMillis == other.elapsedTimeMillis
 }
 
-private data class StrokeFilterState(
+internal data class StrokeFilterState(
     val x: Float,
     val y: Float,
     val pressure: Float,

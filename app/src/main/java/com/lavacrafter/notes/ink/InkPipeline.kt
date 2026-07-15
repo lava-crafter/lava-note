@@ -51,6 +51,7 @@ interface InkInputBackend {
         pageBounds: RectF,
         strokeUnitLengthCm: Float = androidx.ink.strokes.StrokeInput.NO_STROKE_UNIT_LENGTH,
         coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+        postStrokeCorrectionEnabled: Boolean = false,
     ): Int
     fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int)
     fun finishStroke(id: Int, event: MotionEvent?): Stroke?
@@ -136,8 +137,17 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
         pageBounds: RectF,
         strokeUnitLengthCm: Float,
         coordinateSpace: StrokeCoordinateSpace,
+        postStrokeCorrectionEnabled: Boolean,
     ): Int {
-        return strokeManager.startStroke(event, brush, pageIndex, pageBounds, strokeUnitLengthCm, coordinateSpace)
+        return strokeManager.startStroke(
+            event,
+            brush,
+            pageIndex,
+            pageBounds,
+            strokeUnitLengthCm,
+            coordinateSpace,
+            postStrokeCorrectionEnabled,
+        )
     }
 
     override fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int) {

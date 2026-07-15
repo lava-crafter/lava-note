@@ -92,3 +92,15 @@ internal data class PdfBitmapSnapshot(
     val renderHeightPx: Int,
     val createdAtUptimeMs: Long,
 )
+
+internal data class PdfResolvedSnapshotCoverage(
+    val snapshot: PdfBitmapSnapshot,
+    val region: PdfPageTileRect,
+)
+
+internal data class PdfResolvedHighQualityCoverage(
+    val coveredRegions: List<PdfResolvedSnapshotCoverage>,
+    val uncoveredRegions: List<PdfPageTileRect>,
+) {
+    val isComplete: Boolean get() = uncoveredRegions.isEmpty()
+}

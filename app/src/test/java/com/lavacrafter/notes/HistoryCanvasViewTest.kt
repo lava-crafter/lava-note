@@ -470,6 +470,28 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun viewportPresentationKeepsAppliedRenderInputsUntilItIsCleared() {
+        val view = testHistoryCanvasView()
+        val applied = renderInputs(DrawingData()).copy(
+            viewportTransform = CanvasViewportTransform(scale = 2f, offsetX = -10f, offsetY = -20f),
+        )
+        view.applyRenderInputs(applied)
+
+        view.setViewportTransformPresentation(
+            CanvasViewportTransform(scale = 4f, offsetX = -40f, offsetY = -80f),
+        )
+
+        assertTrue(view.isViewportTransformPresentationActive())
+        assertEquals(applied.viewportTransform, view.snapshotRenderState()!!.viewportTransform)
+        assertEquals(2f, view.scaleX, 0.0001f)
+
+        view.setViewportTransformPresentation(null)
+
+        assertFalse(view.isViewportTransformPresentationActive())
+        assertEquals(1f, view.scaleX, 0.0001f)
+    }
+
+    @Test
     fun prefetchHistoryCacheRunsProgressiveCurrentAndHalfScaleBatches() {
         val historyRenderer = RecordingPrefetchHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)

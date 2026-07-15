@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.ink.authoring.InProgressStrokeId
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+import com.lavacrafter.notes.canvas.viewport.CanvasViewportGeometry
 import com.lavacrafter.notes.NotePdfExportOptions
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
@@ -203,6 +204,7 @@ internal class CanvasUiState(
     var isEraserActive by mutableStateOf(false)
     var initialViewportSet by mutableStateOf(false)
     var lastViewportSize by mutableStateOf<Size?>(null)
+    var lastViewportGeometry by mutableStateOf<CanvasViewportGeometry?>(null)
 
     val viewport = CanvasViewportState(this)
     val tool = CanvasToolState(this)

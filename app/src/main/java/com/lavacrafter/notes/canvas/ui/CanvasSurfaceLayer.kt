@@ -192,6 +192,13 @@ internal fun BoxScope.CanvasSurfaceLayer(
     val callbacksState = rememberUpdatedState(callbacks)
     val embedWidgets = mathState.currentMathPageWidgets.filter { widget -> widget.isEmbedWidget() }
     val backgroundDrawingData = androidx.compose.runtime.remember { DrawingData() }
+    // All retained layers must present the same already-rendered viewport for the full gesture.
+    // In particular, do not advance either HistoryCanvasView's render inputs until it settles.
+    val sharedPresentationTransform = CanvasHistoryPresentationPolicy.resolve(
+        isTransforming = renderState.isTransforming,
+        viewportTransform = renderState.viewportTransform,
+        historyPresentationTransform = renderState.historyPresentationTransform,
+    )
 
     AndroidView(
         modifier = modifier,
@@ -210,11 +217,23 @@ internal fun BoxScope.CanvasSurfaceLayer(
         },
         update = { view ->
             view.setRenderingActive(renderState.runtimeActive)
-            view.setViewportTransformPresentation(null)
             view.setInteracting(renderState.isTransforming)
+            if (sharedPresentationTransform != null) {
+                view.setViewportTransformPresentation(sharedPresentationTransform)
+                callbacks.onPageBackgroundCanvasViewCreated(view)
+                return@AndroidView
+            }
+
+            val presentationWasActive = view.isViewportTransformPresentationActive()
+            view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData))
-            if (renderState.runtimeActive && (renderState.appliedLoadVersion != renderState.loadVersion || changed || renderState.isTransforming)) {
-                view.invalidate()
+            if (renderState.runtimeActive && (
+                    presentationWasActive ||
+                        renderState.appliedLoadVersion != renderState.loadVersion ||
+                        changed
+                )
+            ) {
+                view.postInvalidateOnAnimation()
             }
             callbacks.onPageBackgroundCanvasViewCreated(view)
         }
@@ -238,8 +257,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { view ->
-            if (renderState.isTransforming) {
-                view.setViewportTransformPresentation(renderState.viewportTransform)
+            if (sharedPresentationTransform != null) {
+                view.setViewportTransformPresentation(sharedPresentationTransform)
                 return@AndroidView
             }
 
@@ -279,13 +298,24 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.externalInvalidationDisabled = true
             view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             view.setInteracting(renderState.isTransforming)
+            if (sharedPresentationTransform != null) {
+                view.setViewportTransformPresentation(sharedPresentationTransform)
+                callbacks.onHistoryCanvasViewCreated(view)
+                return@AndroidView
+            }
+
+            val presentationWasActive = view.isViewportTransformPresentationActive()
             view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
             if (!renderState.runtimeActive) {
                 // Keep retained inputs current without scheduling work for a hidden tab.
             } else if (renderState.appliedLoadVersion != renderState.loadVersion) {
                 callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
+                view.postInvalidateOnAnimation()
                 callbacks.onRequestHistoryRedraw("surface-load-version", true)
+            } else if (presentationWasActive) {
+                view.postInvalidateOnAnimation()
+                callbacks.onRequestHistoryRedraw("surface-presentation-settle", true)
             } else if (changed) {
                 callbacks.onRequestHistoryRedraw("surface-state", false)
             }
@@ -326,8 +356,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { view ->
-            if (renderState.isTransforming) {
-                view.setViewportTransformPresentation(renderState.viewportTransform)
+            if (sharedPresentationTransform != null) {
+                view.setViewportTransformPresentation(sharedPresentationTransform)
                 callbacks.onMathOverlayViewCreated(view)
                 return@AndroidView
             }
@@ -376,8 +406,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
         },
         update = { view ->
             view.onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
-            if (renderState.isTransforming) {
-                view.setViewportTransformPresentation(renderState.viewportTransform)
+            if (sharedPresentationTransform != null) {
+                view.setViewportTransformPresentation(sharedPresentationTransform)
                 callbacks.onFinishedStrokeHandoffOverlayCreated(view)
                 return@AndroidView
             }

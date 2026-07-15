@@ -48,6 +48,7 @@ class AppPreferences(private val context: Context) {
         val TOOLBAR_CONFIG = stringPreferencesKey("toolbar_config")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val WORKSPACE_BACK_ACTION = stringPreferencesKey("workspace_back_action")
+        val POST_STROKE_CORRECTION_ENABLED = booleanPreferencesKey("post_stroke_correction_enabled")
     }
 
     val isStylusOnly: Flow<Boolean> = context.dataStore.data
@@ -90,6 +91,9 @@ class AppPreferences(private val context: Context) {
             WorkspaceBackAction.entries.firstOrNull { it.name == stored }
         }
     }
+
+    val postStrokeCorrectionEnabled: Flow<Boolean> = context.dataStore.data
+        .map { preferences -> preferences[POST_STROKE_CORRECTION_ENABLED] ?: false }
 
     suspend fun setStylusOnly(enabled: Boolean) {
         context.dataStore.edit { preferences ->
@@ -137,6 +141,12 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { preferences ->
             if (action == null) preferences.remove(WORKSPACE_BACK_ACTION)
             else preferences[WORKSPACE_BACK_ACTION] = action.name
+        }
+    }
+
+    suspend fun setPostStrokeCorrectionEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[POST_STROKE_CORRECTION_ENABLED] = enabled
         }
     }
 

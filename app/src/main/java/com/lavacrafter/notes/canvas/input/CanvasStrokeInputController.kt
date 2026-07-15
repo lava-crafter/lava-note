@@ -35,6 +35,7 @@ internal class CanvasStrokeInputController(
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
     private val displayRefreshRate: () -> Float,
     private val currentBrush: () -> Brush,
+    private val postStrokeCorrectionEnabled: () -> Boolean,
     private val currentStrokeUnitLengthCm: () -> Float,
     private val commitPendingStrokeOnce: (InProgressStrokeId, StrokeCommitSource) -> Boolean,
     private val queueCommittedPendingStrokeHandoff: (InProgressStrokesView, InProgressStrokeId, MotionEvent?) -> Boolean,
@@ -56,6 +57,7 @@ internal class CanvasStrokeInputController(
     private val handler = InkStrokeInputHandler(
         state = state,
         currentBrush = currentBrush,
+        postStrokeCorrectionEnabled = postStrokeCorrectionEnabled,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCm,
         displayRefreshRate = displayRefreshRate,
         isSamsungSpenLike = isSamsungSpenLike,

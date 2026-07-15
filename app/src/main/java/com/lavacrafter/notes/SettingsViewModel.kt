@@ -38,6 +38,7 @@ data class SettingsUiState(
     val defaultCanvasConfig: CanvasConfig = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
     val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
     val accentColor: String = "#1976D2",
+    val postStrokeCorrectionEnabled: Boolean = false,
 )
 
 class SettingsViewModel(
@@ -50,6 +51,7 @@ class SettingsViewModel(
         appPreferences.defaultCanvasConfig,
         appPreferences.toolbarConfig,
         appPreferences.accentColor,
+        appPreferences.postStrokeCorrectionEnabled,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -58,6 +60,7 @@ class SettingsViewModel(
             defaultCanvasConfig = args[3] as CanvasConfig,
             toolbarConfig = args[4] as ToolbarLayoutConfig,
             accentColor = args[5] as String,
+            postStrokeCorrectionEnabled = args[6] as Boolean,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -140,6 +143,12 @@ class SettingsViewModel(
     fun setAccentColor(color: String) {
         viewModelScope.launch {
             appPreferences.setAccentColor(color)
+        }
+    }
+
+    fun setPostStrokeCorrectionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferences.setPostStrokeCorrectionEnabled(enabled)
         }
     }
 

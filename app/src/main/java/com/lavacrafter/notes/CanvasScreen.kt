@@ -86,6 +86,9 @@ import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
 import com.lavacrafter.notes.canvas.ui.isFastScrollGutterHit
+import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
+import com.lavacrafter.notes.canvas.ui.CanvasInputOwner
+import com.lavacrafter.notes.canvas.ui.CanvasPointerAction
 import com.lavacrafter.notes.canvas.ui.CanvasInputRouteState
 import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
 import com.lavacrafter.notes.canvas.ui.CanvasRouteViewportState
@@ -176,6 +179,8 @@ internal fun CanvasScreen(
     )
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
+    val postStrokeCorrectionEnabled by appPreferences.postStrokeCorrectionEnabled.collectAsState(initial = false)
+    val currentPostStrokeCorrectionEnabled = rememberUpdatedState(postStrokeCorrectionEnabled)
     val rememberedCanvasUiState = rememberCanvasUiState(
         noteId = noteId,
         initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
@@ -509,6 +514,7 @@ internal fun CanvasScreen(
         drawingData = drawingData,
         historyRedrawScheduler = session.historyRedrawScheduler,
         currentBrushProvider = { brushController.currentBrush(selectedToolType) },
+        postStrokeCorrectionEnabledProvider = { currentPostStrokeCorrectionEnabled.value },
         eraserSizeProvider = { brushState.eraserSize },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
         currentBranchIdProvider = { documentState.activeNoteBranchId },
@@ -615,6 +621,7 @@ internal fun CanvasScreen(
 
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
     val canvasInputRouter = remember(noteId, selectionSessionController) { CanvasInputRouter(canvasUiState, selectionSessionController) }
+    val canvasInputOwnership = remember(noteId) { CanvasInputOwnership() }
 
     fun openMathEditor(operation: MathEditorOperation) {
         mathController.openMathEditor(operation)
@@ -920,7 +927,7 @@ internal fun CanvasScreen(
         )
 
         LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null) {
-            fastScrollState.updateVisibility(
+            fastScrollState.updateScrollState(
                 offsetY = offsetY,
                 isTransforming = isTransforming,
                 flingActive = viewportFlingJob != null,
@@ -960,9 +967,22 @@ internal fun CanvasScreen(
             )
         }
     
-    LaunchedEffect(canvasDimensions, maxWidth, maxHeight, toolbarBoundsPx, statusBarHeightPx, savedCanvasWidth, savedCanvasHeight, savedCanvasPageHeight) {
+        LaunchedEffect(
+            noteLoading,
+            loadVersion,
+            pageLayout?.renderSignature,
+            canvasDimensions,
+            minCanvasScale,
+            maxWidth,
+            maxHeight,
+            toolbarBoundsPx,
+            topAnchorY,
+        ) {
             viewportController.handleViewportSizeChanged(
                 canvasDimensions = canvasDimensions,
+                isRealPageLayout = !noteLoading && pageLayout != null,
+                documentWidthPx = pageLayout?.documentWidthPx,
+                documentHeightPx = pageLayout?.documentHeightPx,
                 viewportWidth = maxWidth,
                 viewportHeight = maxHeight,
                 minCanvasScale = minCanvasScale,
@@ -1300,8 +1320,7 @@ internal fun CanvasScreen(
                             position = position,
                             viewportWidth = maxWidth,
                             density = density,
-                            fastScrollVisible = fastScrollState.visible,
-                            fastScrollDragging = fastScrollState.dragging,
+                            fastScrollInteractive = fastScrollState.interactive,
                         )
                         sidebarHit || fastScrollHit
                     },
@@ -1372,24 +1391,50 @@ internal fun CanvasScreen(
                             }
                             true
                         } else {
-                        val position = Offset(rawEvent.x, rawEvent.y)
-                        val fastScrollHit = isFastScrollGutterHit(
-                            position = position,
+                        val action = when (rawEvent.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> CanvasPointerAction.Down
+                            MotionEvent.ACTION_MOVE -> CanvasPointerAction.Move
+                            MotionEvent.ACTION_UP -> CanvasPointerAction.Up
+                            MotionEvent.ACTION_CANCEL -> CanvasPointerAction.Cancel
+                            else -> CanvasPointerAction.Other
+                        }
+                        val pointerIndex = rawEvent.actionIndex
+                        val isStylusOrEraser = pointerIndex >= 0 && (
+                            rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_STYLUS ||
+                                rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_ERASER ||
+                                rawEvent.isFromSource(android.view.InputDevice.SOURCE_STYLUS) ||
+                                isSamsungSpenLike(rawEvent)
+                            )
+                        val fastScrollGutterHit = action == CanvasPointerAction.Down && isFastScrollGutterHit(
+                            position = Offset(rawEvent.x, rawEvent.y),
                             viewportWidth = maxWidth,
                             density = density,
-                            fastScrollVisible = fastScrollState.visible,
-                            fastScrollDragging = fastScrollState.dragging,
+                            fastScrollInteractive = fastScrollState.interactive,
                         )
-                        if (fastScrollHit) {
+                        val mathOwnsDown =
+                            action == CanvasPointerAction.Down &&
+                                !isStylusOrEraser &&
+                                !fastScrollGutterHit &&
+                                handleCanvasEmbedTouchEvent(rawEvent)
+                        val inputOwner = canvasInputOwnership.route(
+                            action = action,
+                            isStylusOrEraser = isStylusOrEraser,
+                            isFastScrollGutterHit = fastScrollGutterHit,
+                            fastScrollInteractive = fastScrollState.interactive,
+                            mathOwnsDown = mathOwnsDown,
+                        )
+                        if (inputOwner == CanvasInputOwner.FastScroll) {
                             if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
                                 Log.d("CanvasInput", "route=fast-scroll note=$noteId")
                             }
                             false
-                        } else if (handleCanvasEmbedTouchEvent(rawEvent)) {
-                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                        } else if (inputOwner == CanvasInputOwner.Math) {
+                            if (action == CanvasPointerAction.Down) {
                                 Log.d("CanvasInput", "route=math-embed note=$noteId")
+                                true
+                            } else {
+                                handleCanvasEmbedTouchEvent(rawEvent)
                             }
-                            true
                         } else {
                             val handled = lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                             if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -1448,6 +1493,7 @@ internal fun CanvasScreen(
                     selectionMenuAnchor = selectionMenuAnchor,
                     selectedImageObjectId = selectedImageObjectId,
                     fastScrollVisible = fastScrollState.visible,
+                    fastScrollInteractive = fastScrollState.interactive,
                     scrollProgress = scrollProgress,
                     sidebarVisible = toolbarRouteBindings.sidebarVisible,
                     keepSidebarComposed = keepSidebarComposed,

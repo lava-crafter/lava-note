@@ -90,6 +90,13 @@ fun SettingsMainScreen(
                         checked = uiState.isStylusOnly,
                         onCheckedChange = viewModel::toggleStylusOnly,
                     )
+                    SettingsSwitchItem(
+                        title = "Post-stroke correction",
+                        description = "Use pressure smoothing and speed-based width correction",
+                        icon = Icons.Default.Tune,
+                        checked = uiState.postStrokeCorrectionEnabled,
+                        onCheckedChange = viewModel::setPostStrokeCorrectionEnabled,
+                    )
                 }
             }
             item {

@@ -394,6 +394,9 @@ internal class CanvasViewportController(
 
     fun handleViewportSizeChanged(
         canvasDimensions: Size?,
+        isRealPageLayout: Boolean,
+        documentWidthPx: Float?,
+        documentHeightPx: Float?,
         viewportWidth: Float,
         viewportHeight: Float,
         minCanvasScale: Float,
@@ -434,57 +437,53 @@ internal class CanvasViewportController(
             return
         }
 
-        if (!state.initialViewportSet && canvasDimensions != null) {
-            state.updateViewport(
-                scale = minCanvasScale,
-                offsetX = (viewportWidth - canvasDimensions.width * minCanvasScale) / 2f,
-                offsetY = topAnchorY,
-            )
+        val geometry = if (isRealPageLayout) {
+            val documentWidth = documentWidthPx ?: canvasDimensions?.width?.toFloat()
+            val documentHeight = documentHeightPx ?: canvasDimensions?.height?.toFloat()
+            if (documentWidth != null && documentHeight != null) {
+                CanvasViewportGeometry(
+                    documentWidth = documentWidth,
+                    documentHeight = documentHeight,
+                    viewportWidth = viewportWidth,
+                    viewportHeight = viewportHeight,
+                    topAnchorY = topAnchorY,
+                    minScale = minCanvasScale,
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+
+        if (!state.initialViewportSet && geometry != null) {
+            state.updateViewport(CanvasViewportGeometryCalculator.initialFit(geometry))
             state.initialViewportSet = true
             state.lastViewportSize = currentViewportSize
+            state.lastViewportGeometry = geometry
             return
         }
 
-        if (state.scale < 0f && canvasDimensions == null) {
+        if (state.scale < 0f && geometry == null) {
             state.updateViewport(scale = 1f, offsetX = 0f, offsetY = topAnchorY)
             state.lastViewportSize = currentViewportSize
             return
         }
 
-        val previousViewportSize = state.lastViewportSize
-        if (state.initialViewportSet && previousViewportSize != null && previousViewportSize != currentViewportSize) {
+        val previousGeometry = state.lastViewportGeometry
+        if (state.initialViewportSet && previousGeometry != null && geometry != null && previousGeometry != geometry) {
             cancelFling()
-            val currentScale = currentCanvasScale()
-            val currentPosition = state.preciseViewportPosition()
-            val previousVisibleCenterY = topAnchorY + (previousViewportSize.height.toDouble() - topAnchorY.toDouble()) * 0.5
-            val anchorDocumentPoint = Offset(
-                x = (currentPosition.screenOriginDocumentX + previousViewportSize.width.toDouble() / (2.0 * currentScale.coerceAtLeast(0.001f).toDouble())).toFloat(),
-                y = (currentPosition.screenOriginDocumentY + previousVisibleCenterY / currentScale.coerceAtLeast(0.001f).toDouble()).toFloat(),
+            state.updateViewport(
+                CanvasViewportGeometryCalculator.reconcile(
+                    current = state.preciseViewportPosition(),
+                    previousGeometry = previousGeometry,
+                    newGeometry = geometry,
+                )
             )
-            val targetVisibleHeightPx = (currentViewportHeight.toFloat() - topAnchorY).coerceAtLeast(1f)
-            val targetCenterX = currentViewportWidth / 2f
-            val targetCenterY = topAnchorY + targetVisibleHeightPx / 2f
-            val proposedOffsetX = targetCenterX - anchorDocumentPoint.x * currentScale
-            val proposedOffsetY = targetCenterY - anchorDocumentPoint.y * currentScale
-            val normalizedPosition = normalizedViewportPosition(
-                proposedScreenOriginDocumentX = PreciseViewport.fromOffsets(
-                    scale = currentScale,
-                    offsetX = proposedOffsetX,
-                    offsetY = proposedOffsetY,
-                ).screenOriginDocumentX,
-                proposedScreenOriginDocumentY = PreciseViewport.fromOffsets(
-                    scale = currentScale,
-                    offsetX = proposedOffsetX,
-                    offsetY = proposedOffsetY,
-                ).screenOriginDocumentY,
-                currentScale = currentScale,
-                viewportWidth = currentViewportWidth.toFloat(),
-                viewportHeight = currentViewportHeight.toFloat(),
-                toolbarHeightPx = toolbarHeightPx,
-                canvasTopGapPx = canvasTopGapPx,
-            )
-            state.updateViewport(normalizedPosition)
         }
         state.lastViewportSize = currentViewportSize
+        if (geometry != null) {
+            state.lastViewportGeometry = geometry
+        }
     }
 }

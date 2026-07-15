@@ -65,6 +65,7 @@ private class MainThreadInkStrokeInputCallbackDispatcher : InkStrokeInputCallbac
 internal class InkStrokeInputHandler(
     private val state: CanvasUiState,
     private val currentBrush: () -> Brush,
+    private val postStrokeCorrectionEnabled: () -> Boolean,
     private val currentStrokeUnitLengthCm: () -> Float,
     private val displayRefreshRate: () -> Float,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
@@ -322,6 +323,7 @@ internal class InkStrokeInputHandler(
                             pageBounds = strokeBounds,
                             strokeUnitLengthCm = currentStrokeUnitLengthCm(),
                             coordinateSpace = strokeCoordinateSpace,
+                            postStrokeCorrectionEnabled = postStrokeCorrectionEnabled(),
                         )
                     } finally {
                         strokeEvent.recycle()

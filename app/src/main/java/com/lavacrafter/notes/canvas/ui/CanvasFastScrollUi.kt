@@ -10,10 +10,9 @@ internal fun isFastScrollGutterHit(
     position: Offset,
     viewportWidth: Float,
     density: Density,
-    fastScrollVisible: Boolean,
-    fastScrollDragging: Boolean,
+    fastScrollInteractive: Boolean,
 ): Boolean {
-    if (!fastScrollVisible && !fastScrollDragging) return false
+    if (!fastScrollInteractive) return false
 
     val gutterWidthPx = with(density) { FastScrollGutterWidth.toPx() }
     return position.x >= viewportWidth - gutterWidthPx

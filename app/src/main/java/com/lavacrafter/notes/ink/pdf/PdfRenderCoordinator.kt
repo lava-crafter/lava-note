@@ -238,8 +238,33 @@ internal class PdfRenderCoordinator private constructor(
                 return snapshot
             }
         }
-        findHighQualityViewportFallback(normalizedRequest, exactKey)?.let { return it }
-        return findAnyHighQualityFallback(normalizedRequest)
+        return resolveHighQualityCoverage(normalizedRequest)
+            .takeIf { it.isComplete }
+            ?.coveredRegions
+            ?.firstOrNull()
+            ?.snapshot
+    }
+
+    /**
+     * Resolves all cached high-quality tiles that cover this request. A higher-scale
+     * tile is deliberately eligible: Canvas can crop it for a lower-scale request.
+     */
+    fun resolveHighQualityCoverage(request: PdfRenderRequest): PdfResolvedHighQualityCoverage {
+        val normalizedRequest = request.normalizeViewportRequest()
+        val snapshots = snapshotsForIdentity(highQualityCache, highQualityKeysByIdentity, normalizedRequest.identity)
+        val coverage = PdfPageTileCoverageResolver.resolve(
+            target = normalizedRequest.cacheKey(),
+            candidates = snapshots.map { it.cacheKey },
+        )
+        val snapshotsByKey = snapshots.associateBy { it.cacheKey }
+        return PdfResolvedHighQualityCoverage(
+            coveredRegions = coverage.coveredRegions.mapNotNull { region ->
+                snapshotsByKey[region.cacheKey]?.let { snapshot ->
+                    PdfResolvedSnapshotCoverage(snapshot, region.region)
+                }
+            },
+            uncoveredRegions = coverage.uncoveredRegions,
+        )
     }
 
     private fun findViewportFallback(
@@ -556,6 +581,11 @@ internal class PdfRenderCoordinator private constructor(
             if (cache.get(cacheKey) != null) {
                 return
             }
+        }
+        if (request.quality == PdfRenderQuality.HIGH && !request.isWholePage &&
+            resolveHighQualityCoverage(request).isComplete
+        ) {
+            return
         }
 
         val failureAt: Long? = failureCooldowns[cacheKey]
