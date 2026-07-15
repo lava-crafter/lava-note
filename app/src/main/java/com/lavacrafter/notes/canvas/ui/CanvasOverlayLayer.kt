@@ -66,11 +66,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -229,6 +231,8 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
     showSidebarToggle: Boolean = true,
+    workspaceSidebarState: CanvasSidebarHostState? = null,
+    onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
 ) {
     val pageLayout = state.pageLayout
     val pageCount = state.pageCount
@@ -242,7 +246,6 @@ internal fun BoxScope.CanvasOverlayLayer(
     val selectedImageObjectId = state.selectedImageObjectId
     val fastScrollVisible = state.fastScrollVisible
     val scrollProgress = state.scrollProgress
-    val sidebarVisible = state.sidebarVisible
     val drawingData = state.drawingData
     val canvasConfig = state.canvasConfig
     val canvasPageGapPx = state.canvasPageGapPx
@@ -253,7 +256,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     val activeNoteBranchId = state.activeNoteBranchId
     val branchActionInFlight = state.branchActionInFlight
     val noteContentFileStore = state.noteContentFileStore
-    var sidebarMode by remember {
+    var localSidebarMode by remember {
         mutableStateOf(if (notesContent != null) CanvasSidebarMode.Notes else CanvasSidebarMode.Pages)
     }
 
@@ -340,33 +343,97 @@ internal fun BoxScope.CanvasOverlayLayer(
             .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
     )
 
+    val sidebarContent: CanvasSidebarContent = {
+        CanvasSidebarLayer(
+            state = state,
+            sidebarVisible = workspaceSidebarState?.visible ?: state.sidebarVisible,
+            keepSidebarComposed = workspaceSidebarState?.keepComposed ?: state.keepSidebarComposed,
+            sidebarMode = workspaceSidebarState?.mode ?: localSidebarMode,
+            onSidebarModeChange = { mode ->
+                if (workspaceSidebarState != null) workspaceSidebarState.mode = mode else localSidebarMode = mode
+            },
+            notesContent = notesContent,
+            onPageSelected = onPageSelected,
+            onInsertPageAfter = onInsertPageAfter,
+            onDuplicatePage = onDuplicatePage,
+            onDeletePage = onDeletePage,
+            onMovePageAfter = onMovePageAfter,
+            onUpdatePageDefaults = onUpdatePageDefaults,
+            onSwitchNoteBranch = onSwitchNoteBranch,
+            onRenameNoteBranch = onRenameNoteBranch,
+            onDuplicateNoteBranch = onDuplicateNoteBranch,
+            onDeleteNoteBranch = onDeleteNoteBranch,
+            onCreateNoteBranchFromCurrent = onCreateNoteBranchFromCurrent,
+            onCreateEmptyNoteBranch = onCreateEmptyNoteBranch,
+        )
+    }
+    if (workspaceSidebarState != null) {
+        val latestSidebarContent by rememberUpdatedState(sidebarContent)
+        val hostedSidebarContent: CanvasSidebarContent = remember { { latestSidebarContent() } }
+        DisposableEffect(hostedSidebarContent) {
+            onWorkspaceSidebarContent(hostedSidebarContent)
+            onDispose { onWorkspaceSidebarContent(null) }
+        }
+    } else {
+        sidebarContent()
+    }
+
+    if (showSidebarToggle && workspaceSidebarState == null) {
+        CanvasSidebarToggle(
+            sidebarVisible = state.sidebarVisible,
+            onSidebarVisibleChange = onSidebarVisibleChange,
+        )
+    }
+}
+
+@Composable
+internal fun BoxScope.CanvasSidebarLayer(
+    state: CanvasOverlayUiState,
+    sidebarVisible: Boolean,
+    keepSidebarComposed: Boolean,
+    sidebarMode: CanvasSidebarMode,
+    onSidebarModeChange: (CanvasSidebarMode) -> Unit,
+    notesContent: (@Composable () -> Unit)?,
+    onPageSelected: (Int) -> Unit,
+    onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
+    onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
+    onDeletePage: (pageId: Long) -> Unit,
+    onMovePageAfter: (sourcePageId: Long, sourcePageIndex: Int, targetPageId: Long, targetPageIndex: Int) -> Unit,
+    onUpdatePageDefaults: (NotePageDefaults) -> Unit,
+    onSwitchNoteBranch: (String) -> Unit,
+    onRenameNoteBranch: (branchId: String, name: String) -> Unit,
+    onDuplicateNoteBranch: (branchId: String, name: String) -> Unit,
+    onDeleteNoteBranch: (branchId: String) -> Unit,
+    onCreateNoteBranchFromCurrent: (String) -> Unit,
+    onCreateEmptyNoteBranch: (String) -> Unit,
+) {
     AnimatedVisibility(
-        visible = sidebarVisible || state.keepSidebarComposed,
+        visible = sidebarVisible || keepSidebarComposed,
         enter = slideInHorizontally(initialOffsetX = { -it }),
-        exit = slideOutHorizontally(targetOffsetX = { -it })
+        exit = slideOutHorizontally(targetOffsetX = { -it }),
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(280.dp)
                 .alpha(if (sidebarVisible) 1f else 0f),
-            color = MaterialTheme.colorScheme.surface
+            color = MaterialTheme.colorScheme.surface,
         ) {
             CanvasSidebar(
                 mode = sidebarMode,
-                onModeChange = { sidebarMode = it },
+                onModeChange = onSidebarModeChange,
                 notesContent = notesContent ?: {},
                 pagesContent = {
                     PageThumbnailList(
-                        pageLayout = pageLayout,
-                        drawingData = drawingData,
-                        canvasConfig = canvasConfig,
-                        canvasPageGapPx = canvasPageGapPx,
-                        noteId = noteId,
-                        pageContents = pageContents,
-                        imageObjects = imageObjects,
-                        activeNoteBranchId = activeNoteBranchId,
-                        noteContentFileStore = noteContentFileStore,
+                        pageLayout = state.pageLayout,
+                        drawingData = state.drawingData,
+                        canvasConfig = state.canvasConfig,
+                        canvasPageGapPx = state.canvasPageGapPx,
+                        noteId = state.noteId,
+                        pageContents = state.pageContents,
+                        imageObjects = state.imageObjects,
+                        activeNoteBranchId = state.activeNoteBranchId,
+                        noteContentFileStore = state.noteContentFileStore,
                         onPageSelected = onPageSelected,
                         pageDefaults = state.pageDefaults,
                         pageActionInFlight = state.pageActionInFlight,
@@ -379,9 +446,9 @@ internal fun BoxScope.CanvasOverlayLayer(
                 },
                 branchesContent = {
                     NoteBranchSidebar(
-                        branches = noteBranches,
-                        activeBranchId = activeNoteBranchId,
-                        branchActionInFlight = branchActionInFlight,
+                        branches = state.noteBranches,
+                        activeBranchId = state.activeNoteBranchId,
+                        branchActionInFlight = state.branchActionInFlight,
                         onSwitchBranch = onSwitchNoteBranch,
                         onRenameBranch = onRenameNoteBranch,
                         onDuplicateBranch = onDuplicateNoteBranch,
@@ -392,13 +459,6 @@ internal fun BoxScope.CanvasOverlayLayer(
                 },
             )
         }
-    }
-
-    if (showSidebarToggle) {
-        CanvasSidebarToggle(
-            sidebarVisible = sidebarVisible,
-            onSidebarVisibleChange = onSidebarVisibleChange,
-        )
     }
 }
 

@@ -31,6 +31,8 @@ import com.lavacrafter.notes.workspace.WorkspaceLayoutNode
 import com.lavacrafter.notes.workspace.WorkspaceLayoutPath
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 
 @Composable
 internal fun WorkspaceLayoutHost(
@@ -52,13 +54,19 @@ internal fun WorkspaceLayoutHost(
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
     onDragCancel: () -> Unit,
-    onWorkspaceChromeContent: ((@Composable BoxScope.() -> Unit)?) -> Unit,
+    workspaceSidebarState: CanvasSidebarHostState,
+    workspaceToolbarBounds: Rect?,
+    onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
+    onWorkspaceChromeContent: (PaneId, WorkspaceChromeContent?) -> Unit,
+    onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
 ) {
     when (node) {
         is WorkspaceLayoutNode.Pane -> WorkspacePaneHost(
             node.paneId, state, workspaceViewModel, strokeManager, contentRepository, appPreferences,
             noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
-            onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel, onWorkspaceChromeContent,
+            onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
+            workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
+            onWorkspaceChromeContent, onWorkspaceSidebarContent,
         )
         is WorkspaceLayoutNode.Split -> BoxWithConstraints(Modifier.fillMaxSize()) {
             val extentPx = with(LocalDensity.current) {
@@ -68,14 +76,18 @@ internal fun WorkspaceLayoutHost(
                 WorkspaceLayoutHost(
                     node.first, WorkspaceLayoutPath(path.childIndices + 0), state, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
-                    onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel, onWorkspaceChromeContent,
+                    onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
+                    workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent,
                 )
             }
             val second: @Composable () -> Unit = {
                 WorkspaceLayoutHost(
                     node.second, WorkspaceLayoutPath(path.childIndices + 1), state, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
-                    onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel, onWorkspaceChromeContent,
+                    onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
+                    workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent,
                 )
             }
             if (node.orientation == SplitOrientation.Horizontal) {

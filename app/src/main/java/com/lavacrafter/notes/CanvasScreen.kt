@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +79,8 @@ import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayTouchInput
 import com.lavacrafter.notes.canvas.selection.rememberCanvasSelectionSession
 import com.lavacrafter.notes.canvas.ui.CanvasChromeLayer
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
@@ -140,6 +143,12 @@ internal fun CanvasScreen(
     keepSidebarComposed: Boolean = false,
     hostWorkspaceChrome: Boolean = false,
     onWorkspaceChromeContent: ((@Composable BoxScope.() -> Unit)?) -> Unit = {},
+    workspaceSidebarState: CanvasSidebarHostState? = null,
+    onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
+    workspaceChromeIdentity: Any? = null,
+    workspaceToolbarBounds: Rect? = null,
+    workspacePaneBounds: Rect? = null,
+    onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit = {},
     onDocumentInteractionStart: () -> Unit = {},
 ) {
     // --- State Management ---
@@ -290,6 +299,21 @@ internal fun CanvasScreen(
     var pendingPdfExportOptions by routeViewportState::pendingPdfExportOptions
     var toolbarBoundsPx by routeViewportState::toolbarBoundsPx
     var statusBarHeightPx by routeViewportState::statusBarHeightPx
+
+    LaunchedEffect(hostWorkspaceChrome, workspaceToolbarBounds, workspacePaneBounds) {
+        if (hostWorkspaceChrome) {
+            toolbarBoundsPx = if (workspaceToolbarBounds != null && workspacePaneBounds != null) {
+                Rect(
+                    left = workspaceToolbarBounds.left - workspacePaneBounds.left,
+                    top = workspaceToolbarBounds.top - workspacePaneBounds.top,
+                    right = workspaceToolbarBounds.right - workspacePaneBounds.left,
+                    bottom = workspaceToolbarBounds.bottom - workspacePaneBounds.top,
+                )
+            } else {
+                null
+            }
+        }
+    }
 
     var savedCanvasWidth by routeViewportState::savedCanvasWidth
     var savedCanvasHeight by routeViewportState::savedCanvasHeight
@@ -1481,7 +1505,10 @@ internal fun CanvasScreen(
                         applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
                     )
                 },
-                onSidebarVisibleChange = { toolbarRouteBindings.sidebarVisible = it },
+                onSidebarVisibleChange = { visible ->
+                    if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
+                    else toolbarRouteBindings.sidebarVisible = visible
+                },
                 onPageSelected = { index ->
                     fastScrollState.applyPageSelection(
                         pageIndex = index,
@@ -1492,7 +1519,10 @@ internal fun CanvasScreen(
                         canvasTopGapPx = canvasTopGapPx,
                         viewportController = viewportController,
                         applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
-                        onPageSelectedCallback = { toolbarRouteBindings.sidebarVisible = false },
+                        onPageSelectedCallback = {
+                            if (workspaceSidebarState != null) workspaceSidebarState.visible = false
+                            else toolbarRouteBindings.sidebarVisible = false
+                        },
                     )
                 },
                 onInsertPageAfter = { _, pageIndex ->
@@ -1619,11 +1649,12 @@ internal fun CanvasScreen(
                 },
                 notesContent = notesSidebarContent,
                 showSidebarToggle = !hostWorkspaceChrome,
+                workspaceSidebarState = workspaceSidebarState,
+                onWorkspaceSidebarContent = onWorkspaceSidebarContent,
             )
         },
         chromeLayer = {
-            if (!showWorkspaceChrome) {
-                if (hostWorkspaceChrome) SideEffect { onWorkspaceChromeContent(null) }
+            if (!showWorkspaceChrome && !hostWorkspaceChrome) {
                 return@CanvasRouteSlots
             }
             val workspaceChrome: @Composable BoxScope.() -> Unit = {
@@ -1632,7 +1663,9 @@ internal fun CanvasScreen(
                 onToolbarConfigChange = { newConfig ->
                     scope.launch { appPreferences.setToolbarConfig(newConfig) }
                 },
-                onToolbarBoundsChange = { bounds -> toolbarBoundsPx = bounds },
+                onToolbarBoundsChange = { bounds ->
+                    if (hostWorkspaceChrome) onWorkspaceToolbarBoundsChanged(bounds) else toolbarBoundsPx = bounds
+                },
                 routeBindings = toolbarRouteBindings,
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
@@ -1714,8 +1747,11 @@ internal fun CanvasScreen(
             )
 
             CanvasSidebarToggle(
-                sidebarVisible = toolbarRouteBindings.sidebarVisible,
-                onSidebarVisibleChange = { toolbarRouteBindings.sidebarVisible = it },
+                sidebarVisible = workspaceSidebarState?.visible ?: toolbarRouteBindings.sidebarVisible,
+                onSidebarVisibleChange = { visible ->
+                    if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
+                    else toolbarRouteBindings.sidebarVisible = visible
+                },
             )
             CanvasChromeLayer(
                 controller = canvasController,
@@ -1723,6 +1759,7 @@ internal fun CanvasScreen(
                     toolbarConfig = effectiveToolbarConfig,
                     routeBindings = toolbarRouteBindings,
                     brushState = brushState,
+                    interactionKey = workspaceChromeIdentity,
                     pdfImportInFlight = pdfImport.inFlight,
                     imageImportInFlight = imageImport.inFlight,
                     pdfExportInFlight = pdfExport.inFlight,
@@ -1781,9 +1818,12 @@ internal fun CanvasScreen(
                 val hostedWorkspaceChrome: @Composable BoxScope.() -> Unit = remember {
                     { latestWorkspaceChrome() }
                 }
-                SideEffect { onWorkspaceChromeContent(hostedWorkspaceChrome) }
+                DisposableEffect(hostedWorkspaceChrome) {
+                    onWorkspaceChromeContent(hostedWorkspaceChrome)
+                    onDispose { onWorkspaceChromeContent(null) }
+                }
             } else {
-                workspaceChrome()
+                if (showWorkspaceChrome) workspaceChrome()
             }
         },
     )

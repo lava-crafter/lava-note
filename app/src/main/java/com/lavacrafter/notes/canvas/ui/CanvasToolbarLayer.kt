@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +96,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     highlighterPreset1: BrushPresetState,
     highlighterPreset2: BrushPresetState,
     eraserSize: Float,
+    interactionKey: Any?,
     onEraserSizeChange: (Float) -> Unit,
     pdfImportInFlight: Boolean,
     onOpenPdfImport: () -> Unit,
@@ -272,6 +274,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     }
 
     var showMoreMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(interactionKey) { showMoreMenu = false }
     Box(
         modifier = Modifier
             .align(Alignment.TopEnd)

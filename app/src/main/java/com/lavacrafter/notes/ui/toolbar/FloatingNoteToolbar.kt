@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
@@ -48,10 +49,12 @@ fun FloatingNoteToolbar(
     config: ToolbarLayoutConfig,
     onPositionChanged: (ToolbarPosition) -> Unit,
     onBoundsChanged: (Rect) -> Unit = {},
+    modifier: Modifier = Modifier,
     content: @Composable (ToolbarAction) -> Unit,
 ) {
     var position by remember { mutableStateOf(config.position.clamped()) }
     var isDragging by remember { mutableStateOf(false) }
+    var dragStartPosition by remember { mutableStateOf(position) }
 
     LaunchedEffect(config.position) {
         if (!isDragging) {
@@ -70,7 +73,7 @@ fun FloatingNoteToolbar(
         val offsetYPx = (position.y * maxY).roundToInt().coerceIn(0, maxY)
 
         Surface(
-            modifier = Modifier
+            modifier = modifier
                 .graphicsLayer {
                     translationX = offsetXPx.toFloat()
                     translationY = offsetYPx.toFloat()
@@ -78,14 +81,6 @@ fun FloatingNoteToolbar(
                 .onSizeChanged { size ->
                     toolbarWidthPx = size.width
                     toolbarHeightPx = size.height
-                    onBoundsChanged(
-                        Rect(
-                            left = offsetXPx.toFloat(),
-                            top = offsetYPx.toFloat(),
-                            right = (offsetXPx + size.width).toFloat(),
-                            bottom = (offsetYPx + size.height).toFloat(),
-                        )
-                    )
                 }
                 .pointerInput(
                     config.orientation,
@@ -96,13 +91,16 @@ fun FloatingNoteToolbar(
                 ) {
                     detectDragGestures(
                         onDragStart = {
+                            dragStartPosition = position
                             isDragging = true
                         },
                         onDragEnd = {
                             isDragging = false
+                            onPositionChanged(position)
                         },
                         onDragCancel = {
                             isDragging = false
+                            position = dragStartPosition
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
@@ -117,7 +115,6 @@ fun FloatingNoteToolbar(
                                 y = if (dragMaxY <= 0) 0f else (nextY / dragMaxY),
                             ).clamped()
                             position = nextPosition
-                            onPositionChanged(nextPosition)
                         }
                     )
                 }
@@ -145,6 +142,16 @@ fun FloatingNoteToolbar(
                     }
                 }
             }
+        }
+
+        if (toolbarWidthPx > 0 && toolbarHeightPx > 0) {
+            val bounds = Rect(
+                left = offsetXPx.toFloat(),
+                top = offsetYPx.toFloat(),
+                right = (offsetXPx + toolbarWidthPx).toFloat(),
+                bottom = (offsetYPx + toolbarHeightPx).toFloat(),
+            )
+            SideEffect { onBoundsChanged(bounds) }
         }
     }
 }

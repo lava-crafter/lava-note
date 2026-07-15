@@ -8,7 +8,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -31,6 +34,8 @@ import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import kotlinx.coroutines.launch
 
 private val workspacePaneColors = listOf(Color(0xFF4EA3FF), Color(0xFFFF8A4E), Color(0xFF70D68C))
@@ -54,18 +59,26 @@ internal fun WorkspacePaneHost(
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
     onDragCancel: () -> Unit,
-    onWorkspaceChromeContent: ((@Composable BoxScope.() -> Unit)?) -> Unit,
+    workspaceSidebarState: CanvasSidebarHostState,
+    workspaceToolbarBounds: Rect?,
+    onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
+    onWorkspaceChromeContent: (PaneId, WorkspaceChromeContent?) -> Unit,
+    onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
 ) {
     val pane = state.panes[paneId] ?: return
     val noteId = pane.activeNoteId
     val focused = state.focusedPaneId == paneId
     val scope = rememberCoroutineScope()
     val color = workspacePaneColors[pane.colorSlot.mod(workspacePaneColors.size)]
+    var currentPaneBounds by remember(paneId) { mutableStateOf<Rect?>(null) }
     Box(
         Modifier
             .fillMaxSize()
             .clipToBounds()
-            .onGloballyPositioned { onPaneBounds(paneId, it.boundsInRoot()) }
+            .onGloballyPositioned {
+                currentPaneBounds = it.boundsInRoot()
+                onPaneBounds(paneId, it.boundsInRoot())
+            }
             .border(if (focused) 3.dp else 1.dp, color.copy(alpha = if (focused) 0.95f else 0.35f)),
     ) {
         if (noteId != null) key(paneId, noteId) {
@@ -97,7 +110,7 @@ internal fun WorkspacePaneHost(
                         onNavigateBack = { workspaceViewModel.close(WorkspaceTabRef(paneId, noteId)) },
                         onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
                         handleSystemBack = false,
-                        notesSidebarContent = if (focused && viewState.destination is PaneDestination.Canvas) {
+                        notesSidebarContent = if (viewState.destination is PaneDestination.Canvas) {
                             {
                                 NotesSidebarContent(
                                     folders = folders,
@@ -106,17 +119,13 @@ internal fun WorkspacePaneHost(
                                     onFolderSelected = onFolderSelected,
                                     onNoteSelected = workspaceViewModel::openNote,
                                     onNoteDragStart = { draggedNoteId, title, pointer ->
-                                        retainedPane.sidebarDragSourceRetained = true
-                                        retainedPane.canvasUiState.tool.sidebarVisible = false
                                         onDragStart(draggedNoteId, title, pointer)
                                     },
                                     onNoteDrag = onDrag,
                                     onNoteDragEnd = {
-                                        retainedPane.sidebarDragSourceRetained = false
                                         onDragEnd()
                                     },
                                     onNoteDragCancel = {
-                                        retainedPane.sidebarDragSourceRetained = false
                                         onDragCancel()
                                     },
                                 )
@@ -138,9 +147,14 @@ internal fun WorkspacePaneHost(
                         showWorkspaceChrome = focused && viewState.destination is PaneDestination.Canvas,
                         applySystemBarsInsets = false,
                         manageWindowExperience = false,
-                        keepSidebarComposed = retainedPane.sidebarDragSourceRetained,
                         hostWorkspaceChrome = true,
-                        onWorkspaceChromeContent = onWorkspaceChromeContent,
+                        onWorkspaceChromeContent = { onWorkspaceChromeContent(paneId, it) },
+                        workspaceSidebarState = workspaceSidebarState,
+                        onWorkspaceSidebarContent = { onWorkspaceSidebarContent(paneId, it) },
+                        workspaceChromeIdentity = PaneDocumentKey(paneId, noteId),
+                        workspaceToolbarBounds = workspaceToolbarBounds,
+                        workspacePaneBounds = currentPaneBounds,
+                        onWorkspaceToolbarBoundsChanged = onWorkspaceToolbarBoundsChanged,
                         onDocumentInteractionStart = {
                             workspaceViewModel.focusPane(paneId)
                             scope.launch { contentRepository.setActiveNoteBranch(noteId, viewState.activeBranchId) }

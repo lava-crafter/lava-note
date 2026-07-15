@@ -39,6 +39,9 @@ import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.workspace.PaneDestination
 import com.lavacrafter.notes.workspace.PaneDocumentKey
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.WorkspaceLayoutPath
@@ -68,7 +71,11 @@ internal fun WorkspaceRoute(
     val paneBounds = remember { mutableStateMapOf<PaneId, Rect>() }
     var workspaceBounds by remember { mutableStateOf(Rect.Zero) }
     var drag by remember { mutableStateOf<WorkspaceNoteDrag?>(null) }
-    var workspaceChromeContent by remember { mutableStateOf<(@Composable BoxScope.() -> Unit)?>(null) }
+    val workspaceChromeContents = remember { mutableStateMapOf<PaneId, WorkspaceChromeContent>() }
+    val workspaceSidebarContents = remember { mutableStateMapOf<PaneId, CanvasSidebarContent>() }
+    val workspaceSidebarState = remember { CanvasSidebarHostState() }
+    var workspaceToolbarBounds by remember { mutableStateOf<Rect?>(null) }
+    var workspaceChromeBounds by remember { mutableStateOf<Rect?>(null) }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -83,7 +90,14 @@ internal fun WorkspaceRoute(
     var rememberBackChoice by remember { mutableStateOf(false) }
     var backResetSignal by remember { mutableStateOf(0) }
 
-    LaunchedEffect(state.panes.keys) { paneBounds.keys.retainAll(state.panes.keys) }
+    LaunchedEffect(state.panes.keys) {
+        paneBounds.keys.retainAll(state.panes.keys)
+        workspaceChromeContents.keys.retainAll(state.panes.keys)
+        workspaceSidebarContents.keys.retainAll(state.panes.keys)
+    }
+    LaunchedEffect(focusedDestination) {
+        if (focusedDestination !is PaneDestination.Canvas) workspaceToolbarBounds = null
+    }
     DisposableEffect(activity) {
         if (activity == null) {
             onDispose { }
@@ -140,6 +154,7 @@ internal fun WorkspaceRoute(
             Log.d(WORKSPACE_DRAG_LOG_TAG, "finish note=${activeDrag.noteId} commit=$commit target=$target splitPane=${splitPaneId?.value}")
         }
         drag = null
+        workspaceSidebarState.keepComposed = false
     }
 
     Box(
@@ -162,15 +177,45 @@ internal fun WorkspaceRoute(
             onPreviewPathUpdated = onPreviewPathUpdated,
             onPaneBounds = { paneId, bounds -> paneBounds[paneId] = bounds },
             onDragStart = { noteId, title, pointer ->
+                workspaceSidebarState.keepComposed = true
+                workspaceSidebarState.visible = false
                 drag = WorkspaceNoteDrag(noteId, title, pointer)
                 Log.d(WORKSPACE_DRAG_LOG_TAG, "start note=$noteId pointer=$pointer")
             },
             onDrag = { pointer -> drag = drag?.copy(pointer = pointer) },
             onDragEnd = { finishDrag(commit = true) },
             onDragCancel = { finishDrag(commit = false) },
-            onWorkspaceChromeContent = { workspaceChromeContent = it },
+            workspaceSidebarState = workspaceSidebarState,
+            workspaceToolbarBounds = workspaceToolbarBounds,
+            onWorkspaceToolbarBoundsChanged = { localBounds ->
+                val hostBounds = workspaceChromeBounds
+                workspaceToolbarBounds = if (localBounds != null && hostBounds != null) {
+                    Rect(
+                        left = localBounds.left + hostBounds.left,
+                        top = localBounds.top + hostBounds.top,
+                        right = localBounds.right + hostBounds.left,
+                        bottom = localBounds.bottom + hostBounds.top,
+                    )
+                } else null
+            },
+            onWorkspaceChromeContent = { paneId, content ->
+                if (content == null) workspaceChromeContents.remove(paneId)
+                else workspaceChromeContents[paneId] = content
+            },
+            onWorkspaceSidebarContent = { paneId, content ->
+                if (content == null) workspaceSidebarContents.remove(paneId)
+                else workspaceSidebarContents[paneId] = content
+            },
         )
-        workspaceChromeContent?.invoke(this)
+        val focusedCanvasContentEnabled = focusedDestination is PaneDestination.Canvas
+        WorkspaceChromeHost(
+            sidebarContent = if (focusedCanvasContentEnabled) workspaceSidebarContents[state.focusedPaneId] else null,
+            chromeContent = if (focusedCanvasContentEnabled) workspaceChromeContents[state.focusedPaneId] else null,
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(5f)
+                .onGloballyPositioned { workspaceChromeBounds = it.boundsInRoot() },
+        )
         WorkspaceTabBar(
             state = state,
             collapsed = state.isTabBarCollapsed,

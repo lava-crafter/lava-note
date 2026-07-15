@@ -3,6 +3,7 @@ package com.lavacrafter.notes.canvas.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,10 @@ import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -25,6 +30,15 @@ internal enum class CanvasSidebarMode {
     Notes,
     Pages,
     Branches,
+}
+
+internal typealias CanvasSidebarContent = @Composable BoxScope.() -> Unit
+
+@Stable
+internal class CanvasSidebarHostState {
+    var visible by mutableStateOf(false)
+    var keepComposed by mutableStateOf(false)
+    var mode by mutableStateOf(CanvasSidebarMode.Notes)
 }
 
 @Composable
