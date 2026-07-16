@@ -62,13 +62,14 @@ data class InkHistoryRenderState(
     val pageBackgroundRenderer: PageBackgroundRenderer,
     val pdfZoomingOutActive: Boolean = false,
     val viewportScaleUnsettled: Boolean = false,
-    val pdfHighQualityAllowedPages: Set<Int> = emptySet(),
+    val pdfHighQualityAllowedPages: List<Int> = emptyList(),
+    val pdfViewportId: Long = 0L,
     val preferLowQualityPdf: Boolean = false,
     val renderImageObjects: Boolean = true,
     val renderPageBackgrounds: Boolean = true,
     val deferCacheMisses: Boolean = false,
     val onCacheMissDeferred: (() -> Unit)? = null,
-    val onPdfHighQualityCatchUpNeeded: (() -> Unit)? = null,
+    val onPdfHighQualityCatchUpNeeded: ((Long) -> Unit)? = null,
     val onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null,
     val historyFrameId: Long = 0L,
     val onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
@@ -123,6 +124,10 @@ interface InkHistoryRenderer {
 
     fun hasPendingPrefetchWork(): Boolean {
         return false
+    }
+
+    fun cacheRevision(): Long {
+        return 0L
     }
 
     fun clearCache() {

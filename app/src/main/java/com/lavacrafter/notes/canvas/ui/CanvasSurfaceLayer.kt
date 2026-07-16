@@ -41,6 +41,7 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathOverlayView
+import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -203,7 +204,10 @@ internal fun BoxScope.CanvasSurfaceLayer(
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            HistoryCanvasView(ctx).apply {
+            HistoryCanvasView(
+                context = ctx,
+                historyRenderer = InkBackendFactory.createBackgroundOnlyHistoryRenderer(),
+            ).apply {
                 setRenderingActive(renderState.runtimeActive)
                 setBackgroundColor(Color.rgb(232, 232, 234))
                 isClickable = false

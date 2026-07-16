@@ -353,4 +353,6 @@ object InkBackendFactory {
             )
         )
     }
+
+    fun createBackgroundOnlyHistoryRenderer(): InkHistoryRenderer = BackgroundOnlyHistoryRenderer()
 }

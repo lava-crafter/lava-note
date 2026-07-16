@@ -30,12 +30,16 @@ internal fun canvasInputOwnerForDown(
     }
 }
 
-/** Keeps an accepted pointer stream on its original route through UP or CANCEL. */
+/** Keeps an accepted primary pointer stream on its original route through UP or CANCEL. */
 internal class CanvasInputOwnership {
     private var activeOwner = CanvasInputOwner.None
+    private var activePointerId: Int? = null
+
+    fun activeOwner(): CanvasInputOwner = activeOwner
 
     fun route(
         action: CanvasPointerAction,
+        pointerId: Int,
         isStylusOrEraser: Boolean = false,
         isFastScrollGutterHit: Boolean = false,
         fastScrollInteractive: Boolean = false,
@@ -47,11 +51,17 @@ internal class CanvasInputOwnership {
                 isFastScrollGutterHit = isFastScrollGutterHit,
                 fastScrollInteractive = fastScrollInteractive,
                 mathOwnsDown = mathOwnsDown,
-            ).also { activeOwner = it }
+            ).also {
+                activeOwner = it
+                activePointerId = pointerId
+            }
             else -> activeOwner
         }
-        if (action == CanvasPointerAction.Up || action == CanvasPointerAction.Cancel) {
+        if (action == CanvasPointerAction.Cancel ||
+            (action == CanvasPointerAction.Up && pointerId == activePointerId)
+        ) {
             activeOwner = CanvasInputOwner.None
+            activePointerId = null
         }
         return owner
     }
@@ -70,6 +80,3 @@ internal fun canvasFastScrollPresentation(
     val active = verticalScrollActive || fastScrollDragActive
     return CanvasFastScrollPresentation(visible = active, interactive = active)
 }
-
-/** The indicator deliberately accepts touch streams only. */
-internal fun acceptsFastScrollPointer(isTouch: Boolean): Boolean = isTouch

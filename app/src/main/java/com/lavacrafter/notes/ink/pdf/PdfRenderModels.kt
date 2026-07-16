@@ -25,6 +25,35 @@ internal enum class PdfRenderQuality {
     HIGH,
 }
 
+internal enum class PdfSnapshotRequestStatus {
+    CACHE_HIT,
+    ENQUEUED,
+    IN_FLIGHT,
+    COOLDOWN,
+    REJECTED,
+}
+
+internal data class PdfSnapshotRequestResult(
+    val status: PdfSnapshotRequestStatus,
+    val snapshot: PdfBitmapSnapshot? = null,
+    val retryAtUptimeMs: Long? = null,
+)
+
+internal enum class PdfSourceValidationStatus {
+    PENDING,
+    VALID,
+    INVALID,
+}
+
+internal data class PdfSourceValidationKey(
+    val identity: PdfPageIdentity,
+    val canonicalPath: String,
+    val fileLength: Long,
+    val lastModified: Long,
+    val expectedWidthBits: Int,
+    val expectedHeightBits: Int,
+)
+
 internal data class PdfRenderJob(
     val request: PdfRenderRequest,
     val priority: Int,
@@ -70,6 +99,7 @@ internal data class PdfRenderRequest(
     val nativeHeightPoints: Int = 0,
     val fullWidthPx: Int = widthPx,
     val fullHeightPx: Int = heightPx,
+    val viewportId: Long = 0L,
 ) {
     fun cacheKey(): PdfBitmapCacheKey {
         return PdfBitmapCacheKey(

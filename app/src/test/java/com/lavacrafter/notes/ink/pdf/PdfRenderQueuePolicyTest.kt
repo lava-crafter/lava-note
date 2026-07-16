@@ -2,6 +2,7 @@ package com.lavacrafter.notes.ink.pdf
 
 import com.lavacrafter.notes.ink.ScrollDirection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import java.io.File
 
@@ -17,6 +18,24 @@ class PdfRenderQueuePolicyTest {
         val context = PdfViewportContext(1L, 2, ScrollDirection.None, false, false, 1f, 4L, 0L)
         assertEquals("stale_generation", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.HIGH, generation = 3), context))
         assertEquals("medium_too_far(distance=5.0,max=4.0)", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.MEDIUM, distance = 5f), context))
+    }
+
+    @Test
+    fun queueTrimmingRetainsCenterAndNewestHighPriorityJobs() {
+        val jobs = (0 until 14).map { index ->
+            job(
+                quality = PdfRenderQuality.HIGH,
+                priority = if (index == 0) 100 else 90 - index,
+                generation = if (index < 12) 4L else 3L,
+                distance = index.toFloat(),
+            )
+        }
+
+        val dropped = PdfRenderQueuePolicy.jobsToDrop(jobs, maximumRetained = 12)
+
+        assertEquals(2, dropped.size)
+        assertFalse(jobs.first() in dropped)
+        assertEquals(setOf(12f, 13f), dropped.map { it.distanceToViewport }.toSet())
     }
 
     private fun job(quality: PdfRenderQuality = PdfRenderQuality.LOW, priority: Int = 1, generation: Long = 0, distance: Float = 0f, directionBias: Int = 0) = PdfRenderJob(

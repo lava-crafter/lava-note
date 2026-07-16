@@ -50,15 +50,17 @@ internal data class PdfPageTile(
  * Keeping the grid below the bitmap dimension ceiling also keeps each cache key stable.
  */
 internal object PdfPageTilePlanner {
-    const val TILE_SIZE_PX: Int = 2048
+    const val DEFAULT_TILE_SIZE_PX: Int = 1024
 
     fun tilesForVisiblePage(
         visiblePageLocal: PdfPageTileRect,
         pageWidthPoints: Float,
         pageHeightPoints: Float,
         renderScale: Float,
+        tileSizePx: Int = DEFAULT_TILE_SIZE_PX,
     ): List<PdfPageTile> {
         val scale = renderScale.coerceAtLeast(0.001f)
+        val tileEdge = tileSizePx.coerceAtLeast(256)
         val pageWidthPx = ceil(pageWidthPoints.coerceAtLeast(0f) * scale).toInt()
         val pageHeightPx = ceil(pageHeightPoints.coerceAtLeast(0f) * scale).toInt()
         if (pageWidthPx <= 0 || pageHeightPx <= 0) return emptyList()
@@ -72,19 +74,72 @@ internal object PdfPageTilePlanner {
         if (rightPx <= leftPx || bottomPx <= topPx) return emptyList()
 
         val tiles = ArrayList<PdfPageTile>()
-        var tileTop = (topPx / TILE_SIZE_PX) * TILE_SIZE_PX
+        var tileTop = (topPx / tileEdge) * tileEdge
         while (tileTop < bottomPx) {
-            val tileBottom = min(tileTop + TILE_SIZE_PX, pageHeightPx)
-            var tileLeft = (leftPx / TILE_SIZE_PX) * TILE_SIZE_PX
+            val tileBottom = min(tileTop + tileEdge, pageHeightPx)
+            var tileLeft = (leftPx / tileEdge) * tileEdge
             while (tileLeft < rightPx) {
-                val tileRight = min(tileLeft + TILE_SIZE_PX, pageWidthPx)
+                val tileRight = min(tileLeft + tileEdge, pageWidthPx)
                 tiles += PdfPageTile(tileLeft, tileTop, tileRight, tileBottom, scale)
-                tileLeft += TILE_SIZE_PX
+                tileLeft += tileEdge
             }
-            tileTop += TILE_SIZE_PX
+            tileTop += tileEdge
         }
         return tiles
     }
+}
+
+internal data class PdfViewportWorkingSet(
+    val renderScale: Float,
+    val tileSizePx: Int,
+    val estimatedBytes: Long,
+)
+
+internal object PdfViewportWorkingSetPolicy {
+    private val candidateTileSizes = intArrayOf(1024, 768, 512, 256)
+    private const val TARGET_BUDGET_RATIO = 0.82f
+    private const val BYTES_PER_PIXEL = 4L
+
+    fun resolve(
+        visiblePageLocal: PdfPageTileRect,
+        pageWidthPoints: Float,
+        pageHeightPoints: Float,
+        requestedRenderScale: Float,
+        highQualityBudgetBytes: Int,
+        visiblePageCount: Int,
+        activeViewportCount: Int,
+    ): PdfViewportWorkingSet {
+        val viewportShare = highQualityBudgetBytes.toLong() /
+            visiblePageCount.coerceAtLeast(1) /
+            activeViewportCount.coerceAtLeast(1)
+        val targetBytes = (viewportShare * TARGET_BUDGET_RATIO).toLong().coerceAtLeast(256L * 256L * BYTES_PER_PIXEL)
+        val requestedScale = requestedRenderScale.coerceAtLeast(0.001f)
+        candidateTileSizes.forEach { edge ->
+            val bytes = estimateBytes(visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, edge)
+            if (bytes <= targetBytes) return PdfViewportWorkingSet(requestedScale, edge, bytes)
+        }
+
+        val minimumEdge = candidateTileSizes.last()
+        val requestedBytes = estimateBytes(visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, minimumEdge)
+        val scaleRatio = kotlin.math.sqrt(targetBytes.toDouble() / requestedBytes.coerceAtLeast(1L)).toFloat()
+        val reducedScale = (requestedScale * scaleRatio).coerceIn(0.5f, requestedScale)
+        val reducedBytes = estimateBytes(visiblePageLocal, pageWidthPoints, pageHeightPoints, reducedScale, minimumEdge)
+        return PdfViewportWorkingSet(reducedScale, minimumEdge, reducedBytes)
+    }
+
+    private fun estimateBytes(
+        visiblePageLocal: PdfPageTileRect,
+        pageWidthPoints: Float,
+        pageHeightPoints: Float,
+        renderScale: Float,
+        tileSizePx: Int,
+    ): Long = PdfPageTilePlanner.tilesForVisiblePage(
+        visiblePageLocal = visiblePageLocal,
+        pageWidthPoints = pageWidthPoints,
+        pageHeightPoints = pageHeightPoints,
+        renderScale = renderScale,
+        tileSizePx = tileSizePx,
+    ).sumOf { tile -> tile.widthPx.toLong() * tile.heightPx.toLong() * BYTES_PER_PIXEL }
 }
 
 internal data class PdfHighQualityCoverage(
@@ -106,19 +161,33 @@ internal object PdfPageTileCoverageResolver {
         candidates: Collection<PdfBitmapCacheKey>,
     ): PdfHighQualityCoverage {
         val targetRect = rectFor(target)
-        val covered = candidates.asSequence()
+        val eligibleCandidates = candidates.asSequence()
             .filter { key ->
                 key.identity == target.identity &&
                     key.quality == PdfRenderQuality.HIGH &&
                     !key.isWholePage &&
                     key.scaleBucket >= target.scaleBucket
             }
-            .mapNotNull { key -> targetRect.intersection(rectFor(key))?.let { PdfSnapshotCoverage(key, it) } }
             .toList()
         var uncovered = listOf(targetRect)
-        covered.forEach { coverage ->
-            uncovered = uncovered.flatMap { subtract(it, coverage.region) }
-        }
+        val covered = ArrayList<PdfSnapshotCoverage>()
+        eligibleCandidates
+            .sortedWith(
+                compareByDescending<PdfBitmapCacheKey> { it.scaleBucket }
+                    .thenBy { it.offsetY }
+                    .thenBy { it.offsetX }
+                    .thenBy { it.widthPx }
+                    .thenBy { it.heightPx },
+            )
+            .forEach { key ->
+                val candidateRect = rectFor(key)
+                val newlyCovered = uncovered.mapNotNull { region ->
+                    region.intersection(candidateRect)?.let { PdfSnapshotCoverage(key, it) }
+                }
+                if (newlyCovered.isEmpty()) return@forEach
+                covered += newlyCovered
+                uncovered = uncovered.flatMap { subtract(it, candidateRect) }
+            }
         return PdfHighQualityCoverage(covered, uncovered)
     }
 

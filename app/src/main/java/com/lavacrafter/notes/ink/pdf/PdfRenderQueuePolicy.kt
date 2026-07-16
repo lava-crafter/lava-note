@@ -48,8 +48,8 @@ internal object PdfRenderQueuePolicy {
             MIN_CACHE_MB * 1024L * 1024L,
             min(maxCacheMb * 1024L * 1024L, (normalizedMemoryClassMb.toLong() * 1024L * 1024L) / divisor),
         ).toInt()
-        val lowBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.20f).roundToInt())
-        val mediumBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.35f).roundToInt())
+        val lowBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.12f).roundToInt())
+        val mediumBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.28f).roundToInt())
         val highBudgetBytes = max(8 * 1024 * 1024, totalBudgetBytes - lowBudgetBytes - mediumBudgetBytes)
         return PdfCacheBudgetConfig(totalBudgetBytes, lowBudgetBytes, mediumBudgetBytes, highBudgetBytes, highMemoryDevice)
     }
@@ -72,5 +72,10 @@ internal object PdfRenderQueuePolicy {
             return "low_too_far(distance=${job.distanceToViewport},max=8.0)"
         }
         return null
+    }
+
+    fun jobsToDrop(jobs: Collection<PdfRenderJob>, maximumRetained: Int): List<PdfRenderJob> {
+        if (jobs.size <= maximumRetained) return emptyList()
+        return jobs.sortedWith(comparator).drop(maximumRetained.coerceAtLeast(0))
     }
 }

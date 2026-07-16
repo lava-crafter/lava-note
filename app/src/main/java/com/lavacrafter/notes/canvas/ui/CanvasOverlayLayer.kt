@@ -128,7 +128,6 @@ internal data class CanvasOverlayUiState(
     val selectionMenuAnchor: Offset?,
     val selectedImageObjectId: Long?,
     val fastScrollVisible: Boolean,
-    val fastScrollInteractive: Boolean,
     val scrollProgress: Float,
     val sidebarVisible: Boolean,
     val keepSidebarComposed: Boolean,
@@ -159,7 +158,6 @@ internal data class CanvasOverlayUiState(
             selectionMenuAnchor: Offset?,
             selectedImageObjectId: Long?,
             fastScrollVisible: Boolean,
-            fastScrollInteractive: Boolean,
             scrollProgress: Float,
             sidebarVisible: Boolean,
             keepSidebarComposed: Boolean,
@@ -190,7 +188,6 @@ internal data class CanvasOverlayUiState(
                 selectionMenuAnchor = selectionMenuAnchor,
                 selectedImageObjectId = selectedImageObjectId,
                 fastScrollVisible = fastScrollVisible,
-                fastScrollInteractive = fastScrollInteractive,
                 scrollProgress = scrollProgress,
                 sidebarVisible = sidebarVisible,
                 keepSidebarComposed = keepSidebarComposed,
@@ -217,8 +214,6 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
     onDeleteSelection: () -> Unit,
-    onFastScrollDragStateChange: (Boolean) -> Unit,
-    onFastScrollProgressChange: (Float) -> Unit,
     onSidebarVisibleChange: (Boolean) -> Unit,
     onPageSelected: (Int) -> Unit,
     onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
@@ -248,7 +243,6 @@ internal fun BoxScope.CanvasOverlayLayer(
     val selectionMenuAnchor = state.selectionMenuAnchor
     val selectedImageObjectId = state.selectedImageObjectId
     val fastScrollVisible = state.fastScrollVisible
-    val fastScrollInteractive = state.fastScrollInteractive
     val scrollProgress = state.scrollProgress
     val drawingData = state.drawingData
     val canvasConfig = state.canvasConfig
@@ -338,10 +332,7 @@ internal fun BoxScope.CanvasOverlayLayer(
 
     RightFastScrollIndicator(
         visible = fastScrollVisible,
-        interactive = fastScrollInteractive,
         progress = scrollProgress,
-        onDragStateChange = onFastScrollDragStateChange,
-        onProgressChange = onFastScrollProgressChange,
         modifier = Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()

@@ -85,6 +85,8 @@ import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
+import com.lavacrafter.notes.canvas.ui.CanvasFastScrollInteraction
+import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
 import com.lavacrafter.notes.canvas.ui.isFastScrollGutterHit
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwner
@@ -622,6 +624,7 @@ internal fun CanvasScreen(
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
     val canvasInputRouter = remember(noteId, selectionSessionController) { CanvasInputRouter(canvasUiState, selectionSessionController) }
     val canvasInputOwnership = remember(noteId) { CanvasInputOwnership() }
+    val canvasFastScrollInteraction = remember(noteId) { CanvasFastScrollInteraction() }
 
     fun openMathEditor(operation: MathEditorOperation) {
         mathController.openMathEditor(operation)
@@ -1319,6 +1322,7 @@ internal fun CanvasScreen(
                         val fastScrollHit = isFastScrollGutterHit(
                             position = position,
                             viewportWidth = maxWidth,
+                            viewportHeight = maxHeight,
                             density = density,
                             fastScrollInteractive = fastScrollState.interactive,
                         )
@@ -1391,10 +1395,11 @@ internal fun CanvasScreen(
                             }
                             true
                         } else {
-                        val action = when (rawEvent.actionMasked) {
+                        val motionAction = when (rawEvent.actionMasked) {
                             MotionEvent.ACTION_DOWN -> CanvasPointerAction.Down
                             MotionEvent.ACTION_MOVE -> CanvasPointerAction.Move
-                            MotionEvent.ACTION_UP -> CanvasPointerAction.Up
+                            MotionEvent.ACTION_UP,
+                            MotionEvent.ACTION_POINTER_UP -> CanvasPointerAction.Up
                             MotionEvent.ACTION_CANCEL -> CanvasPointerAction.Cancel
                             else -> CanvasPointerAction.Other
                         }
@@ -1405,29 +1410,107 @@ internal fun CanvasScreen(
                                 rawEvent.isFromSource(android.view.InputDevice.SOURCE_STYLUS) ||
                                 isSamsungSpenLike(rawEvent)
                             )
+                        val isTouchPointer = pointerIndex >= 0 &&
+                            rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER
+                        val action = if (
+                            rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN && isStylusOrEraser
+                        ) {
+                            CanvasPointerAction.Down
+                        } else {
+                            motionAction
+                        }
                         val fastScrollGutterHit = action == CanvasPointerAction.Down && isFastScrollGutterHit(
                             position = Offset(rawEvent.x, rawEvent.y),
                             viewportWidth = maxWidth,
+                            viewportHeight = maxHeight,
                             density = density,
-                            fastScrollInteractive = fastScrollState.interactive,
+                            fastScrollInteractive = fastScrollState.interactive && isTouchPointer,
                         )
                         val mathOwnsDown =
                             action == CanvasPointerAction.Down &&
                                 !isStylusOrEraser &&
                                 !fastScrollGutterHit &&
                                 handleCanvasEmbedTouchEvent(rawEvent)
+                        if (
+                            rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
+                                isStylusOrEraser &&
+                                canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll &&
+                                canvasFastScrollInteraction.finish()
+                        ) {
+                            fastScrollState.onDragStateChange(
+                                dragging = false,
+                                cancelViewportFling = viewportController::cancelFling,
+                                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                            )
+                        }
                         val inputOwner = canvasInputOwnership.route(
                             action = action,
+                            pointerId = rawEvent.getPointerId(pointerIndex),
                             isStylusOrEraser = isStylusOrEraser,
                             isFastScrollGutterHit = fastScrollGutterHit,
                             fastScrollInteractive = fastScrollState.interactive,
                             mathOwnsDown = mathOwnsDown,
                         )
                         if (inputOwner == CanvasInputOwner.FastScroll) {
-                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
-                                Log.d("CanvasInput", "route=fast-scroll note=$noteId")
+                            val track = canvasFastScrollTrack(maxWidth, maxHeight, density)
+                            val updateFastScrollProgress: (Float) -> Unit = { progress ->
+                                fastScrollState.applyProgress(
+                                    progress = progress,
+                                    currentScale = currentScale,
+                                    viewportWidth = maxWidth,
+                                    viewportHeight = maxHeight,
+                                    toolbarHeightPx = toolbarHeightPx,
+                                    canvasTopGapPx = canvasTopGapPx,
+                                    viewportController = viewportController,
+                                    applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
+                                )
                             }
-                            false
+                            when (action) {
+                                CanvasPointerAction.Down -> {
+                                    canvasFastScrollInteraction.start(
+                                        pointerId = rawEvent.getPointerId(pointerIndex),
+                                        position = Offset(rawEvent.x, rawEvent.y),
+                                        track = track,
+                                        currentProgress = scrollProgress,
+                                    )?.let { progress ->
+                                        Log.d("CanvasInput", "route=fast-scroll note=$noteId")
+                                        fastScrollState.onDragStateChange(
+                                            dragging = true,
+                                            cancelViewportFling = viewportController::cancelFling,
+                                            setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                                        )
+                                        updateFastScrollProgress(progress)
+                                    }
+                                }
+
+                                CanvasPointerAction.Move -> {
+                                    canvasFastScrollInteraction.activePointerId()?.let { activePointerId ->
+                                        val activePointerIndex = rawEvent.findPointerIndex(activePointerId)
+                                        if (activePointerIndex >= 0) {
+                                            canvasFastScrollInteraction.move(
+                                                pointerId = activePointerId,
+                                                position = Offset(rawEvent.getX(activePointerIndex), rawEvent.getY(activePointerIndex)),
+                                                track = track,
+                                            )?.let(updateFastScrollProgress)
+                                        }
+                                    }
+                                }
+
+                                CanvasPointerAction.Up,
+                                CanvasPointerAction.Cancel -> {
+                                    val pointerId = if (action == CanvasPointerAction.Cancel) null else rawEvent.getPointerId(pointerIndex)
+                                    if (canvasFastScrollInteraction.finish(pointerId)) {
+                                        fastScrollState.onDragStateChange(
+                                            dragging = false,
+                                            cancelViewportFling = viewportController::cancelFling,
+                                            setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                                        )
+                                    }
+                                }
+
+                                CanvasPointerAction.Other -> Unit
+                            }
+                            true
                         } else if (inputOwner == CanvasInputOwner.Math) {
                             if (action == CanvasPointerAction.Down) {
                                 Log.d("CanvasInput", "route=math-embed note=$noteId")
@@ -1493,7 +1576,6 @@ internal fun CanvasScreen(
                     selectionMenuAnchor = selectionMenuAnchor,
                     selectedImageObjectId = selectedImageObjectId,
                     fastScrollVisible = fastScrollState.visible,
-                    fastScrollInteractive = fastScrollState.interactive,
                     scrollProgress = scrollProgress,
                     sidebarVisible = toolbarRouteBindings.sidebarVisible,
                     keepSidebarComposed = keepSidebarComposed,
@@ -1530,25 +1612,6 @@ internal fun CanvasScreen(
                     selectionUiController.deleteSelection(
                         selectedImageObjectId = selectedImageObjectId,
                         keepClipboard = false,
-                    )
-                },
-                onFastScrollDragStateChange = { dragging ->
-                    fastScrollState.onDragStateChange(
-                        dragging = dragging,
-                        cancelViewportFling = viewportController::cancelFling,
-                        setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-                    )
-                },
-                onFastScrollProgressChange = { progress ->
-                    fastScrollState.applyProgress(
-                        progress = progress,
-                        currentScale = currentScale,
-                        viewportWidth = maxWidth,
-                        viewportHeight = maxHeight,
-                        toolbarHeightPx = toolbarHeightPx,
-                        canvasTopGapPx = canvasTopGapPx,
-                        viewportController = viewportController,
-                        applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
                     )
                 },
                 onSidebarVisibleChange = { visible ->

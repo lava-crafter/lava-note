@@ -23,32 +23,53 @@ class CanvasInputOwnershipTest {
         assertEquals(CanvasInputOwner.FastScroll, canvasInputOwnerForDown(false, true, true, mathOwnsDown = true))
 
         val ownership = CanvasInputOwnership()
-        assertEquals(CanvasInputOwner.Math, ownership.route(CanvasPointerAction.Down, mathOwnsDown = true))
-        assertEquals(CanvasInputOwner.Math, ownership.route(CanvasPointerAction.Move))
-        assertEquals(CanvasInputOwner.Math, ownership.route(CanvasPointerAction.Up))
-        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down))
+        assertEquals(CanvasInputOwner.Math, ownership.route(CanvasPointerAction.Down, pointerId = 1, mathOwnsDown = true))
+        assertEquals(CanvasInputOwner.Math, ownership.route(CanvasPointerAction.Move, pointerId = 1))
+        assertEquals(CanvasInputOwner.Math, ownership.route(CanvasPointerAction.Up, pointerId = 1))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down, pointerId = 2))
     }
 
     @Test
     fun inkOwnershipPersistsAfterEnteringGutterThroughUpAndCancel() {
         val ownership = CanvasInputOwnership()
 
-        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down, false, false, true))
-        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Move, false, true, true))
-        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Up, false, true, true))
-        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down, false, false, true))
-        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Move, false, true, true))
-        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Cancel, false, true, true))
-        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Down, false, true, true))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down, 1, false, false, true))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Move, 1, false, true, true))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Up, 1, false, true, true))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down, 2, false, false, true))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Move, 2, false, true, true))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Cancel, 2, false, true, true))
+        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Down, 3, false, true, true))
     }
 
     @Test
     fun fastScrollOwnershipCleansUpOnUp() {
         val ownership = CanvasInputOwnership()
 
-        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Down, false, true, true))
-        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Up))
-        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down, false, true, false))
+        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Down, 7, false, true, true))
+        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Up, 7))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down, 8, false, true, false))
+    }
+
+    @Test
+    fun secondaryPointerUpDoesNotClearPrimaryFastScrollOwnership() {
+        val ownership = CanvasInputOwnership()
+
+        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Down, 7, false, true, true))
+        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Up, 8))
+        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Move, 7))
+        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Up, 7))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down, 9))
+    }
+
+    @Test
+    fun stylusCanTakeOverAnExistingFastScrollStream() {
+        val ownership = CanvasInputOwnership()
+
+        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Down, 7, false, true, true))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Down, 8, isStylusOrEraser = true))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Move, 8))
+        assertEquals(CanvasInputOwner.Ink, ownership.route(CanvasPointerAction.Up, 8))
     }
 
     @Test
@@ -65,9 +86,4 @@ class CanvasInputOwnershipTest {
         assertTrue(dragging.interactive)
     }
 
-    @Test
-    fun indicatorAcceptsTouchOnly() {
-        assertTrue(acceptsFastScrollPointer(isTouch = true))
-        assertFalse(acceptsFastScrollPointer(isTouch = false))
-    }
 }

@@ -24,9 +24,6 @@ internal data class PdfRenderPolicy(
         if (shouldSchedulePostSettleCatchUp) {
             return highQualitySkipReason ?: "deferred"
         }
-        if (mayRequestHighQualityViewportTiles && requestedHighQualityTiles >= maxHighQualityRequestsPerDraw) {
-            return "throttle"
-        }
         return null
     }
 

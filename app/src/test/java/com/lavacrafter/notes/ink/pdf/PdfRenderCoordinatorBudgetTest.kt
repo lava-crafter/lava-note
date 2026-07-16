@@ -21,6 +21,25 @@ class PdfRenderCoordinatorBudgetTest {
         assertTrue(highMemory.isHighMemoryDevice)
         assertTrue(highMemory.totalBudgetBytes > baseline.totalBudgetBytes)
         assertTrue(highMemory.mediumQualityBudgetBytes > baseline.mediumQualityBudgetBytes)
+        assertTrue(highMemory.highQualityBudgetBytes > highMemory.mediumQualityBudgetBytes)
+    }
+
+
+    @Test
+    fun viewportWorkingSetFitsHighQualityShareByReducingTileOrScale() {
+        val result = PdfViewportWorkingSetPolicy.resolve(
+            visiblePageLocal = PdfPageTileRect(0f, 0f, 1600f, 2560f),
+            pageWidthPoints = 1600f,
+            pageHeightPoints = 2560f,
+            requestedRenderScale = 4f,
+            highQualityBudgetBytes = 40 * 1024 * 1024,
+            visiblePageCount = 2,
+            activeViewportCount = 1,
+        )
+
+        assertTrue(result.tileSizePx in setOf(1024, 768, 512, 256))
+        assertTrue(result.renderScale <= 4f)
+        assertTrue(result.estimatedBytes <= 20L * 1024L * 1024L)
     }
 
     @Test

@@ -95,7 +95,7 @@ class PdfRenderPolicyTest {
     }
 
     @Test
-    fun throttledHighQualityRequestsScheduleFollowUpCatchUp() {
+    fun throttledHighQualityRequestsWaitForSnapshotCompletion() {
         val policy = PdfRenderPolicy.resolve(
             isInteracting = false,
             isFastScrolling = false,
@@ -106,6 +106,6 @@ class PdfRenderPolicyTest {
             deferCacheMisses = false,
         )
 
-        assertEquals("throttle", policy.followUpCatchUpReason(2, 2, 2))
+        assertEquals(null, policy.followUpCatchUpReason(2, 2, 2))
     }
 }

@@ -12,7 +12,7 @@ internal object PageBackgroundPrefetchPolicy {
         pdfZoomingOutActive -> resolve(pageCount, centerPageIndex, listOf(0, -1, 1))
         isFastScrolling -> resolve(pageCount, centerPageIndex, directionalOffsets(scrollDirection, 1, 8, 0))
         scrollDirection != ScrollDirection.None -> resolve(pageCount, centerPageIndex, directionalOffsets(scrollDirection, 1, 3, 1))
-        else -> resolve(pageCount, centerPageIndex, listOf(0, -1, 1, -2, 2))
+        else -> resolve(pageCount, centerPageIndex, listOf(0, -1, 1))
     }
 
     fun lowPageIndices(

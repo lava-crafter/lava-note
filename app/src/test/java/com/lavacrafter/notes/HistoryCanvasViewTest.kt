@@ -289,6 +289,22 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun emptyDrawingHistoryPrefetchCompletesWithoutInvalidation() {
+        val renderer = RecordingPrefetchHistoryRenderer()
+        val view = testHistoryCanvasView(renderer)
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+        val shadow = shadowOf(view)
+        shadow.clearWasInvalidated()
+
+        view.prefetchHistoryCache(listOf(1f))
+
+        assertTrue(renderer.prefetchStates.isEmpty())
+        assertFalse(getPrivateBoolean(view, "pendingIdleHistoryPrefetch"))
+        assertFalse(shadow.wasInvalidated())
+    }
+
+    @Test
     fun snapshotInvalidateWithinThrottleWindowIsCoalesced() {
         val view = testHistoryCanvasView()
         setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
@@ -317,7 +333,7 @@ class HistoryCanvasViewTest {
         view.viewportRect = RectF(0f, 95f, 100f, 225f)
         setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
 
-        assertEquals(setOf(0, 1, 2), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
+        assertEquals(listOf(1, 0, 2), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
     }
 
     @Test
@@ -336,7 +352,7 @@ class HistoryCanvasViewTest {
         view.viewportRect = RectF(0f, 0f, 100f, 220f)
         view.setInteracting(true)
 
-        assertEquals(emptySet<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
+        assertEquals(emptyList<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
     }
 
     @Test
@@ -356,7 +372,7 @@ class HistoryCanvasViewTest {
         view.setViewportTransform(CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f))
         setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
 
-        assertEquals(emptySet<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
+        assertEquals(emptyList<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
     }
 
 
@@ -397,6 +413,19 @@ class HistoryCanvasViewTest {
         invokePrivate(view, "schedulePdfHighQualityCatchUp")
 
         assertTrue(getPrivateBoolean(view, "pendingDeferredHistoryCatchUp"))
+    }
+
+    @Test
+    fun pdfFailureCooldownSchedulesOneDelayedRetryWithoutImmediateInvalidate() {
+        val view = testHistoryCanvasView()
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+        val shadow = shadowOf(view)
+        shadow.clearWasInvalidated()
+
+        invokePrivate(view, "schedulePdfHighQualityCatchUp", java.lang.Long.TYPE, 1_000L)
+
+        assertTrue(getPrivateBoolean(view, "pendingPdfRetry"))
+        assertFalse(shadow.wasInvalidated())
     }
 
     @Test

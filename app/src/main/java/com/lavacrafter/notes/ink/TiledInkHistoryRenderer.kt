@@ -91,6 +91,7 @@ class TiledInkHistoryRenderer(
         private const val TILE_RENDER_PADDING_PX = 32
         private const val TILE_SOURCE_EDGE_GUARD_PX = 4
         private const val MAX_PRIORITY_SYNCHRONOUS_TILES = 4
+        private const val VIEWPORT_CATCH_UP_TIME_BUDGET_MS = 6L
         private const val MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES = 4
         private const val BASE_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES = 2
         private const val MAX_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES = 4
@@ -267,6 +268,7 @@ class TiledInkHistoryRenderer(
     private var currentVisibleHighFence: CurrentVisibleHighFence? = null
     private var gestureVisibleHighFence: CurrentVisibleHighFence? = null
     private var pendingPrefetchWork = false
+    private var cacheMutationRevision = 0L
     private var strokeQueryLogCounter = 0
     private var tileDrawTraceLogCounter = 0
 
@@ -374,11 +376,16 @@ class TiledInkHistoryRenderer(
         }
 
         val scaleBucket = bucketScale(state.historyRenderScaleBucket ?: state.renderScaleBucket ?: state.viewportTransform.safeScale)
-        val useCachedTilesOnly = state.shouldUseCachedHistoryTilesOnly()
+        val stableForViewportCatchUp = !state.isInteracting &&
+            !state.isFastScrolling &&
+            !state.pdfZoomingOutActive &&
+            !state.viewportScaleUnsettled &&
+            !state.deferCacheMisses
+        val useCachedTilesOnly = state.shouldUseCachedHistoryTilesOnly() || stableForViewportCatchUp
         val suppressNewTileRenders = state.shouldSuppressNewHistoryTileRenders()
         val settled = !(state.isInteracting || state.viewportScaleUnsettled || state.deferCacheMisses)
         val visibleBounds = RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat())
-        val viewportCatchUpActive = state.pdfZoomingOutActive || state.viewportScaleUnsettled
+        val viewportCatchUpActive = stableForViewportCatchUp
         val stableScaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
         val visibleTiles = planTiles(state,
             visibleDocumentRect = clippedVisibleDocumentRect,
@@ -482,11 +489,15 @@ class TiledInkHistoryRenderer(
             MAX_PRIORITY_SYNCHRONOUS_TILES
         }
         var prioritySynchronousTiles = 0
+        val viewportCatchUpStartMs = SystemClock.uptimeMillis()
         beginRenderPassBitmapProtection(protectedRenderPassSnapshots?.snapshotsByKey?.values.orEmpty())
         try {
 
         for (tile in visibleTiles) {
             val tileStrokeIds = renderableStrokeIdsForTile(renderState, tile.documentRect)
+            if (renderState.drawingData?.strokes?.isEmpty() == true && tileStrokeIds.isEmpty()) {
+                continue
+            }
             tileStrokeIds.forEach { strokeId ->
                 requiredVisibleTileCountByStrokeId[strokeId] = (requiredVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
             }
@@ -507,6 +518,7 @@ class TiledInkHistoryRenderer(
                 useCachedTilesOnly &&
                     !suppressNewTileRenders &&
                     prioritySynchronousTiles < prioritySynchronousTileBudget &&
+                    SystemClock.uptimeMillis() - viewportCatchUpStartMs < VIEWPORT_CATCH_UP_TIME_BUDGET_MS &&
                     (shouldRenderPriorityTile(renderState, tileStrokeIds) || viewportCatchUpTile)
                 )
             debugHistoryTileLog {
@@ -1021,6 +1033,10 @@ class TiledInkHistoryRenderer(
     }
 
     override fun prefetch(state: InkHistoryRenderState) {
+        if (state.drawingData?.strokes?.isEmpty() == true) {
+            pendingPrefetchWork = false
+            return
+        }
         if (state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive || state.viewportScaleUnsettled) {
             pendingPrefetchWork = false
             return
@@ -1141,6 +1157,8 @@ class TiledInkHistoryRenderer(
     override fun hasPendingPrefetchWork(): Boolean {
         return pendingPrefetchWork
     }
+
+    override fun cacheRevision(): Long = cacheMutationRevision
 
     override fun clearCache() {
         pendingPrefetchWork = false
@@ -1336,6 +1354,7 @@ class TiledInkHistoryRenderer(
                 var replacedSnapshot: TileSnapshot? = null
                 synchronized(cache) {
                     replacedSnapshot = cache.put(key, updatedSnapshot.snapshot, cacheTier)
+                    cacheMutationRevision += 1L
                     if (cache.get(key) != null) {
                         latestTileKeyByFallbackKey[key.fallbackKey] = key
                     }
@@ -1367,6 +1386,7 @@ class TiledInkHistoryRenderer(
         var replacedSnapshot: TileSnapshot? = null
         synchronized(cache) {
             replacedSnapshot = cache.put(key, tileSnapshot, cacheTier)
+            cacheMutationRevision += 1L
             if (cache.get(key) != null) {
                 latestTileKeyByFallbackKey[key.fallbackKey] = key
             }
@@ -1564,7 +1584,7 @@ class TiledInkHistoryRenderer(
         if (state.deferCacheMisses || state.isFastScrolling || state.shouldSuppressNewHistoryTileRenders()) {
             return false
         }
-        return state.pdfZoomingOutActive || state.viewportScaleUnsettled
+        return !state.isInteracting && !state.pdfZoomingOutActive && !state.viewportScaleUnsettled
     }
 
     private fun selectViewportCatchUpPriorityTiles(
@@ -1574,9 +1594,9 @@ class TiledInkHistoryRenderer(
         documentBounds: RectF,
         scaleBucket: Float,
     ): ViewportCatchUpPriorityPlan {
-        if ((!state.pdfZoomingOutActive && !state.viewportScaleUnsettled) ||
-            state.shouldSuppressNewHistoryTileRenders() ||
+        if (state.shouldSuppressNewHistoryTileRenders() ||
             state.deferCacheMisses ||
+            state.isInteracting ||
             state.isFastScrolling ||
             visibleTiles.isEmpty()
         ) {
@@ -1644,7 +1664,7 @@ class TiledInkHistoryRenderer(
         val tierStartMs = SystemClock.uptimeMillis()
         val tierCacheBeforeKb = cache.size()
         val rankedVisibleTargets = rankViewportCatchUpPriorityTiles(
-            visibleTiles = visibleTiles,
+            visibleTiles = visibleTiles.filter { tile -> shouldPrefetchHistoryTile(state, tile) },
             bounds = visibleBounds,
         ).take(MAX_VISIBLE_HIGH_PREFETCH_TARGET_TILES)
         val missingTargets = rankedVisibleTargets.filterNot { tile ->
