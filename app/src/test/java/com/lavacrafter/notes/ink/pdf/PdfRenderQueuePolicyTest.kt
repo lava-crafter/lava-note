@@ -3,6 +3,8 @@ package com.lavacrafter.notes.ink.pdf
 import com.lavacrafter.notes.ink.ScrollDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
@@ -18,6 +20,40 @@ class PdfRenderQueuePolicyTest {
         val context = PdfViewportContext(1L, 2, ScrollDirection.None, false, false, 1f, 4L, 0L)
         assertEquals("stale_generation", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.HIGH, generation = 3), context))
         assertEquals("medium_too_far(distance=5.0,max=4.0)", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.MEDIUM, distance = 5f), context))
+    }
+
+    @Test
+    fun policyRetainsFarVisibleWholePageFallbacksButDropsFarPrefetches() {
+        val context = PdfViewportContext(1L, 2, ScrollDirection.None, false, false, 1f, 4L, 0L)
+
+        assertNull(PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.MEDIUM, distance = 5f, isWholePage = true), context))
+        assertNull(PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.LOW, distance = 9f, isWholePage = true), context))
+        assertEquals(
+            "medium_too_far(distance=5.0,max=4.0)",
+            PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.MEDIUM, distance = 5f, isWholePage = true, visible = false), context),
+        )
+        assertEquals(
+            "low_too_far(distance=9.0,max=8.0)",
+            PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.LOW, distance = 9f, isWholePage = true, visible = false), context),
+        )
+    }
+
+    @Test
+    fun visibleIncomingRequestReplacesEquivalentNonVisibleQueuedRequest() {
+        val existing = job(priority = 10, generation = 4, visible = false)
+        val incoming = job(priority = 10, generation = 4, visible = true)
+
+        assertTrue(PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing, incoming))
+        assertFalse(PdfRenderQueuePolicy.shouldReplaceQueuedJob(incoming, existing))
+        assertFalse(PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing.copy(generation = 5), incoming))
+    }
+
+    @Test
+    fun higherPriorityOrGenerationIncomingRequestStillReplacesQueuedRequest() {
+        val existing = job(priority = 10, generation = 4)
+
+        assertTrue(PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing, job(priority = 11, generation = 4, visible = false)))
+        assertTrue(PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing, job(priority = 10, generation = 5, visible = false)))
     }
 
     @Test
@@ -38,8 +74,8 @@ class PdfRenderQueuePolicyTest {
         assertEquals(setOf(12f, 13f), dropped.map { it.distanceToViewport }.toSet())
     }
 
-    private fun job(quality: PdfRenderQuality = PdfRenderQuality.LOW, priority: Int = 1, generation: Long = 0, distance: Float = 0f, directionBias: Int = 0) = PdfRenderJob(
-        PdfRenderRequest(PdfPageIdentity(1L, "doc.pdf", 0), File("/tmp/doc.pdf"), canvasPageIndex = 0, widthPx = 1, heightPx = 1, quality = quality, scaleBucket = 1f, visible = true, nearVisible = true),
+    private fun job(quality: PdfRenderQuality = PdfRenderQuality.LOW, priority: Int = 1, generation: Long = 0, distance: Float = 0f, directionBias: Int = 0, isWholePage: Boolean = false, visible: Boolean = true) = PdfRenderJob(
+        PdfRenderRequest(PdfPageIdentity(1L, "doc.pdf", 0), File("/tmp/doc.pdf"), canvasPageIndex = 0, widthPx = 1, heightPx = 1, quality = quality, scaleBucket = 1f, visible = visible, nearVisible = true, isWholePage = isWholePage),
         priority, generation, distance, directionBias, 0L,
     )
 }

@@ -338,6 +338,7 @@ class PageBackgroundRenderer(context: Context) {
                 sourcePageIndex = sourcePageIndex,
                 canvasPageIndex = canvasPageIndex,
                 pageRect = pageRect,
+                viewportId = viewportId,
                 policy = policy,
                 isFastScrolling = isFastScrolling,
             )
@@ -399,6 +400,7 @@ class PageBackgroundRenderer(context: Context) {
             sourcePageIndex = sourcePageIndex,
             canvasPageIndex = canvasPageIndex,
             pageRect = pageRect,
+            viewportId = viewportId,
             policy = policy,
             isFastScrolling = isFastScrolling,
         )
@@ -551,6 +553,7 @@ class PageBackgroundRenderer(context: Context) {
         sourcePageIndex: Int,
         canvasPageIndex: Int,
         pageRect: RectF,
+        viewportId: Long,
         policy: PdfRenderPolicy,
         isFastScrolling: Boolean,
     ): PdfFallbackResolution {
@@ -561,6 +564,9 @@ class PageBackgroundRenderer(context: Context) {
             sourcePageIndex = sourcePageIndex,
             canvasPageIndex = canvasPageIndex,
             pageRect = pageRect,
+            viewportId = viewportId,
+            visible = true,
+            nearVisible = true,
         )
         val lowQualityRequest = buildLowQualityWholePageRequest(
             noteId = noteId,
@@ -569,6 +575,9 @@ class PageBackgroundRenderer(context: Context) {
             sourcePageIndex = sourcePageIndex,
             canvasPageIndex = canvasPageIndex,
             pageRect = pageRect,
+            viewportId = viewportId,
+            visible = true,
+            nearVisible = true,
         )
         val cachedSnapshot = coordinator.peekSnapshot(mediumQualityRequest)
             ?: coordinator.peekSnapshot(lowQualityRequest)
@@ -643,6 +652,9 @@ class PageBackgroundRenderer(context: Context) {
                     sourceFile = sourceFile,
                     sourcePageIndex = sourcePageIndex,
                     pageRect = pageRect,
+                    viewportId = state.pdfViewportId,
+                    visible = false,
+                    nearVisible = true,
                 )
             },
         )
@@ -670,6 +682,9 @@ class PageBackgroundRenderer(context: Context) {
                     sourceFile = sourceFile,
                     sourcePageIndex = sourcePageIndex,
                     pageRect = pageRect,
+                    viewportId = state.pdfViewportId,
+                    visible = false,
+                    nearVisible = true,
                 )
             },
         )
@@ -893,6 +908,9 @@ class PageBackgroundRenderer(context: Context) {
         sourceFile: File,
         sourcePageIndex: Int,
         pageRect: RectF,
+        viewportId: Long,
+        visible: Boolean,
+        nearVisible: Boolean,
     ): PdfRenderRequest {
         val renderScale = LOW_QUALITY_WHOLE_PAGE_SCALE
         return PdfRenderRequest(
@@ -907,11 +925,12 @@ class PageBackgroundRenderer(context: Context) {
             heightPx = (pageRect.height() * renderScale).roundToInt().coerceAtLeast(1),
             quality = PdfRenderQuality.LOW,
             scaleBucket = renderScale,
-            visible = true,
-            nearVisible = true,
+            visible = visible,
+            nearVisible = nearVisible,
             isWholePage = true,
             nativeWidthPoints = pageRect.width().roundToInt(),
             nativeHeightPoints = pageRect.height().roundToInt(),
+            viewportId = viewportId,
         )
     }
 
@@ -922,6 +941,9 @@ class PageBackgroundRenderer(context: Context) {
         sourceFile: File,
         sourcePageIndex: Int,
         pageRect: RectF,
+        viewportId: Long,
+        visible: Boolean,
+        nearVisible: Boolean,
     ): PdfRenderRequest {
         val renderScale = MEDIUM_QUALITY_WHOLE_PAGE_SCALE
         return PdfRenderRequest(
@@ -936,11 +958,12 @@ class PageBackgroundRenderer(context: Context) {
             heightPx = (pageRect.height() * renderScale).roundToInt().coerceAtLeast(1),
             quality = PdfRenderQuality.MEDIUM,
             scaleBucket = renderScale,
-            visible = true,
-            nearVisible = true,
+            visible = visible,
+            nearVisible = nearVisible,
             isWholePage = true,
             nativeWidthPoints = pageRect.width().roundToInt(),
             nativeHeightPoints = pageRect.height().roundToInt(),
+            viewportId = viewportId,
         )
     }
 

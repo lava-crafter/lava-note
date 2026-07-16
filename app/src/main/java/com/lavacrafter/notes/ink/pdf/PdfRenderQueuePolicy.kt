@@ -39,6 +39,13 @@ internal object PdfRenderQueuePolicy {
         .thenByDescending { it.directionBias }
         .thenBy { it.enqueuedAtUptimeMs }
 
+    fun shouldReplaceQueuedJob(existing: PdfRenderJob, incoming: PdfRenderJob): Boolean {
+        if (incoming.request.visible && !existing.request.visible && incoming.generation >= existing.generation) {
+            return true
+        }
+        return existing.priority < incoming.priority || existing.generation < incoming.generation
+    }
+
     fun resolveCacheBudgetConfig(memoryClassMb: Int): PdfCacheBudgetConfig {
         val normalizedMemoryClassMb = memoryClassMb.coerceAtLeast(MIN_CACHE_MB.toInt())
         val highMemoryDevice = normalizedMemoryClassMb >= HIGH_MEMORY_THRESHOLD_MB
@@ -65,11 +72,19 @@ internal object PdfRenderQueuePolicy {
             }
         }
         if (job.request.quality == PdfRenderQuality.MEDIUM) {
+            if (job.request.isWholePage && job.request.visible) {
+                return null
+            }
             val maxDistance = if (context.isFastScrolling) 8f else 4f
             return if (job.distanceToViewport > maxDistance) "medium_too_far(distance=${job.distanceToViewport},max=$maxDistance)" else null
         }
-        if (job.request.quality == PdfRenderQuality.LOW && job.distanceToViewport > 8f) {
-            return "low_too_far(distance=${job.distanceToViewport},max=8.0)"
+        if (job.request.quality == PdfRenderQuality.LOW) {
+            if (job.request.isWholePage && job.request.visible) {
+                return null
+            }
+            if (job.distanceToViewport > 8f) {
+                return "low_too_far(distance=${job.distanceToViewport},max=8.0)"
+            }
         }
         return null
     }

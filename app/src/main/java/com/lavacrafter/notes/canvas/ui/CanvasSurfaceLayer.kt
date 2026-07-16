@@ -193,8 +193,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
     val callbacksState = rememberUpdatedState(callbacks)
     val embedWidgets = mathState.currentMathPageWidgets.filter { widget -> widget.isEmbedWidget() }
     val backgroundDrawingData = androidx.compose.runtime.remember { DrawingData() }
-    // All retained layers must present the same already-rendered viewport for the full gesture.
-    // In particular, do not advance either HistoryCanvasView's render inputs until it settles.
+    // Retained foreground layers present the same already-rendered viewport for the full gesture.
+    // The page background instead follows live render inputs so PDF fallback requests remain current.
     val sharedPresentationTransform = CanvasHistoryPresentationPolicy.resolve(
         isTransforming = renderState.isTransforming,
         viewportTransform = renderState.viewportTransform,
@@ -222,19 +222,12 @@ internal fun BoxScope.CanvasSurfaceLayer(
         update = { view ->
             view.setRenderingActive(renderState.runtimeActive)
             view.setInteracting(renderState.isTransforming)
-            if (sharedPresentationTransform != null) {
-                view.setViewportTransformPresentation(sharedPresentationTransform)
-                callbacks.onPageBackgroundCanvasViewCreated(view)
-                return@AndroidView
-            }
-
-            val presentationWasActive = view.isViewportTransformPresentationActive()
             view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData))
             if (renderState.runtimeActive && (
-                    presentationWasActive ||
-                        renderState.appliedLoadVersion != renderState.loadVersion ||
-                        changed
+                    renderState.appliedLoadVersion != renderState.loadVersion ||
+                        changed ||
+                        renderState.isTransforming
                 )
             ) {
                 view.postInvalidateOnAnimation()

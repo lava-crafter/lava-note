@@ -734,7 +734,7 @@ internal class PdfRenderCoordinator private constructor(
                 enqueuedAtUptimeMs = SystemClock.elapsedRealtime(),
             )
             val existing = queuedJobsByKey[cacheKey]
-            if (existing != null && existing.priority >= job.priority && existing.generation >= job.generation) {
+            if (existing != null && !PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing, job)) {
                 return PdfSnapshotRequestStatus.IN_FLIGHT
             }
             if (existing != null) {
