@@ -595,6 +595,11 @@ internal fun CanvasScreen(
         clearFinishedStrokeHandoffOverlay = ::clearFinishedStrokeHandoffOverlay,
         onLoadingChanged = { noteLoading = it },
     )
+    LaunchedEffect(noteId, activeBranchId, noteLoading) {
+        if (!noteLoading) {
+            scheduleHistoryPrefetch()
+        }
+    }
     CanvasMathRefreshEffect(
         noteId = noteId,
         mathRefreshToken = mathRefreshToken,

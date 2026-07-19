@@ -117,6 +117,7 @@ class HistoryCanvasView : View {
         private const val PDF_ZOOM_SCALE_EPSILON: Float = 0.001f
         private const val VIEWPORT_SCALE_UNSETTLED_EPSILON: Float = 0.05f
         private const val INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER: Float = 0.75f
+        private const val FAST_INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER: Float = 0.5f
         private const val REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS: Long = 120L
         private const val IDLE_HISTORY_PREFETCH_BATCH_DELAY_MS: Long = 16L
         private const val FAST_SCROLL_IDLE_SETTLE_MS: Long = 96L
@@ -695,6 +696,7 @@ class HistoryCanvasView : View {
             onRenderedStrokeIds = onRenderedStrokeIds,
             historyTileInvalidation = historyDirtyRegionTracker,
             historyTileAppendMutation = resolveHistoryTileAppendMutation(currentDrawingData.contentRevision),
+            immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
         )
     }
 
@@ -769,7 +771,19 @@ class HistoryCanvasView : View {
                 idleHistoryPrefetchScaleQueue.removeFirst()
             }
         } ?: return
-        val state = snapshotRenderState() ?: synchronized(idleHistoryPrefetchScaleQueue) { idleHistoryPrefetchBaseState }
+        val baseState = synchronized(idleHistoryPrefetchScaleQueue) { idleHistoryPrefetchBaseState }
+        val currentState = snapshotRenderState()
+        if (baseState != null && currentState != null &&
+            (currentState.viewportGeneration != baseState.viewportGeneration ||
+                currentState.contentRevision != baseState.contentRevision)
+        ) {
+            logDebug(
+                "historyPrefetch: cancelProgressive reason=stale_generation requestedGeneration=${baseState.viewportGeneration} currentGeneration=${currentState.viewportGeneration} requestedRevision=${baseState.contentRevision} currentRevision=${currentState.contentRevision}"
+            )
+            cancelIdleHistoryPrefetch("stale-generation")
+            return
+        }
+        val state = currentState ?: baseState
         if (state == null) {
             cancelIdleHistoryPrefetch("no_snapshot_state")
             return
@@ -924,6 +938,7 @@ class HistoryCanvasView : View {
             onHistoryTileFrameDiagnostics = { latestHistoryTileDiagnostics = it },
             historyTileInvalidation = historyDirtyRegionTracker,
             historyTileAppendMutation = resolveHistoryTileAppendMutation(currentRevision),
+            immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
         )
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
@@ -931,13 +946,19 @@ class HistoryCanvasView : View {
         )
         historyRenderer.render(canvas, historyRenderState)
         val diagnostics = latestHistoryTileDiagnostics
-        if (!effectiveInteracting && !isFastScrolling && !viewportScaleUnsettled && !pdfZoomingOutActive &&
-            diagnostics != null &&
-            (diagnostics.skippedTileCount > 0 || diagnostics.nonExactTileCount > 0)
-        ) {
+        val movingCoverageIncomplete = effectiveInteracting &&
+            !isRealtimeInputActive() &&
+            diagnostics?.visibleUncoveredTileCount?.let { it > 0 } == true
+        val settledHighQualityIncomplete = !effectiveInteracting &&
+            !isFastScrolling &&
+            !viewportScaleUnsettled &&
+            !pdfZoomingOutActive &&
+            diagnostics?.visibleExactMissTileCount?.let { it > 0 } == true
+        if (movingCoverageIncomplete || settledHighQualityIncomplete) {
             postInvalidateOnAnimation()
         } else if (!isInteracting && forceViewportCatchUpAfterInteraction &&
-            !isFastScrolling && !viewportScaleUnsettled && !pdfZoomingOutActive && diagnostics != null
+            !isFastScrolling && !viewportScaleUnsettled && !pdfZoomingOutActive &&
+            diagnostics != null && diagnostics.visibleExactMissTileCount == 0
         ) {
             forceViewportCatchUpAfterInteraction = false
         }
@@ -1315,11 +1336,15 @@ class HistoryCanvasView : View {
         }
         val canRenderInteractiveMediumTiles = effectiveInteracting &&
             allowInteractiveTileMissRenders &&
-            !isFastScrolling &&
             !pdfZoomingOutActive &&
             !viewportScaleUnsettled
         return if (canRenderInteractiveMediumTiles) {
-            (stableScale * INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER).coerceAtLeast(0.001f)
+            val multiplier = if (isFastScrolling) {
+                FAST_INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER
+            } else {
+                INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER
+            }
+            (stableScale * multiplier).coerceAtLeast(0.001f)
         } else {
             stableScale
         }

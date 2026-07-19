@@ -550,6 +550,20 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun fastInteractiveTileRenderingUsesLowScale() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                allowInteractiveTileMissRenders = true,
+            )
+        )
+        view.setInteracting(true)
+        setPrivateField(view, "isFastScrolling", true)
+
+        assertEquals(0.5f, view.snapshotRenderState()!!.historyRenderScaleBucket!!, 0.0001f)
+    }
+
+    @Test
     fun prefetchHistoryCacheRunsRequestedScaleBatches() {
         val historyRenderer = RecordingPrefetchHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
@@ -577,6 +591,21 @@ class HistoryCanvasViewTest {
 
         assertEquals(listOf(8f), historyRenderer.prefetchStates.mapNotNull { it.historyRenderScaleBucket })
         assertEquals(listOf(8f), historyRenderer.prefetchStates.mapNotNull { it.renderScaleBucket })
+    }
+
+    @Test
+    fun prefetchHistoryCacheCancelsWhenViewportGenerationChanges() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        val inputs = renderInputs(DrawingData())
+        view.applyRenderInputs(inputs)
+        val requestedState = view.snapshotRenderState()!!.copy(drawingData = null)
+
+        view.prefetchHistoryCache(requestedState, listOf(1f))
+        view.applyRenderInputs(inputs.copy(viewportRect = RectF(0f, 10f, 100f, 110f)))
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertTrue(historyRenderer.prefetchStates.isEmpty())
     }
 
     @Test

@@ -363,14 +363,15 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun interactingCacheMissWithAllowFlagRendersOnlyOneBoundedTile() {
+    fun interactingCacheMissWithAllowFlagRendersVisibleTilesWithinPanBudget() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
             tileSizePx = 100,
             maxCacheSizeKb = 1024,
         )
-        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        val canvas = Canvas(Bitmap.createBitmap(600, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
 
         renderer.render(
             canvas = canvas,
@@ -379,10 +380,15 @@ class TiledInkHistoryRendererTest {
                 tracker = HistoryDirtyRegionTracker(),
                 isInteracting = true,
                 allowInteractiveTileMissRenders = true,
+                canvasDimensions = Size(600, 100),
+                viewportRect = RectF(0f, 0f, 600f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
             ),
         )
 
-        assertEquals(1, delegate.renderedViewportRects.size)
+        assertEquals(4, delegate.renderedViewportRects.size)
+        assertEquals(2, diagnostics?.visibleUncoveredTileCount)
+        assertEquals(2, diagnostics?.visibleExactMissTileCount)
     }
 
     @Test
@@ -410,7 +416,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun fastScrollingStillDoesNotRenderWithAllowFlag() {
+    fun fastScrollingRendersLowCoverageWithinSmallerBudget() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -425,11 +431,40 @@ class TiledInkHistoryRendererTest {
                 contentRevision = 0L,
                 tracker = HistoryDirtyRegionTracker(),
                 allowInteractiveTileMissRenders = true,
+                isInteracting = true,
                 isFastScrolling = true,
             ),
         )
 
-        assertEquals(emptyList<RectF>(), delegate.renderedViewportRects)
+        assertEquals(2, delegate.renderedViewportRects.size)
+    }
+
+    @Test
+    fun immediateViewportCatchUpUsesExpandedFirstFrameBudgetAndReportsRemainder() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(800, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = canvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                canvasDimensions = Size(800, 100),
+                viewportRect = RectF(0f, 0f, 800f, 100f),
+                immediateViewportCatchUp = true,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertEquals(6, delegate.renderedViewportRects.size)
+        assertEquals(2, diagnostics?.visibleUncoveredTileCount)
+        assertEquals(2, diagnostics?.visibleExactMissTileCount)
     }
 
     @Test
@@ -1043,6 +1078,7 @@ class TiledInkHistoryRendererTest {
         pageContents: List<PageContentData> = emptyList(),
         imageObjects: List<ImageObjectData> = emptyList(),
         historyFrameId: Long = 0L,
+        immediateViewportCatchUp: Boolean = false,
         onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     ): InkHistoryRenderState {
         return InkHistoryRenderState(
@@ -1070,6 +1106,7 @@ class TiledInkHistoryRendererTest {
             onHistoryTileFrameDiagnostics = onHistoryTileFrameDiagnostics,
             historyTileInvalidation = tracker,
             historyTileAppendMutation = appendMutation,
+            immediateViewportCatchUp = immediateViewportCatchUp,
         )
     }
 

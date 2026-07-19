@@ -21,6 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.lavacrafter.notes.NotePdfExporter
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.StrokeSelectionState
@@ -188,10 +190,21 @@ internal fun rememberCanvasSession(
             historyCanvasViewProvider = historyCanvasViewProvider,
             historyRedrawScheduler = historyRedrawScheduler,
             onViewportFlingFinished = {
+                historyCanvasViewProvider()?.requestImmediateViewportCatchUp()
                 historyRedrawScheduler.requestRedraw(
                     reason = "viewport-fling-finished",
                     invalidationScope = HistoryInvalidationScope.None,
                 )
+                scope.launch {
+                    delay(180L)
+                    val historyView = historyCanvasViewProvider() ?: return@launch
+                    val snapshot = historyView.snapshotRenderState() ?: return@launch
+                    if (!snapshot.isInteracting && !snapshot.isFastScrolling &&
+                        !snapshot.pdfZoomingOutActive && !snapshot.viewportScaleUnsettled
+                    ) {
+                        historyView.prefetchHistoryCache(listOf(snapshot.viewportTransform.safeScale))
+                    }
+                }
             },
         )
     }

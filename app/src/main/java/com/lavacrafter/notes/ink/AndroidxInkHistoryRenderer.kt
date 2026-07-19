@@ -75,6 +75,7 @@ data class InkHistoryRenderState(
     val onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     val historyTileInvalidation: HistoryTileInvalidation? = null,
     val historyTileAppendMutation: HistoryTileAppendMutation? = null,
+    val immediateViewportCatchUp: Boolean = false,
 ) {
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
@@ -101,6 +102,12 @@ data class HistoryTileFrameDiagnostics(
     val visiblePageIds: Set<Long> = emptySet(),
     /** Visible tiles currently drawn from a stale or lower-scale fallback rather than exact high quality. */
     val nonExactTileCount: Int = 0,
+    /** Visible ink tiles with no exact or fallback bitmap available in this frame. */
+    val visibleUncoveredTileCount: Int = 0,
+    /** Visible ink tiles drawn from a fallback bitmap. */
+    val visibleFallbackTileCount: Int = 0,
+    /** Visible ink tiles still missing an exact bitmap for the requested scale. */
+    val visibleExactMissTileCount: Int = 0,
 )
 
 data class HistoryTileAppendMutation(

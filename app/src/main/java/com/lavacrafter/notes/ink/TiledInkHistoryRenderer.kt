@@ -91,7 +91,12 @@ class TiledInkHistoryRenderer(
         private const val TILE_RENDER_PADDING_PX = 32
         private const val TILE_SOURCE_EDGE_GUARD_PX = 4
         private const val MAX_PRIORITY_SYNCHRONOUS_TILES = 4
-        private const val MAX_INTERACTIVE_SYNCHRONOUS_TILES = 1
+        private const val MAX_PAN_INTERACTIVE_SYNCHRONOUS_TILES = 4
+        private const val MAX_FAST_INTERACTIVE_SYNCHRONOUS_TILES = 2
+        private const val PAN_INTERACTIVE_TIME_BUDGET_MS = 8L
+        private const val FAST_INTERACTIVE_TIME_BUDGET_MS = 4L
+        private const val MAX_IMMEDIATE_CATCH_UP_SYNCHRONOUS_TILES = 6
+        private const val IMMEDIATE_CATCH_UP_TIME_BUDGET_MS = 8L
         private const val VIEWPORT_CATCH_UP_TIME_BUDGET_MS = 6L
         private const val MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES = 4
         private const val BASE_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES = 2
@@ -155,6 +160,9 @@ class TiledInkHistoryRenderer(
         var fallback075Count: Int = 0,
         var fallback05Count: Int = 0,
         var nonExactTileCount: Int = 0,
+        var visibleUncoveredTileCount: Int = 0,
+        var visibleFallbackTileCount: Int = 0,
+        var visibleExactMissTileCount: Int = 0,
     ) {
         val fallbackCount: Int
             get() = fallback075Count + fallback05Count
@@ -387,7 +395,6 @@ class TiledInkHistoryRenderer(
             !state.deferCacheMisses
         val boundedInteractiveTileRendering = state.isInteracting &&
             state.allowInteractiveTileMissRenders &&
-            !state.isFastScrolling &&
             !state.pdfZoomingOutActive &&
             !state.viewportScaleUnsettled &&
             !state.deferCacheMisses
@@ -493,6 +500,21 @@ class TiledInkHistoryRenderer(
             documentBounds = documentBounds,
             scaleBucket = scaleBucket,
         )
+        val interactiveSynchronousTileBudget = if (state.isFastScrolling) {
+            MAX_FAST_INTERACTIVE_SYNCHRONOUS_TILES
+        } else {
+            MAX_PAN_INTERACTIVE_SYNCHRONOUS_TILES
+        }
+        val interactiveTimeBudgetMs = if (state.isFastScrolling) {
+            FAST_INTERACTIVE_TIME_BUDGET_MS
+        } else {
+            PAN_INTERACTIVE_TIME_BUDGET_MS
+        }
+        val synchronousRenderTimeBudgetMs = when {
+            boundedInteractiveTileRendering -> interactiveTimeBudgetMs
+            renderState.immediateViewportCatchUp -> IMMEDIATE_CATCH_UP_TIME_BUDGET_MS
+            else -> VIEWPORT_CATCH_UP_TIME_BUDGET_MS
+        }
         val interactivePriorityTileCoordinates = if (boundedInteractiveTileRendering) {
             rankViewportCatchUpPriorityTiles(
                 visibleTiles = visibleTiles.filterNot { tile ->
@@ -505,7 +527,7 @@ class TiledInkHistoryRenderer(
                 },
                 bounds = visibleBounds,
             )
-                .take(MAX_INTERACTIVE_SYNCHRONOUS_TILES)
+                .take(interactiveSynchronousTileBudget)
                 .mapTo(linkedSetOf()) { it.coordinate() }
         } else {
             emptySet()
@@ -514,7 +536,7 @@ class TiledInkHistoryRenderer(
         val prioritySynchronousTileBudget = if (viewportCatchUpPriorityActive) {
             viewportCatchUpPriorityPlan.synchronousTileBudget
         } else if (boundedInteractiveTileRendering) {
-            MAX_INTERACTIVE_SYNCHRONOUS_TILES
+            interactiveSynchronousTileBudget
         } else {
             MAX_PRIORITY_SYNCHRONOUS_TILES
         }
@@ -548,7 +570,7 @@ class TiledInkHistoryRenderer(
                 useCachedTilesOnly &&
                     !suppressNewTileRenders &&
                     prioritySynchronousTiles < prioritySynchronousTileBudget &&
-                    SystemClock.uptimeMillis() - viewportCatchUpStartMs < VIEWPORT_CATCH_UP_TIME_BUDGET_MS &&
+                    SystemClock.uptimeMillis() - viewportCatchUpStartMs < synchronousRenderTimeBudgetMs &&
                     (
                         shouldRenderPriorityTile(renderState, tileStrokeIds) ||
                             viewportCatchUpTile ||
@@ -589,10 +611,14 @@ class TiledInkHistoryRenderer(
                     "historyTileDrawSkip: frame=${state.historyFrameId} ${tileSummary(tile)} reason=cacheMissSkip useCachedTilesOnly=$useCachedTilesOnly priorityTile=$priorityTile"
                 }
                 skippedTiles += tile
+                diagnostics.visibleUncoveredTileCount += 1
+                diagnostics.visibleExactMissTileCount += 1
                 continue
             }
             if (!obtained.currentForRequestedKey) {
                 diagnostics.nonExactTileCount += 1
+                diagnostics.visibleFallbackTileCount += 1
+                diagnostics.visibleExactMissTileCount += 1
             }
             if (zoomReuseActive && obtained.snapshot.scaleBucket < stableScaleBucket - 0.0001f) {
                 val higherSnapshot = findHigherQualityReusableSnapshot(
@@ -684,6 +710,9 @@ class TiledInkHistoryRenderer(
                 fallback075Count = diagnostics.fallback075Count,
                 fallback05Count = diagnostics.fallback05Count,
                 nonExactTileCount = diagnostics.nonExactTileCount,
+                visibleUncoveredTileCount = diagnostics.visibleUncoveredTileCount,
+                visibleFallbackTileCount = diagnostics.visibleFallbackTileCount,
+                visibleExactMissTileCount = diagnostics.visibleExactMissTileCount,
                 zoomPatchBudgetUsed = zoomUncoveredPatchPlan.synchronousTileBudget,
                 visiblePageIds = visibleTiles.mapTo(linkedSetOf()) { it.pageId },
                 skippedTileCount = skippedTiles.size,
@@ -1660,7 +1689,13 @@ class TiledInkHistoryRenderer(
         val visiblePriorityTiles = rankViewportCatchUpPriorityTiles(
             visibleTiles = missCandidates,
             bounds = visibleBounds,
-        ).take(MAX_PRIORITY_SYNCHRONOUS_TILES)
+        ).take(
+            if (state.immediateViewportCatchUp) {
+                MAX_IMMEDIATE_CATCH_UP_SYNCHRONOUS_TILES
+            } else {
+                MAX_PRIORITY_SYNCHRONOUS_TILES
+            }
+        )
         return ViewportCatchUpPriorityPlan(
             tileCoordinates = visiblePriorityTiles.mapTo(linkedSetOf()) { it.coordinate() },
             synchronousTileBudget = visiblePriorityTiles.size,
@@ -3407,7 +3442,7 @@ class TiledInkHistoryRenderer(
         diagnostics: RenderPassDiagnostics,
     ) {
         logHistoryTile(
-            "historyFrameSummary: frame=${state.historyFrameId} mode=${presentationMode.logName} visible=${visibleTiles.size} range=${visibleTiles.tileRangeSummary()} renderedCurrent=${diagnostics.renderedCurrentCount} exactHit=${diagnostics.exactHitCount} fallback075=${diagnostics.fallback075Count} fallback05=${diagnostics.fallback05Count} cacheMissSkip=${diagnostics.cacheMissSkipCount} staleResults=${diagnostics.staleResultCount} skipped=${skippedTiles.size} stale=${staleTiles.size} interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} historyRenderScaleBucket=${state.historyRenderScaleBucket ?: state.renderScaleBucket ?: state.viewportTransform.safeScale} stableRenderScaleBucket=${state.renderScaleBucket} viewportRect=${state.viewportRect}"
+            "historyFrameSummary: frame=${state.historyFrameId} mode=${presentationMode.logName} visible=${visibleTiles.size} range=${visibleTiles.tileRangeSummary()} renderedCurrent=${diagnostics.renderedCurrentCount} exactHit=${diagnostics.exactHitCount} fallback075=${diagnostics.fallback075Count} fallback05=${diagnostics.fallback05Count} cacheMissSkip=${diagnostics.cacheMissSkipCount} staleResults=${diagnostics.staleResultCount} uncovered=${diagnostics.visibleUncoveredTileCount} fallbackVisible=${diagnostics.visibleFallbackTileCount} exactMiss=${diagnostics.visibleExactMissTileCount} skipped=${skippedTiles.size} stale=${staleTiles.size} interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} historyRenderScaleBucket=${state.historyRenderScaleBucket ?: state.renderScaleBucket ?: state.viewportTransform.safeScale} stableRenderScaleBucket=${state.renderScaleBucket} viewportRect=${state.viewportRect}"
         )
         historyTileExperimentLog {
             "historyTileCacheByTier: frame=${state.historyFrameId} cacheByTier=${cacheTierSummary()} cacheByScale=${cacheScaleSummary()} cacheBytesByTier=${cacheTierBytesSummary()} bytes=${cache.size() * 1024L}/${cache.maxSize() * 1024L}"

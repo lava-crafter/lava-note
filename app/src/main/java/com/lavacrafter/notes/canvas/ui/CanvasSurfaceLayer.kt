@@ -295,12 +295,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.externalInvalidationDisabled = true
             view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             view.setInteracting(renderState.isTransforming)
-            if (sharedPresentationTransform != null) {
-                view.setViewportTransformPresentation(sharedPresentationTransform)
-                callbacks.onHistoryCanvasViewCreated(view)
-                return@AndroidView
-            }
-
+            // Keep the history layer on live viewport inputs during pan and zoom. Cached/fallback
+            // tiles provide continuity while the renderer fills uncovered areas within its budget.
             val presentationWasActive = view.isViewportTransformPresentationActive()
             view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
