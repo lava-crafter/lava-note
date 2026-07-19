@@ -22,16 +22,15 @@ class CanvasHistoryPresentationPolicyTest {
     }
 
     @Test
-    fun transformingFallsBackToCurrentViewportAndClearsAfterward() {
+    fun transformingOnlyUsesPresentationForZoomAndClearsAfterward() {
         val live = CanvasViewportTransform(scale = 2f, offsetX = -20f, offsetY = -30f)
 
-        assertEquals(
-            live,
+        assertNull(
             CanvasHistoryPresentationPolicy.resolve(
                 isTransforming = true,
                 viewportTransform = live,
                 historyPresentationTransform = null,
-            ),
+            )
         )
         assertNull(
             CanvasHistoryPresentationPolicy.resolve(

@@ -193,8 +193,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
     val callbacksState = rememberUpdatedState(callbacks)
     val embedWidgets = mathState.currentMathPageWidgets.filter { widget -> widget.isEmbedWidget() }
     val backgroundDrawingData = androidx.compose.runtime.remember { DrawingData() }
-    // Retained foreground layers present the same already-rendered viewport for the full gesture.
-    // The page background instead follows live render inputs so PDF fallback requests remain current.
+    // Zoom retains already-rendered content through a View transform.  Pan uses live inputs so the
+    // history renderer can fill newly visible tiles with its bounded interactive budget.
     val sharedPresentationTransform = CanvasHistoryPresentationPolicy.resolve(
         isTransforming = renderState.isTransforming,
         viewportTransform = renderState.viewportTransform,
@@ -314,7 +314,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 view.postInvalidateOnAnimation()
                 callbacks.onRequestHistoryRedraw("surface-presentation-settle", true)
             } else if (changed) {
-                callbacks.onRequestHistoryRedraw("surface-state", false)
+                // Viewport input changes are already reflected in this retained view.  Avoid a
+                // full history invalidation for every pan frame, which would discard tile reuse.
+                view.postInvalidateOnAnimation()
             }
             callbacks.onHistoryCanvasViewCreated(view)
         }

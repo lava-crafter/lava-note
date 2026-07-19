@@ -363,7 +363,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun interactingCacheMissWithAllowFlagRendersTiles() {
+    fun interactingCacheMissWithAllowFlagRendersOnlyOneBoundedTile() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -382,7 +382,7 @@ class TiledInkHistoryRendererTest {
             ),
         )
 
-        assertEquals(2, delegate.renderedViewportRects.size)
+        assertEquals(1, delegate.renderedViewportRects.size)
     }
 
     @Test

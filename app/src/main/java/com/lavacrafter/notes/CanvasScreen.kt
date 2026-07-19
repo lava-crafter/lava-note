@@ -272,7 +272,6 @@ internal fun CanvasScreen(
     var viewportFlingJob by routeViewportState::viewportFlingJob
     val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
     var historyZoomPresentationActive by remember(noteId) { mutableStateOf(false) }
-    var historyPrefetchAfterZoomWanted by remember(noteId) { mutableStateOf(false) }
     val toolbarHeightDp = 45.dp
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
@@ -360,33 +359,25 @@ internal fun CanvasScreen(
     fun cancelHistoryPrefetch() {
         val existingJob = historyPrefetchJobRef.getAndSet(null)
         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
-            Log.d("CanvasScreen", "historyPrefetch: cancel hadJob=${existingJob != null} zoomWanted=$historyPrefetchAfterZoomWanted")
+            Log.d("CanvasScreen", "historyPrefetch: cancel hadJob=${existingJob != null}")
         }
         existingJob?.cancel()
     }
 
     fun markHistoryZoomObserved() {
         historyZoomPresentationActive = true
-        historyPrefetchAfterZoomWanted = true
         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             Log.d(
                 "CanvasScreen",
-                "historyPrefetch: zoomObserved presentationActive=$historyZoomPresentationActive zoomWanted=$historyPrefetchAfterZoomWanted isTransforming=$isTransforming"
+                "historyPrefetch: zoomObserved presentationActive=$historyZoomPresentationActive isTransforming=$isTransforming"
             )
         }
     }
     
     fun scheduleHistoryPrefetch() {
         historyZoomPresentationActive = false
-        if (!historyPrefetchAfterZoomWanted) {
-            if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
-                Log.d("CanvasScreen", "historyPrefetch: skip schedule reason=zoom_not_observed isTransforming=$isTransforming")
-            }
-            return
-        }
-        historyPrefetchAfterZoomWanted = false
         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
-            Log.d("CanvasScreen", "historyPrefetch: schedule stable-gated initialDelayMs=180 presentationActive=$historyZoomPresentationActive")
+            Log.d("CanvasScreen", "historyPrefetch: schedule viewport-settle initialDelayMs=180 presentationActive=$historyZoomPresentationActive")
         }
         cancelHistoryPrefetch()
         val job = scope.launch {
@@ -419,7 +410,7 @@ internal fun CanvasScreen(
                         )
                     }
                     view.prefetchHistoryCache(listOf(targetScale))
-                    session.historyRedrawScheduler.requestRedraw("history-zoom-prefetch")
+                    session.historyRedrawScheduler.requestRedraw("history-viewport-prefetch")
                     return@launch
                 }
                 if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
@@ -445,7 +436,7 @@ internal fun CanvasScreen(
         historyCanvasViewRef.value?.setInteracting(interacting)
         if (!interacting) {
             pageBackgroundCanvasViewRef.value?.postInvalidateOnAnimation()
-            historyCanvasViewRef.value?.postInvalidateOnAnimation()
+            historyCanvasViewRef.value?.requestImmediateViewportCatchUp()
         }
     }
 

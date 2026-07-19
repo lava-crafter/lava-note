@@ -99,6 +99,8 @@ data class HistoryTileFrameDiagnostics(
     val fallback05Count: Int = 0,
     val zoomPatchBudgetUsed: Int = 0,
     val visiblePageIds: Set<Long> = emptySet(),
+    /** Visible tiles currently drawn from a stale or lower-scale fallback rather than exact high quality. */
+    val nonExactTileCount: Int = 0,
 )
 
 data class HistoryTileAppendMutation(

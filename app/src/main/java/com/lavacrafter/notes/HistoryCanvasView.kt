@@ -116,6 +116,7 @@ class HistoryCanvasView : View {
         private const val FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC: Float = 2200f
         private const val PDF_ZOOM_SCALE_EPSILON: Float = 0.001f
         private const val VIEWPORT_SCALE_UNSETTLED_EPSILON: Float = 0.05f
+        private const val INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER: Float = 0.75f
         private const val REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS: Long = 120L
         private const val IDLE_HISTORY_PREFETCH_BATCH_DELAY_MS: Long = 16L
         private const val FAST_SCROLL_IDLE_SETTLE_MS: Long = 96L
@@ -131,6 +132,8 @@ class HistoryCanvasView : View {
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
     @Volatile
     private var isInteracting: Boolean = false
+    @Volatile
+    private var forceViewportCatchUpAfterInteraction: Boolean = false
     @Volatile
     private var lastViewportTransformUpdateUptimeMs: Long = 0L
     @Volatile
@@ -604,6 +607,7 @@ class HistoryCanvasView : View {
         if (this.isInteracting == interacting) return
         this.isInteracting = interacting
         if (interacting) {
+            forceViewportCatchUpAfterInteraction = false
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
             cancelIdleHistoryPrefetch("interacting")
             cancelFastScrollSettle()
@@ -614,6 +618,14 @@ class HistoryCanvasView : View {
             scheduleStableRenderScaleApplyIfNeeded()
         }
         requestLegacyInvalidate("interacting")
+    }
+
+    /** Starts bounded visible-tile high-quality catch-up after a pan ends. */
+    fun requestImmediateViewportCatchUp() {
+        if (isInteracting || !renderingActive) return
+        forceViewportCatchUpAfterInteraction = true
+        cancelSettleInvalidate()
+        postInvalidateOnAnimation()
     }
 
     fun markRealtimeInputActive() {
@@ -733,18 +745,11 @@ class HistoryCanvasView : View {
     }
 
     private fun expandIdleHistoryPrefetchScaleBuckets(renderScaleBuckets: Collection<Float>): List<Float> {
-        if (renderScaleBuckets.isEmpty()) {
-            return emptyList()
-        }
-        val expanded = linkedSetOf<Float>()
-        renderScaleBuckets
+        return renderScaleBuckets
             .asSequence()
             .map { it.coerceAtLeast(0.001f) }
-            .forEach { scaleBucket ->
-                expanded += scaleBucket
-                expanded += (scaleBucket * 0.5f).coerceAtLeast(0.001f)
-            }
-        return expanded.toList()
+            .distinct()
+            .toList()
     }
 
     private fun scheduleIdleHistoryPrefetchBatch() {
@@ -926,10 +931,15 @@ class HistoryCanvasView : View {
         )
         historyRenderer.render(canvas, historyRenderState)
         val diagnostics = latestHistoryTileDiagnostics
-        if (!effectiveInteracting && !viewportScaleUnsettled && !pdfZoomingOutActive &&
-            diagnostics != null && diagnostics.skippedTileCount > 0
+        if (!effectiveInteracting && !isFastScrolling && !viewportScaleUnsettled && !pdfZoomingOutActive &&
+            diagnostics != null &&
+            (diagnostics.skippedTileCount > 0 || diagnostics.nonExactTileCount > 0)
         ) {
             postInvalidateOnAnimation()
+        } else if (!isInteracting && forceViewportCatchUpAfterInteraction &&
+            !isFastScrolling && !viewportScaleUnsettled && !pdfZoomingOutActive && diagnostics != null
+        ) {
+            forceViewportCatchUpAfterInteraction = false
         }
         drawHistoryDebugOverlay(
             canvas = canvas,
@@ -1204,6 +1214,9 @@ class HistoryCanvasView : View {
         if (isInteracting) {
             return true
         }
+        if (forceViewportCatchUpAfterInteraction) {
+            return false
+        }
         val elapsedMs = SystemClock.uptimeMillis() - lastViewportTransformUpdateUptimeMs
         return elapsedMs in 0..TRANSFORM_ACTIVE_WINDOW_MS
     }
@@ -1297,7 +1310,19 @@ class HistoryCanvasView : View {
         val shouldUseLiveZoomOutScale =
             (effectiveInteracting || pdfZoomingOutActive || viewportScaleUnsettled) &&
                 liveScale + PDF_ZOOM_SCALE_EPSILON < stableScale
-        return if (shouldUseLiveZoomOutScale) liveScale else stableScale
+        if (shouldUseLiveZoomOutScale) {
+            return liveScale
+        }
+        val canRenderInteractiveMediumTiles = effectiveInteracting &&
+            allowInteractiveTileMissRenders &&
+            !isFastScrolling &&
+            !pdfZoomingOutActive &&
+            !viewportScaleUnsettled
+        return if (canRenderInteractiveMediumTiles) {
+            (stableScale * INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER).coerceAtLeast(0.001f)
+        } else {
+            stableScale
+        }
     }
 
     private fun resolvePdfHighQualityAllowedPages(

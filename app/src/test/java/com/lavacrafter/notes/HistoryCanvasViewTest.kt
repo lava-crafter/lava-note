@@ -521,7 +521,36 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun prefetchHistoryCacheRunsProgressiveCurrentAndHalfScaleBatches() {
+    fun immediateViewportCatchUpBypassesPanSettleWindow() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()))
+
+        view.setInteracting(true)
+        view.setInteracting(false)
+
+        assertTrue(view.snapshotRenderState()!!.isInteracting)
+
+        view.requestImmediateViewportCatchUp()
+
+        assertFalse(view.snapshotRenderState()!!.isInteracting)
+    }
+
+    @Test
+    fun interactiveTileRenderingUsesMediumScaleUntilViewportSettles() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                allowInteractiveTileMissRenders = true,
+            )
+        )
+
+        view.setInteracting(true)
+
+        assertEquals(0.75f, view.snapshotRenderState()!!.historyRenderScaleBucket!!, 0.0001f)
+    }
+
+    @Test
+    fun prefetchHistoryCacheRunsRequestedScaleBatches() {
         val historyRenderer = RecordingPrefetchHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
 
@@ -545,10 +574,9 @@ class HistoryCanvasViewTest {
         )
 
         runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
-        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
 
-        assertEquals(listOf(8f, 4f), historyRenderer.prefetchStates.mapNotNull { it.historyRenderScaleBucket })
-        assertEquals(listOf(8f, 4f), historyRenderer.prefetchStates.mapNotNull { it.renderScaleBucket })
+        assertEquals(listOf(8f), historyRenderer.prefetchStates.mapNotNull { it.historyRenderScaleBucket })
+        assertEquals(listOf(8f), historyRenderer.prefetchStates.mapNotNull { it.renderScaleBucket })
     }
 
     @Test

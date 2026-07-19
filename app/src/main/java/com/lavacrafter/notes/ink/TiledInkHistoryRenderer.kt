@@ -91,6 +91,7 @@ class TiledInkHistoryRenderer(
         private const val TILE_RENDER_PADDING_PX = 32
         private const val TILE_SOURCE_EDGE_GUARD_PX = 4
         private const val MAX_PRIORITY_SYNCHRONOUS_TILES = 4
+        private const val MAX_INTERACTIVE_SYNCHRONOUS_TILES = 1
         private const val VIEWPORT_CATCH_UP_TIME_BUDGET_MS = 6L
         private const val MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES = 4
         private const val BASE_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES = 2
@@ -100,10 +101,11 @@ class TiledInkHistoryRenderer(
         private const val VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER = 0.5f
         private const val SAME_PAGE_FALLBACK_SCREEN_OVERSCAN_MULTIPLIER = 1.5f
         private const val SAME_PAGE_FALLBACK_RING1_OVERSCAN_MULTIPLIER = 1.0f
-        private const val PREFETCH_ADJACENT_MEDIUM_SCALE_RATIO_THRESHOLD = 0.5f
         private const val PREFETCH_ADJACENT_MEDIUM_SCREEN_OVERSCAN_MULTIPLIER = 1.5f
+        private const val PREFETCH_FAR_LOW_SCREEN_OVERSCAN_MULTIPLIER = 3f
         private const val MAX_SAME_PAGE_FALLBACK_PREFETCH_SYNCHRONOUS_TILES = 24
         private const val MAX_ADJACENT_MEDIUM_PREFETCH_SYNCHRONOUS_TILES = 10
+        private const val MAX_FAR_LOW_PREFETCH_SYNCHRONOUS_TILES = 8
         private const val SAME_PAGE_FALLBACK_PREFETCH_SLICE_TILES = 4
         private const val NEARBY_HIGH_PREFETCH_SLICE_TILES = 4
         private const val ADJACENT_MEDIUM_PREFETCH_SLICE_TILES = 2
@@ -152,6 +154,7 @@ class TiledInkHistoryRenderer(
         var staleResultCount: Int = 0,
         var fallback075Count: Int = 0,
         var fallback05Count: Int = 0,
+        var nonExactTileCount: Int = 0,
     ) {
         val fallbackCount: Int
             get() = fallback075Count + fallback05Count
@@ -185,6 +188,7 @@ class TiledInkHistoryRenderer(
         val synchronousTileBudget: Int,
         val scaleBuckets: List<Float>,
         val restrictToVisiblePages: Boolean = false,
+        val innerOverscanMultiplier: Float? = null,
     )
 
     private data class PrefetchedTileId(
@@ -381,7 +385,14 @@ class TiledInkHistoryRenderer(
             !state.pdfZoomingOutActive &&
             !state.viewportScaleUnsettled &&
             !state.deferCacheMisses
-        val useCachedTilesOnly = state.shouldUseCachedHistoryTilesOnly() || stableForViewportCatchUp
+        val boundedInteractiveTileRendering = state.isInteracting &&
+            state.allowInteractiveTileMissRenders &&
+            !state.isFastScrolling &&
+            !state.pdfZoomingOutActive &&
+            !state.viewportScaleUnsettled &&
+            !state.deferCacheMisses
+        val useCachedTilesOnly = state.shouldUseCachedHistoryTilesOnly() ||
+            stableForViewportCatchUp || boundedInteractiveTileRendering
         val suppressNewTileRenders = state.shouldSuppressNewHistoryTileRenders()
         val settled = !(state.isInteracting || state.viewportScaleUnsettled || state.deferCacheMisses)
         val visibleBounds = RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat())
@@ -482,9 +493,28 @@ class TiledInkHistoryRenderer(
             documentBounds = documentBounds,
             scaleBucket = scaleBucket,
         )
+        val interactivePriorityTileCoordinates = if (boundedInteractiveTileRendering) {
+            rankViewportCatchUpPriorityTiles(
+                visibleTiles = visibleTiles.filterNot { tile ->
+                    hasExactCurrentTileSnapshot(
+                        state = renderState,
+                        tile = tile,
+                        documentBounds = documentBounds,
+                        scaleBucket = scaleBucket,
+                    )
+                },
+                bounds = visibleBounds,
+            )
+                .take(MAX_INTERACTIVE_SYNCHRONOUS_TILES)
+                .mapTo(linkedSetOf()) { it.coordinate() }
+        } else {
+            emptySet()
+        }
         val viewportCatchUpPriorityActive = viewportCatchUpActive
         val prioritySynchronousTileBudget = if (viewportCatchUpPriorityActive) {
             viewportCatchUpPriorityPlan.synchronousTileBudget
+        } else if (boundedInteractiveTileRendering) {
+            MAX_INTERACTIVE_SYNCHRONOUS_TILES
         } else {
             MAX_PRIORITY_SYNCHRONOUS_TILES
         }
@@ -519,7 +549,11 @@ class TiledInkHistoryRenderer(
                     !suppressNewTileRenders &&
                     prioritySynchronousTiles < prioritySynchronousTileBudget &&
                     SystemClock.uptimeMillis() - viewportCatchUpStartMs < VIEWPORT_CATCH_UP_TIME_BUDGET_MS &&
-                    (shouldRenderPriorityTile(renderState, tileStrokeIds) || viewportCatchUpTile)
+                    (
+                        shouldRenderPriorityTile(renderState, tileStrokeIds) ||
+                            viewportCatchUpTile ||
+                            tileCoordinates in interactivePriorityTileCoordinates
+                        )
                 )
             debugHistoryTileLog {
                 "historyTilePlan: frame=${state.historyFrameId} mode=${presentationMode.logName} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile zoomUncoveredPatchTile=$zoomUncoveredPatchTile zoomReuseCoveredTile=$zoomReuseCoveredTile zoomReuseHigherQualityOverlapTile=$zoomReuseHigherQualityOverlapTile useCachedTilesOnly=$useCachedTilesOnly settled=$settled"
@@ -556,6 +590,9 @@ class TiledInkHistoryRenderer(
                 }
                 skippedTiles += tile
                 continue
+            }
+            if (!obtained.currentForRequestedKey) {
+                diagnostics.nonExactTileCount += 1
             }
             if (zoomReuseActive && obtained.snapshot.scaleBucket < stableScaleBucket - 0.0001f) {
                 val higherSnapshot = findHigherQualityReusableSnapshot(
@@ -646,6 +683,7 @@ class TiledInkHistoryRenderer(
                 staleResultCount = diagnostics.staleResultCount,
                 fallback075Count = diagnostics.fallback075Count,
                 fallback05Count = diagnostics.fallback05Count,
+                nonExactTileCount = diagnostics.nonExactTileCount,
                 zoomPatchBudgetUsed = zoomUncoveredPatchPlan.synchronousTileBudget,
                 visiblePageIds = visibleTiles.mapTo(linkedSetOf()) { it.pageId },
                 skippedTileCount = skippedTiles.size,
@@ -1734,12 +1772,38 @@ class TiledInkHistoryRenderer(
     private fun prefetchCoverageTiers(
         scaleBucket: Float,
         stableScaleBucket: Float,
-        viewportScale: Float,
+        @Suppress("UNUSED_PARAMETER") viewportScale: Float,
     ): List<PrefetchCoverageTier> {
-        val safeViewportScale = viewportScale.coerceAtLeast(0.001f)
-        val scaleRatio = scaleBucket / safeViewportScale
-        val tiers = ArrayList<PrefetchCoverageTier>(4)
+        val tiers = ArrayList<PrefetchCoverageTier>(5)
         val fallbackScaleBuckets = zoomOutFallbackPrefetchScaleBuckets(stableScaleBucket)
+        tiers += PrefetchCoverageTier(
+            tier = HistoryPrefetchTier.NearbyHigh,
+            overscanMultiplier = VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER,
+            synchronousTileBudget = MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES,
+            scaleBuckets = listOf(scaleBucket),
+            innerOverscanMultiplier = 0f,
+        )
+        val lowerScaleBuckets = lowerFallbackScaleBuckets(scaleBucket)
+        lowerScaleBuckets.firstOrNull()?.let { mediumScaleBucket ->
+            tiers += PrefetchCoverageTier(
+                tier = HistoryPrefetchTier.AdjacentMedium,
+                overscanMultiplier = PREFETCH_ADJACENT_MEDIUM_SCREEN_OVERSCAN_MULTIPLIER,
+                synchronousTileBudget = MAX_ADJACENT_MEDIUM_PREFETCH_SYNCHRONOUS_TILES,
+                scaleBuckets = listOf(mediumScaleBucket),
+                innerOverscanMultiplier = VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER,
+            )
+        }
+        lowerScaleBuckets.lastOrNull()
+            ?.takeIf { it < (lowerScaleBuckets.firstOrNull() ?: scaleBucket) - 0.0001f }
+            ?.let { lowScaleBucket ->
+                tiers += PrefetchCoverageTier(
+                    tier = HistoryPrefetchTier.FarLow,
+                    overscanMultiplier = PREFETCH_FAR_LOW_SCREEN_OVERSCAN_MULTIPLIER,
+                    synchronousTileBudget = MAX_FAR_LOW_PREFETCH_SYNCHRONOUS_TILES,
+                    scaleBuckets = listOf(lowScaleBucket),
+                    innerOverscanMultiplier = PREFETCH_ADJACENT_MEDIUM_SCREEN_OVERSCAN_MULTIPLIER,
+                )
+            }
         if (fallbackScaleBuckets.isNotEmpty()) {
             tiers += PrefetchCoverageTier(
                 tier = HistoryPrefetchTier.SamePageFallback,
@@ -1747,20 +1811,6 @@ class TiledInkHistoryRenderer(
                 synchronousTileBudget = MAX_SAME_PAGE_FALLBACK_PREFETCH_SYNCHRONOUS_TILES,
                 scaleBuckets = fallbackScaleBuckets,
                 restrictToVisiblePages = true,
-            )
-        }
-        tiers += PrefetchCoverageTier(
-            tier = HistoryPrefetchTier.NearbyHigh,
-            overscanMultiplier = VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER,
-            synchronousTileBudget = MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES,
-            scaleBuckets = listOf(scaleBucket),
-        )
-        if (scaleRatio <= PREFETCH_ADJACENT_MEDIUM_SCALE_RATIO_THRESHOLD + 0.0001f) {
-            tiers += PrefetchCoverageTier(
-                tier = HistoryPrefetchTier.AdjacentMedium,
-                overscanMultiplier = PREFETCH_ADJACENT_MEDIUM_SCREEN_OVERSCAN_MULTIPLIER,
-                synchronousTileBudget = MAX_ADJACENT_MEDIUM_PREFETCH_SYNCHRONOUS_TILES,
-                scaleBuckets = lowerFallbackScaleBuckets(scaleBucket).ifEmpty { listOf(scaleBucket) },
             )
         }
         return tiers
@@ -1801,6 +1851,12 @@ class TiledInkHistoryRenderer(
             visibleBounds = visibleBounds,
             overscanMultiplier = tier.overscanMultiplier,
         )
+        val innerBounds = tier.innerOverscanMultiplier?.let { innerOverscanMultiplier ->
+            expandVisibleBoundsForOverscan(
+                visibleBounds = visibleBounds,
+                overscanMultiplier = innerOverscanMultiplier,
+            )
+        }
         val visiblePageRects = if (tier.restrictToVisiblePages) {
             visiblePageRectsForPrefetch(state, visibleDocumentRect, documentBounds)
         } else {
@@ -1842,7 +1898,8 @@ class TiledInkHistoryRenderer(
                 PrefetchedTileId(tile.pageId, prefetchScaleBucket.toBits(), tile.tileX, tile.tileY) !in prefetchedTileCoordinates
             }
             val screenCandidateTiles = notAlreadyPrefetchedTiles.filter { tile ->
-                RectF.intersects(tile.screenRect, expandedBounds)
+                RectF.intersects(tile.screenRect, expandedBounds) &&
+                    (innerBounds == null || !RectF.intersects(tile.screenRect, innerBounds))
             }
             val samePageCandidateTiles = screenCandidateTiles.filter { tile ->
                 !tier.restrictToVisiblePages || tileIntersectsAny(tile.documentRect, visiblePageRects)

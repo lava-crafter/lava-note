@@ -32,7 +32,7 @@ internal object CanvasHistoryPresentationPolicy {
         historyPresentationTransform: CanvasViewportTransform?,
     ): CanvasViewportTransform? {
         if (!isTransforming) return null
-        return historyPresentationTransform ?: viewportTransform
+        return historyPresentationTransform
     }
 }
 
