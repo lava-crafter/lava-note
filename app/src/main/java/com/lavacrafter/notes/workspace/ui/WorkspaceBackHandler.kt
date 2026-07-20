@@ -18,7 +18,7 @@ import com.lavacrafter.notes.workspace.WorkspaceViewModel
 @Composable
 internal fun WorkspaceBackHandler(
     focusedPaneId: PaneId,
-    focusedNoteId: Long?,
+    focusedTab: WorkspaceTabRef?,
     focusedDestination: PaneDestination?,
     rememberedAction: WorkspaceBackAction?,
     workspaceViewModel: WorkspaceViewModel,
@@ -28,16 +28,16 @@ internal fun WorkspaceBackHandler(
     val context = LocalContext.current
     val stateMachine = remember { WorkspaceBackStateMachine() }
     LaunchedEffect(resetSignal) { stateMachine.reset() }
-    ComposeBackHandler(enabled = focusedNoteId != null) {
+    ComposeBackHandler(enabled = focusedTab != null) {
         if (focusedDestination is PaneDestination.MathPage) {
             stateMachine.reset()
-            workspaceViewModel.showCanvas(focusedPaneId, requireNotNull(focusedNoteId))
+            workspaceViewModel.showCanvas(focusedPaneId, requireNotNull(focusedTab).noteId)
         } else {
             when (val result = stateMachine.onBack(SystemClock.uptimeMillis(), rememberedAction)) {
                 WorkspaceBackResult.FirstBackArmed -> Toast.makeText(context, "再次返回以继续", Toast.LENGTH_SHORT).show()
                 WorkspaceBackResult.ShowChoiceDialog -> onShowChoiceDialog()
                 is WorkspaceBackResult.Execute -> executeWorkspaceBackAction(
-                    result.action, focusedPaneId, focusedNoteId, workspaceViewModel,
+                    result.action, focusedTab, workspaceViewModel,
                 )
             }
         }
@@ -46,14 +46,11 @@ internal fun WorkspaceBackHandler(
 
 internal fun executeWorkspaceBackAction(
     action: WorkspaceBackAction,
-    focusedPaneId: PaneId,
-    focusedNoteId: Long?,
+    focusedTab: WorkspaceTabRef?,
     workspaceViewModel: WorkspaceViewModel,
 ) {
     when (action) {
-        WorkspaceBackAction.CloseFocusedTab -> focusedNoteId?.let {
-            workspaceViewModel.close(WorkspaceTabRef(focusedPaneId, it))
-        }
+        WorkspaceBackAction.CloseFocusedTab -> focusedTab?.let(workspaceViewModel::close)
         WorkspaceBackAction.CloseWorkspace -> workspaceViewModel.closeWorkspace()
     }
 }

@@ -236,6 +236,8 @@ private fun AddFolderDialog(
     var selectedIconColor by remember { mutableStateOf(DEFAULT_FOLDER_ICON_COLOR) }
     val folderTree = remember(folders) { buildFolderTree(folders) }
     val trimmedName = newFolderName.trim()
+    val nameCodePoints = trimmedName.codePointCount(0, trimmedName.length)
+    val selectedParentDepth = folderTree.firstOrNull { it.folder.id == selectedParentId }?.depth ?: -1
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -252,6 +254,8 @@ private fun AddFolderDialog(
                     onValueChange = { newFolderName = it },
                     placeholder = { Text("Folder name") },
                     singleLine = true,
+                    supportingText = { Text("$nameCodePoints / 30") },
+                    isError = nameCodePoints > 30,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("Parent", style = MaterialTheme.typography.labelMedium)
@@ -269,12 +273,13 @@ private fun AddFolderDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = (node.depth * 16).dp)
-                            .clickable { selectedParentId = node.folder.id },
+                            .clickable(enabled = node.depth < 9) { selectedParentId = node.folder.id },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RadioButton(
                             selected = selectedParentId == node.folder.id,
-                            onClick = { selectedParentId = node.folder.id },
+                            onClick = { if (node.depth < 9) selectedParentId = node.folder.id },
+                            enabled = node.depth < 9,
                         )
                         Icon(
                             folderIconOption(node.folder.iconName).icon,
@@ -334,7 +339,7 @@ private fun AddFolderDialog(
         confirmButton = {
             TextButton(
                 onClick = { onAddFolder(trimmedName, selectedParentId, selectedIconName, selectedIconColor) },
-                enabled = trimmedName.isNotBlank(),
+                enabled = trimmedName.isNotBlank() && nameCodePoints <= 30 && selectedParentDepth < 9,
             ) {
                 Text("Create")
             }

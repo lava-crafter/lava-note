@@ -15,6 +15,10 @@ import com.lavacrafter.notes.workspace.WorkspaceDocument
 import com.lavacrafter.notes.workspace.WorkspacePaneState
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
+import com.lavacrafter.notes.workspace.WorkspaceTabState
+import com.lavacrafter.notes.workspace.TabId
+import com.lavacrafter.notes.workspace.WorkspaceId
+import com.lavacrafter.notes.workspace.WorkspaceManagerState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -25,11 +29,19 @@ class WorkspaceTabBarComposeUiTest {
 
     @Test
     fun workspaceTabBarRendersTabsAndDispatchesActivationAndClose() {
-        val firstTab = WorkspaceTabRef(ROOT_PANE_ID, 1L)
-        val secondTab = WorkspaceTabRef(ROOT_PANE_ID, 2L)
+        val workspaceId = WorkspaceId("workspace")
+        val firstTabId = TabId("first")
+        val secondTabId = TabId("second")
+        val firstTab = WorkspaceTabRef(workspaceId, ROOT_PANE_ID, firstTabId, 1L)
+        val secondTab = WorkspaceTabRef(workspaceId, ROOT_PANE_ID, secondTabId, 2L)
         var activatedTab: WorkspaceTabRef? = null
         var closedTab: WorkspaceTabRef? = null
         val state = WorkspaceState(
+            workspaceId = workspaceId,
+            tabs = mapOf(
+                firstTabId to WorkspaceTabState(firstTabId, 1L, "First note"),
+                secondTabId to WorkspaceTabState(secondTabId, 2L, "Second note"),
+            ),
             documents = mapOf(
                 1L to WorkspaceDocument(noteId = 1L, title = "First note"),
                 2L to WorkspaceDocument(noteId = 2L, title = "Second note"),
@@ -37,8 +49,8 @@ class WorkspaceTabBarComposeUiTest {
             panes = mapOf(
                 ROOT_PANE_ID to WorkspacePaneState(
                     paneId = ROOT_PANE_ID,
-                    tabs = listOf(1L, 2L),
-                    activeNoteId = 1L,
+                    tabIds = listOf(firstTabId, secondTabId),
+                    activeTabId = firstTabId,
                 ),
             ),
         )
@@ -47,9 +59,11 @@ class WorkspaceTabBarComposeUiTest {
             LavaNoteTheme(SettingsUiState()) {
                 WorkspaceTabBar(
                     state = state,
+                    managerState = WorkspaceManagerState(workspaceId, mapOf(workspaceId to state)),
                     collapsed = false,
                     onActivate = { activatedTab = it },
                     onClose = { closedTab = it },
+                    onDuplicate = {},
                     onCollapsedChange = {},
                 )
             }

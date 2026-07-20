@@ -287,6 +287,17 @@ internal class PdfRenderCoordinator private constructor(
         return findWholePageFallback(normalizedRequest)
     }
 
+    fun areSnapshotsAvailable(keys: Set<PdfBitmapCacheKey>): Boolean {
+        if (keys.isEmpty()) return false
+        return keys.all { key ->
+            val cache = cacheFor(key.quality)
+            synchronized(cache) {
+                val snapshot = cache.get(key)
+                snapshot != null && !snapshot.bitmap.isRecycled
+            }
+        }
+    }
+
     fun peekHighQualitySnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
         val normalizedRequest: PdfRenderRequest = request.normalizeViewportRequest()
         val exactKey: PdfBitmapCacheKey = normalizedRequest.cacheKey()
@@ -319,6 +330,26 @@ internal class PdfRenderCoordinator private constructor(
                 snapshotsByKey[region.cacheKey]?.let { snapshot ->
                     PdfResolvedSnapshotCoverage(snapshot, region.region)
                 }
+            },
+            uncoveredRegions = coverage.uncoveredRegions,
+        )
+    }
+
+    fun resolveHighQualityCoverageFromKeys(
+        targetRegion: PdfPageTileRect,
+        keys: Set<PdfBitmapCacheKey>,
+    ): PdfResolvedHighQualityCoverage {
+        val snapshotsByKey = keys.mapNotNull { key ->
+            val cache = cacheFor(key.quality)
+            synchronized(cache) { cache.get(key)?.takeUnless { it.bitmap.isRecycled } }
+        }.associateBy { it.cacheKey }
+        val coverage = PdfPageTileCoverageResolver.resolveAnyScale(
+            targetRegion = targetRegion,
+            candidates = snapshotsByKey.keys,
+        )
+        return PdfResolvedHighQualityCoverage(
+            coveredRegions = coverage.coveredRegions.mapNotNull { region ->
+                snapshotsByKey[region.cacheKey]?.let { PdfResolvedSnapshotCoverage(it, region.region) }
             },
             uncoveredRegions = coverage.uncoveredRegions,
         )

@@ -42,6 +42,7 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathOverlayView
 import com.lavacrafter.notes.ink.InkBackendFactory
+import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -51,9 +52,12 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.math.CanvasMathState
+import com.lavacrafter.notes.canvas.scene.CanvasSceneDiagnostics
+import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
 import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskPath
 
 internal data class CanvasSurfaceContentState(
+    val sceneSnapshot: CanvasSceneSnapshot,
     val drawingData: DrawingData,
     val activeBranchId: String,
     val canvasConfig: CanvasConfig,
@@ -67,28 +71,20 @@ internal data class CanvasSurfaceContentState(
 ){
     companion object {
         fun from(
-            drawingData: DrawingData,
-            activeBranchId: String,
-            canvasConfig: CanvasConfig,
-            canvasDimensions: android.util.Size?,
-            pageLayout: PageLayout?,
-            canvasPageGapPx: Float,
-            noteId: Long,
-            pageContents: List<PageContentData>,
-            imageObjects: List<ImageObjectData>,
-            noteContentFileStore: NoteContentFileStore?,
+            sceneSnapshot: CanvasSceneSnapshot,
         ): CanvasSurfaceContentState {
             return CanvasSurfaceContentState(
-                drawingData = drawingData,
-                activeBranchId = activeBranchId,
-                canvasConfig = canvasConfig,
-                canvasDimensions = canvasDimensions,
-                pageLayout = pageLayout,
-                canvasPageGapPx = canvasPageGapPx,
-                noteId = noteId,
-                pageContents = pageContents,
-                imageObjects = imageObjects,
-                noteContentFileStore = noteContentFileStore,
+                sceneSnapshot = sceneSnapshot,
+                drawingData = sceneSnapshot.drawingData,
+                activeBranchId = sceneSnapshot.branchId,
+                canvasConfig = sceneSnapshot.canvasConfig,
+                canvasDimensions = sceneSnapshot.canvasDimensions,
+                pageLayout = sceneSnapshot.pageLayout,
+                canvasPageGapPx = sceneSnapshot.pageGapPx,
+                noteId = sceneSnapshot.noteId,
+                pageContents = sceneSnapshot.pageContents,
+                imageObjects = sceneSnapshot.imageObjects,
+                noteContentFileStore = sceneSnapshot.noteContentFileStore,
             )
         }
     }
@@ -118,6 +114,7 @@ internal data class CanvasSurfaceMathState(
 }
 
 internal data class CanvasSurfaceRenderState(
+    val sceneSnapshot: CanvasSceneSnapshot,
     val viewportTransform: CanvasViewportTransform,
     val viewportRect: android.graphics.RectF,
     val isTransforming: Boolean,
@@ -132,10 +129,7 @@ internal data class CanvasSurfaceRenderState(
 ) {
     companion object {
         fun from(
-            viewportTransform: CanvasViewportTransform,
-            viewportRect: android.graphics.RectF,
-            isTransforming: Boolean,
-            historyPresentationTransform: CanvasViewportTransform?,
+            sceneSnapshot: CanvasSceneSnapshot,
             loadVersion: Int,
             appliedLoadVersion: Int,
             useAndroidxInkBackend: Boolean,
@@ -144,14 +138,15 @@ internal data class CanvasSurfaceRenderState(
             runtimeActive: Boolean,
         ): CanvasSurfaceRenderState {
             return CanvasSurfaceRenderState(
-                viewportTransform = viewportTransform,
-                viewportRect = viewportRect,
-                isTransforming = isTransforming,
-                historyPresentationTransform = historyPresentationTransform,
+                sceneSnapshot = sceneSnapshot,
+                viewportTransform = sceneSnapshot.viewport.transform,
+                viewportRect = android.graphics.RectF(sceneSnapshot.viewport.documentRect),
+                isTransforming = sceneSnapshot.isInteracting,
+                historyPresentationTransform = sceneSnapshot.viewport.presentationTransform,
                 loadVersion = loadVersion,
                 appliedLoadVersion = appliedLoadVersion,
                 useAndroidxInkBackend = useAndroidxInkBackend,
-                inProgressStrokeClipBounds = inputRouteState.inProgressStrokeClipBounds(viewportTransform),
+                inProgressStrokeClipBounds = inputRouteState.inProgressStrokeClipBounds(sceneSnapshot.viewport.transform),
                 inProgressOverlayVisible = inputRouteState.inProgressOverlayVisible,
                 selectedToolType = selectedToolType,
                 runtimeActive = runtimeActive,
@@ -164,7 +159,7 @@ internal data class CanvasSurfaceCallbacks(
     val onAppliedLoadVersionChange: (Int) -> Unit,
     val onRequestHistoryRedraw: (reason: String, immediate: Boolean) -> Unit,
     val onPageBackgroundCanvasViewCreated: (HistoryCanvasView?) -> Unit,
-    val onHistoryStrokeIdsRendered: (Set<Int>) -> Unit,
+    val onHistoryStrokeIdsRendered: (RenderedStrokeConfirmation) -> Unit,
     val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
     val onMathOverlayTouchEvent: (MotionEvent) -> Boolean,
@@ -222,6 +217,12 @@ internal fun BoxScope.CanvasSurfaceLayer(
         update = { view ->
             view.setRenderingActive(renderState.runtimeActive)
             view.setInteracting(renderState.isTransforming)
+            if (sharedPresentationTransform != null) {
+                view.setViewportTransformPresentation(sharedPresentationTransform)
+                CanvasSceneDiagnostics.record("background", renderState.sceneSnapshot)
+                callbacks.onPageBackgroundCanvasViewCreated(view)
+                return@AndroidView
+            }
             view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData))
             if (renderState.runtimeActive && (
@@ -232,6 +233,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             ) {
                 view.postInvalidateOnAnimation()
             }
+            CanvasSceneDiagnostics.record("background", renderState.sceneSnapshot)
             callbacks.onPageBackgroundCanvasViewCreated(view)
         }
     )
@@ -249,13 +251,16 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 renderEmbedBody = true
                 showWidgetChrome = false
                 this.viewportTransform = renderState.viewportTransform
+                sceneGeneration = renderState.sceneSnapshot.generation.value
                 this.viewportRect = renderState.viewportRect
                 mathWidgets = embedWidgets
             }
         },
         update = { view ->
+            view.sceneGeneration = renderState.sceneSnapshot.generation.value
             if (sharedPresentationTransform != null) {
                 view.setViewportTransformPresentation(sharedPresentationTransform)
+                CanvasSceneDiagnostics.record("math-embed", renderState.sceneSnapshot)
                 return@AndroidView
             }
 
@@ -277,6 +282,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.previewWidgetIndex = null
             view.showAnchors = false
             view.invalidate()
+            CanvasSceneDiagnostics.record("math-embed", renderState.sceneSnapshot)
         }
     )
 
@@ -295,8 +301,12 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.externalInvalidationDisabled = true
             view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             view.setInteracting(renderState.isTransforming)
-            // Keep the history layer on live viewport inputs during pan and zoom. Cached/fallback
-            // tiles provide continuity while the renderer fills uncovered areas within its budget.
+            if (sharedPresentationTransform != null) {
+                view.setViewportTransformPresentation(sharedPresentationTransform)
+                CanvasSceneDiagnostics.record("history-image", renderState.sceneSnapshot)
+                callbacks.onHistoryCanvasViewCreated(view)
+                return@AndroidView
+            }
             val presentationWasActive = view.isViewportTransformPresentationActive()
             view.setViewportTransformPresentation(null)
             val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
@@ -314,6 +324,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 // full history invalidation for every pan frame, which would discard tile reuse.
                 view.postInvalidateOnAnimation()
             }
+            CanvasSceneDiagnostics.record("history-image", renderState.sceneSnapshot)
             callbacks.onHistoryCanvasViewCreated(view)
         }
     )
@@ -332,6 +343,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 renderEmbedBody = false
                 showWidgetChrome = true
                 this.viewportTransform = renderState.viewportTransform
+                sceneGeneration = renderState.sceneSnapshot.generation.value
                 this.viewportRect = renderState.viewportRect
                 mathWidgets = mathState.currentMathPageWidgets
                 selectedWidgetIndex = mathState.selectedMathWidgetIndex
@@ -351,8 +363,10 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
         },
         update = { view ->
+            view.sceneGeneration = renderState.sceneSnapshot.generation.value
             if (sharedPresentationTransform != null) {
                 view.setViewportTransformPresentation(sharedPresentationTransform)
+                CanvasSceneDiagnostics.record("math-interactive", renderState.sceneSnapshot)
                 callbacks.onMathOverlayViewCreated(view)
                 return@AndroidView
             }
@@ -379,6 +393,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
             view.showAnchors = mathState.mathModeEnabled
             view.invalidate()
+            CanvasSceneDiagnostics.record("math-interactive", renderState.sceneSnapshot)
             callbacks.onMathOverlayViewCreated(view)
         }
     )
@@ -393,6 +408,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 isFocusableInTouchMode = false
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 viewportTransform = renderState.viewportTransform
+                sceneGeneration = renderState.sceneSnapshot.generation.value
                 viewportRect = renderState.viewportRect
                 pageLayout = contentState.pageLayout
                 onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
@@ -401,8 +417,10 @@ internal fun BoxScope.CanvasSurfaceLayer(
         },
         update = { view ->
             view.onRenderedStrokeIds = callbacks.onHandoffOverlayStrokeIdsRendered
+            view.sceneGeneration = renderState.sceneSnapshot.generation.value
             if (sharedPresentationTransform != null) {
                 view.setViewportTransformPresentation(sharedPresentationTransform)
+                CanvasSceneDiagnostics.record("finished-stroke", renderState.sceneSnapshot)
                 callbacks.onFinishedStrokeHandoffOverlayCreated(view)
                 return@AndroidView
             }
@@ -411,6 +429,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.viewportTransform = renderState.viewportTransform
             view.viewportRect = renderState.viewportRect
             view.pageLayout = contentState.pageLayout
+            CanvasSceneDiagnostics.record("finished-stroke", renderState.sceneSnapshot)
             callbacks.onFinishedStrokeHandoffOverlayCreated(view)
         }
     )
@@ -535,6 +554,7 @@ private fun historyCanvasRenderInputs(
         pageContents = contentState.pageContents,
         imageObjects = contentState.imageObjects,
         noteContentFileStore = contentState.noteContentFileStore,
+        sceneGeneration = contentState.sceneSnapshot.generation.value,
     )
 }
 
@@ -559,6 +579,7 @@ private fun backgroundHistoryCanvasRenderInputs(
         pageContents = contentState.pageContents,
         imageObjects = emptyList(),
         noteContentFileStore = contentState.noteContentFileStore,
+        sceneGeneration = contentState.sceneSnapshot.generation.value,
     )
 }
 

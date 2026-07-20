@@ -12,6 +12,7 @@ import com.lavacrafter.notes.math.MathWorkspacePageSession
 internal class WorkspaceRetainedDocumentState {
     private val branchDocumentStates = mutableMapOf<String, CanvasDocumentState>()
     private val branchLoadCoordinators = mutableMapOf<String, CanvasDocumentLoadCoordinator>()
+    private val branchHistories = mutableMapOf<String, CanvasHistoryState>()
     private val mathWorkspaceSessions = mutableMapOf<Pair<Long, Long>, MathWorkspacePageSession>()
     val historyCoordinator = CanvasHistoryCoordinator()
 
@@ -21,12 +22,18 @@ internal class WorkspaceRetainedDocumentState {
     fun loadCoordinator(branchId: String): CanvasDocumentLoadCoordinator =
         branchLoadCoordinators.getOrPut(branchId) { CanvasDocumentLoadCoordinator() }
 
+    fun historyState(branchId: String): CanvasHistoryState =
+        branchHistories.getOrPut(branchId) {
+            historyCoordinator.register(branchId, CanvasHistoryState())
+        }
+
     fun mathWorkspaceSession(workspaceId: Long, pageId: Long): MathWorkspacePageSession =
         mathWorkspaceSessions.getOrPut(workspaceId to pageId) { MathWorkspacePageSession() }
 
     fun removeBranch(branchId: String) {
         branchDocumentStates.remove(branchId)
         branchLoadCoordinators.remove(branchId)
+        branchHistories.remove(branchId)
         historyCoordinator.clearBranch(branchId)
     }
 }
@@ -34,13 +41,7 @@ internal class WorkspaceRetainedDocumentState {
 /** Pane/document view state retained independently from the shared document. */
 internal class WorkspaceRetainedPaneState {
     val canvasUiState = CanvasUiState(initialSavedCanvasPageHeight = null)
-    private val histories = mutableMapOf<String, CanvasHistoryState>()
     private val mathViewports = mutableMapOf<Triple<Long, Long, Long>, MathPaneViewportState>()
-
-    fun historyState(branchId: String, coordinator: CanvasHistoryCoordinator): CanvasHistoryState =
-        histories.getOrPut(branchId) {
-            coordinator.register(branchId, CanvasHistoryState())
-        }
 
     fun mathViewport(noteId: Long, workspaceId: Long, pageId: Long): MathPaneViewportState =
         mathViewports.getOrPut(Triple(noteId, workspaceId, pageId)) { MathPaneViewportState() }

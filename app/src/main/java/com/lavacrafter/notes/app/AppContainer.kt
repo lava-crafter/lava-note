@@ -9,6 +9,7 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 
 /** Application-scoped dependencies assembled without a DI framework. */
@@ -16,6 +17,7 @@ class AppContainer(context: Context) {
     private val applicationContext = context.applicationContext
     private val database = AppDatabase.getDatabase(applicationContext)
     val noteDao = database.noteDao()
+    private val workspaceRepository = WorkspaceRepository(database.workspaceDao())
     private val contentFileStore = NoteContentFileStore(applicationContext)
     val appPreferences = AppPreferences(applicationContext)
     private val backupService = NoteLibraryBackupService(
@@ -36,6 +38,7 @@ class AppContainer(context: Context) {
         noteDao = noteDao,
         appPreferences = appPreferences,
         backupService = backupService,
+        workspaceRepository = workspaceRepository,
     )
 
     suspend fun updatePreviewPath(noteId: Long, previewPath: String?) {

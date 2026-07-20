@@ -47,6 +47,20 @@ class PdfPageTilePlannerTest {
     }
 
     @Test
+    fun olderLowerScaleHighQualityCoverageCanBePresentedUntilReplacementIsReady() {
+        val identity = PdfPageIdentity(1L, "doc.pdf", 0)
+        val olderHighQuality = key(identity, width = 1_000, height = 1_000, scale = 1f, leftPx = 0, topPx = 0)
+
+        val coverage = PdfPageTileCoverageResolver.resolveAnyScale(
+            targetRegion = PdfPageTileRect(0f, 0f, 1_000f, 1_000f),
+            candidates = listOf(olderHighQuality),
+        )
+
+        assertTrue(coverage.isComplete)
+        assertEquals(listOf(olderHighQuality), coverage.coveredRegions.map { it.cacheKey })
+    }
+
+    @Test
     fun overlappingCandidatesProduceNonOverlappingCoverageAndPreferHigherScale() {
         val identity = PdfPageIdentity(1L, "doc.pdf", 0)
         val target = key(identity, width = 1_000, height = 1_000, scale = 1f, leftPx = 0, topPx = 0)

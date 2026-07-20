@@ -24,9 +24,14 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [FolderEntity::class, NoteEntity::class], version = 5, exportSchema = false)
+@Database(
+    entities = [FolderEntity::class, NoteEntity::class, WorkspaceEntity::class, NoteLastSessionEntity::class],
+    version = 7,
+    exportSchema = false,
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
+    abstract fun workspaceDao(): WorkspaceDao
 
     companion object {
         @Volatile
@@ -58,6 +63,56 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS workspaces (
+                        workspaceId TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        isPinned INTEGER NOT NULL,
+                        createdAtUtcMillis INTEGER NOT NULL,
+                        updatedAtUtcMillis INTEGER NOT NULL,
+                        lastActivatedAtUtcMillis INTEGER NOT NULL,
+                        orderKey INTEGER NOT NULL,
+                        snapshotBlob BLOB NOT NULL,
+                        foregroundDirty INTEGER NOT NULL DEFAULT 0
+                    )""".trimIndent()
+                )
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS note_last_sessions (
+                        noteId INTEGER NOT NULL PRIMARY KEY,
+                        updatedAtUtcMillis INTEGER NOT NULL,
+                        stateBlob BLOB NOT NULL
+                    )""".trimIndent()
+                )
+            }
+        }
+
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("UPDATE folders SET name = substr(trim(name), 1, 30)")
+                db.execSQL(
+                    """WITH RECURSIVE tree(id, parentId, depth, ancestor10) AS (
+                        SELECT id, parentId, 1, id FROM folders WHERE parentId IS NULL
+                        UNION ALL
+                        SELECT f.id, f.parentId, tree.depth + 1,
+                               CASE WHEN tree.depth = 9 THEN f.id ELSE tree.ancestor10 END
+                        FROM folders f JOIN tree ON f.parentId = tree.id
+                    )
+                    UPDATE notes SET folderId = (
+                        SELECT ancestor10 FROM tree WHERE tree.id = notes.folderId
+                    ) WHERE folderId IN (SELECT id FROM tree WHERE depth > 10)""".trimIndent()
+                )
+                db.execSQL(
+                    """WITH RECURSIVE tree(id, parentId, depth) AS (
+                        SELECT id, parentId, 1 FROM folders WHERE parentId IS NULL
+                        UNION ALL SELECT f.id, f.parentId, tree.depth + 1
+                        FROM folders f JOIN tree ON f.parentId = tree.id
+                    ) DELETE FROM folders WHERE id IN (SELECT id FROM tree WHERE depth > 10)""".trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -65,7 +120,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "lava_note_database"
                 )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .fallbackToDestructiveMigration(true)
                 .build()
                 INSTANCE = instance

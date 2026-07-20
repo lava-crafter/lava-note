@@ -14,6 +14,7 @@ import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
 import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
 import com.lavacrafter.notes.ink.InkInputBackend
+import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.Brush
@@ -43,6 +44,9 @@ internal class CanvasStrokeSession(
     eraserSizeProvider: () -> Float,
     currentStrokeUnitLengthCmProvider: () -> Float,
     currentBranchIdProvider: () -> String,
+    currentSceneGenerationProvider: () -> Long,
+    currentViewportGenerationProvider: () -> Long,
+    onCommittedContentChanged: () -> Unit,
     persistStrokeAdded: (String, Stroke) -> Unit,
     persistRemovedStrokeIds: (String, List<Int>) -> Unit,
     onRealtimeInputStarted: () -> Unit,
@@ -69,6 +73,10 @@ internal class CanvasStrokeSession(
         currentBrushProvider = currentBrushProvider,
         currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
         currentBranchIdProvider = currentBranchIdProvider,
+        noteId = noteId,
+        currentSceneGenerationProvider = currentSceneGenerationProvider,
+        currentViewportGenerationProvider = currentViewportGenerationProvider,
+        onCommittedContentChanged = onCommittedContentChanged,
         persistStrokeAdded = persistStrokeAdded,
         inProgressInkBrushes = inProgressInkBrushes,
         committedInkIds = committedInkIds,
@@ -185,9 +193,9 @@ internal class CanvasStrokeSession(
 
     fun onHistoryStrokeIdsRendered(
         inkView: InProgressStrokesView?,
-        renderedStrokeIds: Set<Int>,
+        confirmation: RenderedStrokeConfirmation,
     ) {
-        strokeController.onHistoryStrokeIdsRendered(inkView, renderedStrokeIds)
+        strokeController.onHistoryStrokeIdsRendered(inkView, confirmation)
     }
 
     fun onHandoffOverlayStrokeIdsRendered(

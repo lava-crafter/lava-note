@@ -54,8 +54,10 @@ data class InkHistoryRenderState(
     val isFastScrolling: Boolean = false,
     val stableRenderScale: Float = viewportTransform.safeScale,
     val viewportGeneration: Long = 0L,
+    val sceneGeneration: Long = 0L,
     val contentRevision: Long,
     val noteId: Long? = null,
+    val activeBranchId: String? = null,
     val pageContents: List<PageContentData> = emptyList(),
     val imageObjects: List<ImageObjectData> = emptyList(),
     val noteContentFileStore: NoteContentFileStore? = null,
@@ -70,7 +72,7 @@ data class InkHistoryRenderState(
     val deferCacheMisses: Boolean = false,
     val onCacheMissDeferred: (() -> Unit)? = null,
     val onPdfHighQualityCatchUpNeeded: ((Long) -> Unit)? = null,
-    val onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null,
+    val onRenderedStrokeIds: ((RenderedStrokeConfirmation) -> Unit)? = null,
     val historyFrameId: Long = 0L,
     val onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     val historyTileInvalidation: HistoryTileInvalidation? = null,
@@ -80,6 +82,29 @@ data class InkHistoryRenderState(
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
     }
+}
+
+data class RenderedStrokeConfirmation(
+    val noteId: Long?,
+    val branchId: String?,
+    val contentRevision: Long,
+    val viewportGeneration: Long,
+    val sceneGeneration: Long,
+    val strokeIds: Set<Int>,
+)
+
+internal fun InkHistoryRenderState.confirmRenderedStrokes(strokeIds: Set<Int>) {
+    if (strokeIds.isEmpty()) return
+    onRenderedStrokeIds?.invoke(
+        RenderedStrokeConfirmation(
+            noteId = noteId,
+            branchId = activeBranchId,
+            contentRevision = contentRevision,
+            viewportGeneration = viewportGeneration,
+            sceneGeneration = sceneGeneration,
+            strokeIds = strokeIds,
+        )
+    )
 }
 
 data class HistoryTileFrameDiagnostics(
@@ -381,9 +406,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
         } finally {
             canvas.restore()
         }
-        if (renderedStrokeIds.isNotEmpty()) {
-            state.onRenderedStrokeIds?.invoke(renderedStrokeIds)
-        }
+        state.confirmRenderedStrokes(renderedStrokeIds)
     }
 
     override fun clearCache() {

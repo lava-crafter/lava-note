@@ -746,7 +746,7 @@ class TiledInkHistoryRenderer(
             logHistoryTile(
                 "frame=${renderState.historyFrameId} historyRenderedIds: currentOnly count=${fullyRenderedStrokeIds.size} requiredStrokeCount=${requiredVisibleTileCountByStrokeId.size} visibleTileCount=${visibleTiles.size} revision=${renderState.contentRevision}"
             )
-            state.onRenderedStrokeIds?.invoke(fullyRenderedStrokeIds)
+            state.confirmRenderedStrokes(fullyRenderedStrokeIds)
         }
         } finally {
             endRenderPassBitmapProtection()
@@ -2650,7 +2650,7 @@ class TiledInkHistoryRenderer(
                         viewportTransform = tileTransform,
                         viewportRect = RectF(renderDocumentRect),
                         onCacheMissDeferred = null,
-                        onRenderedStrokeIds = { renderedIds += it },
+                        onRenderedStrokeIds = { confirmation -> renderedIds += confirmation.strokeIds },
                     ),
                     strokeDrawer
                 )

@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Menu
@@ -19,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.Card
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -85,6 +89,24 @@ fun HomeRoute(
                     .background(MaterialTheme.colorScheme.surface),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
+                    val selectedFolder = selectedFolderId
+                    val childFolders = folders
+                        .filter { selectedFolder != null && selectedFolder >= 0L && it.parentId == selectedFolder }
+                        .sortedBy { it.name.lowercase() }
+                    if (childFolders.isNotEmpty()) {
+                        Text("Folders", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            items(childFolders, key = { it.id }) { folder ->
+                                Card(
+                                    modifier = Modifier.padding(end = 8.dp).clickable { viewModel.selectFolder(folder.id) },
+                                ) {
+                                    Text(folder.name, modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp), maxLines = 1)
+                                }
+                            }
+                        }
+                    }
                     NoteGrid(
                         notes = notes,
                         onNoteClick = { note ->

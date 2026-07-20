@@ -15,6 +15,7 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.InkInputBackend
+import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.Brush
@@ -26,7 +27,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -92,6 +95,10 @@ class CanvasStrokeControllerTest {
             currentBrushProvider = { stroke.brush },
             currentStrokeUnitLengthCmProvider = { 0.01f },
             currentBranchIdProvider = { "test" },
+            noteId = 1L,
+            currentSceneGenerationProvider = { 3L },
+            currentViewportGenerationProvider = { 3L },
+            onCommittedContentChanged = {},
             persistStrokeAdded = { _, _ -> },
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
@@ -120,8 +127,9 @@ class CanvasStrokeControllerTest {
         )
         assertEquals(0, handoffStrokeAddCount)
 
-        controller.onHistoryStrokeIdsRendered(inkView, setOf(stroke.id))
-        controller.onHistoryStrokeIdsRendered(inkView, setOf(stroke.id))
+        val confirmation = renderedConfirmation(stroke.id, generation = 3L)
+        controller.onHistoryStrokeIdsRendered(inkView, confirmation)
+        controller.onHistoryStrokeIdsRendered(inkView, confirmation)
 
         assertTrue(backend.cancelInkStrokeCalls.isEmpty())
         assertEquals(1, scheduledFrames.size)
@@ -132,6 +140,174 @@ class CanvasStrokeControllerTest {
 
         scheduledFrames.removeFirst().invoke()
         assertEquals(listOf(inkId), backend.cancelInkStrokeCalls)
+    }
+
+    @Test
+    fun historyTimeoutRetainsRealtimeStrokeAndRequestsImmediateRepair() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null).apply {
+            inProgressOverlayVisible = true
+        }
+        val drawingData = DrawingData()
+        val inkId = allocateWithoutConstructor(InProgressStrokeId::class.java)
+        val stroke = testStroke(21, StrokeCoordinateSpace.PageLocal, RectF(0f, 0f, 20f, 20f))
+        val backend = RecordingInkBackend()
+        val redrawScheduler = RecordingHistoryRedrawScheduler()
+        val controller = CanvasStrokeController(
+            state = state,
+            drawingData = drawingData,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+            historyRedrawScheduler = redrawScheduler,
+            currentBrushProvider = { stroke.brush },
+            currentStrokeUnitLengthCmProvider = { 0.01f },
+            currentBranchIdProvider = { "test" },
+            noteId = 1L,
+            currentSceneGenerationProvider = { 4L },
+            currentViewportGenerationProvider = { 4L },
+            onCommittedContentChanged = {},
+            persistStrokeAdded = { _, _ -> },
+            inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
+            committedInkIds = mutableMapOf(),
+            pendingStrokesByInkId = mutableMapOf(inkId to stroke),
+            pendingFinishedInkIds = mutableMapOf(inkId to true),
+            onCommitFinishedStroke = { drawingData.strokes.add(it) },
+            onRefreshInProgressOverlayVisibility = {},
+            onLowLatencyHostRender = {},
+            onHandoffStrokeAdded = { false },
+            onHandoffStrokeRemoveRequested = {},
+            scheduleAfterNextFrame = { it() },
+            inkBackend = backend,
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+
+        assertTrue(controller.commitPendingStrokeOnce(inkId))
+        assertTrue(controller.queueCommittedPendingStrokeHandoff(inkView, inkId, null))
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(1_501L))
+
+        assertTrue(backend.cancelInkStrokeCalls.isEmpty())
+        assertEquals(listOf("finished-stroke-history-timeout-repair"), redrawScheduler.flushReasons)
+    }
+
+    @Test
+    fun staleGenerationAndDelayedBranchConfirmationCannotRemoveRealtimeStroke() {
+        var currentGeneration = 8L
+        var branchId = "main"
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val drawingData = DrawingData()
+        val inkId = allocateWithoutConstructor(InProgressStrokeId::class.java)
+        val stroke = testStroke(31, StrokeCoordinateSpace.PageLocal, RectF(0f, 0f, 20f, 20f))
+        val backend = RecordingInkBackend()
+        val scheduledFrames = ArrayDeque<() -> Unit>()
+        val controller = CanvasStrokeController(
+            state = state,
+            drawingData = drawingData,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+            historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+            currentBrushProvider = { stroke.brush },
+            currentStrokeUnitLengthCmProvider = { 0.01f },
+            currentBranchIdProvider = { branchId },
+            noteId = 1L,
+            currentSceneGenerationProvider = { currentGeneration },
+            currentViewportGenerationProvider = { currentGeneration },
+            onCommittedContentChanged = {},
+            persistStrokeAdded = { _, _ -> },
+            inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
+            committedInkIds = mutableMapOf(),
+            pendingStrokesByInkId = mutableMapOf(inkId to stroke),
+            pendingFinishedInkIds = mutableMapOf(inkId to true),
+            onCommitFinishedStroke = { drawingData.strokes.add(it) },
+            onRefreshInProgressOverlayVisibility = {},
+            onLowLatencyHostRender = {},
+            onHandoffStrokeAdded = { false },
+            onHandoffStrokeRemoveRequested = {},
+            scheduleAfterNextFrame = { scheduledFrames.addLast(it) },
+            inkBackend = backend,
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        assertTrue(controller.commitPendingStrokeOnce(inkId))
+        assertTrue(controller.queueCommittedPendingStrokeHandoff(inkView, inkId, null))
+
+        currentGeneration = 9L
+        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, generation = 8L, branchId = "main"))
+
+        assertTrue(scheduledFrames.isEmpty())
+
+        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, generation = 9L, branchId = "main"))
+        assertEquals(1, scheduledFrames.size)
+        scheduledFrames.removeFirst().invoke()
+        branchId = "other"
+        scheduledFrames.removeFirst().invoke()
+
+        assertTrue(scheduledFrames.isEmpty())
+        assertTrue(backend.cancelInkStrokeCalls.isEmpty())
+    }
+
+    @Test
+    fun overlayFallbackKeepsRealtimeUntilOverlayDrawAndOverlayUntilHistoryDraw() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val drawingData = DrawingData()
+        val inkId = allocateWithoutConstructor(InProgressStrokeId::class.java)
+        val stroke = testStroke(41, StrokeCoordinateSpace.PageLocal, RectF(0f, 0f, 20f, 20f))
+        val backend = RecordingInkBackend()
+        val scheduledFrames = ArrayDeque<() -> Unit>()
+        val removedOverlayStrokeIds = linkedSetOf<Int>()
+        val controller = CanvasStrokeController(
+            state = state,
+            drawingData = drawingData,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+            historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+            currentBrushProvider = { stroke.brush },
+            currentStrokeUnitLengthCmProvider = { 0.01f },
+            currentBranchIdProvider = { "test" },
+            noteId = 1L,
+            currentSceneGenerationProvider = { 5L },
+            currentViewportGenerationProvider = { 5L },
+            onCommittedContentChanged = {},
+            persistStrokeAdded = { _, _ -> },
+            inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
+            committedInkIds = mutableMapOf(),
+            pendingStrokesByInkId = mutableMapOf(inkId to stroke),
+            pendingFinishedInkIds = mutableMapOf(inkId to true),
+            onCommitFinishedStroke = { drawingData.strokes.add(it) },
+            onRefreshInProgressOverlayVisibility = {},
+            onLowLatencyHostRender = {},
+            onHandoffStrokeAdded = { true },
+            onHandoffStrokeRemoveRequested = { removedOverlayStrokeIds += it },
+            scheduleAfterNextFrame = { scheduledFrames.addLast(it) },
+            inkBackend = backend,
+            handoffOverlayEnabled = true,
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val cleanupEvent = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        assertTrue(controller.commitPendingStrokeOnce(inkId))
+        assertTrue(controller.queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent))
+
+        assertTrue(backend.cancelInkStrokeCalls.isEmpty())
+        assertTrue(removedOverlayStrokeIds.isEmpty())
+
+        controller.onHandoffOverlayStrokeIdsRendered(inkView, setOf(stroke.id))
+        scheduledFrames.removeFirst().invoke()
+        assertEquals(listOf(inkId), backend.cancelInkStrokeCalls)
+        assertTrue(removedOverlayStrokeIds.isEmpty())
+
+        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, generation = 5L))
+        scheduledFrames.removeFirst().invoke()
+        scheduledFrames.removeFirst().invoke()
+        assertEquals(setOf(stroke.id), removedOverlayStrokeIds)
+    }
+
+    private fun renderedConfirmation(
+        strokeId: Int,
+        generation: Long,
+        branchId: String = "test",
+    ): RenderedStrokeConfirmation {
+        return RenderedStrokeConfirmation(
+            noteId = 1L,
+            branchId = branchId,
+            contentRevision = Long.MAX_VALUE,
+            viewportGeneration = generation,
+            sceneGeneration = generation,
+            strokeIds = setOf(strokeId),
+        )
     }
 
     private fun assertRectEquals(expected: RectF, actual: RectF?) {
@@ -170,6 +346,17 @@ class CanvasStrokeControllerTest {
         override fun requestRedraw(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
         override fun requestRedrawAfterInputIdle(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
         override fun flushNow(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
+        override fun onRealtimeInputStarted() = Unit
+        override fun onRealtimeInputEnded() = Unit
+    }
+
+    private class RecordingHistoryRedrawScheduler : HistoryRedrawScheduler {
+        val flushReasons = mutableListOf<String>()
+        override fun requestRedraw(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
+        override fun requestRedrawAfterInputIdle(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
+        override fun flushNow(reason: String, invalidationScope: HistoryInvalidationScope) {
+            flushReasons += reason
+        }
         override fun onRealtimeInputStarted() = Unit
         override fun onRealtimeInputEnded() = Unit
     }

@@ -7,6 +7,10 @@ import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.NoteLastSessionEntity
+import com.lavacrafter.notes.data.WorkspaceEntity
+import com.lavacrafter.notes.workspace.WorkspaceBackupRemapper
+import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,6 +40,7 @@ class NoteLibraryBackupService(
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val noteDao = database.noteDao()
+    private val workspaceDao = database.workspaceDao()
 
     fun suggestedFileName(): String {
         val formatter = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
@@ -59,6 +64,9 @@ class NoteLibraryBackupService(
     suspend fun exportTo(outputStream: OutputStream): NoteLibraryBackupExportResult {
         val folders = noteDao.getAllFoldersSnapshot()
         val notes = noteDao.getAllNotesSnapshot()
+        val exportedNoteIds = notes.mapTo(hashSetOf()) { it.id }
+        val pinnedWorkspaces = workspaceDao.getWorkspacesSnapshot().filter { it.isPinned }
+        val noteLastSessions = workspaceDao.getNoteLastSessionsSnapshot().filter { it.noteId in exportedNoteIds }
         val manifest = NoteLibraryBackupManifest(
             exportedAt = clock(),
             folders = folders.map { folder ->
@@ -84,6 +92,10 @@ class NoteLibraryBackupService(
                     canvasHeight = note.canvasHeight,
                     canvasPageHeight = note.canvasPageHeight,
                 )
+            },
+            pinnedWorkspaces = pinnedWorkspaces.map { ArchivedWorkspace(it.snapshotBlob) },
+            noteLastSessions = noteLastSessions.map {
+                ArchivedNoteLastSession(it.noteId, it.stateBlob, it.updatedAtUtcMillis)
             },
         )
 
@@ -123,6 +135,8 @@ class NoteLibraryBackupService(
 
             database.withTransaction {
                 val folderIdMap = mutableMapOf<Long, Long>()
+                val folderDepthMap = mutableMapOf<Long, Int>()
+                val noteIdMap = mutableMapOf<Long, Long>()
                 val remainingFolders = manifest.folders.associateBy { it.id }.toMutableMap()
 
                 while (remainingFolders.isNotEmpty()) {
@@ -132,15 +146,22 @@ class NoteLibraryBackupService(
                         if (folder.parentId != null && remappedParentId == null) {
                             continue
                         }
+                        val folderDepth = folder.parentId?.let { folderDepthMap.getValue(it) + 1 } ?: 1
+                        require(folderDepth <= 10) { "Backup folder hierarchy exceeds 10 levels." }
+                        val trimmedFolderName = folder.name.trim()
+                        require(trimmedFolderName.isNotBlank() && trimmedFolderName.codePointCount(0, trimmedFolderName.length) <= 30) {
+                            "Backup folder name must contain 1 to 30 characters."
+                        }
                         val newFolderId = noteDao.insertFolder(
                             FolderEntity(
-                                name = folder.name,
+                                name = trimmedFolderName,
                                 parentId = remappedParentId,
                                 iconName = folder.iconName.takeIf { it.isNotBlank() } ?: "folder",
                                 iconColor = folder.iconColor.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#1976D2",
                             )
                         )
                         folderIdMap[sourceId] = newFolderId
+                        folderDepthMap[sourceId] = folderDepth
                         remainingFolders.remove(sourceId)
                         importedFolderCount += 1
                         insertedAny = true
@@ -168,6 +189,7 @@ class NoteLibraryBackupService(
                         )
                     )
                     createdNoteIds += newNoteId
+                    noteIdMap[archivedNote.id] = newNoteId
 
                     val archivedNoteDir = File(extractedNotesRoot, archivedNote.id.toString())
                     if (archivedNoteDir.exists()) {
@@ -200,6 +222,30 @@ class NoteLibraryBackupService(
                     }
 
                     importedNoteCount += 1
+                }
+
+                manifest.pinnedWorkspaces.forEach { archived ->
+                    val source = WorkspaceSnapshotCodec.decode(archived.snapshotBlob) ?: return@forEach
+                    val remapped = WorkspaceBackupRemapper.remap(source, noteIdMap) ?: return@forEach
+                    workspaceDao.upsertWorkspace(
+                        WorkspaceEntity(
+                            workspaceId = remapped.workspaceId.value,
+                            name = remapped.metadata.name,
+                            isPinned = true,
+                            createdAtUtcMillis = remapped.metadata.createdAtUtcMillis,
+                            updatedAtUtcMillis = remapped.metadata.updatedAtUtcMillis,
+                            lastActivatedAtUtcMillis = remapped.metadata.lastActivatedAtUtcMillis,
+                            orderKey = remapped.workspaceOrderKey,
+                            snapshotBlob = WorkspaceSnapshotCodec.encode(remapped),
+                            foregroundDirty = false,
+                        )
+                    )
+                }
+                manifest.noteLastSessions.forEach { archived ->
+                    val newNoteId = noteIdMap[archived.noteId] ?: return@forEach
+                    workspaceDao.upsertNoteLastSession(
+                        NoteLastSessionEntity(newNoteId, archived.updatedAtUtcMillis, archived.stateBlob)
+                    )
                 }
             }
 
@@ -245,7 +291,7 @@ class NoteLibraryBackupService(
 
         val manifest = requireNotNull(manifestBytes) { "Backup archive is missing a manifest." }
         return ProtoBuf.decodeFromByteArray(NoteLibraryBackupManifest.serializer(), manifest).also {
-            require(it.version == NOTE_LIBRARY_BACKUP_VERSION) {
+            require(it.version in 1..NOTE_LIBRARY_BACKUP_VERSION) {
                 "Unsupported backup version ${it.version}."
             }
         }

@@ -3,6 +3,7 @@ package com.lavacrafter.notes.canvas.history
 import com.lavacrafter.notes.data.HistoryAction
 
 internal class CanvasHistoryState {
+    val mutationLock = Any()
     val undoStack = mutableListOf<HistoryAction>()
     val redoStack = mutableListOf<HistoryAction>()
 }
@@ -20,14 +21,18 @@ internal class CanvasHistoryCoordinator {
 
     @Synchronized
     fun clearRedo(branchId: String) {
-        historiesByBranch[branchId].orEmpty().forEach { it.redoStack.clear() }
+        historiesByBranch[branchId].orEmpty().forEach { state ->
+            synchronized(state.mutationLock) { state.redoStack.clear() }
+        }
     }
 
     @Synchronized
     fun clearBranch(branchId: String) {
-        historiesByBranch[branchId].orEmpty().forEach {
-            it.undoStack.clear()
-            it.redoStack.clear()
+        historiesByBranch[branchId].orEmpty().forEach { state ->
+            synchronized(state.mutationLock) {
+                state.undoStack.clear()
+                state.redoStack.clear()
+            }
         }
     }
 

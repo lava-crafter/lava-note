@@ -4,12 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorkspaceControllerTest {
-    @Test fun `open is unique per pane and sixth unique document is rejected`() {
+    @Test fun `open activates existing by default and sixth tab is rejected`() {
         val controller = WorkspaceController()
         (1L..5L).forEach { assertEquals(OpenNoteResult.Opened, controller.openNote(it)) }
         assertEquals(OpenNoteResult.Activated, controller.openNote(3L))
         assertEquals(OpenNoteResult.MaxDocuments, controller.openNote(6L))
-        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), controller.state.panes.getValue(ROOT_PANE_ID).tabs)
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), noteIdsInPane(controller, ROOT_PANE_ID))
     }
 
     @Test fun `one pane allows all directions`() {
@@ -33,11 +33,13 @@ class WorkspaceControllerTest {
         assertNull(controller.splitPaneWithNote(second, SplitDirection.Bottom, 3L))
     }
 
-    @Test fun `same note can be shown in two panes without consuming unique limit`() {
+    @Test fun `same note in two panes creates two tab identities`() {
         val controller = WorkspaceController().also { it.openNote(1L) }
         val second = requireNotNull(controller.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 1L))
         assertEquals(setOf(1L), controller.state.documents.keys)
-        assertEquals(listOf(1L), controller.state.panes.getValue(second).tabs)
+        assertEquals(listOf(1L), noteIdsInPane(controller, second))
+        assertEquals(2, controller.state.tabs.size)
+        assertEquals(2, controller.state.tabs.keys.toSet().size)
     }
 
     @Test fun `closing last tab removes pane and collapses layout`() {
@@ -59,8 +61,8 @@ class WorkspaceControllerTest {
                 SplitDirection.Right -> second
                 else -> third
             }
-            val note = controller.state.panes.getValue(paneToClose).activeNoteId!!
-            controller.closeTab(paneToClose, note)
+            val tabId = controller.state.panes.getValue(paneToClose).activeTabId!!
+            controller.closeTab(paneToClose, tabId)
             assertEquals(2, controller.state.layout.visiblePaneCount())
             assertTrue(controller.validateStateInvariants())
         }
@@ -82,22 +84,17 @@ class WorkspaceControllerTest {
         }
         val left = requireNotNull(controller.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Left, 3L))
         controller.openNote(4L, targetPaneId = left)
-        assertEquals(
-            listOf(
-                WorkspaceTabRef(left, 3L), WorkspaceTabRef(left, 4L),
-                WorkspaceTabRef(ROOT_PANE_ID, 1L), WorkspaceTabRef(ROOT_PANE_ID, 2L),
-            ),
-            controller.orderedTabsForGlobalBar(),
-        )
+        assertEquals(listOf(left, left, ROOT_PANE_ID, ROOT_PANE_ID), controller.orderedTabsForGlobalBar().map { it.paneId })
+        assertEquals(listOf(3L, 4L, 1L, 2L), controller.orderedTabsForGlobalBar().map { it.noteId })
     }
 
     @Test fun `close activates right then left`() {
         val controller = WorkspaceController()
         (1L..3L).forEach { controller.openNote(it) }
         controller.closeTab(ROOT_PANE_ID, 2L)
-        assertEquals(3L, controller.state.panes.getValue(ROOT_PANE_ID).activeNoteId)
+        assertEquals(3L, activeNoteId(controller, ROOT_PANE_ID))
         controller.closeTab(ROOT_PANE_ID, 3L)
-        assertEquals(1L, controller.state.panes.getValue(ROOT_PANE_ID).activeNoteId)
+        assertEquals(1L, activeNoteId(controller, ROOT_PANE_ID))
     }
 
     @Test fun `focusing the already focused pane does not replace workspace state`() {
@@ -123,4 +120,38 @@ class WorkspaceControllerTest {
         assertSame(focused, controller.state)
         assertTrue(controller.focusPane(second))
     }
+
+    @Test fun `duplicate creates a new tab and copies persisted view state`() {
+        val controller = WorkspaceController()
+        controller.openNote(7L)
+        controller.switchPaneBranch(ROOT_PANE_ID, 7L, "branch-b")
+        val original = controller.orderedTabsForGlobalBar().single()
+
+        val duplicate = requireNotNull(controller.duplicateTab(original))
+
+        assertNotEquals(original.tabId, duplicate.tabId)
+        assertEquals(7L, duplicate.noteId)
+        assertEquals(2, controller.state.tabs.size)
+        assertEquals(
+            controller.state.tabs.getValue(original.tabId).persistedViewState,
+            controller.state.tabs.getValue(duplicate.tabId).persistedViewState,
+        )
+    }
+
+    @Test fun `duplicate counts toward global five tab limit`() {
+        val controller = WorkspaceController()
+        controller.openNote(1L)
+        var active = controller.orderedTabsForGlobalBar().single()
+        repeat(4) { active = requireNotNull(controller.duplicateTab(active)) }
+
+        assertNull(controller.duplicateTab(active))
+        assertEquals(OpenNoteResult.MaxDocuments, controller.createNewTab(2L))
+        assertEquals(MAX_OPEN_TABS, controller.state.tabs.size)
+    }
+
+    private fun noteIdsInPane(controller: WorkspaceController, paneId: PaneId): List<Long> =
+        controller.state.panes.getValue(paneId).tabIds.map { controller.state.tabs.getValue(it).noteId }
+
+    private fun activeNoteId(controller: WorkspaceController, paneId: PaneId): Long? =
+        controller.state.panes.getValue(paneId).activeTabId?.let { controller.state.tabs[it]?.noteId }
 }

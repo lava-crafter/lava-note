@@ -42,7 +42,8 @@ internal class CanvasHistoryController(
     private val historyState: () -> CanvasHistoryState = historyStateProvider ?: { fallbackHistoryState }
     fun addUndoAction(action: HistoryAction) {
         coordinator.clearRedo(currentBranchId())
-        appendUndo(action)
+        val state = historyState()
+        synchronized(state.mutationLock) { appendUndo(action, state) }
         coordinator.notifyDocumentChanged(currentBranchId())
     }
 
@@ -51,8 +52,11 @@ internal class CanvasHistoryController(
     }
 
     fun clearHistory() {
-        historyState().undoStack.clear()
-        historyState().redoStack.clear()
+        val state = historyState()
+        synchronized(state.mutationLock) {
+            state.undoStack.clear()
+            state.redoStack.clear()
+        }
     }
 
     fun removeStrokeById(id: Int) {
@@ -73,8 +77,9 @@ internal class CanvasHistoryController(
     fun performUndo(): HistoryMutationResult? {
         synchronized(drawingData.lock) {
             val state = historyState()
-            val action = popLastValid(state.undoStack, ::canUndo) ?: return null
-            val result = when (action) {
+            val result = synchronized(state.mutationLock) {
+                val action = popLastValid(state.undoStack, ::canUndo) ?: return null
+                val mutation = when (action) {
                 is HistoryAction.AddStroke -> {
                     removeStrokeById(action.stroke.id)
                     HistoryMutationResult(
@@ -113,7 +118,9 @@ internal class CanvasHistoryController(
                     HistoryMutationResult(imageObjectsChanged = true)
                 }
             }
-            state.redoStack.add(action)
+                state.redoStack.add(action)
+                mutation
+            }
             coordinator.notifyDocumentChanged(currentBranchId())
             return result
         }
@@ -122,8 +129,9 @@ internal class CanvasHistoryController(
     fun performRedo(): HistoryMutationResult? {
         synchronized(drawingData.lock) {
             val state = historyState()
-            val action = popLastValid(state.redoStack, ::canRedo) ?: return null
-            val result = when (action) {
+            val result = synchronized(state.mutationLock) {
+                val action = popLastValid(state.redoStack, ::canRedo) ?: return null
+                val mutation = when (action) {
                 is HistoryAction.AddStroke -> {
                     drawingData.strokes.add(action.stroke)
                     HistoryMutationResult(addedStrokes = listOf(action.stroke))
@@ -162,14 +170,16 @@ internal class CanvasHistoryController(
                     HistoryMutationResult(imageObjectsChanged = true)
                 }
             }
-            appendUndo(action)
+                appendUndo(action, state)
+                mutation
+            }
             coordinator.notifyDocumentChanged(currentBranchId())
             return result
         }
     }
 
-    private fun appendUndo(action: HistoryAction) {
-        val undoStack = historyState().undoStack
+    private fun appendUndo(action: HistoryAction, state: CanvasHistoryState) {
+        val undoStack = state.undoStack
         undoStack.add(action)
         while (undoStack.size > MAX_UNDO_STEPS) undoStack.removeAt(0)
     }

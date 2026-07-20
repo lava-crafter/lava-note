@@ -230,7 +230,7 @@ fun PaperStyleDialog(currentType: String, onDismiss: () -> Unit, onSelect: (Stri
         title = { Text("Select Paper Style") },
         text = {
             Column {
-                listOf("Blank", "Line", "Graph").forEach { type ->
+                listOf("Blank", "Lined", "Grid", "Dots").forEach { type ->
                     Row(
                         Modifier.fillMaxWidth().clickable { onSelect(type) }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -249,8 +249,11 @@ fun PaperStyleDialog(currentType: String, onDismiss: () -> Unit, onSelect: (Stri
 @Composable
 fun AccentColorPickerDialog(currentColor: String, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
     val colors = listOf(
-        "#5F6368" to "Neutral", "#1A73E8" to "Blue", "#188038" to "Green", "#C5221F" to "Red",
-        "#F29900" to "Amber", "#00796B" to "Teal", "#3C4043" to "Graphite",
+        "#1976D2" to "Blue",
+        "#42A5F5" to "Light Blue",
+        "#3F51B5" to "Indigo Blue",
+        "#0097A7" to "Cyan Blue",
+        "#0D47A1" to "Deep Blue",
     )
     AlertDialog(
         onDismissRequest = onDismiss,

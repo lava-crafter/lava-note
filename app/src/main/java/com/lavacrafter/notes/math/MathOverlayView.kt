@@ -197,6 +197,8 @@ class MathOverlayView @JvmOverloads constructor(
             postInvalidate()
         }
 
+    var sceneGeneration: Long = 0L
+
     var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
         set(value) {
             if (field == value) {

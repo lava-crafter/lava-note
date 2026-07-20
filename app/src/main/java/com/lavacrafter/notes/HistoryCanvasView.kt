@@ -41,6 +41,7 @@ import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.HistoryTileAppendMutation
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
+import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.ink.ScrollDirection
 import com.lavacrafter.notes.ink.maySkipCacheMissHistoryTiles
 import com.lavacrafter.notes.ink.resolveVisibleHistoryContentRects
@@ -70,6 +71,7 @@ data class HistoryCanvasRenderInputs(
     val pageContents: List<PageContentData>,
     val imageObjects: List<ImageObjectData>,
     val noteContentFileStore: NoteContentFileStore?,
+    val sceneGeneration: Long = 0L,
 )
 
 class HistoryCanvasView : View {
@@ -126,6 +128,7 @@ class HistoryCanvasView : View {
 
     private var drawingData: DrawingData? = null
     private var activeBranchId: String? = null
+    private var sceneGeneration: Long = 0L
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var presentedViewportTransformBase: CanvasViewportTransform? = null
     private var renderScaleBucket: Float = 1f
@@ -316,7 +319,7 @@ class HistoryCanvasView : View {
             requestLegacyInvalidate("viewport-rect")
         }
 
-    var onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null
+    var onRenderedStrokeIds: ((RenderedStrokeConfirmation) -> Unit)? = null
 
     private val historyDebugTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -445,6 +448,10 @@ class HistoryCanvasView : View {
                     clearBranchRenderCache()
                 }
                 activeBranchId = inputs.activeBranchId
+                changed = true
+            }
+            if (sceneGeneration != inputs.sceneGeneration) {
+                sceneGeneration = inputs.sceneGeneration
                 changed = true
             }
             if (drawingData !== inputs.drawingData) {
@@ -679,8 +686,10 @@ class HistoryCanvasView : View {
             isFastScrolling = isFastScrolling,
             stableRenderScale = this.renderScaleBucket,
             viewportGeneration = viewportGeneration,
+            sceneGeneration = sceneGeneration,
             contentRevision = currentDrawingData.contentRevision,
             noteId = noteId,
+            activeBranchId = activeBranchId,
             pageContents = pageContents,
             imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
@@ -699,6 +708,8 @@ class HistoryCanvasView : View {
             immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
         )
     }
+
+    internal fun currentViewportGeneration(): Long = viewportGeneration
 
     fun prefetchHistoryCache(renderScaleBuckets: Collection<Float>) {
         val state = snapshotRenderState()
@@ -919,8 +930,10 @@ class HistoryCanvasView : View {
             isFastScrolling = isFastScrolling,
             stableRenderScale = renderScaleBucket,
             viewportGeneration = viewportGeneration,
+            sceneGeneration = sceneGeneration,
             contentRevision = currentRevision,
             noteId = noteId,
+            activeBranchId = activeBranchId,
             pageContents = pageContents,
             imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,

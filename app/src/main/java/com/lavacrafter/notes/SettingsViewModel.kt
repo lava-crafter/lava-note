@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 data class SettingsUiState(
     val isStylusOnly: Boolean = false,
     val isDarkMode: Boolean = false,
-    val gridType: String = "Graph",
+    val gridType: String = "Blank",
     val defaultCanvasConfig: CanvasConfig = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
     val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
     val accentColor: String = "#1976D2",

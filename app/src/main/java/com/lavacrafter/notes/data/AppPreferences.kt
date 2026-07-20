@@ -37,6 +37,22 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 enum class WorkspaceBackAction { CloseFocusedTab, CloseWorkspace }
 
+enum class PaperStyle(val storageId: String, val displayName: String) {
+    Blank("blank", "Blank"),
+    Lined("lined", "Lined"),
+    Grid("grid", "Grid"),
+    Dots("dots", "Dots");
+
+    companion object {
+        fun fromStored(value: String?): PaperStyle = when (value?.trim()?.lowercase()) {
+            "lined", "line" -> Lined
+            "grid", "graph" -> Grid
+            "dots", "dot" -> Dots
+            else -> Blank
+        }
+    }
+}
+
 class AppPreferences(private val context: Context) {
 
     companion object {
@@ -63,7 +79,7 @@ class AppPreferences(private val context: Context) {
 
     val gridType: Flow<String> = context.dataStore.data
         .map { preferences ->
-            preferences[GRID_TYPE] ?: "Graph"
+            PaperStyle.fromStored(preferences[GRID_TYPE]).displayName
         }
 
     val defaultCanvasConfig: Flow<CanvasConfig> = context.dataStore.data
@@ -109,7 +125,7 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setGridType(type: String) {
         context.dataStore.edit { preferences ->
-            preferences[GRID_TYPE] = type
+            preferences[GRID_TYPE] = PaperStyle.fromStored(type).storageId
         }
     }
 

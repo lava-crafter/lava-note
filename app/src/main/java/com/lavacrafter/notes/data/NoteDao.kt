@@ -39,6 +39,9 @@ interface NoteDao {
     @Query("SELECT * FROM folders ORDER BY id ASC")
     suspend fun getAllFoldersSnapshot(): List<FolderEntity>
 
+    @Query("SELECT * FROM folders WHERE id = :id")
+    suspend fun getFolderById(id: Long): FolderEntity?
+
     @Query("UPDATE folders SET parentId = NULL WHERE parentId = :folderId")
     suspend fun detachChildFolders(folderId: Long)
 

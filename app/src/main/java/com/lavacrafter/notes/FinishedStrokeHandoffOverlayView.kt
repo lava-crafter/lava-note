@@ -50,6 +50,7 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
     private val failsafeRunnable = Runnable { removeExpiredStrokes() }
 
     var onRenderedStrokeIds: ((Set<Int>) -> Unit)? = null
+    var sceneGeneration: Long = 0L
 
     private var presentedViewportTransformBase: CanvasViewportTransform? = null
 

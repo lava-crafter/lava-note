@@ -4,6 +4,7 @@ import android.graphics.RectF
 import android.util.Size
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.math.CanvasMathState
+import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
@@ -39,22 +40,8 @@ internal object CanvasHistoryPresentationPolicy {
 /** Builds the typed state snapshots consumed by CanvasScreen's visual layers. */
 internal object CanvasRouteLayerStateFactory {
     fun surface(
-        drawingData: DrawingData,
-        activeBranchId: String,
-        canvasConfig: CanvasConfig,
-        canvasDimensions: Size?,
-        pageLayout: PageLayout?,
-        canvasPageGapPx: Float,
-        noteId: Long,
-        pageContents: List<PageContentData>,
-        imageObjects: List<ImageObjectData>,
-        noteContentFileStore: NoteContentFileStore?,
+        sceneSnapshot: CanvasSceneSnapshot,
         mathState: CanvasMathState,
-        currentMathPageWidgets: List<MathWidget>,
-        viewportTransform: CanvasViewportTransform,
-        viewportRect: RectF,
-        isTransforming: Boolean,
-        historyPresentationTransform: CanvasViewportTransform?,
         loadVersion: Int,
         appliedLoadVersion: Int,
         useAndroidxInkBackend: Boolean,
@@ -64,26 +51,14 @@ internal object CanvasRouteLayerStateFactory {
     ): CanvasRouteSurfaceLayerState {
         return CanvasRouteSurfaceLayerState(
             content = CanvasSurfaceContentState.from(
-                drawingData = drawingData,
-                activeBranchId = activeBranchId,
-                canvasConfig = canvasConfig,
-                canvasDimensions = canvasDimensions,
-                pageLayout = pageLayout,
-                canvasPageGapPx = canvasPageGapPx,
-                noteId = noteId,
-                pageContents = pageContents,
-                imageObjects = imageObjects,
-                noteContentFileStore = noteContentFileStore,
+                sceneSnapshot = sceneSnapshot,
             ),
             math = CanvasSurfaceMathState.from(
                 mathState = mathState,
-                currentMathPageWidgets = currentMathPageWidgets,
+                currentMathPageWidgets = sceneSnapshot.mathWidgets,
             ),
             render = CanvasSurfaceRenderState.from(
-                viewportTransform = viewportTransform,
-                viewportRect = viewportRect,
-                isTransforming = isTransforming,
-                historyPresentationTransform = historyPresentationTransform,
+                sceneSnapshot = sceneSnapshot,
                 loadVersion = loadVersion,
                 appliedLoadVersion = appliedLoadVersion,
                 useAndroidxInkBackend = useAndroidxInkBackend,

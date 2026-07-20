@@ -32,6 +32,9 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.lavacrafter.notes.data.AppPreferences
@@ -64,6 +67,7 @@ internal fun WorkspaceRoute(
     libraryViewModel: WorkspaceLibraryViewModel,
 ) {
     val state by workspaceViewModel.state.collectAsState()
+    val managerState by workspaceViewModel.managerState.collectAsState()
     val rememberedBackAction by workspaceViewModel.rememberedBackAction.collectAsState()
     val folders by libraryViewModel.folders.collectAsState()
     val notes by libraryViewModel.notes.collectAsState()
@@ -80,15 +84,34 @@ internal fun WorkspaceRoute(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val activity = context as? ComponentActivity
+    val lifecycleOwner = LocalLifecycleOwner.current
     val cancelHeightPx = with(density) { 72.dp.toPx() }
     val focusedPane = state.panes[state.focusedPaneId]
-    val focusedNoteId = focusedPane?.activeNoteId
-    val focusedDestination = focusedNoteId?.let {
-        state.viewStates[PaneDocumentKey(state.focusedPaneId, it)]?.destination
-    }
+    val focusedTabId = focusedPane?.activeTabId
+    val focusedTabState = focusedTabId?.let(state.tabs::get)
+    val focusedNoteId = focusedTabState?.noteId
+    val focusedTabRef = if (focusedTabId != null && focusedNoteId != null) {
+        com.lavacrafter.notes.workspace.WorkspaceTabRef(state.workspaceId, state.focusedPaneId, focusedTabId, focusedNoteId)
+    } else null
+    val focusedDestination = focusedTabState?.persistedViewState?.destination
     var showBackChoiceDialog by remember { mutableStateOf(false) }
     var rememberBackChoice by remember { mutableStateOf(false) }
     var backResetSignal by remember { mutableStateOf(0) }
+
+    DisposableEffect(lifecycleOwner, workspaceViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> workspaceViewModel.onForeground()
+                Lifecycle.Event.ON_STOP -> workspaceViewModel.flushForBackground()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            workspaceViewModel.flushForBackground()
+        }
+    }
 
     LaunchedEffect(state.panes.keys) {
         paneBounds.keys.retainAll(state.panes.keys)
@@ -113,7 +136,7 @@ internal fun WorkspaceRoute(
 
     WorkspaceBackHandler(
         focusedPaneId = state.focusedPaneId,
-        focusedNoteId = focusedNoteId,
+        focusedTab = focusedTabRef,
         focusedDestination = focusedDestination,
         rememberedAction = rememberedBackAction,
         workspaceViewModel = workspaceViewModel,
@@ -218,13 +241,15 @@ internal fun WorkspaceRoute(
         )
         WorkspaceTabBar(
             state = state,
+            managerState = managerState,
             collapsed = state.isTabBarCollapsed,
             onActivate = { tab ->
                 workspaceViewModel.activate(tab)
-                val branchId = state.viewStates[PaneDocumentKey(tab.paneId, tab.noteId)]?.activeBranchId
+                val branchId = managerState.workspaces[tab.workspaceId]?.tabs?.get(tab.tabId)?.persistedViewState?.activeBranchId
                 if (branchId != null) scope.launch { contentRepository.setActiveNoteBranch(tab.noteId, branchId) }
             },
             onClose = workspaceViewModel::close,
+            onDuplicate = { workspaceViewModel.duplicate(it) },
             onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
             modifier = Modifier.align(Alignment.TopCenter).zIndex(10f),
         )
@@ -255,12 +280,12 @@ internal fun WorkspaceRoute(
                     Button(onClick = {
                         if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseFocusedTab)
                         showBackChoiceDialog = false
-                        executeWorkspaceBackAction(WorkspaceBackAction.CloseFocusedTab, state.focusedPaneId, focusedNoteId, workspaceViewModel)
+                        executeWorkspaceBackAction(WorkspaceBackAction.CloseFocusedTab, focusedTabRef, workspaceViewModel)
                     }) { Text("关闭当前 tab") }
                     Button(onClick = {
                         if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseWorkspace)
                         showBackChoiceDialog = false
-                        executeWorkspaceBackAction(WorkspaceBackAction.CloseWorkspace, state.focusedPaneId, focusedNoteId, workspaceViewModel)
+                        executeWorkspaceBackAction(WorkspaceBackAction.CloseWorkspace, focusedTabRef, workspaceViewModel)
                     }) { Text("关闭工作区") }
                 }
             },
@@ -273,7 +298,7 @@ internal fun WorkspaceRoute(
             },
         )
     }
-    LaunchedEffect(state.panes.values.all { it.tabs.isEmpty() }) {
-        if (state.panes.values.all { it.tabs.isEmpty() }) onWorkspaceEmpty()
+    LaunchedEffect(state.tabs.isEmpty()) {
+        if (state.tabs.isEmpty()) onWorkspaceEmpty()
     }
 }

@@ -1,6 +1,9 @@
 package com.lavacrafter.notes.workspace
 
-class WorkspaceController(initialState: WorkspaceState = WorkspaceState()) {
+class WorkspaceController(
+    initialState: WorkspaceState = WorkspaceState(),
+    private val tabIdFactory: () -> TabId = TabId::random,
+) {
     var state: WorkspaceState = initialState
         private set
 
@@ -12,20 +15,28 @@ class WorkspaceController(initialState: WorkspaceState = WorkspaceState()) {
         noteId: Long,
         title: String? = null,
         targetPaneId: PaneId = state.focusedPaneId,
+        mode: OpenNoteMode = OpenNoteMode.ActivateExisting,
     ): OpenNoteResult {
         val pane = state.panes[targetPaneId] ?: return OpenNoteResult.MaxDocuments
-        if (noteId in pane.tabs) {
-            activate(targetPaneId, noteId)
+        val existingTabId = pane.tabIds.firstOrNull { state.tabs[it]?.noteId == noteId }
+        if (mode == OpenNoteMode.ActivateExisting && existingTabId != null) {
+            activate(targetPaneId, existingTabId)
             return OpenNoteResult.Activated
         }
-        if (noteId !in state.documents && state.documents.size >= MAX_OPEN_DOCUMENTS) {
-            return OpenNoteResult.MaxDocuments
-        }
-        val document = state.documents[noteId] ?: WorkspaceDocument(noteId, title ?: "笔记 $noteId")
+        if (state.tabs.size >= MAX_OPEN_TABS) return OpenNoteResult.MaxDocuments
+
+        val tabId = uniqueTabId()
+        val resolvedTitle = title ?: state.documents[noteId]?.title ?: "笔记 $noteId"
+        val tab = WorkspaceTabState(
+            tabId = tabId,
+            noteId = noteId,
+            title = resolvedTitle,
+            tabOrderKey = nextTabOrderKey(),
+        )
         state = state.copy(
-            documents = state.documents + (noteId to document),
-            panes = state.panes + (targetPaneId to pane.copy(tabs = pane.tabs + noteId, activeNoteId = noteId)),
-            viewStates = state.viewStates + (PaneDocumentKey(targetPaneId, noteId) to PaneDocumentViewState()),
+            tabs = state.tabs + (tabId to tab),
+            documents = state.documents + (noteId to WorkspaceDocument(noteId, resolvedTitle)),
+            panes = state.panes + (targetPaneId to pane.copy(tabIds = pane.tabIds + tabId, activeTabId = tabId)),
             focusedPaneId = targetPaneId,
         )
         return OpenNoteResult.Opened
@@ -34,87 +45,111 @@ class WorkspaceController(initialState: WorkspaceState = WorkspaceState()) {
     fun openNoteInFocusedPane(noteId: Long, title: String? = null): OpenNoteResult =
         openNote(noteId, title, state.focusedPaneId)
 
+    fun createNewTab(noteId: Long, title: String? = null, targetPaneId: PaneId = state.focusedPaneId): OpenNoteResult =
+        openNote(noteId, title, targetPaneId, OpenNoteMode.CreateNewTab)
+
+    fun duplicateTab(source: WorkspaceTabRef): WorkspaceTabRef? {
+        if (state.tabs.size >= MAX_OPEN_TABS || source.workspaceId != state.workspaceId) return null
+        val pane = state.panes[source.paneId] ?: return null
+        val sourceTab = state.tabs[source.tabId] ?: return null
+        if (source.tabId !in pane.tabIds) return null
+        val newTabId = uniqueTabId()
+        val insertionIndex = pane.tabIds.indexOf(source.tabId) + 1
+        val reordered = pane.tabIds.toMutableList().apply { add(insertionIndex, newTabId) }
+        val duplicate = sourceTab.copy(tabId = newTabId, tabOrderKey = nextTabOrderKey())
+        state = state.copy(
+            tabs = state.tabs + (newTabId to duplicate),
+            panes = state.panes + (pane.paneId to pane.copy(tabIds = reordered, activeTabId = newTabId)),
+            focusedPaneId = pane.paneId,
+        )
+        return tabRef(pane.paneId, duplicate)
+    }
+
     fun updateDocumentTitle(noteId: Long, title: String) {
         val document = state.documents[noteId] ?: return
-        state = state.copy(documents = state.documents + (noteId to document.copy(title = title)))
+        state = state.copy(
+            documents = state.documents + (noteId to document.copy(title = title)),
+            tabs = state.tabs.mapValues { (_, tab) -> if (tab.noteId == noteId) tab.copy(title = title) else tab },
+        )
+    }
+
+    fun updateTabAvailability(tabId: TabId, availability: WorkspaceTabAvailability) {
+        val tab = state.tabs[tabId] ?: return
+        state = state.copy(tabs = state.tabs + (tabId to tab.copy(availability = availability)))
     }
 
     fun focusPane(paneId: PaneId): Boolean {
-        if (paneId !in state.panes) return false
-        if (state.focusedPaneId == paneId) return false
+        if (paneId !in state.panes || state.focusedPaneId == paneId) return false
         state = state.copy(focusedPaneId = paneId)
         return true
     }
 
-    fun activate(paneId: PaneId, noteId: Long): Boolean {
+    fun activate(paneId: PaneId, tabId: TabId): Boolean {
         val pane = state.panes[paneId] ?: return false
-        if (noteId !in pane.tabs) return false
+        if (tabId !in pane.tabIds) return false
         state = state.copy(
-            panes = state.panes + (paneId to pane.copy(activeNoteId = noteId)),
+            panes = state.panes + (paneId to pane.copy(activeTabId = tabId)),
             focusedPaneId = paneId,
         )
         return true
     }
 
-    fun activateTab(tab: WorkspaceTabRef): Boolean = activate(tab.paneId, tab.noteId)
+    fun activate(paneId: PaneId, noteId: Long): Boolean {
+        val tabId = state.panes[paneId]?.tabIds?.firstOrNull { state.tabs[it]?.noteId == noteId } ?: return false
+        return activate(paneId, tabId)
+    }
+
+    fun activateTab(tab: WorkspaceTabRef): Boolean =
+        tab.workspaceId == state.workspaceId && activate(tab.paneId, tab.tabId)
 
     fun setTabBarCollapsed(collapsed: Boolean) {
         state = state.copy(isTabBarCollapsed = collapsed)
     }
 
-    fun updateViewState(
-        paneId: PaneId,
-        noteId: Long,
-        transform: (PaneDocumentViewState) -> PaneDocumentViewState,
-    ) {
-        val key = PaneDocumentKey(paneId, noteId)
-        val current = state.viewStates[key] ?: return
-        state = state.copy(viewStates = state.viewStates + (key to transform(current)))
+    fun updateViewState(tabId: TabId, transform: (PaneDocumentViewState) -> PaneDocumentViewState) {
+        val tab = state.tabs[tabId] ?: return
+        state = state.copy(tabs = state.tabs + (tabId to tab.copy(persistedViewState = transform(tab.persistedViewState))))
     }
 
-    fun switchPaneBranch(paneId: PaneId, noteId: Long, branchId: String): Boolean {
-        val key = PaneDocumentKey(paneId, noteId)
-        val viewState = state.viewStates[key] ?: return false
-        state = state.copy(viewStates = state.viewStates + (key to viewState.copy(activeBranchId = branchId, branchInitialized = true)))
-        return true
+    fun updateViewState(paneId: PaneId, noteId: Long, transform: (PaneDocumentViewState) -> PaneDocumentViewState) {
+        val tabId = state.panes[paneId]?.tabIds?.firstOrNull { state.tabs[it]?.noteId == noteId } ?: return
+        updateViewState(tabId, transform)
     }
+
+    fun switchPaneBranch(paneId: PaneId, noteId: Long, branchId: String): Boolean =
+        updatePaneNoteBranch(paneId, noteId) { it.copy(activeBranchId = branchId, branchInitialized = true) }
 
     fun initializePaneBranch(paneId: PaneId, noteId: Long, branchId: String): Boolean {
-        val key = PaneDocumentKey(paneId, noteId)
-        val viewState = state.viewStates[key] ?: return false
-        if (viewState.branchInitialized) return false
-        state = state.copy(
-            viewStates = state.viewStates + (key to viewState.copy(activeBranchId = branchId, branchInitialized = true)),
-        )
+        val tabId = state.panes[paneId]?.activeTabId ?: return false
+        val tab = state.tabs[tabId]?.takeIf { it.noteId == noteId } ?: return false
+        if (tab.persistedViewState.branchInitialized) return false
+        updateViewState(tabId) { it.copy(activeBranchId = branchId, branchInitialized = true) }
         return true
     }
 
     fun replaceDeletedBranch(noteId: Long, deletedBranchId: String, fallbackBranchId: String) {
-        val updated = state.viewStates.mapValues { (key, viewState) ->
-            if (key.noteId == noteId && viewState.activeBranchId == deletedBranchId) {
-                viewState.copy(activeBranchId = fallbackBranchId, branchInitialized = true)
-            } else viewState
-        }
-        state = state.copy(viewStates = updated)
+        state = state.copy(
+            tabs = state.tabs.mapValues { (_, tab) ->
+                if (tab.noteId == noteId && tab.persistedViewState.activeBranchId == deletedBranchId) {
+                    tab.copy(persistedViewState = tab.persistedViewState.copy(activeBranchId = fallbackBranchId, branchInitialized = true))
+                } else tab
+            }
+        )
     }
 
-    fun splitPaneWithNote(
-        paneId: PaneId,
-        direction: SplitDirection,
-        noteId: Long,
-        title: String? = null,
-    ): PaneId? {
-        if (direction !in state.layout.allowedSplitDirections(paneId)) return null
-        if (noteId !in state.documents && state.documents.size >= MAX_OPEN_DOCUMENTS) return null
+    fun splitPaneWithNote(paneId: PaneId, direction: SplitDirection, noteId: Long, title: String? = null): PaneId? {
+        if (direction !in state.layout.allowedSplitDirections(paneId) || state.tabs.size >= MAX_OPEN_TABS) return null
         val newPaneId = generatePaneId()
         val updatedLayout = state.layout.replacePaneWithSplit(paneId, direction, newPaneId) ?: return null
         if (!updatedLayout.validateLayoutInvariants()) return null
-        val document = state.documents[noteId] ?: WorkspaceDocument(noteId, title ?: "笔记 $noteId")
+        val tabId = uniqueTabId()
+        val resolvedTitle = title ?: state.documents[noteId]?.title ?: "笔记 $noteId"
+        val tab = WorkspaceTabState(tabId, noteId, resolvedTitle, tabOrderKey = nextTabOrderKey())
         val colorSlot = (0 until MAX_VISIBLE_PANES).first { slot -> state.panes.values.none { it.colorSlot == slot } }
         state = state.copy(
-            documents = state.documents + (noteId to document),
-            panes = state.panes + (newPaneId to WorkspacePaneState(newPaneId, listOf(noteId), noteId, colorSlot)),
-            viewStates = state.viewStates + (PaneDocumentKey(newPaneId, noteId) to PaneDocumentViewState()),
+            tabs = state.tabs + (tabId to tab),
+            documents = state.documents + (noteId to WorkspaceDocument(noteId, resolvedTitle)),
+            panes = state.panes + (newPaneId to WorkspacePaneState(newPaneId, listOf(tabId), tabId, colorSlot)),
             layout = updatedLayout,
             focusedPaneId = newPaneId,
         )
@@ -122,7 +157,7 @@ class WorkspaceController(initialState: WorkspaceState = WorkspaceState()) {
     }
 
     fun allowedDropTargets(paneId: PaneId, noteId: Long): Set<SplitDirection> {
-        if (noteId !in state.documents && state.documents.size >= MAX_OPEN_DOCUMENTS) return emptySet()
+        if (state.tabs.size >= MAX_OPEN_TABS) return emptySet()
         return state.layout.allowedSplitDirections(paneId)
     }
 
@@ -130,66 +165,91 @@ class WorkspaceController(initialState: WorkspaceState = WorkspaceState()) {
         state = state.copy(layout = state.layout.updateSplitRatio(path, ratio))
     }
 
-    fun closeTab(tab: WorkspaceTabRef): Boolean = closeTab(tab.paneId, tab.noteId)
+    fun closeTab(tab: WorkspaceTabRef): Boolean =
+        tab.workspaceId == state.workspaceId && closeTab(tab.paneId, tab.tabId)
 
-    fun closeTab(paneId: PaneId, noteId: Long): Boolean {
+    fun closeTab(paneId: PaneId, tabId: TabId): Boolean {
         val pane = state.panes[paneId] ?: return false
-        val index = pane.tabs.indexOf(noteId)
+        val index = pane.tabIds.indexOf(tabId)
         if (index < 0) return false
-        val remaining = pane.tabs.toMutableList().also { it.removeAt(index) }
+        val removedNoteId = state.tabs[tabId]?.noteId ?: return false
+        val remaining = pane.tabIds.toMutableList().also { it.removeAt(index) }
         val nextActive = remaining.getOrNull(index) ?: remaining.lastOrNull()
-        val key = PaneDocumentKey(paneId, noteId)
         state = state.copy(
-            panes = state.panes + (paneId to pane.copy(tabs = remaining, activeNoteId = nextActive)),
-            viewStates = state.viewStates - key,
+            tabs = state.tabs - tabId,
+            panes = state.panes + (paneId to pane.copy(tabIds = remaining, activeTabId = nextActive)),
         )
         if (remaining.isEmpty() && state.panes.size > 1) removePane(paneId)
-        releaseUnreferencedDocument(noteId)
+        releaseUnreferencedDocument(removedNoteId)
         return true
+    }
+
+    fun closeTab(paneId: PaneId, noteId: Long): Boolean {
+        val tabId = state.panes[paneId]?.tabIds?.firstOrNull { state.tabs[it]?.noteId == noteId } ?: return false
+        return closeTab(paneId, tabId)
     }
 
     fun closeFocusedTab(): Boolean {
         val pane = state.panes[state.focusedPaneId] ?: return false
-        return pane.activeNoteId?.let { closeTab(pane.paneId, it) } ?: false
+        return pane.activeTabId?.let { closeTab(pane.paneId, it) } ?: false
     }
 
     fun removePane(paneId: PaneId): Boolean {
         if (state.panes.size <= 1 || paneId !in state.panes) return false
         val removedPane = state.panes.getValue(paneId)
+        val removedNoteIds = removedPane.tabIds.mapNotNull { state.tabs[it]?.noteId }
         val layout = state.layout.removePaneAndCollapseParent(paneId) ?: return false
         val panes = state.panes - paneId
-        val focusedPaneId = if (state.focusedPaneId == paneId) {
-            layout.leafPaneIdsInVisualOrder().first()
-        } else state.focusedPaneId
         state = state.copy(
+            tabs = state.tabs - removedPane.tabIds.toSet(),
             panes = panes,
-            viewStates = state.viewStates.filterKeys { it.paneId != paneId },
             layout = layout,
-            focusedPaneId = focusedPaneId,
+            focusedPaneId = if (state.focusedPaneId == paneId) layout.leafPaneIdsInVisualOrder().first() else state.focusedPaneId,
         )
-        removedPane.tabs.forEach(::releaseUnreferencedDocument)
+        removedNoteIds.forEach(::releaseUnreferencedDocument)
         return true
     }
 
     fun closeWorkspace() {
-        state = WorkspaceState(isTabBarCollapsed = state.isTabBarCollapsed)
+        state = WorkspaceState(workspaceId = state.workspaceId, isTabBarCollapsed = state.isTabBarCollapsed)
     }
 
     fun orderedTabsForGlobalBar(): List<WorkspaceTabRef> = state.layout
         .leafPaneIdsInVisualOrder()
-        .flatMap { paneId -> state.panes[paneId].orEmptyTabs().map { WorkspaceTabRef(paneId, it) } }
+        .flatMap { paneId -> state.panes[paneId]?.tabIds.orEmpty().mapNotNull { state.tabs[it]?.let { tab -> tabRef(paneId, tab) } } }
 
     fun validateStateInvariants(): Boolean {
         val layoutPanes = state.layout.leafPaneIdsInVisualOrder().toSet()
+        val paneTabIds = state.panes.values.flatMap { it.tabIds }
         return state.layout.validateLayoutInvariants() &&
             layoutPanes == state.panes.keys &&
             state.focusedPaneId in state.panes &&
-            state.panes.values.all { pane ->
-                pane.tabs.distinct().size == pane.tabs.size &&
-                    (pane.activeNoteId == null || pane.activeNoteId in pane.tabs)
-            } &&
-            state.documents.keys == state.panes.values.flatMap { it.tabs }.toSet() &&
-            state.viewStates.keys.all { key -> key.paneId in state.panes && key.noteId in state.panes.getValue(key.paneId).tabs }
+            paneTabIds.distinct().size == paneTabIds.size &&
+            state.panes.values.all { pane -> pane.activeTabId == null || pane.activeTabId in pane.tabIds } &&
+            state.tabs.keys == paneTabIds.toSet() &&
+            state.documents.keys == state.tabs.values.map { it.noteId }.toSet()
+    }
+
+    private fun updatePaneNoteBranch(
+        paneId: PaneId,
+        noteId: Long,
+        transform: (PaneDocumentViewState) -> PaneDocumentViewState,
+    ): Boolean {
+        val tabId = state.panes[paneId]?.activeTabId ?: return false
+        val tab = state.tabs[tabId]?.takeIf { it.noteId == noteId } ?: return false
+        updateViewState(tabId, transform)
+        return true
+    }
+
+    private fun tabRef(paneId: PaneId, tab: WorkspaceTabState) =
+        WorkspaceTabRef(state.workspaceId, paneId, tab.tabId, tab.noteId)
+
+    private fun nextTabOrderKey(): Long = (state.tabs.values.maxOfOrNull { it.tabOrderKey } ?: -1L) + 1L
+
+    private fun uniqueTabId(): TabId {
+        var candidate = tabIdFactory()
+        while (candidate in state.tabs) candidate = tabIdFactory()
+        return candidate
     }
 
     private fun generatePaneId(): PaneId {
@@ -198,9 +258,7 @@ class WorkspaceController(initialState: WorkspaceState = WorkspaceState()) {
     }
 
     private fun releaseUnreferencedDocument(noteId: Long) {
-        if (state.panes.values.any { noteId in it.tabs }) return
+        if (state.tabs.values.any { it.noteId == noteId }) return
         state = state.copy(documents = state.documents - noteId)
     }
-
-    private fun WorkspacePaneState?.orEmptyTabs(): List<Long> = this?.tabs.orEmpty()
 }

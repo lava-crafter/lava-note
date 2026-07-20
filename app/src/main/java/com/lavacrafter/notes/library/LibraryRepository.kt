@@ -6,6 +6,9 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NotePageDefaults
+import com.lavacrafter.notes.data.PaperStyle
+import com.lavacrafter.notes.data.PageBackgroundData
+import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageSizeData
 import kotlinx.coroutines.CoroutineDispatcher
@@ -39,7 +42,8 @@ class LibraryRepository(
         iconColor: String = "#1976D2",
     ) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank()) return
+        if (trimmedName.isBlank() || trimmedName.codePointCount() > MAX_FOLDER_NAME_CODE_POINTS) return
+        if (folderDepth(parentId) + 1 > MAX_FOLDER_DEPTH) return
         noteDao.insertFolder(
             FolderEntity(
                 name = trimmedName,
@@ -58,6 +62,7 @@ class LibraryRepository(
 
     suspend fun createNote(title: String, folderId: Long?): Long {
         val config = appPreferences.defaultCanvasConfig.first()
+        val paperStyle = PaperStyle.fromStored(appPreferences.gridType.first())
         val width = config.dimensions?.width?.toFloat()
         val height = config.dimensions?.height?.toFloat()
         val noteId = noteDao.insertNote(
@@ -73,6 +78,14 @@ class LibraryRepository(
             defaultPageSize = PageSizeData(
                 width = width?.takeIf { it > 0f } ?: com.lavacrafter.notes.data.DEFAULT_PAGE_WIDTH_PX,
                 height = height?.takeIf { it > 0f } ?: com.lavacrafter.notes.data.DEFAULT_PAGE_HEIGHT_PX,
+            ),
+            defaultBackground = PageBackgroundData(
+                kind = when (paperStyle) {
+                    PaperStyle.Blank -> PageBackgroundKind.BLANK
+                    PaperStyle.Lined -> PageBackgroundKind.LINED
+                    PaperStyle.Grid -> PageBackgroundKind.GRID
+                    PaperStyle.Dots -> PageBackgroundKind.DOT
+                }
             ),
         )
         withContext(ioDispatcher) {
@@ -140,5 +153,21 @@ class LibraryRepository(
         const val RECENT_FOLDER_ID = -1L
         const val TRASH_FOLDER_ID = -2L
         val HEX_COLOR_PATTERN = Regex("#[0-9A-Fa-f]{6}")
+        const val MAX_FOLDER_DEPTH = 10
+        const val MAX_FOLDER_NAME_CODE_POINTS = 30
     }
+
+    private suspend fun folderDepth(parentId: Long?): Int {
+        var current = parentId
+        var depth = 0
+        val visited = hashSetOf<Long>()
+        while (current != null && visited.add(current)) {
+            depth += 1
+            current = noteDao.getFolderById(current)?.parentId
+            if (depth >= MAX_FOLDER_DEPTH) break
+        }
+        return depth
+    }
+
+    private fun String.codePointCount(): Int = codePointCount(0, length)
 }

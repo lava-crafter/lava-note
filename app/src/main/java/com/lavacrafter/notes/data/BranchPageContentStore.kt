@@ -24,7 +24,7 @@ class BranchPageContentStore(
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
 
     fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> {
-        val stored = readPageContents(noteId, branchId)
+        val stored = normalizeLegacyCornell(readPageContents(noteId, branchId))
         val defaults = pageMetadataStore.readDefaults(noteId)
         pageMetadataStore.ensureNextPageIdAtLeast(noteId, (stored.maxOfOrNull { it.pageId } ?: 0L) + 1L)
         val normalized = PageLayout.canonicalPageContents(
@@ -42,7 +42,7 @@ class BranchPageContentStore(
     fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
         pageMetadataStore.ensureNextPageIdAtLeast(noteId, (pageContents.maxOfOrNull { it.pageId } ?: 0L) + 1L)
         val normalized = PageLayout.canonicalPageContents(
-            pageContents = pageContents,
+            pageContents = normalizeLegacyCornell(pageContents),
             minimumPageCount = 1,
             defaults = pageMetadataStore.readDefaults(noteId),
             allocatePageId = { pageMetadataStore.allocatePageIds(noteId, 1).single() },
@@ -108,6 +108,13 @@ class BranchPageContentStore(
         )
         Log.d(TAG, "savePageContents noteId=$noteId branchId=$branchId entries=${pageContents.size}")
     }
+
+    private fun normalizeLegacyCornell(pageContents: List<PageContentData>): List<PageContentData> =
+        pageContents.map { page ->
+            if (page.background.kind == PageBackgroundKind.CORNELL) {
+                page.copy(background = PageBackgroundData(kind = PageBackgroundKind.BLANK))
+            } else page
+        }
 
     internal fun refreshPdfPageDimensionsIfNeeded(
         noteId: Long,

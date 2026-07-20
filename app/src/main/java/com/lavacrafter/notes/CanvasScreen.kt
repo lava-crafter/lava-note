@@ -36,6 +36,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.activity.compose.BackHandler
+import android.view.WindowManager
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -223,6 +227,9 @@ internal fun CanvasScreen(
         historyRedrawScheduler = session.historyRedrawScheduler,
     )
     val documentState = session.documentState
+    val sceneCoordinator = remember(noteId, documentState) {
+        com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator()
+    }
     val drawingData = documentState.drawingData
     val mathWidgets = documentState.mathWidgets
     val pageContents = documentState.pageContents
@@ -474,8 +481,8 @@ internal fun CanvasScreen(
         finishedStrokeHandoffOverlayRef.value?.clearStrokes()
     }
 
-    fun onHistoryStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
-        strokeSessionRef.get()?.onHistoryStrokeIdsRendered(inProgressViewRef.value, renderedStrokeIds)
+    fun onHistoryStrokeIdsRendered(confirmation: com.lavacrafter.notes.ink.RenderedStrokeConfirmation) {
+        strokeSessionRef.get()?.onHistoryStrokeIdsRendered(inProgressViewRef.value, confirmation)
     }
 
     fun onHandoffOverlayStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
@@ -511,6 +518,9 @@ internal fun CanvasScreen(
         eraserSizeProvider = { brushState.eraserSize },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
         currentBranchIdProvider = { documentState.activeNoteBranchId },
+        currentSceneGenerationProvider = sceneCoordinator::currentGeneration,
+        currentViewportGenerationProvider = { historyCanvasViewRef.value?.currentViewportGeneration() ?: 0L },
+        onCommittedContentChanged = sceneCoordinator::invalidateContent,
         strokeManager = strokeManager,
         noteContentFileStore = noteContentFileStore,
         pageLayoutProvider = { session.viewportController.currentPageLayout() },
@@ -892,6 +902,17 @@ internal fun CanvasScreen(
 
     val drawingSurfaceModifier = Modifier.fillMaxSize()
     val historySurfaceModifier = drawingSurfaceModifier
+    var readingMode by remember(noteId) { mutableStateOf(false) }
+    var readingPageIndex by remember(noteId) { mutableIntStateOf(0) }
+    var readingControlsVisible by remember(noteId) { mutableStateOf(true) }
+
+    DisposableEffect(readingMode, activity) {
+        if (readingMode) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            if (readingMode) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+    BackHandler(enabled = readingMode) { readingMode = false }
 
     CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE8E8EA))) {
         val routeMetrics = CanvasRouteMetrics.from(
@@ -910,6 +931,22 @@ internal fun CanvasScreen(
         val minCanvasScale = routeMetrics.minCanvasScale
         val pageCount = routeMetrics.pageCount
         val currentPageIndex = routeMetrics.currentPageIndex
+
+        fun showReadingPage(index: Int) {
+            val layout = pageLayout ?: return
+            val spec = layout.pageSpec(index.coerceIn(0, layout.pageCount - 1)) ?: return
+            val fitScale = minOf(maxWidth / spec.widthPx, maxHeight / spec.heightPx).coerceAtLeast(0.001f)
+            val horizontalMarginDocument = (maxWidth / fitScale - spec.widthPx) * 0.5
+            val verticalMarginDocument = (maxHeight / fitScale - spec.heightPx) * 0.5
+            readingPageIndex = spec.index
+            canvasUiState.updateViewport(
+                PreciseViewportPosition(
+                    scale = fitScale,
+                    screenOriginDocumentX = -horizontalMarginDocument,
+                    screenOriginDocumentY = spec.topPx - verticalMarginDocument,
+                )
+            )
+        }
 
         val fastScrollState = rememberCanvasFastScrollState()
         val fastScrollDraggingState = rememberUpdatedState(fastScrollState.dragging)
@@ -1328,23 +1365,28 @@ internal fun CanvasScreen(
             },
         contentAlignment = Alignment.TopStart,
         surfaceLayer = {
+            val sceneSnapshot = sceneCoordinator.snapshot(
+                com.lavacrafter.notes.canvas.scene.CanvasSceneInput(
+                    noteId = noteId,
+                    branchId = documentState.activeNoteBranchId,
+                    drawingData = drawingData,
+                    layoutRevision = documentState.layoutRevision.toLong(),
+                    canvasConfig = canvasConfig,
+                    canvasDimensions = canvasDimensions,
+                    pageLayout = pageLayout,
+                    pageGapPx = canvasPageGapPx,
+                    pageContents = pageContents,
+                    imageObjects = imageObjects,
+                    mathWidgets = mathController.currentMainNoteWidgets(),
+                    noteContentFileStore = noteContentFileStore,
+                    viewportTransform = viewportTransform,
+                    viewportRect = viewportRect,
+                    isInteracting = isTransforming,
+                )
+            )
             val surfaceLayerState = CanvasRouteLayerStateFactory.surface(
-                drawingData = drawingData,
-                activeBranchId = documentState.activeNoteBranchId,
-                canvasConfig = canvasConfig,
-                canvasDimensions = canvasDimensions,
-                pageLayout = pageLayout,
-                canvasPageGapPx = canvasPageGapPx,
-                noteId = noteId,
-                pageContents = pageContents,
-                imageObjects = imageObjects,
-                noteContentFileStore = noteContentFileStore,
+                sceneSnapshot = sceneSnapshot,
                 mathState = mathState,
-                currentMathPageWidgets = mathController.currentMainNoteWidgets(),
-                viewportTransform = viewportTransform,
-                viewportRect = viewportRect,
-                isTransforming = isTransforming,
-                historyPresentationTransform = if (historyZoomPresentationActive) viewportTransform else null,
                 loadVersion = loadVersion,
                 appliedLoadVersion = appliedLoadVersion,
                 useAndroidxInkBackend = useAndroidxInkBackend,
@@ -1851,14 +1893,14 @@ internal fun CanvasScreen(
                 dialogActions = dialogActions,
             )
 
-            CanvasSidebarToggle(
+            if (!readingMode) CanvasSidebarToggle(
                 sidebarVisible = workspaceSidebarState?.visible ?: toolbarRouteBindings.sidebarVisible,
                 onSidebarVisibleChange = { visible ->
                     if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
                     else toolbarRouteBindings.sidebarVisible = visible
                 },
             )
-            CanvasChromeLayer(
+            if (!readingMode) CanvasChromeLayer(
                 controller = canvasController,
                 toolbarUiState = CanvasRouteLayerStateFactory.toolbar(
                     toolbarConfig = effectiveToolbarConfig,
@@ -1882,6 +1924,53 @@ internal fun CanvasScreen(
                     currentMathPageWidgets = mathController.currentMathPageWidgets(),
                 ),
             )
+            if (!readingMode) {
+                FilledTonalButton(
+                    onClick = {
+                        readingMode = true
+                        readingControlsVisible = true
+                        showReadingPage(currentPageIndex)
+                    },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
+                ) { Text("阅读") }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(readingPageIndex, pageCount) {
+                            detectTapGestures(
+                                onLongPress = { readingControlsVisible = !readingControlsVisible },
+                                onDoubleTap = { showReadingPage(readingPageIndex) },
+                                onTap = { position ->
+                                    val next = if (position.x < size.width / 2f) readingPageIndex - 1 else readingPageIndex + 1
+                                    if (next !in 0 until pageCount) {
+                                        Toast.makeText(context, if (next < 0) "已经是第一页" else "已经是最后一页", Toast.LENGTH_SHORT).show()
+                                    } else showReadingPage(next)
+                                },
+                            )
+                        },
+                ) {
+                    if (readingControlsVisible) {
+                        Surface(
+                            modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),
+                            color = ComposeColor(0xDD303030),
+                            shape = MaterialTheme.shapes.large,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Button(onClick = { readingMode = false }) { Text("退出") }
+                                Text("${readingPageIndex + 1} / $pageCount", color = ComposeColor.White)
+                                FilledTonalButton(onClick = { showReadingPage(readingPageIndex) }) { Text("适配页面") }
+                                Button(onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) }) { Text("上一页") }
+                                Button(onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) }) { Text("下一页") }
+                            }
+                        }
+                    }
+                }
+            }
             selectedMathEmbedWidget?.let { embedWidget ->
                 Surface(
                     modifier = Modifier

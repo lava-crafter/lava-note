@@ -332,11 +332,7 @@ internal class NotePdfPagePainter(context: Context) {
                     y += spacing
                 }
             }
-            PageBackgroundKind.CORNELL -> {
-                horizontalLines()
-                canvas.drawLine(pageWidth * 0.3f, 0f, pageWidth * 0.3f, pageHeight, paperPaint)
-                canvas.drawLine(0f, pageHeight * 0.15f, pageWidth, pageHeight * 0.15f, paperPaint)
-            }
+            PageBackgroundKind.CORNELL -> Unit
             PageBackgroundKind.BLANK,
             PageBackgroundKind.CUSTOM_IMAGE,
             PageBackgroundKind.PDF_PAGE -> Unit

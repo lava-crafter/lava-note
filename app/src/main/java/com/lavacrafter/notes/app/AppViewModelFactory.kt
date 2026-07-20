@@ -10,6 +10,7 @@ import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.workspace.WorkspaceRepository
 import com.lavacrafter.notes.workspace.library.WorkspaceLibraryViewModel
 
 class AppViewModelFactory(
@@ -17,6 +18,7 @@ class AppViewModelFactory(
     private val noteDao: NoteDao,
     private val appPreferences: AppPreferences,
     private val backupService: NoteLibraryBackupService,
+    private val workspaceRepository: WorkspaceRepository,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
@@ -29,7 +31,7 @@ class AppViewModelFactory(
         modelClass.isAssignableFrom(BackupViewModel::class.java) ->
             BackupViewModel(backupService) as T
         modelClass.isAssignableFrom(WorkspaceViewModel::class.java) ->
-            WorkspaceViewModel(noteDao, appPreferences) as T
+            WorkspaceViewModel(noteDao, appPreferences, workspaceRepository) as T
         else -> error("Unknown ViewModel class: ${modelClass.name}")
     }
 }
