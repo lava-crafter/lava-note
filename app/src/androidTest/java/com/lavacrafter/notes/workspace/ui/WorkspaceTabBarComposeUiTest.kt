@@ -64,6 +64,10 @@ class WorkspaceTabBarComposeUiTest {
                     onActivate = { activatedTab = it },
                     onClose = { closedTab = it },
                     onDuplicate = {},
+                    onTabDragStart = { _, _, _ -> },
+                    onTabDrag = {},
+                    onTabDragEnd = {},
+                    onTabDragCancel = {},
                     onCollapsedChange = {},
                 )
             }

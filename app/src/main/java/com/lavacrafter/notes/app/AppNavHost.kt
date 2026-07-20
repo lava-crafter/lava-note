@@ -7,14 +7,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import com.lavacrafter.notes.HomeScreen
+import com.lavacrafter.notes.HomeRoute
 import com.lavacrafter.notes.BackupViewModel
 import com.lavacrafter.notes.LibraryViewModel
 import com.lavacrafter.notes.SettingsScreen
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.workspace.OpenNoteResult
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
-import com.lavacrafter.notes.workspace.ui.WorkspaceScreen
+import com.lavacrafter.notes.workspace.ui.WorkspaceRoute
 import com.lavacrafter.notes.workspace.library.WorkspaceLibraryViewModel
 
 @Composable
@@ -30,12 +30,17 @@ internal fun AppNavHost(
     NavHost(navController = navController, startDestination = HOME_ROUTE) {
         composable(HOME_ROUTE) {
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
-            HomeScreen(
+            HomeRoute(
                 windowWidthSizeClass = windowWidthSizeClass,
                 viewModel = libraryViewModel,
+                workspaceViewModel = workspaceViewModel,
+                onNavigateToWorkspace = { workspaceId ->
+                    workspaceViewModel.activateWorkspace(workspaceId)
+                    navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                },
                 onNavigateToCanvas = { noteId ->
                     Log.d("LavaNote", "Opening workspace note: $noteId")
-                    if (workspaceViewModel.openNote(noteId) != OpenNoteResult.MaxDocuments) {
+                    if (workspaceViewModel.openStandaloneNote(noteId) != OpenNoteResult.MaxDocuments) {
                         navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
                     }
                 },
@@ -51,7 +56,7 @@ internal fun AppNavHost(
         }
         composable(WORKSPACE_ROUTE) {
             val libraryViewModel: WorkspaceLibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
-            WorkspaceScreen(
+            WorkspaceRoute(
                 workspaceViewModel = workspaceViewModel,
                 strokeManager = appContainer.strokeManager,
                 contentRepository = appContainer.noteContentRepository,

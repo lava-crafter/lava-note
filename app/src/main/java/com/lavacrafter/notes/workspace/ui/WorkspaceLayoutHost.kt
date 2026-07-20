@@ -31,6 +31,7 @@ import com.lavacrafter.notes.workspace.WorkspaceLayoutNode
 import com.lavacrafter.notes.workspace.WorkspaceLayoutPath
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 
@@ -59,6 +60,8 @@ internal fun WorkspaceLayoutHost(
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
     onWorkspaceChromeContent: (PaneId, WorkspaceChromeContent?) -> Unit,
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
+    readingTabId: TabId? = null,
+    onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
 ) {
     when (node) {
         is WorkspaceLayoutNode.Pane -> WorkspacePaneHost(
@@ -66,7 +69,7 @@ internal fun WorkspaceLayoutHost(
             noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
             onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
             workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
-            onWorkspaceChromeContent, onWorkspaceSidebarContent,
+            onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
         )
         is WorkspaceLayoutNode.Split -> BoxWithConstraints(Modifier.fillMaxSize()) {
             val extentPx = with(LocalDensity.current) {
@@ -78,7 +81,7 @@ internal fun WorkspaceLayoutHost(
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
-                    onWorkspaceChromeContent, onWorkspaceSidebarContent,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
                 )
             }
             val second: @Composable () -> Unit = {
@@ -87,7 +90,7 @@ internal fun WorkspaceLayoutHost(
                     strokeManager, contentRepository, appPreferences, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
-                    onWorkspaceChromeContent, onWorkspaceSidebarContent,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged,
                 )
             }
             if (node.orientation == SplitOrientation.Horizontal) {

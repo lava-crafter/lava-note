@@ -16,6 +16,9 @@ limitations under the License.
 */
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -155,13 +158,18 @@ fun AppSidebar(
 
         val folderTree = remember(folders) { buildFolderTree(folders) }
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                .horizontalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             items(folderTree, key = { it.folder.id }) { node ->
                 val folder = node.folder
                 NavigationDrawerItem(
-                    label = { if (isExpanded) Text(folder.name) },
+                    label = { if (isExpanded) Text(folder.name, maxLines = 1, softWrap = false) },
                     selected = selectedFolderId == folder.id,
                     onClick = { onFolderSelected(folder.id) },
                     icon = {
@@ -177,7 +185,7 @@ fun AppSidebar(
                         }
                     },
                     badge = {
-                        if (isExpanded) {
+                        if (isExpanded && node.depth < 9) {
                             IconButton(onClick = {
                                 addFolderParentId = folder.id
                                 showAddFolderDialog = true

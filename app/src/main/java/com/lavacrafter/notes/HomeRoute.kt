@@ -35,6 +35,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.workspace.WorkspaceId
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import java.text.DateFormat
+import java.util.Date
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -44,16 +48,20 @@ fun HomeRoute(
     onNavigateToSettings: () -> Unit,
     windowWidthSizeClass: WindowWidthSizeClass,
     viewModel: LibraryViewModel,
+    workspaceViewModel: WorkspaceViewModel,
+    onNavigateToWorkspace: (WorkspaceId) -> Unit,
 ) {
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
+    val workspaceManager by workspaceViewModel.managerState.collectAsState()
     val scope = rememberCoroutineScope()
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
     var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
     var showCreateNoteDialog by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf(PickerMode.Move) }
+    var workspaceForRename by remember { mutableStateOf<com.lavacrafter.notes.workspace.WorkspaceState?>(null) }
 
     HomeSidebar(
         folders = folders,
@@ -89,6 +97,41 @@ fun HomeRoute(
                     .background(MaterialTheme.colorScheme.surface),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
+                    if (selectedFolderId == null && workspaceManager.workspaces.isNotEmpty()) {
+                        val orderedWorkspaces = workspaceManager.workspaces.values.sortedWith(
+                            compareByDescending<com.lavacrafter.notes.workspace.WorkspaceState> { it.metadata.isPinned }
+                                .thenByDescending { it.metadata.updatedAtUtcMillis }
+                        )
+                        Text("Workspaces", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp))
+                        listOf(true to "Saved", false to "Recent").forEach { (pinned, heading) ->
+                            val section = orderedWorkspaces.filter { it.metadata.isPinned == pinned }
+                            if (section.isNotEmpty()) {
+                                Text(heading, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+                                    items(section, key = { it.workspaceId.value }) { workspace ->
+                                        Card(
+                                            modifier = Modifier.padding(end = 10.dp).clickable { onNavigateToWorkspace(workspace.workspaceId) },
+                                        ) {
+                                            Column(modifier = Modifier.padding(14.dp)) {
+                                                Text(workspace.metadata.name, style = MaterialTheme.typography.titleMedium)
+                                                Text(DateFormat.getDateTimeInstance().format(Date(workspace.metadata.updatedAtUtcMillis)))
+                                                Text("${workspace.panes.size} panes · ${workspace.tabs.values.joinToString { it.title }.take(80)}", maxLines = 2)
+                                                androidx.compose.foundation.layout.Row {
+                                                    androidx.compose.material3.TextButton(onClick = {
+                                                        workspaceViewModel.setWorkspacePinned(workspace.workspaceId, !workspace.metadata.isPinned)
+                                                    }) { Text(if (workspace.metadata.isPinned) "Unpin" else "Pin") }
+                                                    if (workspace.metadata.isPinned) {
+                                                        androidx.compose.material3.TextButton(onClick = { workspaceForRename = workspace }) { Text("Rename") }
+                                                    }
+                                                    androidx.compose.material3.TextButton(onClick = { workspaceViewModel.deleteWorkspace(workspace.workspaceId) }) { Text("Delete") }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     val selectedFolder = selectedFolderId
                     val childFolders = folders
                         .filter { selectedFolder != null && selectedFolder >= 0L && it.parentId == selectedFolder }
@@ -176,6 +219,18 @@ fun HomeRoute(
                 },
             )
         }
+    }
+    workspaceForRename?.let { workspace ->
+        NoteNameDialog(
+            title = "Rename Workspace",
+            initialName = workspace.metadata.name,
+            confirmLabel = "Rename",
+            onDismiss = { workspaceForRename = null },
+            onConfirm = { name ->
+                workspaceViewModel.renameWorkspace(workspace.workspaceId, name)
+                workspaceForRename = null
+            },
+        )
     }
 }
 

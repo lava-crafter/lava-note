@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.activity.compose.BackHandler
 import android.view.WindowManager
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
@@ -114,6 +115,7 @@ import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.canvas.eraseStrokesAt
 import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
 import com.lavacrafter.notes.model.*
+import com.lavacrafter.notes.workspace.ReadingPageViewportState
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
@@ -159,6 +161,12 @@ internal fun CanvasScreen(
     workspacePaneBounds: Rect? = null,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit = {},
     onDocumentInteractionStart: () -> Unit = {},
+    readingModeActive: Boolean = false,
+    initialReadingViewports: Map<Long, ReadingPageViewportState> = emptyMap(),
+    onReadingViewportChanged: (ReadingPageViewportState) -> Unit = {},
+    onReadingModeChanged: (Boolean) -> Unit = {},
+    initialReadingEntryViewport: PreciseViewportPosition? = null,
+    onReadingEntryViewportChanged: (PreciseViewportPosition?) -> Unit = {},
 ) {
     // --- State Management ---
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
@@ -902,9 +910,32 @@ internal fun CanvasScreen(
 
     val drawingSurfaceModifier = Modifier.fillMaxSize()
     val historySurfaceModifier = drawingSurfaceModifier
-    var readingMode by remember(noteId) { mutableStateOf(false) }
+    var readingMode by remember(noteId) { mutableStateOf(readingModeActive) }
     var readingPageIndex by remember(noteId) { mutableIntStateOf(0) }
     var readingControlsVisible by remember(noteId) { mutableStateOf(true) }
+    var readingEdgeDragPx by remember(noteId) { mutableFloatStateOf(0f) }
+    var readingEntryViewport by remember(noteId) { mutableStateOf(initialReadingEntryViewport) }
+    val readingViewports = remember(noteId) {
+        mutableStateMapOf<Long, ReadingPageViewportState>().apply { putAll(initialReadingViewports) }
+    }
+
+    LaunchedEffect(readingModeActive) { readingMode = readingModeActive }
+
+    fun setReadingMode(enabled: Boolean) {
+        if (enabled && !readingMode) {
+            readingEntryViewport = PreciseViewportPosition(
+                scale = currentCanvasScale(),
+                screenOriginDocumentX = preciseScreenOriginDocumentX,
+                screenOriginDocumentY = preciseScreenOriginDocumentY,
+            ).also(onReadingEntryViewportChanged)
+        } else if (!enabled && readingMode) {
+            readingEntryViewport?.let(canvasUiState::updateViewport)
+            readingEntryViewport = null
+            onReadingEntryViewportChanged(null)
+        }
+        readingMode = enabled
+        onReadingModeChanged(enabled)
+    }
 
     DisposableEffect(readingMode, activity) {
         if (readingMode) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -912,7 +943,7 @@ internal fun CanvasScreen(
             if (readingMode) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
-    BackHandler(enabled = readingMode) { readingMode = false }
+    BackHandler(enabled = readingMode) { setReadingMode(false) }
 
     CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE8E8EA))) {
         val routeMetrics = CanvasRouteMetrics.from(
@@ -932,17 +963,32 @@ internal fun CanvasScreen(
         val pageCount = routeMetrics.pageCount
         val currentPageIndex = routeMetrics.currentPageIndex
 
-        fun showReadingPage(index: Int) {
+        fun showReadingPage(index: Int, forceFit: Boolean = false) {
             val layout = pageLayout ?: return
             val spec = layout.pageSpec(index.coerceIn(0, layout.pageCount - 1)) ?: return
+            val restored = readingViewports[spec.pageId].takeUnless { forceFit }
+            if (restored != null) {
+                readingPageIndex = spec.index
+                canvasUiState.updateViewport(PreciseViewportPosition(restored.scale, restored.originX, restored.originY))
+                return
+            }
             val fitScale = minOf(maxWidth / spec.widthPx, maxHeight / spec.heightPx).coerceAtLeast(0.001f)
             val horizontalMarginDocument = (maxWidth / fitScale - spec.widthPx) * 0.5
             val verticalMarginDocument = (maxHeight / fitScale - spec.heightPx) * 0.5
+            val viewport = ReadingPageViewportState(
+                pageId = spec.pageId,
+                scale = fitScale,
+                originX = layout.pageLeft(spec) - horizontalMarginDocument,
+                originY = spec.topPx - verticalMarginDocument,
+                fitMode = true,
+            )
+            readingViewports[spec.pageId] = viewport
+            onReadingViewportChanged(viewport)
             readingPageIndex = spec.index
             canvasUiState.updateViewport(
                 PreciseViewportPosition(
                     scale = fitScale,
-                    screenOriginDocumentX = -horizontalMarginDocument,
+                    screenOriginDocumentX = viewport.originX,
                     screenOriginDocumentY = spec.topPx - verticalMarginDocument,
                 )
             )
@@ -1799,6 +1845,87 @@ internal fun CanvasScreen(
                 workspaceSidebarState = workspaceSidebarState,
                 onWorkspaceSidebarContent = onWorkspaceSidebarContent,
             )
+            if (readingMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(readingPageIndex, pageCount, pageLayout?.renderSignature) {
+                            detectTransformGestures { centroid, pan, zoom, _ ->
+                                val layout = pageLayout ?: return@detectTransformGestures
+                                val spec = layout.pageSpec(readingPageIndex) ?: return@detectTransformGestures
+                                val rect = layout.pageRect(spec)
+                                val oldScale = currentCanvasScale().coerceAtLeast(0.001f)
+                                val fitScale = minOf(maxWidth / spec.widthPx, maxHeight / spec.heightPx).coerceAtLeast(0.001f)
+                                val newScale = (oldScale * zoom).coerceIn(fitScale, fitScale * 8f)
+                                val visibleWidth = maxWidth / newScale
+                                val visibleHeight = maxHeight / newScale
+                                val proposedX = preciseScreenOriginDocumentX + centroid.x / oldScale - centroid.x / newScale - pan.x / newScale
+                                val proposedY = preciseScreenOriginDocumentY + centroid.y / oldScale - centroid.y / newScale - pan.y / newScale
+                                val minX = if (rect.width() <= visibleWidth) rect.left - (visibleWidth - rect.width()) * 0.5f else rect.left
+                                val maxX = if (rect.width() <= visibleWidth) minX else rect.right - visibleWidth
+                                val minY = if (rect.height() <= visibleHeight) rect.top - (visibleHeight - rect.height()) * 0.5f else rect.top
+                                val maxY = if (rect.height() <= visibleHeight) minY else rect.bottom - visibleHeight
+                                val atLeftEdge = preciseScreenOriginDocumentX <= minX + 0.5
+                                val atRightEdge = preciseScreenOriginDocumentX >= maxX - 0.5
+                                val edgeDirection = when {
+                                    atLeftEdge && pan.x > 0f -> -1
+                                    atRightEdge && pan.x < 0f -> 1
+                                    else -> 0
+                                }
+                                readingEdgeDragPx = if (edgeDirection == 0 || zoom != 1f) 0f else readingEdgeDragPx + kotlin.math.abs(pan.x)
+                                if (readingEdgeDragPx >= with(density) { 72.dp.toPx() }) {
+                                    val next = readingPageIndex + edgeDirection
+                                    readingEdgeDragPx = 0f
+                                    if (next in 0 until pageCount) showReadingPage(next)
+                                    else Toast.makeText(context, if (next < 0) "已经是第一页" else "已经是最后一页", Toast.LENGTH_SHORT).show()
+                                    return@detectTransformGestures
+                                }
+                                val viewport = ReadingPageViewportState(
+                                    pageId = spec.pageId,
+                                    scale = newScale,
+                                    originX = proposedX.coerceIn(minX.toDouble(), maxX.toDouble()),
+                                    originY = proposedY.coerceIn(minY.toDouble(), maxY.toDouble()),
+                                    fitMode = newScale <= fitScale * 1.001f,
+                                )
+                                readingViewports[spec.pageId] = viewport
+                                onReadingViewportChanged(viewport)
+                                canvasUiState.updateViewport(PreciseViewportPosition(viewport.scale, viewport.originX, viewport.originY))
+                            }
+                        }
+                        .pointerInput(readingPageIndex, pageCount) {
+                            detectTapGestures(
+                                onLongPress = { readingControlsVisible = !readingControlsVisible },
+                                onDoubleTap = { showReadingPage(readingPageIndex, forceFit = true) },
+                                onTap = { position ->
+                                    val next = if (position.x < size.width / 2f) readingPageIndex - 1 else readingPageIndex + 1
+                                    if (next !in 0 until pageCount) {
+                                        Toast.makeText(context, if (next < 0) "已经是第一页" else "已经是最后一页", Toast.LENGTH_SHORT).show()
+                                    } else showReadingPage(next)
+                                },
+                            )
+                        },
+                ) {
+                    if (readingControlsVisible) {
+                        Surface(
+                            modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),
+                            color = ComposeColor(0xDD303030),
+                            shape = MaterialTheme.shapes.large,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Button(onClick = { setReadingMode(false) }) { Text("退出") }
+                                Text("${readingPageIndex + 1} / $pageCount", color = ComposeColor.White)
+                                FilledTonalButton(onClick = { showReadingPage(readingPageIndex, forceFit = true) }) { Text("适配页面") }
+                                Button(onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) }) { Text("上一页") }
+                                Button(onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) }) { Text("下一页") }
+                            }
+                        }
+                    }
+                }
+            }
         },
         chromeLayer = {
             if (!showWorkspaceChrome && !hostWorkspaceChrome) {
@@ -1927,49 +2054,12 @@ internal fun CanvasScreen(
             if (!readingMode) {
                 FilledTonalButton(
                     onClick = {
-                        readingMode = true
+                        setReadingMode(true)
                         readingControlsVisible = true
                         showReadingPage(currentPageIndex)
                     },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
                 ) { Text("阅读") }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(readingPageIndex, pageCount) {
-                            detectTapGestures(
-                                onLongPress = { readingControlsVisible = !readingControlsVisible },
-                                onDoubleTap = { showReadingPage(readingPageIndex) },
-                                onTap = { position ->
-                                    val next = if (position.x < size.width / 2f) readingPageIndex - 1 else readingPageIndex + 1
-                                    if (next !in 0 until pageCount) {
-                                        Toast.makeText(context, if (next < 0) "已经是第一页" else "已经是最后一页", Toast.LENGTH_SHORT).show()
-                                    } else showReadingPage(next)
-                                },
-                            )
-                        },
-                ) {
-                    if (readingControlsVisible) {
-                        Surface(
-                            modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),
-                            color = ComposeColor(0xDD303030),
-                            shape = MaterialTheme.shapes.large,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Button(onClick = { readingMode = false }) { Text("退出") }
-                                Text("${readingPageIndex + 1} / $pageCount", color = ComposeColor.White)
-                                FilledTonalButton(onClick = { showReadingPage(readingPageIndex) }) { Text("适配页面") }
-                                Button(onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) }) { Text("上一页") }
-                                Button(onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) }) { Text("下一页") }
-                            }
-                        }
-                    }
-                }
             }
             selectedMathEmbedWidget?.let { embedWidget ->
                 Surface(

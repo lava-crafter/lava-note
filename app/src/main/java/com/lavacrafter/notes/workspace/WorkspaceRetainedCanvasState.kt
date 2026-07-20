@@ -7,6 +7,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator
 import com.lavacrafter.notes.canvas.history.CanvasHistoryState
 import com.lavacrafter.notes.math.MathPaneViewportState
 import com.lavacrafter.notes.math.MathWorkspacePageSession
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 
 /** Logical state retained by the Activity ViewModel; it deliberately owns no View. */
 internal class WorkspaceRetainedDocumentState {
@@ -41,6 +42,7 @@ internal class WorkspaceRetainedDocumentState {
 /** Pane/document view state retained independently from the shared document. */
 internal class WorkspaceRetainedPaneState {
     val canvasUiState = CanvasUiState(initialSavedCanvasPageHeight = null)
+    var readingEntryViewport: PreciseViewportPosition? = null
     private val mathViewports = mutableMapOf<Triple<Long, Long, Long>, MathPaneViewportState>()
 
     fun mathViewport(noteId: Long, workspaceId: Long, pageId: Long): MathPaneViewportState =

@@ -66,7 +66,7 @@ class PageMetadataStore(
             fileStore.pageDefaultsFile(noteId),
             NotePageDefaultsSnapshot.serializer(),
         )) {
-            is SnapshotReadResult.Present -> result.value.defaults
+            is SnapshotReadResult.Present -> result.value.defaults.withLegacyCornellAsBlank()
             SnapshotReadResult.Missing -> NotePageDefaults()
             is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported page defaults version=${result.version}")
             is SnapshotReadResult.Unreadable -> throw IOException("Unreadable page defaults", result.cause)
@@ -79,7 +79,7 @@ class PageMetadataStore(
         writeCompressedAtomically(
             target = fileStore.pageDefaultsFile(noteId),
             serializer = NotePageDefaultsSnapshot.serializer(),
-            value = NotePageDefaultsSnapshot(defaults = defaults),
+            value = NotePageDefaultsSnapshot(defaults = defaults.withLegacyCornellAsBlank()),
         )
     }
 

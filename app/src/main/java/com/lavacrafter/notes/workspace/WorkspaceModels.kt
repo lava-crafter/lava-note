@@ -65,6 +65,15 @@ data class PaneDocumentViewState(
     val branchInitialized: Boolean = false,
     val pendingMathEmbedInsert: MathEmbedInsertPayload? = null,
     val mathRefreshToken: Long = 0L,
+    val readingViewports: Map<Long, ReadingPageViewportState> = emptyMap(),
+)
+
+data class ReadingPageViewportState(
+    val pageId: Long,
+    val scale: Float,
+    val originX: Double,
+    val originY: Double,
+    val fitMode: Boolean,
 )
 
 data class WorkspaceDocument(

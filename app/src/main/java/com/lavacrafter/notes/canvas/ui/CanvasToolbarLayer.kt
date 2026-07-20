@@ -220,7 +220,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     checked = selectedToolType == ToolType.LASSO,
                     onCheckedChange = { checked -> onSelectedToolTypeChange(if (checked) ToolType.LASSO else ToolType.PEN) }
                 ) {
-                    Icon(imageVector = MaterialLassoSelect, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) ComposeColor.Yellow else ComposeColor.White)
+                    Icon(imageVector = MaterialLassoSelect, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) MaterialTheme.colorScheme.primary else ComposeColor.White)
                 }
             }
 
@@ -356,7 +356,7 @@ internal fun ToolButtonWithMenu(
 ) {
     Box {
         IconButton(onClick = onClick) {
-            Icon(imageVector = icon, contentDescription = null, tint = if (isSelected) ComposeColor.Yellow else ComposeColor.White)
+            Icon(imageVector = icon, contentDescription = null, tint = if (isSelected) MaterialTheme.colorScheme.primary else ComposeColor.White)
         }
         if (indicatorColor != null) {
             Box(

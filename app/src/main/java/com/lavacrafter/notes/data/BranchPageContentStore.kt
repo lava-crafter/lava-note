@@ -110,11 +110,7 @@ class BranchPageContentStore(
     }
 
     private fun normalizeLegacyCornell(pageContents: List<PageContentData>): List<PageContentData> =
-        pageContents.map { page ->
-            if (page.background.kind == PageBackgroundKind.CORNELL) {
-                page.copy(background = PageBackgroundData(kind = PageBackgroundKind.BLANK))
-            } else page
-        }
+        pageContents.map(PageContentData::withLegacyCornellAsBlank)
 
     internal fun refreshPdfPageDimensionsIfNeeded(
         noteId: Long,

@@ -156,6 +156,26 @@ class WorkspaceController(
         return newPaneId
     }
 
+    fun splitPaneWithExistingTab(
+        paneId: PaneId,
+        direction: SplitDirection,
+        tab: WorkspaceTabState,
+    ): PaneId? {
+        if (direction !in state.layout.allowedSplitDirections(paneId) || tab.tabId in state.tabs) return null
+        val newPaneId = generatePaneId()
+        val updatedLayout = state.layout.replacePaneWithSplit(paneId, direction, newPaneId) ?: return null
+        if (!updatedLayout.validateLayoutInvariants()) return null
+        val colorSlot = (0 until MAX_VISIBLE_PANES).first { slot -> state.panes.values.none { it.colorSlot == slot } }
+        state = state.copy(
+            tabs = state.tabs + (tab.tabId to tab.copy(tabOrderKey = nextTabOrderKey())),
+            documents = state.documents + (tab.noteId to WorkspaceDocument(tab.noteId, tab.title)),
+            panes = state.panes + (newPaneId to WorkspacePaneState(newPaneId, listOf(tab.tabId), tab.tabId, colorSlot)),
+            layout = updatedLayout,
+            focusedPaneId = newPaneId,
+        )
+        return newPaneId
+    }
+
     fun allowedDropTargets(paneId: PaneId, noteId: Long): Set<SplitDirection> {
         if (state.tabs.size >= MAX_OPEN_TABS) return emptySet()
         return state.layout.allowedSplitDirections(paneId)
@@ -208,10 +228,6 @@ class WorkspaceController(
         )
         removedNoteIds.forEach(::releaseUnreferencedDocument)
         return true
-    }
-
-    fun closeWorkspace() {
-        state = WorkspaceState(workspaceId = state.workspaceId, isTabBarCollapsed = state.isTabBarCollapsed)
     }
 
     fun orderedTabsForGlobalBar(): List<WorkspaceTabRef> = state.layout

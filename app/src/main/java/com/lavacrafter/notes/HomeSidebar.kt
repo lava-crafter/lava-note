@@ -18,6 +18,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
@@ -42,8 +44,9 @@ fun HomeSidebar(
             drawerState = drawerState,
             drawerContent = {
                 ModalDrawerSheet(
-                    modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = drawerWidth),
-                    drawerContainerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = drawerWidth)
+                        .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
+                    drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
                     AppSidebar(
                         folders = folders,
@@ -66,8 +69,9 @@ fun HomeSidebar(
         PermanentNavigationDrawer(
             drawerContent = {
                 PermanentDrawerSheet(
-                    modifier = Modifier.width(if (isExpanded) 300.dp else 80.dp),
-                    drawerContainerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.width(if (isExpanded) 300.dp else 80.dp)
+                        .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
+                    drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
                     AppSidebar(
                         folders = folders,

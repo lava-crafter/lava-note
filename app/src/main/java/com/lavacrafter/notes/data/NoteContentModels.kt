@@ -215,6 +215,15 @@ data class NotePageDefaults(
     }
 }
 
+internal fun PageBackgroundData.withLegacyCornellAsBlank(): PageBackgroundData =
+    if (kind == PageBackgroundKind.CORNELL) PageBackgroundData(kind = PageBackgroundKind.BLANK) else this
+
+internal fun NotePageDefaults.withLegacyCornellAsBlank(): NotePageDefaults =
+    copy(defaultBackground = defaultBackground.withLegacyCornellAsBlank())
+
+internal fun PageContentData.withLegacyCornellAsBlank(): PageContentData =
+    copy(background = background.withLegacyCornellAsBlank())
+
 @Serializable
 data class PageIdAllocatorState(
     val nextPageId: Long = 1L,

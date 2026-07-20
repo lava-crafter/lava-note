@@ -40,6 +40,7 @@ import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.workspace.WorkspaceTabAvailability
+import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import kotlinx.coroutines.launch
@@ -70,6 +71,8 @@ internal fun WorkspacePaneHost(
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
     onWorkspaceChromeContent: (PaneId, WorkspaceChromeContent?) -> Unit,
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
+    readingTabId: TabId? = null,
+    onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
 ) {
     val pane = state.panes[paneId] ?: return
     val tabId = pane.activeTabId
@@ -89,7 +92,7 @@ internal fun WorkspacePaneHost(
             }
             .border(if (focused) 3.dp else 1.dp, color.copy(alpha = if (focused) 0.95f else 0.35f)),
     ) {
-        if (noteId != null && tabId != null) key(tabId) {
+        if (noteId != null) key(tabId) {
             val tabState = requireNotNull(activeTab)
             val viewState = tabState.persistedViewState
             val document = state.documents[noteId]
@@ -181,6 +184,14 @@ internal fun WorkspacePaneHost(
                             workspaceViewModel.focusPane(paneId)
                             scope.launch { contentRepository.setActiveNoteBranch(noteId, viewState.activeBranchId) }
                         },
+                        initialReadingViewports = viewState.readingViewports,
+                        readingModeActive = readingTabId == tabId,
+                        onReadingViewportChanged = { viewport ->
+                            workspaceViewModel.updateReadingViewport(tabId, viewport)
+                        },
+                        onReadingModeChanged = { enabled -> onReadingModeChanged(tabId, enabled) },
+                        initialReadingEntryViewport = retainedPane.readingEntryViewport,
+                        onReadingEntryViewportChanged = { retainedPane.readingEntryViewport = it },
                     )
                     val destination = viewState.destination
                     if (destination is PaneDestination.MathPage) {

@@ -18,7 +18,13 @@ class WorkspaceSnapshotCodecTest {
                     tabId = tabId,
                     noteId = 9L,
                     title = "Score",
-                    persistedViewState = PaneDocumentViewState(activeBranchId = "branch-b", branchInitialized = true),
+                    persistedViewState = PaneDocumentViewState(
+                        activeBranchId = "branch-b",
+                        branchInitialized = true,
+                        readingViewports = mapOf(
+                            17L to ReadingPageViewportState(17L, 2.5f, 12.0, 24.0, fitMode = false)
+                        ),
+                    ),
                     tabOrderKey = 4L,
                 )
             ),
@@ -34,6 +40,10 @@ class WorkspaceSnapshotCodecTest {
         assertEquals(workspaceId, restored.workspaceId)
         assertEquals(listOf(tabId), restored.panes.getValue(ROOT_PANE_ID).tabIds)
         assertEquals("branch-b", restored.tabs.getValue(tabId).persistedViewState.activeBranchId)
+        assertEquals(
+            ReadingPageViewportState(17L, 2.5f, 12.0, 24.0, fitMode = false),
+            restored.tabs.getValue(tabId).persistedViewState.readingViewports[17L],
+        )
         assertEquals(true, restored.metadata.isPinned)
         assertFalse(restored.isTabBarCollapsed)
     }

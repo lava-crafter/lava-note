@@ -48,6 +48,8 @@ import com.lavacrafter.notes.workspace.PaneDestination
 import com.lavacrafter.notes.workspace.PaneDocumentKey
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.WorkspaceLayoutPath
+import com.lavacrafter.notes.workspace.WorkspaceLayoutNode
+import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.workspace.library.WorkspaceLibraryViewModel
 import com.lavacrafter.notes.ui.system.WindowExperienceController
@@ -97,6 +99,13 @@ internal fun WorkspaceRoute(
     var showBackChoiceDialog by remember { mutableStateOf(false) }
     var rememberBackChoice by remember { mutableStateOf(false) }
     var backResetSignal by remember { mutableStateOf(0) }
+    var readingTabId by remember { mutableStateOf<TabId?>(null) }
+
+    LaunchedEffect(focusedTabId, state.tabs.keys) {
+        if (readingTabId != null && (readingTabId != focusedTabId || readingTabId !in state.tabs)) {
+            readingTabId = null
+        }
+    }
 
     DisposableEffect(lifecycleOwner, workspaceViewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -138,6 +147,7 @@ internal fun WorkspaceRoute(
         focusedPaneId = state.focusedPaneId,
         focusedTab = focusedTabRef,
         focusedDestination = focusedDestination,
+        globalTabCount = managerState.globalTabCount,
         rememberedAction = rememberedBackAction,
         workspaceViewModel = workspaceViewModel,
         resetSignal = backResetSignal,
@@ -150,7 +160,10 @@ internal fun WorkspaceRoute(
             workspaceBounds = workspaceBounds,
             paneBounds = paneBounds,
             cancelAreaHeightPx = cancelHeightPx,
-            allowedDirections = { paneId -> workspaceViewModel.allowedDropTargets(paneId, activeDrag.noteId) },
+            allowedDirections = { paneId ->
+                activeDrag.tabRef?.let { workspaceViewModel.allowedTabMoveTargets(state.workspaceId, paneId, it) }
+                    ?: workspaceViewModel.allowedDropTargets(paneId, activeDrag.noteId)
+            },
         )
     } ?: WorkspaceDropHit.None
 
@@ -162,11 +175,16 @@ internal fun WorkspaceRoute(
                 workspaceBounds = workspaceBounds,
                 paneBounds = paneBounds,
                 cancelAreaHeightPx = cancelHeightPx,
-                allowedDirections = { paneId -> workspaceViewModel.allowedDropTargets(paneId, it.noteId) },
+                allowedDirections = { paneId ->
+                    it.tabRef?.let { tab -> workspaceViewModel.allowedTabMoveTargets(state.workspaceId, paneId, tab) }
+                        ?: workspaceViewModel.allowedDropTargets(paneId, it.noteId)
+                },
             )
         } ?: WorkspaceDropHit.None
         val splitPaneId = if (commit && activeDrag != null && finalHit is WorkspaceDropHit.Pane && finalHit.enabled) {
-            workspaceViewModel.splitPaneWithNote(finalHit.paneId, finalHit.direction, activeDrag.noteId)
+            activeDrag.tabRef?.let { tab ->
+                workspaceViewModel.moveStandaloneTabIntoWorkspace(tab, state.workspaceId, finalHit.paneId, finalHit.direction)
+            } ?: workspaceViewModel.splitPaneWithNote(finalHit.paneId, finalHit.direction, activeDrag.noteId)
         } else null
         if (activeDrag != null) {
             val target = when (finalHit) {
@@ -185,7 +203,7 @@ internal fun WorkspaceRoute(
             .onGloballyPositioned { workspaceBounds = it.boundsInRoot() },
     ) {
         WorkspaceLayoutHost(
-            node = state.layout,
+            node = if (readingTabId != null) WorkspaceLayoutNode.Pane(state.focusedPaneId) else state.layout,
             path = WorkspaceLayoutPath(),
             state = state,
             workspaceViewModel = workspaceViewModel,
@@ -229,9 +247,17 @@ internal fun WorkspaceRoute(
                 if (content == null) workspaceSidebarContents.remove(paneId)
                 else workspaceSidebarContents[paneId] = content
             },
+            readingTabId = readingTabId,
+            onReadingModeChanged = { tabId, enabled ->
+                readingTabId = tabId.takeIf { enabled }
+                if (enabled) {
+                    workspaceSidebarState.visible = false
+                    workspaceToolbarBounds = null
+                }
+            },
         )
         val focusedCanvasContentEnabled = focusedDestination is PaneDestination.Canvas
-        WorkspaceChromeHost(
+        if (readingTabId == null) WorkspaceChromeHost(
             sidebarContent = if (focusedCanvasContentEnabled) workspaceSidebarContents[state.focusedPaneId] else null,
             chromeContent = if (focusedCanvasContentEnabled) workspaceChromeContents[state.focusedPaneId] else null,
             modifier = Modifier
@@ -239,7 +265,7 @@ internal fun WorkspaceRoute(
                 .zIndex(5f)
                 .onGloballyPositioned { workspaceChromeBounds = it.boundsInRoot() },
         )
-        WorkspaceTabBar(
+        if (readingTabId == null) WorkspaceTabBar(
             state = state,
             managerState = managerState,
             collapsed = state.isTabBarCollapsed,
@@ -250,6 +276,12 @@ internal fun WorkspaceRoute(
             },
             onClose = workspaceViewModel::close,
             onDuplicate = { workspaceViewModel.duplicate(it) },
+            onTabDragStart = { tab, title, pointer ->
+                drag = WorkspaceNoteDrag(tab.noteId, title, pointer, tab)
+            },
+            onTabDrag = { pointer -> drag = drag?.copy(pointer = pointer) },
+            onTabDragEnd = { finishDrag(commit = true) },
+            onTabDragCancel = { finishDrag(commit = false) },
             onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
             modifier = Modifier.align(Alignment.TopCenter).zIndex(10f),
         )

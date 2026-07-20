@@ -6,7 +6,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
 
-private const val WORKSPACE_SNAPSHOT_VERSION = 1
+private const val WORKSPACE_SNAPSHOT_VERSION = 2
 
 @Serializable
 internal data class WorkspaceSnapshotDto(
@@ -65,6 +65,16 @@ internal data class WorkspaceTabViewStateDto(
     val destination: String = "canvas",
     val mathWorkspaceId: Long? = null,
     val mathWorkspacePageId: Long? = null,
+    val readingViewports: List<ReadingPageViewportDto> = emptyList(),
+)
+
+@Serializable
+internal data class ReadingPageViewportDto(
+    val pageId: Long,
+    val scale: Float,
+    val originX: Double,
+    val originY: Double,
+    val fitMode: Boolean,
 )
 
 internal object WorkspaceSnapshotCodec {
@@ -190,7 +200,9 @@ internal object WorkspaceSnapshotCodec {
             mathWorkspaceId = target.workspaceId,
             mathWorkspacePageId = target.workspacePageId,
         )
-    }
+    }.let { dto -> dto.copy(
+            readingViewports = readingViewports.values.map { ReadingPageViewportDto(it.pageId, it.scale, it.originX, it.originY, it.fitMode) }
+        ) }
 
     private fun WorkspaceTabViewStateDto.toState(): PaneDocumentViewState = PaneDocumentViewState(
         destination = if (destination == "math" && mathWorkspaceId != null && mathWorkspacePageId != null) {
@@ -198,5 +210,8 @@ internal object WorkspaceSnapshotCodec {
         } else PaneDestination.Canvas,
         activeBranchId = activeBranchId,
         branchInitialized = branchInitialized,
+        readingViewports = readingViewports.associate { dto ->
+            dto.pageId to ReadingPageViewportState(dto.pageId, dto.scale, dto.originX, dto.originY, dto.fitMode)
+        },
     )
 }

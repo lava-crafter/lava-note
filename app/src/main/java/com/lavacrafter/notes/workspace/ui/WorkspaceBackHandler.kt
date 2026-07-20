@@ -6,6 +6,8 @@ import androidx.activity.compose.BackHandler as ComposeBackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.workspace.PaneDestination
@@ -20,6 +22,7 @@ internal fun WorkspaceBackHandler(
     focusedPaneId: PaneId,
     focusedTab: WorkspaceTabRef?,
     focusedDestination: PaneDestination?,
+    globalTabCount: Int,
     rememberedAction: WorkspaceBackAction?,
     workspaceViewModel: WorkspaceViewModel,
     resetSignal: Int,
@@ -27,8 +30,20 @@ internal fun WorkspaceBackHandler(
 ) {
     val context = LocalContext.current
     val stateMachine = remember { WorkspaceBackStateMachine() }
+    var singleTabFirstBackAt by remember { androidx.compose.runtime.mutableLongStateOf(Long.MIN_VALUE) }
     LaunchedEffect(resetSignal) { stateMachine.reset() }
     ComposeBackHandler(enabled = focusedTab != null) {
+        if (globalTabCount == 1) {
+            val now = SystemClock.uptimeMillis()
+            if (now - singleTabFirstBackAt <= 2_000L) {
+                workspaceViewModel.close(requireNotNull(focusedTab))
+                singleTabFirstBackAt = Long.MIN_VALUE
+            } else {
+                singleTabFirstBackAt = now
+                Toast.makeText(context, "再次返回以关闭", Toast.LENGTH_SHORT).show()
+            }
+            return@ComposeBackHandler
+        }
         if (focusedDestination is PaneDestination.MathPage) {
             stateMachine.reset()
             workspaceViewModel.showCanvas(focusedPaneId, requireNotNull(focusedTab).noteId)

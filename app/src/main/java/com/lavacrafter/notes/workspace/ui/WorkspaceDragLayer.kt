@@ -17,7 +17,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
-internal data class WorkspaceNoteDrag(val noteId: Long, val title: String, val pointer: Offset)
+internal data class WorkspaceNoteDrag(
+    val noteId: Long,
+    val title: String,
+    val pointer: Offset,
+    val tabRef: com.lavacrafter.notes.workspace.WorkspaceTabRef? = null,
+)
 
 @Composable
 internal fun BoxScope.WorkspaceDragLayer(
