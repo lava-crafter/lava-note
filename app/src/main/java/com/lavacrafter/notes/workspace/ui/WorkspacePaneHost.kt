@@ -108,9 +108,8 @@ internal fun WorkspacePaneHost(
                             workspaceViewModel.close(WorkspaceTabRef(state.workspaceId, paneId, tabId, noteId))
                         }) { Text("从工作区移除") }
                     }
-                    return@key
-                }
-                LaunchedEffect(paneId, noteId, viewState.branchInitialized) {
+                } else {
+                    LaunchedEffect(paneId, noteId, viewState.branchInitialized) {
                     if (!viewState.branchInitialized) {
                         val branchId = contentRepository.loadNoteBranches(noteId)
                             .firstOrNull { it.isActive }
@@ -119,7 +118,7 @@ internal fun WorkspacePaneHost(
                         workspaceViewModel.initializePaneBranch(paneId, noteId, branchId)
                     }
                 }
-                if (viewState.branchInitialized) {
+                    if (viewState.branchInitialized) {
                     val retainedDocument = workspaceViewModel.documentSession(noteId)
                     val retainedPane = workspaceViewModel.paneSession(PaneDocumentKey(paneId, tabId, noteId))
                     CanvasScreen(
@@ -208,6 +207,7 @@ internal fun WorkspacePaneHost(
                             retainedViewportState = retainedPane.mathViewport(noteId, destination.workspaceId, destination.workspacePageId),
                             manageWindowExperience = false,
                         )
+                    }
                     }
                 }
             }
