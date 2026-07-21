@@ -46,15 +46,33 @@ internal object PdfRenderQueuePolicy {
         return existing.priority < incoming.priority || existing.generation < incoming.generation
     }
 
-    fun resolveCacheBudgetConfig(memoryClassMb: Int): PdfCacheBudgetConfig {
+    fun canLaunch(requestClass: PdfRenderRequestClass, activePrefetchCount: Int): Boolean {
+        return requestClass != PdfRenderRequestClass.NEARBY_PREFETCH || activePrefetchCount == 0
+    }
+
+    fun matchesViewportCancellation(
+        job: PdfRenderJob,
+        noteId: Long?,
+        viewportId: Long?,
+        includeForeground: Boolean,
+    ): Boolean {
+        val request = job.request
+        if (request.quality != PdfRenderQuality.HIGH || request.isWholePage) return false
+        if (noteId != null && request.identity.noteId != noteId) return false
+        if (viewportId != null && request.viewportId != viewportId) return false
+        return includeForeground || request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH
+    }
+
+    fun resolveCacheBudgetConfig(memoryClassMb: Int, totalBudgetOverrideBytes: Int? = null): PdfCacheBudgetConfig {
         val normalizedMemoryClassMb = memoryClassMb.coerceAtLeast(MIN_CACHE_MB.toInt())
         val highMemoryDevice = normalizedMemoryClassMb >= HIGH_MEMORY_THRESHOLD_MB
         val divisor = if (highMemoryDevice) HIGH_MEMORY_CACHE_BUDGET_DIVISOR else DEFAULT_CACHE_BUDGET_DIVISOR
         val maxCacheMb = if (highMemoryDevice) HIGH_MEMORY_MAX_CACHE_MB else DEFAULT_MAX_CACHE_MB
-        val totalBudgetBytes = max(
+        val computedTotalBudgetBytes = max(
             MIN_CACHE_MB * 1024L * 1024L,
             min(maxCacheMb * 1024L * 1024L, (normalizedMemoryClassMb.toLong() * 1024L * 1024L) / divisor),
         ).toInt()
+        val totalBudgetBytes = totalBudgetOverrideBytes?.coerceAtLeast(16 * 1024 * 1024) ?: computedTotalBudgetBytes
         val lowBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.12f).roundToInt())
         val mediumBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.28f).roundToInt())
         val highBudgetBytes = max(8 * 1024 * 1024, totalBudgetBytes - lowBudgetBytes - mediumBudgetBytes)
@@ -66,8 +84,8 @@ internal object PdfRenderQueuePolicy {
         if (job.request.quality == PdfRenderQuality.HIGH && !job.request.isWholePage) {
             return when {
                 job.generation < context.generation -> "stale_generation"
-                context.isFastScrolling -> "fast_scrolling"
-                context.isInteracting -> "interacting"
+                job.request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH && job.distanceToViewport > 1f ->
+                    "high_prefetch_too_far(distance=${job.distanceToViewport},max=1.0)"
                 else -> null
             }
         }

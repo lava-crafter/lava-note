@@ -25,6 +25,32 @@ internal enum class PdfRenderQuality {
     HIGH,
 }
 
+internal enum class PdfRenderRequestClass {
+    VISIBLE_FOREGROUND,
+    VISIBLE_FALLBACK,
+    NEARBY_PREFETCH,
+}
+
+internal data class PdfSourceRevision(
+    val canonicalPath: String,
+    val fileLength: Long,
+    val lastModified: Long,
+) {
+    companion object {
+        fun from(file: File): PdfSourceRevision {
+            return PdfSourceRevision(
+                canonicalPath = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath),
+                fileLength = file.length(),
+                lastModified = file.lastModified(),
+            )
+        }
+
+        fun unversioned(sourcePath: String): PdfSourceRevision {
+            return PdfSourceRevision(sourcePath, -1L, -1L)
+        }
+    }
+}
+
 internal enum class PdfSnapshotRequestStatus {
     CACHE_HIT,
     ENQUEUED,
@@ -47,9 +73,7 @@ internal enum class PdfSourceValidationStatus {
 
 internal data class PdfSourceValidationKey(
     val identity: PdfPageIdentity,
-    val canonicalPath: String,
-    val fileLength: Long,
-    val lastModified: Long,
+    val sourceRevision: PdfSourceRevision,
     val expectedWidthBits: Int,
     val expectedHeightBits: Int,
 )
@@ -71,6 +95,7 @@ internal data class PdfPageIdentity(
 
 internal data class PdfBitmapCacheKey(
     val identity: PdfPageIdentity,
+    val sourceRevision: PdfSourceRevision = PdfSourceRevision.unversioned(identity.sourcePath),
     val widthPx: Int,
     val heightPx: Int,
     val quality: PdfRenderQuality,
@@ -83,6 +108,7 @@ internal data class PdfBitmapCacheKey(
 internal data class PdfRenderRequest(
     val identity: PdfPageIdentity,
     val sourceFile: File,
+    val sourceRevision: PdfSourceRevision = PdfSourceRevision.from(sourceFile),
     val canvasPageIndex: Int = identity.pageIndex,
     val widthPx: Int,
     val heightPx: Int,
@@ -100,10 +126,13 @@ internal data class PdfRenderRequest(
     val fullWidthPx: Int = widthPx,
     val fullHeightPx: Int = heightPx,
     val viewportId: Long = 0L,
+    val requestClass: PdfRenderRequestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+    val targetScaleBucket: Float = scaleBucket,
 ) {
     fun cacheKey(): PdfBitmapCacheKey {
         return PdfBitmapCacheKey(
             identity = identity,
+            sourceRevision = sourceRevision,
             widthPx = widthPx,
             heightPx = heightPx,
             quality = quality,

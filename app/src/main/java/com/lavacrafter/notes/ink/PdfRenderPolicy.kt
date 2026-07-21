@@ -9,6 +9,7 @@ internal data class PdfRenderPolicy(
     val shouldDeferCacheMisses: Boolean,
     val shouldSchedulePostSettleCatchUp: Boolean,
     val highQualitySkipReason: String?,
+    val maxHighQualityRequestsPerDraw: Int,
 ) {
     fun followUpCatchUpReason(
         missingHighQualityTiles: Int,
@@ -44,15 +45,16 @@ internal data class PdfRenderPolicy(
             val preferWholePageFallback =
                 isInteracting || isFastScrolling || preferLowQualityPdf || pdfZoomingOutActive || viewportScaleUnsettled
             val mayRequestHighQualityViewportTiles =
-                allowHighQualityRequests && !deferCacheMisses && !preferWholePageFallback
+                allowHighQualityRequests && !deferCacheMisses && !pdfZoomingOutActive &&
+                    !viewportScaleUnsettled && !preferLowQualityPdf
             val highQualitySkipReason = when {
                 deferCacheMisses -> "realtime_defer"
-                isInteracting -> "interacting"
-                isFastScrolling -> "fast_scroll"
                 pdfZoomingOutActive -> "zooming_out"
                 viewportScaleUnsettled -> "scale_unsettled"
                 preferLowQualityPdf -> "prefer_low_quality"
                 !allowHighQualityRequests -> "page_not_allowed"
+                isFastScrolling -> "fast_scroll_limited"
+                isInteracting -> "interacting_limited"
                 else -> null
             }
             val mayRequestWholePageFallback = !deferCacheMisses
@@ -65,6 +67,7 @@ internal data class PdfRenderPolicy(
                 shouldDeferCacheMisses = deferCacheMisses,
                 shouldSchedulePostSettleCatchUp = !mayRequestHighQualityViewportTiles,
                 highQualitySkipReason = highQualitySkipReason,
+                maxHighQualityRequestsPerDraw = if (isInteracting || isFastScrolling) 1 else 4,
             )
         }
     }

@@ -5,6 +5,7 @@ import android.graphics.RectF
 import com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
+import com.lavacrafter.notes.ink.pdf.PdfRenderScalePolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -70,6 +71,24 @@ class PageBackgroundRendererWholePageMappingTest {
         )
 
         assertNull(resolveWholePageBitmapDrawMapping(snapshot, RectF(0f, 0f, 100f, 100f), RectF(0f, 0f, 20f, 20f)))
+    }
+
+    @Test
+    fun oversizedWholePageMappingUsesEffectiveScaleForFullPageCoverage() {
+        val renderSize = PdfRenderScalePolicy.fitWholePage(12_000f, 6_000f, requestedScale = 1f)
+        val snapshot = wholePageSnapshot(
+            scale = renderSize.scale,
+            width = renderSize.widthPx,
+            height = renderSize.heightPx,
+        )
+        val pageRect = RectF(0f, 0f, 12_000f, 6_000f)
+
+        val mapping = resolveWholePageBitmapDrawMapping(snapshot, pageRect, pageRect)
+
+        assertNotNull(mapping)
+        assertEquals(8192, mapping!!.srcRect.width())
+        assertEquals(4096, mapping.srcRect.height())
+        assertEquals(pageRect, mapping.destinationRect)
     }
 
     private fun wholePageSnapshot(scale: Float, width: Int, height: Int): PdfBitmapSnapshot {

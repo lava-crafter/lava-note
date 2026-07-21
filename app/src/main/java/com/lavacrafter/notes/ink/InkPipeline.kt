@@ -263,15 +263,10 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
 
 object InkBackendFactory {
     private const val HISTORY_TILE_SIZE_PX = 512
-    private const val HISTORY_CACHE_MIN_KB = 64 * 1024 // Keep multi-scale zoom-out fallback tiles resident on lower-memory devices.
+    private const val HISTORY_CACHE_MIN_KB = 32 * 1024 // Stay within the unified render budget on lower-memory devices.
     private const val HISTORY_CACHE_MAX_KB = 320 * 1024 // Allow high-memory tablets to retain visible high plus same-page fallback ladders.
     // Temporarily disable the Samsung-specific history-tile presentation workaround.
     private const val SAMSUNG_HISTORY_TILE_PRESENTATION_QUIRK_ENABLED = false
-
-    // A 512 MiB per-app heap is common on tablets; /8 kept history at 64 MiB and
-    // made fallback tiles churn. /2 gives those devices 256 MiB while still clamping
-    // low/high devices through HISTORY_CACHE_MIN_KB / HISTORY_CACHE_MAX_KB.
-    private const val HISTORY_CACHE_FRACTION = 2
 
     private data class SamsungHistoryTilePresentationQuirk(
         val publicDeviceName: String,
@@ -332,7 +327,8 @@ object InkBackendFactory {
         val activityManager = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memoryClassMb = activityManager?.memoryClass ?: 256
         val memoryClassKb = memoryClassMb * 1024
-        val rawCacheSizeKb = memoryClassKb / HISTORY_CACHE_FRACTION
+        val renderBudget = RenderMemoryCoordinator.resolveBudget(memoryClassMb)
+        val rawCacheSizeKb = renderBudget.historyCacheBytes / 1024
         val cacheSizeKb = rawCacheSizeKb.coerceIn(HISTORY_CACHE_MIN_KB, HISTORY_CACHE_MAX_KB)
         val presentationMode = resolveHistoryTilePresentationMode(
             manufacturer = Build.MANUFACTURER,
@@ -341,7 +337,7 @@ object InkBackendFactory {
         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             Log.d(
                 LONG_NOTE_INK_EXPERIMENT_TAG,
-                "historyTileCacheConfig: memoryClassMb=$memoryClassMb memoryClassKb=$memoryClassKb rawCacheSizeKb=$rawCacheSizeKb cacheSizeKb=$cacheSizeKb minCacheKb=$HISTORY_CACHE_MIN_KB maxCacheKb=$HISTORY_CACHE_MAX_KB fraction=$HISTORY_CACHE_FRACTION tileSizePx=$HISTORY_TILE_SIZE_PX presentationMode=${presentationMode.logName} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT}",
+                "historyTileCacheConfig: memoryClassMb=$memoryClassMb memoryClassKb=$memoryClassKb unifiedRenderBudgetBytes=${renderBudget.totalBytes} pdfBudgetBytes=${renderBudget.pdfCacheBytes} historyBudgetBytes=${renderBudget.historyCacheBytes} scratchBudgetBytes=${renderBudget.historyScratchBytes} rawCacheSizeKb=$rawCacheSizeKb cacheSizeKb=$cacheSizeKb minCacheKb=$HISTORY_CACHE_MIN_KB maxCacheKb=$HISTORY_CACHE_MAX_KB tileSizePx=$HISTORY_TILE_SIZE_PX presentationMode=${presentationMode.logName} manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT}",
             )
         }
         return RenderMemoryCoordinator.registerHistoryRenderer(
@@ -349,6 +345,7 @@ object InkBackendFactory {
                 delegate = AndroidxInkHistoryRenderer(),
                 tileSizePx = HISTORY_TILE_SIZE_PX,
                 maxCacheSizeKb = cacheSizeKb,
+                scratchPoolMaxSizeBytes = renderBudget.historyScratchBytes,
                 presentationMode = presentationMode,
             )
         )

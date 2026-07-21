@@ -83,7 +83,7 @@ class PdfDisplayLeaseManagerTest {
             quality = quality,
             scaleBucket = 1f,
             sceneGeneration = generation,
-            sourceRevision = 5L,
+            sourceRevision = PdfSourceRevision("page.pdf", 5L, 5L),
             coverageRegion = PdfPageTileRect(0f, 0f, 100f, 100f),
             bitmapKeys = setOf(bitmapKey),
             isComplete = complete,

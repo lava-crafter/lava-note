@@ -47,6 +47,7 @@ class TiledInkHistoryRenderer(
     private val delegate: InkHistoryRenderer,
     private val tileSizePx: Int,
     private val maxCacheSizeKb: Int,
+    private val scratchPoolMaxSizeBytes: Int? = null,
     private val scaleBucketStep: Float = 0.125f,
     private val presentationMode: PresentationMode = PresentationMode.LEGACY,
 ) : InkHistoryRenderer {
@@ -242,7 +243,10 @@ class TiledInkHistoryRenderer(
         val snapshotsByKey: Map<TileKey, TileSnapshot>,
     )
 
-    private val scratchBitmapPool = BitmapPool(resolveScratchPoolMaxSizeBytes(maxCacheSizeKb))
+    private val resolvedScratchPoolMaxSizeBytes = scratchPoolMaxSizeBytes
+        ?.coerceAtLeast(1)
+        ?: resolveScratchPoolMaxSizeBytes(maxCacheSizeKb)
+    private val scratchBitmapPool = BitmapPool(resolvedScratchPoolMaxSizeBytes)
     private val bitmapPaint = createBitmapPaint()
     private val tileOverlayStrokePaint = Paint().apply {
         style = Paint.Style.STROKE
@@ -362,7 +366,7 @@ class TiledInkHistoryRenderer(
             logHistoryTile("historyTileBitmapWatermark: baked tile bitmap watermarks enabled")
         }
         historyTileExperimentLog {
-            "historyTilePresentationInit: mode=${presentationMode.logName} twoPhase=${presentationMode.collectBeforeDraw} displayScratchSeparated=${presentationMode.displayScratchSeparated} immutableDisplay=${presentationMode.usesImmutableDisplaySnapshots} retireQueue=${presentationMode.usesRetireQueue} maxCacheSizeKb=$maxCacheSizeKb scratchPoolMaxBytes=${resolveScratchPoolMaxSizeBytes(maxCacheSizeKb)} tileSizePx=$tileSizePx scaleBucketStep=$scaleBucketStep"
+            "historyTilePresentationInit: mode=${presentationMode.logName} twoPhase=${presentationMode.collectBeforeDraw} displayScratchSeparated=${presentationMode.displayScratchSeparated} immutableDisplay=${presentationMode.usesImmutableDisplaySnapshots} retireQueue=${presentationMode.usesRetireQueue} maxCacheSizeKb=$maxCacheSizeKb scratchPoolMaxBytes=$resolvedScratchPoolMaxSizeBytes tileSizePx=$tileSizePx scaleBucketStep=$scaleBucketStep"
         }
     }
 

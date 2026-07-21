@@ -337,7 +337,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun snapshotRenderStateDisablesHighQualityPagesWhileInteracting() {
+    fun snapshotRenderStateLimitsHighQualityToCenterPageWhileInteracting() {
         val view = testHistoryCanvasView()
         val layout = PageLayout.build(
             pageContents = emptyList(),
@@ -352,7 +352,7 @@ class HistoryCanvasViewTest {
         view.viewportRect = RectF(0f, 0f, 100f, 220f)
         view.setInteracting(true)
 
-        assertEquals(emptyList<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
+        assertEquals(listOf(1), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
     }
 
     @Test

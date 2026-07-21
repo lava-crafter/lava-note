@@ -23,6 +23,7 @@ import android.graphics.Matrix
 import android.graphics.RectF
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.lavacrafter.notes.ink.pdf.PdfRenderScalePolicy
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -48,7 +49,7 @@ internal class PdfiumBackend(
     companion object {
         private const val TAG: String = "PdfiumBackend"
         private const val PDFIUM_CORE_CLASS: String = "io.legere.pdfiumandroid.PdfiumCore"
-        private const val MAX_RENDER_DIMENSION: Int = 8192
+        private const val MAX_RENDER_DIMENSION: Int = PdfRenderScalePolicy.MAX_RENDER_DIMENSION
     }
 
     private val core: Any by lazy(LazyThreadSafetyMode.NONE) {
@@ -730,10 +731,12 @@ internal class PdfiumDocumentHandle(
     val sourceFile: File,
 ) {
     private val documentLock: ReentrantLock = ReentrantLock()
+    private var closed: Boolean = false
 
     fun <T> withLockedDocument(block: () -> T): T {
         documentLock.lock()
         return try {
+            check(!closed) { "PDF document is already closed" }
             block()
         } finally {
             documentLock.unlock()
@@ -741,6 +744,13 @@ internal class PdfiumDocumentHandle(
     }
 
     fun close() {
-        backend.closeDocument(this)
+        documentLock.lock()
+        try {
+            if (closed) return
+            closed = true
+            backend.closeDocument(this)
+        } finally {
+            documentLock.unlock()
+        }
     }
 }

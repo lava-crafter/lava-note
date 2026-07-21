@@ -33,13 +33,17 @@ import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfDisplayLeaseCandidate
 import com.lavacrafter.notes.ink.pdf.PdfDisplayLeaseKey
 import com.lavacrafter.notes.ink.pdf.PdfDisplayLeaseManager
+import com.lavacrafter.notes.ink.pdf.PdfDirectionalHighPrefetchPolicy
 import com.lavacrafter.notes.ink.pdf.PdfPageTilePlanner
 import com.lavacrafter.notes.ink.pdf.PdfPageTileRect
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
+import com.lavacrafter.notes.ink.pdf.PdfRenderRequestClass
+import com.lavacrafter.notes.ink.pdf.PdfRenderScalePolicy
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotRequestStatus
 import com.lavacrafter.notes.ink.pdf.PdfSourceValidationStatus
+import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.PdfViewportWorkingSetPolicy
 import java.io.File
 import kotlin.math.ceil
@@ -109,6 +113,15 @@ class PageBackgroundRenderer(context: Context) {
         color = 0xFF757575.toInt()
         textSize = 22f
     }
+    private val loadingPdfPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xFFF3F4F6.toInt()
+    }
+    private val loadingPdfTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xFF8A8F98.toInt()
+        textSize = 18f
+    }
     private val templatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = 0xFFD7DCE1.toInt()
@@ -143,8 +156,10 @@ class PageBackgroundRenderer(context: Context) {
         val pageContent = state.pageLayout?.pageSpec(pageIndex)?.content
             ?: state.pageContentsByPageIndex[pageIndex]
         val coordinator = PdfRenderCoordinator.shared(applicationContext)
+        val bitmapDrawPass = coordinator?.acquireBitmapDrawPass()
 
-        drawPaperBackground(canvas, pageRect)
+        try {
+            drawPaperBackground(canvas, pageRect)
 
         pageContent?.background?.let { background ->
             drawPageTemplate(canvas, pageRect, background)
@@ -176,7 +191,18 @@ class PageBackgroundRenderer(context: Context) {
         val expectedWidth = pageContent.background.pdfSourceWidth ?: return
         val expectedHeight = pageContent.background.pdfSourceHeight ?: return
         when (coordinator.validateSource(identity, sourceFile, expectedWidth, expectedHeight)) {
-            PdfSourceValidationStatus.PENDING -> return
+            PdfSourceValidationStatus.PENDING -> {
+                drawRetainedOrLoadingPdf(
+                    canvas = canvas,
+                    pageRect = pageRect,
+                    visibleRect = visibleRect,
+                    coordinator = coordinator,
+                    viewportId = state.pdfViewportId,
+                    identity = identity,
+                    sourceFile = sourceFile,
+                )
+                return
+            }
             PdfSourceValidationStatus.INVALID -> {
                 drawUnreadablePdfPlaceholder(canvas, pageRect)
                 return
@@ -184,7 +210,7 @@ class PageBackgroundRenderer(context: Context) {
             PdfSourceValidationStatus.VALID -> Unit
         }
 
-        val requestedHighQualityScale = resolvedHighQualityRenderScale(state.renderScaleBucket ?: 1f)
+        val requestedHighQualityScale = PdfRenderScalePolicy.targetScale(state.renderScaleBucket ?: 1f)
         val workingSet = PdfViewportWorkingSetPolicy.resolve(
             visiblePageLocal = PdfPageTileRect(
                 visibleRect.left - pageRect.left,
@@ -211,6 +237,7 @@ class PageBackgroundRenderer(context: Context) {
             pageRect = pageRect,
             visibleRect = visibleRect,
             renderScale = resolvedHighQualityScale,
+            targetScale = workingSet.targetScale,
         ) ?: return
         if (!renderRequest.visible && !renderRequest.nearVisible) {
             return
@@ -227,7 +254,8 @@ class PageBackgroundRenderer(context: Context) {
             deferCacheMisses = state.deferCacheMisses,
         )
         val prefetchCenterPageIndex = resolvePrefetchCenterPageIndex(state, pageIndex)
-        if (prefetchCenterPageIndex == pageIndex) {
+        val shouldPrefetchNearbyPages = prefetchCenterPageIndex == pageIndex
+        if (shouldPrefetchNearbyPages) {
             coordinator.updateViewportContext(
                 noteId = noteId,
                 currentCanvasPageIndex = prefetchCenterPageIndex,
@@ -237,18 +265,6 @@ class PageBackgroundRenderer(context: Context) {
                 stableRenderScale = state.stableRenderScale,
                 generation = state.viewportGeneration,
                 viewportId = state.pdfViewportId,
-            )
-            prefetchMediumQualityWholePages(
-                state = state,
-                coordinator = coordinator,
-                noteId = noteId,
-                centerPageIndex = pageIndex,
-            )
-            prefetchLowQualityWholePages(
-                state = state,
-                coordinator = coordinator,
-                noteId = noteId,
-                centerPageIndex = pageIndex,
             )
         }
 
@@ -266,7 +282,11 @@ class PageBackgroundRenderer(context: Context) {
             viewportScaleUnsettled = state.viewportScaleUnsettled,
             policy = policy,
             visibleRect = visibleRect,
-            tileCount = if (policy.preferWholePageFallback) 0 else visibleRectTiles(pageRect, visibleRect, resolvedHighQualityScale, workingSet.tileSizePx).size,
+            tileCount = if (policy.mayRequestHighQualityViewportTiles) {
+                visibleRectTiles(pageRect, visibleRect, resolvedHighQualityScale, workingSet.tileSizePx).size
+            } else {
+                0
+            },
         )
 
         drawPdfPage(
@@ -280,6 +300,7 @@ class PageBackgroundRenderer(context: Context) {
             canvasPageIndex = pageIndex,
             visibleRect = visibleRect,
             scaleBucket = renderRequest.scaleBucket,
+            targetScaleBucket = renderRequest.targetScaleBucket,
             tileSizePx = workingSet.tileSizePx,
             viewportId = state.pdfViewportId,
             viewportGeneration = state.viewportGeneration,
@@ -290,6 +311,42 @@ class PageBackgroundRenderer(context: Context) {
             onCacheMissDeferred = state.onCacheMissDeferred,
             onPdfHighQualityCatchUpNeeded = state.onPdfHighQualityCatchUpNeeded,
         )
+        if (policy.mayRequestHighQualityViewportTiles) {
+            prefetchDirectionalHighQualityBand(
+                coordinator = coordinator,
+                noteId = noteId,
+                sourcePath = sourcePath,
+                sourceFile = sourceFile,
+                sourcePageIndex = pageContent.sourcePageIndex,
+                canvasPageIndex = pageIndex,
+                pageRect = pageRect,
+                visibleRect = visibleRect,
+                renderScale = renderRequest.scaleBucket,
+                targetScale = renderRequest.targetScaleBucket,
+                tileSizePx = workingSet.tileSizePx,
+                viewportId = state.pdfViewportId,
+                scrollDirection = state.scrollDirection,
+            )
+        }
+        if (shouldPrefetchNearbyPages) {
+            // Submit current viewport work before speculative nearby-page work so
+            // prefetch cannot occupy both render workers first.
+            prefetchMediumQualityWholePages(
+                state = state,
+                coordinator = coordinator,
+                noteId = noteId,
+                centerPageIndex = pageIndex,
+            )
+            prefetchLowQualityWholePages(
+                state = state,
+                coordinator = coordinator,
+                noteId = noteId,
+                centerPageIndex = pageIndex,
+            )
+        }
+        } finally {
+            bitmapDrawPass?.close()
+        }
     }
 
     private fun drawPdfPage(
@@ -303,6 +360,7 @@ class PageBackgroundRenderer(context: Context) {
         canvasPageIndex: Int,
         visibleRect: RectF,
         scaleBucket: Float,
+        targetScaleBucket: Float,
         tileSizePx: Int,
         viewportId: Long,
         viewportGeneration: Long,
@@ -326,6 +384,7 @@ class PageBackgroundRenderer(context: Context) {
                 pageRect = pageRect,
                 visibleRect = tileRect,
                 renderScale = scaleBucket,
+                targetScale = targetScaleBucket,
             )
         }
         coordinator.protectVisibleHighQualityRequests(
@@ -343,7 +402,7 @@ class PageBackgroundRenderer(context: Context) {
         )
         var currentHighQualityCoverage = highQualityRequests.associateWith(coordinator::resolveHighQualityCoverage)
         val leaseKey = PdfDisplayLeaseKey(viewportId, PdfPageIdentity(noteId, sourcePath, sourcePageIndex))
-        val sourceRevision = (sourceFile.length() * 31L) xor sourceFile.lastModified()
+        val sourceRevision = PdfSourceRevision.from(sourceFile)
         val previousLeaseKeys = pdfDisplayLeaseManager.current(leaseKey)
             ?.takeIf { it.sourceRevision == sourceRevision }
             ?.bitmapKeys
@@ -362,6 +421,31 @@ class PageBackgroundRenderer(context: Context) {
         val initialUncoveredRegions = initialPresentationCoverage.uncoveredRegions
             .ifEmpty { if (initialHighQualityComplete) emptyList() else listOf(visiblePageLocal) }
         var deferredCacheMissTriggered = false
+        var requestedHighQualityTiles = 0
+        if (policy.mayRequestHighQualityViewportTiles) {
+            highQualityRequests.forEach { request ->
+                val coverage = currentHighQualityCoverage.getValue(request)
+                val requestLimit = minOf(MAX_HIGH_QUALITY_REQUESTS_PER_DRAW, policy.maxHighQualityRequestsPerDraw)
+                if (coverage.uncoveredRegions.isEmpty() || highQualityRequestsThisFrame >= requestLimit) {
+                    return@forEach
+                }
+                val result = coordinator.requestSnapshot(request)
+                when (result.status) {
+                    PdfSnapshotRequestStatus.ENQUEUED -> {
+                        requestedHighQualityTiles += 1
+                        highQualityRequestsThisFrame += 1
+                    }
+                    PdfSnapshotRequestStatus.COOLDOWN -> {
+                        val retryDelayMs = ((result.retryAtUptimeMs ?: SystemClock.uptimeMillis()) - SystemClock.uptimeMillis())
+                            .coerceAtLeast(1L)
+                        onPdfHighQualityCatchUpNeeded?.invoke(retryDelayMs)
+                    }
+                    PdfSnapshotRequestStatus.CACHE_HIT,
+                    PdfSnapshotRequestStatus.IN_FLIGHT,
+                    PdfSnapshotRequestStatus.REJECTED -> Unit
+                }
+            }
+        }
         if (policy.preferWholePageFallback) {
             val fallbackResolution = if (initialHighQualityComplete) {
                 PdfFallbackResolution(null, PdfFallbackSource.NONE)
@@ -387,9 +471,12 @@ class PageBackgroundRenderer(context: Context) {
                     visibleRect = visibleRect,
                     uncoveredRegions = initialUncoveredRegions,
                 )
-            } else if (policy.shouldDeferCacheMisses) {
-                deferredCacheMissTriggered = true
-                onCacheMissDeferred?.invoke()
+            } else {
+                drawLoadingPdfCoverage(canvas, pageRect, visibleRect, initialUncoveredRegions)
+                if (policy.shouldDeferCacheMisses) {
+                    deferredCacheMissTriggered = true
+                    onCacheMissDeferred?.invoke()
+                }
             }
             drawHighQualityCoverage(initialPresentationCoverage.coveredRegions, canvas, pageRect, visibleRect)
             val completeTileCount = currentHighQualityCoverage.values.count { it.isComplete }
@@ -412,8 +499,8 @@ class PageBackgroundRenderer(context: Context) {
             )
             val catchUpReason = if (initialHighQualityComplete) null else policy.followUpCatchUpReason(
                 missingHighQualityTiles = overlayResult.missingTileCount,
-                requestedHighQualityTiles = 0,
-                maxHighQualityRequestsPerDraw = MAX_HIGH_QUALITY_REQUESTS_PER_DRAW,
+                requestedHighQualityTiles = requestedHighQualityTiles,
+                maxHighQualityRequestsPerDraw = policy.maxHighQualityRequestsPerDraw,
             )
             if (catchUpReason != null) {
                 onPdfHighQualityCatchUpNeeded?.invoke(0L)
@@ -427,10 +514,14 @@ class PageBackgroundRenderer(context: Context) {
                 missingHighQualityTiles = overlayResult.missingTileCount,
                 lowRequestCount = fallbackResolution.lowRequests,
                 mediumRequestCount = fallbackResolution.mediumRequests,
-                highRequestCount = 0,
+                highRequestCount = requestedHighQualityTiles,
                 highQualitySkipReason = policy.highQualitySkipReason,
                 catchUpReason = catchUpReason,
                 cacheMissDeferred = deferredCacheMissTriggered,
+                viewportGeneration = viewportGeneration,
+                historyFrameId = historyFrameId,
+                targetScale = targetScaleBucket,
+                effectiveScale = scaleBucket,
             )
             return
         }
@@ -459,37 +550,19 @@ class PageBackgroundRenderer(context: Context) {
                 visibleRect = visibleRect,
                 uncoveredRegions = initialUncoveredRegions,
             )
-        } else if (policy.shouldDeferCacheMisses) {
-            deferredCacheMissTriggered = true
-            onCacheMissDeferred?.invoke()
+        } else {
+            drawLoadingPdfCoverage(canvas, pageRect, visibleRect, initialUncoveredRegions)
+            if (policy.shouldDeferCacheMisses) {
+                deferredCacheMissTriggered = true
+                onCacheMissDeferred?.invoke()
+            }
         }
         val wholePageFallbackKey = fallbackResolution.snapshot?.cacheKey?.takeIf { it.isWholePage }
 
-        var requestedHighQualityTiles = 0
         var highQualityCacheHits = 0
         var missingHighQualityTiles = 0
         highQualityRequests.forEach { request ->
-            var highQualityCoverage = currentHighQualityCoverage.getValue(request)
-            val allowHighQualityRequest = policy.mayRequestHighQualityViewportTiles &&
-                highQualityCoverage.uncoveredRegions.isNotEmpty() &&
-                highQualityRequestsThisFrame < MAX_HIGH_QUALITY_REQUESTS_PER_DRAW
-            if (allowHighQualityRequest) {
-                val result = coordinator.requestSnapshot(request)
-                when (result.status) {
-                    PdfSnapshotRequestStatus.ENQUEUED -> {
-                        requestedHighQualityTiles += 1
-                        highQualityRequestsThisFrame += 1
-                    }
-                    PdfSnapshotRequestStatus.COOLDOWN -> {
-                        val retryDelayMs = ((result.retryAtUptimeMs ?: SystemClock.uptimeMillis()) - SystemClock.uptimeMillis()).coerceAtLeast(1L)
-                        onPdfHighQualityCatchUpNeeded?.invoke(retryDelayMs)
-                    }
-                    PdfSnapshotRequestStatus.CACHE_HIT,
-                    PdfSnapshotRequestStatus.IN_FLIGHT,
-                    PdfSnapshotRequestStatus.REJECTED -> Unit
-                }
-            }
-            highQualityCoverage = coordinator.resolveHighQualityCoverage(request)
+            val highQualityCoverage = coordinator.resolveHighQualityCoverage(request)
             currentHighQualityCoverage = currentHighQualityCoverage + (request to highQualityCoverage)
             if (highQualityCoverage.isComplete) {
                 highQualityCacheHits += 1
@@ -521,7 +594,7 @@ class PageBackgroundRenderer(context: Context) {
         val catchUpReason = if (finalHighQualityComplete) null else policy.followUpCatchUpReason(
             missingHighQualityTiles = missingHighQualityTiles,
             requestedHighQualityTiles = requestedHighQualityTiles,
-            maxHighQualityRequestsPerDraw = MAX_HIGH_QUALITY_REQUESTS_PER_DRAW,
+            maxHighQualityRequestsPerDraw = policy.maxHighQualityRequestsPerDraw,
         )
         if (catchUpReason != null) {
             onPdfHighQualityCatchUpNeeded?.invoke(0L)
@@ -539,6 +612,110 @@ class PageBackgroundRenderer(context: Context) {
             highQualitySkipReason = if (missingHighQualityTiles > 0) policy.highQualitySkipReason else null,
             catchUpReason = catchUpReason,
             cacheMissDeferred = deferredCacheMissTriggered,
+            viewportGeneration = viewportGeneration,
+            historyFrameId = historyFrameId,
+            targetScale = targetScaleBucket,
+            effectiveScale = scaleBucket,
+        )
+    }
+
+    private fun prefetchDirectionalHighQualityBand(
+        coordinator: PdfRenderCoordinator,
+        noteId: Long,
+        sourcePath: String,
+        sourceFile: File,
+        sourcePageIndex: Int,
+        canvasPageIndex: Int,
+        pageRect: RectF,
+        visibleRect: RectF,
+        renderScale: Float,
+        targetScale: Float,
+        tileSizePx: Int,
+        viewportId: Long,
+        scrollDirection: ScrollDirection,
+    ) {
+        val visiblePageLocal = PdfPageTileRect(
+            visibleRect.left - pageRect.left,
+            visibleRect.top - pageRect.top,
+            visibleRect.right - pageRect.left,
+            visibleRect.bottom - pageRect.top,
+        )
+        val band = PdfDirectionalHighPrefetchPolicy.resolveBand(
+            visiblePageLocal = visiblePageLocal,
+            pageBounds = PdfPageTileRect(0f, 0f, pageRect.width(), pageRect.height()),
+            scrollDirection = scrollDirection,
+        ) ?: return
+        val bandRect = RectF(
+            pageRect.left + band.left,
+            pageRect.top + band.top,
+            pageRect.left + band.right,
+            pageRect.top + band.bottom,
+        )
+        prioritizeHighQualityTiles(
+            visibleRectTiles(pageRect, bandRect, renderScale, tileSizePx),
+            bandRect,
+        ).asSequence()
+            .mapNotNull { tileRect ->
+                buildRenderRequest(
+                    canvasPageIndex = canvasPageIndex,
+                    noteId = noteId,
+                    sourcePath = sourcePath,
+                    sourceFile = sourceFile,
+                    viewportId = viewportId,
+                    sourcePageIndex = sourcePageIndex,
+                    pageRect = pageRect,
+                    visibleRect = tileRect,
+                    renderScale = renderScale,
+                    targetScale = targetScale,
+                    visible = false,
+                    requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
+                )
+            }
+            .take(2)
+            .forEach(coordinator::prefetch)
+    }
+
+    private fun drawRetainedOrLoadingPdf(
+        canvas: Canvas,
+        pageRect: RectF,
+        visibleRect: RectF,
+        coordinator: PdfRenderCoordinator,
+        viewportId: Long,
+        identity: PdfPageIdentity,
+        sourceFile: File,
+    ) {
+        val visiblePageLocal = PdfPageTileRect(
+            left = visibleRect.left - pageRect.left,
+            top = visibleRect.top - pageRect.top,
+            right = visibleRect.right - pageRect.left,
+            bottom = visibleRect.bottom - pageRect.top,
+        )
+        val lease = pdfDisplayLeaseManager.current(PdfDisplayLeaseKey(viewportId, identity))
+            ?.takeIf { it.sourceRevision == sourceRevision(sourceFile) }
+        val retainedWholePage = lease
+            ?.takeIf { it.quality != PdfRenderQuality.HIGH }
+            ?.let { coordinator.snapshotsForKeys(it.bitmapKeys).firstOrNull { snapshot -> snapshot.cacheKey.isWholePage } }
+        if (retainedWholePage != null) {
+            drawFallbackCoverage(
+                canvas = canvas,
+                snapshot = retainedWholePage,
+                pageRect = pageRect,
+                visibleRect = visibleRect,
+                uncoveredRegions = listOf(visiblePageLocal),
+            )
+            return
+        }
+        val coverage = lease?.let {
+            coordinator.resolveHighQualityCoverageFromKeys(visiblePageLocal, it.bitmapKeys)
+        }
+        if (coverage != null) {
+            drawHighQualityCoverage(coverage.coveredRegions, canvas, pageRect, visibleRect)
+        }
+        drawLoadingPdfCoverage(
+            canvas = canvas,
+            pageRect = pageRect,
+            visibleRect = visibleRect,
+            uncoveredRegions = coverage?.uncoveredRegions ?: listOf(visiblePageLocal),
         )
     }
 
@@ -624,7 +801,7 @@ class PageBackgroundRenderer(context: Context) {
                 },
                 scaleBucket = scaleBucket,
                 sceneGeneration = sceneGeneration,
-                sourceRevision = (sourceFile.length() * 31L) xor sourceFile.lastModified(),
+                sourceRevision = PdfSourceRevision.from(sourceFile),
                 coverageRegion = visiblePageLocal,
                 bitmapKeys = if (highQualityComplete) highQualityKeys else setOfNotNull(fallbackResolution.snapshot?.cacheKey),
                 isComplete = highQualityComplete || fallbackResolution.snapshot != null,
@@ -990,6 +1167,9 @@ class PageBackgroundRenderer(context: Context) {
         pageRect: RectF,
         visibleRect: RectF,
         renderScale: Float,
+        targetScale: Float = renderScale,
+        visible: Boolean = true,
+        requestClass: PdfRenderRequestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
     ): PdfRenderRequest? {
         val rawPageLocalLeft = visibleRect.left - pageRect.left
         val rawPageLocalTop = visibleRect.top - pageRect.top
@@ -1022,8 +1202,10 @@ class PageBackgroundRenderer(context: Context) {
             heightPx = heightPx,
             quality = PdfRenderQuality.HIGH,
             scaleBucket = renderScale,
-            visible = true,
+            targetScaleBucket = targetScale,
+            visible = visible,
             nearVisible = true,
+            requestClass = requestClass,
             isWholePage = false,
             offsetX = offsetX,
             offsetY = offsetY,
@@ -1045,7 +1227,11 @@ class PageBackgroundRenderer(context: Context) {
         visible: Boolean,
         nearVisible: Boolean,
     ): PdfRenderRequest {
-        val renderScale = LOW_QUALITY_WHOLE_PAGE_SCALE
+        val renderSize = PdfRenderScalePolicy.fitWholePage(
+            pageWidthPoints = pageRect.width(),
+            pageHeightPoints = pageRect.height(),
+            requestedScale = LOW_QUALITY_WHOLE_PAGE_SCALE,
+        )
         return PdfRenderRequest(
             identity = PdfPageIdentity(
                 noteId = noteId,
@@ -1054,16 +1240,17 @@ class PageBackgroundRenderer(context: Context) {
             ),
             sourceFile = sourceFile,
             canvasPageIndex = canvasPageIndex,
-            widthPx = (pageRect.width() * renderScale).roundToInt().coerceAtLeast(1),
-            heightPx = (pageRect.height() * renderScale).roundToInt().coerceAtLeast(1),
+            widthPx = renderSize.widthPx,
+            heightPx = renderSize.heightPx,
             quality = PdfRenderQuality.LOW,
-            scaleBucket = renderScale,
+            scaleBucket = renderSize.scale,
             visible = visible,
             nearVisible = nearVisible,
             isWholePage = true,
             nativeWidthPoints = pageRect.width().roundToInt(),
             nativeHeightPoints = pageRect.height().roundToInt(),
             viewportId = viewportId,
+            requestClass = if (visible) PdfRenderRequestClass.VISIBLE_FALLBACK else PdfRenderRequestClass.NEARBY_PREFETCH,
         )
     }
 
@@ -1078,7 +1265,11 @@ class PageBackgroundRenderer(context: Context) {
         visible: Boolean,
         nearVisible: Boolean,
     ): PdfRenderRequest {
-        val renderScale = MEDIUM_QUALITY_WHOLE_PAGE_SCALE
+        val renderSize = PdfRenderScalePolicy.fitWholePage(
+            pageWidthPoints = pageRect.width(),
+            pageHeightPoints = pageRect.height(),
+            requestedScale = MEDIUM_QUALITY_WHOLE_PAGE_SCALE,
+        )
         return PdfRenderRequest(
             identity = PdfPageIdentity(
                 noteId = noteId,
@@ -1087,16 +1278,17 @@ class PageBackgroundRenderer(context: Context) {
             ),
             sourceFile = sourceFile,
             canvasPageIndex = canvasPageIndex,
-            widthPx = (pageRect.width() * renderScale).roundToInt().coerceAtLeast(1),
-            heightPx = (pageRect.height() * renderScale).roundToInt().coerceAtLeast(1),
+            widthPx = renderSize.widthPx,
+            heightPx = renderSize.heightPx,
             quality = PdfRenderQuality.MEDIUM,
-            scaleBucket = renderScale,
+            scaleBucket = renderSize.scale,
             visible = visible,
             nearVisible = nearVisible,
             isWholePage = true,
             nativeWidthPoints = pageRect.width().roundToInt(),
             nativeHeightPoints = pageRect.height().roundToInt(),
             viewportId = viewportId,
+            requestClass = if (visible) PdfRenderRequestClass.VISIBLE_FALLBACK else PdfRenderRequestClass.NEARBY_PREFETCH,
         )
     }
 
@@ -1141,6 +1333,38 @@ class PageBackgroundRenderer(context: Context) {
         canvas.drawText("PDF unavailable", pageRect.left + 20f, pageRect.top + 40f, unavailablePdfTextPaint)
     }
 
+    private fun drawLoadingPdfCoverage(
+        canvas: Canvas,
+        pageRect: RectF,
+        visibleRect: RectF,
+        uncoveredRegions: List<PdfPageTileRect>,
+    ) {
+        var labelDrawn = false
+        uncoveredRegions.forEach { region ->
+            val destinationRect = RectF(
+                pageRect.left + region.left,
+                pageRect.top + region.top,
+                pageRect.left + region.right,
+                pageRect.top + region.bottom,
+            )
+            if (!destinationRect.intersect(visibleRect)) return@forEach
+            canvas.drawRect(destinationRect, loadingPdfPaint)
+            if (!labelDrawn && destinationRect.width() >= 120f && destinationRect.height() >= 40f) {
+                canvas.drawText(
+                    "Loading PDF…",
+                    destinationRect.left + 16f,
+                    destinationRect.top + 28f,
+                    loadingPdfTextPaint,
+                )
+                labelDrawn = true
+            }
+        }
+    }
+
+    private fun sourceRevision(sourceFile: File): PdfSourceRevision {
+        return PdfSourceRevision.from(sourceFile)
+    }
+
     private fun drawPageTemplate(canvas: Canvas, pageRect: RectF, background: PageBackgroundData) {
         val spacing = background.params["spacingPx"]?.toFloatOrNull()?.coerceIn(8f, 256f) ?: 32f
         when (background.kind) {
@@ -1177,22 +1401,6 @@ class PageBackgroundRenderer(context: Context) {
             canvas.drawLine(pageRect.left, y, pageRect.right, y, templatePaint)
             y += spacing
         }
-    }
-
-    private fun bucketRenderScale(scale: Float): Float {
-        return (scale / RENDER_SCALE_STEP).roundToInt().coerceAtLeast(1) * RENDER_SCALE_STEP
-    }
-
-    private fun resolvedHighQualityRenderScale(scale: Float): Float {
-        val safeScale = scale.coerceAtLeast(0.001f)
-        val target = when {
-            safeScale < 0.75f -> 1.0f
-            safeScale < 1.25f -> 1.25f
-            safeScale < 2f -> 1.5f
-            safeScale < 3f -> 1.75f
-            else -> safeScale
-        }
-        return bucketRenderScale(target)
     }
 
     private fun bucketRenderScaleDown(scale: Float): Float {
@@ -1232,14 +1440,14 @@ class PageBackgroundRenderer(context: Context) {
         visibleRect: RectF,
         tileCount: Int,
     ) {
-        if (!BuildConfig.DEBUG) {
+        if (!BuildConfig.DEBUG || !Log.isLoggable(TAG, Log.DEBUG)) {
             return
         }
         val pageKey = "$noteId|$sourcePath|$sourcePageIndex"
-        val highRequestMode = if (policy.preferWholePageFallback) {
+        val highRequestMode = if (policy.mayRequestHighQualityViewportTiles) {
+            if (policy.preferWholePageFallback) "request-limited-visible-tiles" else "request-visible-tiles"
+        } else if (policy.preferWholePageFallback) {
             "disabled"
-        } else if (policy.mayRequestHighQualityViewportTiles) {
-            "request-visible-tiles"
         } else {
             "peek-only"
         }
@@ -1290,8 +1498,12 @@ class PageBackgroundRenderer(context: Context) {
         highQualitySkipReason: String?,
         catchUpReason: String?,
         cacheMissDeferred: Boolean,
+        viewportGeneration: Long,
+        historyFrameId: Long,
+        targetScale: Float,
+        effectiveScale: Float,
     ) {
-        if (!BuildConfig.DEBUG) {
+        if (!BuildConfig.DEBUG || !Log.isLoggable(TAG, Log.DEBUG)) {
             return
         }
         val pageKey = "$noteId|$sourcePath|$sourcePageIndex|outcome"
@@ -1312,6 +1524,10 @@ class PageBackgroundRenderer(context: Context) {
             highQualitySkipReason.orEmpty(),
             catchUpReason.orEmpty(),
             cacheMissDeferred,
+            viewportGeneration,
+            historyFrameId,
+            targetScale,
+            effectiveScale,
         ).joinToString("|")
         if (lastPdfDrawOutcomeSignatureByPage[pageKey] == signature) {
             return
@@ -1319,7 +1535,7 @@ class PageBackgroundRenderer(context: Context) {
         lastPdfDrawOutcomeSignatureByPage[pageKey] = signature
         Log.d(
             TAG,
-            "pdfDrawResult noteId=$noteId page=$sourcePageIndex outcome=$outcome fallbackSource=${fallbackSource.logValue} highCacheHits=$highQualityCacheHits missingHighTiles=$missingHighQualityTiles lowRequests=$lowRequestCount mediumRequests=$mediumRequestCount highRequests=$highRequestCount highSkipReason=$highQualitySkipReason catchUpReason=$catchUpReason cacheMissDeferred=$cacheMissDeferred"
+            "pdfDrawResult noteId=$noteId page=$sourcePageIndex viewportGeneration=$viewportGeneration historyFrameId=$historyFrameId targetScale=$targetScale effectiveScale=$effectiveScale outcome=$outcome fallbackSource=${fallbackSource.logValue} highCacheHits=$highQualityCacheHits missingHighTiles=$missingHighQualityTiles lowRequests=$lowRequestCount mediumRequests=$mediumRequestCount highRequests=$highRequestCount highSkipReason=$highQualitySkipReason catchUpReason=$catchUpReason cacheMissDeferred=$cacheMissDeferred"
         )
     }
 

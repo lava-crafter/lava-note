@@ -1368,13 +1368,13 @@ class HistoryCanvasView : View {
         pdfZoomingOutActive: Boolean,
         viewportScaleUnsettled: Boolean,
     ): List<Int> {
-        if (effectiveInteracting || isFastScrolling || pdfZoomingOutActive || viewportScaleUnsettled) {
+        if (pdfZoomingOutActive || viewportScaleUnsettled) {
             return emptyList()
         }
         val layout = pageLayout ?: return emptyList()
         val currentViewportRect = viewportRect ?: return emptyList()
         val viewportCenterY = currentViewportRect.centerY()
-        return layout.visiblePageSpecs(currentViewportRect)
+        val sortedVisiblePages = layout.visiblePageSpecs(currentViewportRect)
             .mapNotNull { pageSpec ->
                 val pageRect = layout.pageRect(pageSpec)
                 val overlapHeight = (kotlin.math.min(pageRect.bottom, currentViewportRect.bottom) - kotlin.math.max(pageRect.top, currentViewportRect.top)).coerceAtLeast(0f)
@@ -1396,6 +1396,11 @@ class HistoryCanvasView : View {
                     .thenBy { it.centerOffset }
             )
             .map { it.pageIndex }
+        return if (effectiveInteracting || isFastScrolling) {
+            sortedVisiblePages.take(1)
+        } else {
+            sortedVisiblePages
+        }
     }
 
     private fun logPdfRenderStateIfNeeded(

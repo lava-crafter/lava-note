@@ -26,7 +26,7 @@ class PdfRenderCoordinatorBudgetTest {
 
 
     @Test
-    fun viewportWorkingSetFitsHighQualityShareByReducingTileOrScale() {
+    fun viewportWorkingSetKeepsTargetScaleWhenBudgetShareIsExceeded() {
         val result = PdfViewportWorkingSetPolicy.resolve(
             visiblePageLocal = PdfPageTileRect(0f, 0f, 1600f, 2560f),
             pageWidthPoints = 1600f,
@@ -38,8 +38,10 @@ class PdfRenderCoordinatorBudgetTest {
         )
 
         assertTrue(result.tileSizePx in setOf(1024, 768, 512, 256))
-        assertTrue(result.renderScale <= 4f)
-        assertTrue(result.estimatedBytes <= 20L * 1024L * 1024L)
+        assertEquals(4f, result.targetScale, 0f)
+        assertEquals(4f, result.renderScale, 0f)
+        assertTrue(result.exceedsBudgetShare)
+        assertTrue(result.estimatedBytes > 20L * 1024L * 1024L)
     }
 
     @Test

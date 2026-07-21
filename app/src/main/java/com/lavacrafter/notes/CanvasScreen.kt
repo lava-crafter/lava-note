@@ -109,7 +109,6 @@ import com.lavacrafter.notes.canvas.page.CanvasNextPageRequest
 import com.lavacrafter.notes.canvas.page.rememberCanvasRoutePageActions
 import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.ink.*
-import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
 import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
 import com.lavacrafter.notes.canvas.eraseStrokesAt
@@ -448,9 +447,6 @@ internal fun CanvasScreen(
     }
 
     fun setHistoryCanvasInteracting(interacting: Boolean) {
-        if (interacting) {
-            PdfRenderCoordinator.shared(context)?.cancelViewportHighQualityWork(noteId)
-        }
         pageBackgroundCanvasViewRef.value?.setInteracting(interacting)
         historyCanvasViewRef.value?.setInteracting(interacting)
         if (!interacting) {

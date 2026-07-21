@@ -90,9 +90,11 @@ internal object PdfPageTilePlanner {
 }
 
 internal data class PdfViewportWorkingSet(
+    val targetScale: Float,
     val renderScale: Float,
     val tileSizePx: Int,
     val estimatedBytes: Long,
+    val exceedsBudgetShare: Boolean,
 )
 
 internal object PdfViewportWorkingSetPolicy {
@@ -116,15 +118,23 @@ internal object PdfViewportWorkingSetPolicy {
         val requestedScale = requestedRenderScale.coerceAtLeast(0.001f)
         candidateTileSizes.forEach { edge ->
             val bytes = estimateBytes(visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, edge)
-            if (bytes <= targetBytes) return PdfViewportWorkingSet(requestedScale, edge, bytes)
+            if (bytes <= targetBytes) {
+                return PdfViewportWorkingSet(requestedScale, requestedScale, edge, bytes, exceedsBudgetShare = false)
+            }
         }
 
         val minimumEdge = candidateTileSizes.last()
         val requestedBytes = estimateBytes(visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, minimumEdge)
-        val scaleRatio = kotlin.math.sqrt(targetBytes.toDouble() / requestedBytes.coerceAtLeast(1L)).toFloat()
-        val reducedScale = (requestedScale * scaleRatio).coerceIn(0.5f, requestedScale)
-        val reducedBytes = estimateBytes(visiblePageLocal, pageWidthPoints, pageHeightPoints, reducedScale, minimumEdge)
-        return PdfViewportWorkingSet(reducedScale, minimumEdge, reducedBytes)
+        // Visible coverage is a correctness target. Keep the requested display
+        // scale and let the cache evict older/non-visible tiles rather than
+        // permanently marking a lower-scale image as HIGH-complete.
+        return PdfViewportWorkingSet(
+            targetScale = requestedScale,
+            renderScale = requestedScale,
+            tileSizePx = minimumEdge,
+            estimatedBytes = requestedBytes,
+            exceedsBudgetShare = requestedBytes > targetBytes,
+        )
     }
 
     private fun estimateBytes(
@@ -164,6 +174,7 @@ internal object PdfPageTileCoverageResolver {
         val eligibleCandidates = candidates.asSequence()
             .filter { key ->
                 key.identity == target.identity &&
+                    key.sourceRevision == target.sourceRevision &&
                     key.quality == PdfRenderQuality.HIGH &&
                     !key.isWholePage &&
                     key.scaleBucket >= target.scaleBucket

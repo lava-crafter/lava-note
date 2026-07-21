@@ -74,8 +74,38 @@ class PdfRenderQueuePolicyTest {
         assertEquals(setOf(12f, 13f), dropped.map { it.distanceToViewport }.toSet())
     }
 
-    private fun job(quality: PdfRenderQuality = PdfRenderQuality.LOW, priority: Int = 1, generation: Long = 0, distance: Float = 0f, directionBias: Int = 0, isWholePage: Boolean = false, visible: Boolean = true) = PdfRenderJob(
-        PdfRenderRequest(PdfPageIdentity(1L, "doc.pdf", 0), File("/tmp/doc.pdf"), canvasPageIndex = 0, widthPx = 1, heightPx = 1, quality = quality, scaleBucket = 1f, visible = visible, nearVisible = true, isWholePage = isWholePage),
+    @Test
+    fun onlyOnePurePrefetchMayUseTheTwoRenderSlots() {
+        assertTrue(PdfRenderQueuePolicy.canLaunch(PdfRenderRequestClass.NEARBY_PREFETCH, activePrefetchCount = 0))
+        assertFalse(PdfRenderQueuePolicy.canLaunch(PdfRenderRequestClass.NEARBY_PREFETCH, activePrefetchCount = 1))
+        assertTrue(PdfRenderQueuePolicy.canLaunch(PdfRenderRequestClass.VISIBLE_FOREGROUND, activePrefetchCount = 1))
+        assertTrue(PdfRenderQueuePolicy.canLaunch(PdfRenderRequestClass.VISIBLE_FALLBACK, activePrefetchCount = 1))
+    }
+
+    @Test
+    fun viewportCancellationDoesNotAffectAnotherViewport() {
+        val first = job(quality = PdfRenderQuality.HIGH, viewportId = 11L)
+        val second = job(quality = PdfRenderQuality.HIGH, viewportId = 22L)
+
+        assertTrue(PdfRenderQueuePolicy.matchesViewportCancellation(first, noteId = 1L, viewportId = 11L, includeForeground = true))
+        assertFalse(PdfRenderQueuePolicy.matchesViewportCancellation(second, noteId = 1L, viewportId = 11L, includeForeground = true))
+    }
+
+    @Test
+    fun prefetchOnlyCancellationKeepsForegroundWork() {
+        val foreground = job(quality = PdfRenderQuality.HIGH, viewportId = 11L)
+        val prefetch = job(
+            quality = PdfRenderQuality.HIGH,
+            viewportId = 11L,
+            requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
+        )
+
+        assertFalse(PdfRenderQueuePolicy.matchesViewportCancellation(foreground, 1L, 11L, includeForeground = false))
+        assertTrue(PdfRenderQueuePolicy.matchesViewportCancellation(prefetch, 1L, 11L, includeForeground = false))
+    }
+
+    private fun job(quality: PdfRenderQuality = PdfRenderQuality.LOW, priority: Int = 1, generation: Long = 0, distance: Float = 0f, directionBias: Int = 0, isWholePage: Boolean = false, visible: Boolean = true, viewportId: Long = 0L, requestClass: PdfRenderRequestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND) = PdfRenderJob(
+        PdfRenderRequest(PdfPageIdentity(1L, "doc.pdf", 0), File("/tmp/doc.pdf"), canvasPageIndex = 0, widthPx = 1, heightPx = 1, quality = quality, scaleBucket = 1f, visible = visible, nearVisible = true, isWholePage = isWholePage, viewportId = viewportId, requestClass = requestClass),
         priority, generation, distance, directionBias, 0L,
     )
 }

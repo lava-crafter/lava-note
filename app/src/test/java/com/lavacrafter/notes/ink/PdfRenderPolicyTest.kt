@@ -25,7 +25,7 @@ class PdfRenderPolicyTest {
     }
 
     @Test
-    fun interactingViewportDisablesHighQualityRequests() {
+    fun interactingViewportAllowsOneVisibleHighQualityRequest() {
         val policy = PdfRenderPolicy.resolve(
             isInteracting = true,
             isFastScrolling = false,
@@ -37,9 +37,10 @@ class PdfRenderPolicyTest {
         )
 
         assertTrue(policy.preferWholePageFallback)
-        assertFalse(policy.mayRequestHighQualityViewportTiles)
-        assertTrue(policy.shouldOnlyPeekHighQualityCache)
-        assertEquals("interacting", policy.highQualitySkipReason)
+        assertTrue(policy.mayRequestHighQualityViewportTiles)
+        assertFalse(policy.shouldOnlyPeekHighQualityCache)
+        assertEquals(1, policy.maxHighQualityRequestsPerDraw)
+        assertEquals("interacting_limited", policy.highQualitySkipReason)
     }
 
     @Test
