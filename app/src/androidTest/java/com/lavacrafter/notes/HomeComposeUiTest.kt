@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -31,7 +32,7 @@ class HomeComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText(note.title)
+        composeRule.onNodeWithTag("note-card:0")
             .assertIsDisplayed()
             .assertHasClickAction()
             .performClick()

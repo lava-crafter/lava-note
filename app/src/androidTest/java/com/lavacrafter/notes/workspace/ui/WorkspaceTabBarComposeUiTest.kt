@@ -6,7 +6,9 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -84,6 +86,57 @@ class WorkspaceTabBarComposeUiTest {
         composeRule.runOnIdle {
             assertEquals(secondTab, activatedTab)
             assertEquals(firstTab, closedTab)
+        }
+    }
+
+    @Test
+    fun longPressUsesStableDebugTagAndDispatchesDuplicate() {
+        val workspaceId = WorkspaceId("workspace")
+        val firstTabId = TabId("first")
+        val secondTabId = TabId("second")
+        var duplicated: WorkspaceTabRef? = null
+        val state = WorkspaceState(
+            workspaceId = workspaceId,
+            tabs = mapOf(
+                firstTabId to WorkspaceTabState(firstTabId, 1L, "First note"),
+                secondTabId to WorkspaceTabState(secondTabId, 2L, "Second note"),
+            ),
+            documents = mapOf(
+                1L to WorkspaceDocument(1L, "First note"),
+                2L to WorkspaceDocument(2L, "Second note"),
+            ),
+            panes = mapOf(
+                ROOT_PANE_ID to WorkspacePaneState(ROOT_PANE_ID, listOf(firstTabId, secondTabId), firstTabId),
+            ),
+        )
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceTabBar(
+                    state = state,
+                    managerState = WorkspaceManagerState(workspaceId, mapOf(workspaceId to state)),
+                    collapsed = false,
+                    onActivate = {},
+                    onClose = {},
+                    onDuplicate = { duplicated = it },
+                    onTabDragStart = { _, _, _ -> },
+                    onTabDrag = {},
+                    onTabDragEnd = {},
+                    onTabDragCancel = {},
+                    onCollapsedChange = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("workspace-tab:first").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            up()
+        }
+        composeRule.onNodeWithText("Duplicate").assertIsDisplayed().performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(firstTabId, duplicated?.tabId)
         }
     }
 }

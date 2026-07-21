@@ -116,6 +116,10 @@ import com.lavacrafter.notes.canvas.eraseStrokesAt
 import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
 import com.lavacrafter.notes.model.*
 import com.lavacrafter.notes.workspace.ReadingPageViewportState
+import com.lavacrafter.notes.workspace.ReadingPageBounds
+import com.lavacrafter.notes.workspace.ReadingViewportPolicy
+import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.automation.AutomationTags
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
@@ -972,24 +976,25 @@ internal fun CanvasScreen(
                 canvasUiState.updateViewport(PreciseViewportPosition(restored.scale, restored.originX, restored.originY))
                 return
             }
-            val fitScale = minOf(maxWidth / spec.widthPx, maxHeight / spec.heightPx).coerceAtLeast(0.001f)
-            val horizontalMarginDocument = (maxWidth / fitScale - spec.widthPx) * 0.5
-            val verticalMarginDocument = (maxHeight / fitScale - spec.heightPx) * 0.5
-            val viewport = ReadingPageViewportState(
+            val viewport = ReadingViewportPolicy.fit(
                 pageId = spec.pageId,
-                scale = fitScale,
-                originX = layout.pageLeft(spec) - horizontalMarginDocument,
-                originY = spec.topPx - verticalMarginDocument,
-                fitMode = true,
+                bounds = ReadingPageBounds(
+                    left = layout.pageLeft(spec).toDouble(),
+                    top = spec.topPx.toDouble(),
+                    right = (layout.pageLeft(spec) + spec.widthPx).toDouble(),
+                    bottom = (spec.topPx + spec.heightPx).toDouble(),
+                ),
+                viewportWidthPx = maxWidth,
+                viewportHeightPx = maxHeight,
             )
             readingViewports[spec.pageId] = viewport
             onReadingViewportChanged(viewport)
             readingPageIndex = spec.index
             canvasUiState.updateViewport(
                 PreciseViewportPosition(
-                    scale = fitScale,
+                    scale = viewport.scale,
                     screenOriginDocumentX = viewport.originX,
-                    screenOriginDocumentY = spec.topPx - verticalMarginDocument,
+                    screenOriginDocumentY = viewport.originY,
                 )
             )
         }
@@ -1849,44 +1854,43 @@ internal fun CanvasScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .automationTag(AutomationTags.readingSurface)
                         .pointerInput(readingPageIndex, pageCount, pageLayout?.renderSignature) {
                             detectTransformGestures { centroid, pan, zoom, _ ->
                                 val layout = pageLayout ?: return@detectTransformGestures
                                 val spec = layout.pageSpec(readingPageIndex) ?: return@detectTransformGestures
                                 val rect = layout.pageRect(spec)
-                                val oldScale = currentCanvasScale().coerceAtLeast(0.001f)
-                                val fitScale = minOf(maxWidth / spec.widthPx, maxHeight / spec.heightPx).coerceAtLeast(0.001f)
-                                val newScale = (oldScale * zoom).coerceIn(fitScale, fitScale * 8f)
-                                val visibleWidth = maxWidth / newScale
-                                val visibleHeight = maxHeight / newScale
-                                val proposedX = preciseScreenOriginDocumentX + centroid.x / oldScale - centroid.x / newScale - pan.x / newScale
-                                val proposedY = preciseScreenOriginDocumentY + centroid.y / oldScale - centroid.y / newScale - pan.y / newScale
-                                val minX = if (rect.width() <= visibleWidth) rect.left - (visibleWidth - rect.width()) * 0.5f else rect.left
-                                val maxX = if (rect.width() <= visibleWidth) minX else rect.right - visibleWidth
-                                val minY = if (rect.height() <= visibleHeight) rect.top - (visibleHeight - rect.height()) * 0.5f else rect.top
-                                val maxY = if (rect.height() <= visibleHeight) minY else rect.bottom - visibleHeight
-                                val atLeftEdge = preciseScreenOriginDocumentX <= minX + 0.5
-                                val atRightEdge = preciseScreenOriginDocumentX >= maxX - 0.5
-                                val edgeDirection = when {
-                                    atLeftEdge && pan.x > 0f -> -1
-                                    atRightEdge && pan.x < 0f -> 1
-                                    else -> 0
-                                }
-                                readingEdgeDragPx = if (edgeDirection == 0 || zoom != 1f) 0f else readingEdgeDragPx + kotlin.math.abs(pan.x)
-                                if (readingEdgeDragPx >= with(density) { 72.dp.toPx() }) {
-                                    val next = readingPageIndex + edgeDirection
-                                    readingEdgeDragPx = 0f
+                                val transform = ReadingViewportPolicy.transform(
+                                    pageId = spec.pageId,
+                                    bounds = ReadingPageBounds(rect.left.toDouble(), rect.top.toDouble(), rect.right.toDouble(), rect.bottom.toDouble()),
+                                    currentScale = currentCanvasScale(),
+                                    currentOriginX = preciseScreenOriginDocumentX,
+                                    currentOriginY = preciseScreenOriginDocumentY,
+                                    viewportWidthPx = maxWidth,
+                                    viewportHeightPx = maxHeight,
+                                    centroidX = centroid.x,
+                                    centroidY = centroid.y,
+                                    panX = pan.x,
+                                    panY = pan.y,
+                                    zoomFactor = zoom,
+                                )
+                                val edgeDrag = ReadingViewportPolicy.accumulateEdgeDrag(
+                                    accumulatedPx = readingEdgeDragPx,
+                                    currentOriginX = preciseScreenOriginDocumentX,
+                                    minOriginX = transform.minOriginX,
+                                    maxOriginX = transform.maxOriginX,
+                                    panX = pan.x,
+                                    zoomFactor = zoom,
+                                    thresholdPx = with(density) { 72.dp.toPx() },
+                                )
+                                readingEdgeDragPx = edgeDrag.accumulatedPx
+                                if (edgeDrag.pageDelta != 0) {
+                                    val next = readingPageIndex + edgeDrag.pageDelta
                                     if (next in 0 until pageCount) showReadingPage(next)
                                     else Toast.makeText(context, if (next < 0) "已经是第一页" else "已经是最后一页", Toast.LENGTH_SHORT).show()
                                     return@detectTransformGestures
                                 }
-                                val viewport = ReadingPageViewportState(
-                                    pageId = spec.pageId,
-                                    scale = newScale,
-                                    originX = proposedX.coerceIn(minX.toDouble(), maxX.toDouble()),
-                                    originY = proposedY.coerceIn(minY.toDouble(), maxY.toDouble()),
-                                    fitMode = newScale <= fitScale * 1.001f,
-                                )
+                                val viewport = transform.viewport
                                 readingViewports[spec.pageId] = viewport
                                 onReadingViewportChanged(viewport)
                                 canvasUiState.updateViewport(PreciseViewportPosition(viewport.scale, viewport.originX, viewport.originY))
@@ -1916,11 +1920,20 @@ internal fun CanvasScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Button(onClick = { setReadingMode(false) }) { Text("退出") }
-                                Text("${readingPageIndex + 1} / $pageCount", color = ComposeColor.White)
-                                FilledTonalButton(onClick = { showReadingPage(readingPageIndex, forceFit = true) }) { Text("适配页面") }
-                                Button(onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) }) { Text("上一页") }
-                                Button(onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) }) { Text("下一页") }
+                                Button(onClick = { setReadingMode(false) }, modifier = Modifier.automationTag(AutomationTags.readingExit)) { Text("退出") }
+                                Text("${readingPageIndex + 1} / $pageCount", color = ComposeColor.White, modifier = Modifier.automationTag(AutomationTags.readingPageIndicator))
+                                FilledTonalButton(
+                                    onClick = { showReadingPage(readingPageIndex, forceFit = true) },
+                                    modifier = Modifier.automationTag(AutomationTags.readingFit),
+                                ) { Text("适配页面") }
+                                Button(
+                                    onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
+                                    modifier = Modifier.automationTag(AutomationTags.readingPrevious),
+                                ) { Text("上一页") }
+                                Button(
+                                    onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
+                                    modifier = Modifier.automationTag(AutomationTags.readingNext),
+                                ) { Text("下一页") }
                             }
                         }
                     }
@@ -2058,7 +2071,7 @@ internal fun CanvasScreen(
                         readingControlsVisible = true
                         showReadingPage(currentPageIndex)
                     },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp).automationTag(AutomationTags.readingEnter),
                 ) { Text("阅读") }
             }
             selectedMathEmbedWidget?.let { embedWidget ->

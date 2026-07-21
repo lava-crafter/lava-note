@@ -93,4 +93,31 @@ class LibraryRepositoryTest {
         assertEquals(null, database.noteDao().getNoteById(noteId))
         assertFalse(fileStore.noteDir(noteId).exists())
     }
+
+    @Test
+    fun folderNamesUseUnicodeCodePointLimit() = runBlocking {
+        val thirtyEmoji = "😀".repeat(30)
+        val thirtyOneEmoji = "😀".repeat(31)
+
+        repository.addFolder(thirtyEmoji)
+        repository.addFolder(thirtyOneEmoji)
+
+        assertEquals(listOf(thirtyEmoji), database.noteDao().getAllFoldersSnapshot().map { it.name })
+    }
+
+    @Test
+    fun folderDepthStopsAtTenLevels() = runBlocking {
+        var parentId: Long? = null
+        repeat(11) { index ->
+            repository.addFolder("Level ${index + 1}", parentId)
+            parentId = database.noteDao().getAllFoldersSnapshot()
+                .firstOrNull { it.name == "Level ${index + 1}" }
+                ?.id
+                ?: parentId
+        }
+
+        val folders = database.noteDao().getAllFoldersSnapshot()
+        assertEquals(10, folders.size)
+        assertFalse(folders.any { it.name == "Level 11" })
+    }
 }

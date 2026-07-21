@@ -16,6 +16,7 @@ limitations under the License.
 
 import com.android.build.api.dsl.ApplicationExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.gradle.api.tasks.Exec
 import java.io.File
 import java.util.Properties
 
@@ -52,6 +53,8 @@ extensions.configure<ApplicationExtension> {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunnerArguments["clearPackageData"] = "true"
 
         ndk {
             abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -66,6 +69,11 @@ extensions.configure<ApplicationExtension> {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions {
+        animationsDisabled = true
+        execution = "ANDROIDX_TEST_ORCHESTRATOR"
     }
 
     packaging {
@@ -150,9 +158,62 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.15.1")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test:rules:1.7.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
+    androidTestImplementation("androidx.test.espresso:espresso-intents:3.7.0")
+    androidTestImplementation("androidx.room:room-testing:$roomVersion")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestUtil("androidx.test:orchestrator:1.6.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+tasks.register("verifyFast") {
+    group = "verification"
+    description = "Runs deterministic tests, Android-test compilation, and debug dex packaging."
+    dependsOn("testDebugUnitTest", "compileDebugAndroidTestKotlin", "assembleDebug")
+}
+
+tasks.register("verifyStatic") {
+    group = "verification"
+    description = "Runs Android lint separately from the green fast verification gate."
+    dependsOn("lintDebug")
+}
+
+tasks.register("verifyDevice") {
+    group = "verification"
+    description = "Runs instrumented tests on all connected Android devices."
+    dependsOn("connectedDebugAndroidTest")
+}
+
+tasks.register<Exec>("deviceAcceptance") {
+    group = "verification"
+    description = "Builds and runs debug-only real-device acceptance tests with automatic artifacts."
+    dependsOn("assembleDebug", "assembleDebugAndroidTest")
+    val serial = providers.gradleProperty("serial")
+    val suite = providers.gradleProperty("suite").orElse("smoke")
+    val guidedStylus = providers.gradleProperty("guidedStylus").map(String::toBoolean).orElse(false)
+    val arguments = mutableListOf(
+        "python3",
+        rootProject.file("tools/device-test/run.py").absolutePath,
+        "--suite",
+        suite.get(),
+    )
+    serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
+    if (guidedStylus.get()) arguments += "--guided-stylus"
+    commandLine(arguments)
+}
+
+tasks.register<Exec>("verifyReleaseIsolation") {
+    group = "verification"
+    description = "Verifies that debug automation code and semantic markers are absent from release."
+    dependsOn("assembleRelease")
+    commandLine(
+        "python3",
+        rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
+        layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath,
+    )
 }

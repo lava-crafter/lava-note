@@ -41,6 +41,8 @@ import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
 import com.lavacrafter.notes.workspace.WorkspaceManagerState
 import com.lavacrafter.notes.workspace.leafPaneIdsInVisualOrder
+import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.automation.AutomationTags
 
 private val workspaceTabPaneColors = listOf(Color(0xFF4EA3FF), Color(0xFFFF8A4E), Color(0xFF70D68C))
 
@@ -119,6 +121,7 @@ internal fun WorkspaceTabBar(
                 Row(
                     modifier = Modifier
                         .widthIn(min = 100.dp, max = 210.dp)
+                        .automationTag(AutomationTags.workspaceTab(tab.tabId.value))
                         .background(
                             when {
                                 focused -> color.copy(alpha = 0.35f)
@@ -165,7 +168,10 @@ internal fun WorkspaceTabBar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(title, maxLines = 1, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onClose(tab) }) {
+                    IconButton(
+                        onClick = { onClose(tab) },
+                        modifier = Modifier.automationTag(AutomationTags.workspaceTabClose(tab.tabId.value)),
+                    ) {
                         Icon(Icons.Default.Close, contentDescription = "关闭标签")
                     }
                 }

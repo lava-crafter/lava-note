@@ -35,6 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.automation.AutomationTags
 
 @Composable
 fun NoteGrid(
@@ -65,7 +67,10 @@ fun NoteGrid(
 fun NoteCard(note: NoteEntity, onClick: () -> Unit, onLongClick: () -> Unit) {
     val previewBitmap = remember(note.previewPath) { note.previewPath?.let(BitmapFactory::decodeFile) }
     ElevatedCard(
-        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .automationTag(AutomationTags.noteCard(note.id))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
         shape = MaterialTheme.shapes.medium,
     ) {

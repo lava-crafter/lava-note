@@ -6,6 +6,19 @@ import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.NoteLastSessionEntity
+import com.lavacrafter.notes.data.WorkspaceEntity
+import com.lavacrafter.notes.workspace.PaneDocumentViewState
+import com.lavacrafter.notes.workspace.ReadingPageViewportState
+import com.lavacrafter.notes.workspace.ROOT_PANE_ID
+import com.lavacrafter.notes.workspace.TabId
+import com.lavacrafter.notes.workspace.WorkspaceDocument
+import com.lavacrafter.notes.workspace.WorkspaceId
+import com.lavacrafter.notes.workspace.WorkspaceMetadata
+import com.lavacrafter.notes.workspace.WorkspacePaneState
+import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
+import com.lavacrafter.notes.workspace.WorkspaceState
+import com.lavacrafter.notes.workspace.WorkspaceTabState
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -249,6 +262,74 @@ class NoteLibraryBackupServiceTest {
         assertEquals(1, foldersAfterFailure.size)
         assertEquals("Existing", foldersAfterFailure.single().name)
         assertTrue(targetNotesRoot.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun backupRoundTripRemapsPinnedWorkspaceTabsAndLastSession() = runBlocking {
+        val sourceNoteId = sourceDatabase.noteDao().insertNote(
+            NoteEntity(title = "Workspace note", folderId = null, createdAt = 10L)
+        )
+        val sourceWorkspaceId = WorkspaceId("source-workspace")
+        val sourceTabId = TabId("source-tab")
+        val viewState = PaneDocumentViewState(
+            branchInitialized = true,
+            readingViewports = mapOf(
+                5L to ReadingPageViewportState(5L, 2.25f, 11.0, 22.0, fitMode = false)
+            ),
+        )
+        val workspace = WorkspaceState(
+            workspaceId = sourceWorkspaceId,
+            metadata = WorkspaceMetadata(
+                name = "Pinned score",
+                isPinned = true,
+                createdAtUtcMillis = 1L,
+                updatedAtUtcMillis = 2L,
+                lastActivatedAtUtcMillis = 3L,
+            ),
+            tabs = mapOf(sourceTabId to WorkspaceTabState(sourceTabId, sourceNoteId, "Workspace note", viewState)),
+            documents = mapOf(sourceNoteId to WorkspaceDocument(sourceNoteId, "Workspace note")),
+            panes = mapOf(ROOT_PANE_ID to WorkspacePaneState(ROOT_PANE_ID, listOf(sourceTabId), sourceTabId)),
+        )
+        sourceDatabase.workspaceDao().upsertWorkspace(
+            WorkspaceEntity(
+                workspaceId = sourceWorkspaceId.value,
+                name = "Pinned score",
+                isPinned = true,
+                createdAtUtcMillis = 1L,
+                updatedAtUtcMillis = 2L,
+                lastActivatedAtUtcMillis = 3L,
+                orderKey = 0L,
+                snapshotBlob = WorkspaceSnapshotCodec.encode(workspace),
+            )
+        )
+        sourceDatabase.workspaceDao().upsertNoteLastSession(
+            NoteLastSessionEntity(sourceNoteId, 4L, WorkspaceSnapshotCodec.encodeTabViewState(viewState))
+        )
+        val sourceService = NoteLibraryBackupService(
+            context = context,
+            database = sourceDatabase,
+            fileStore = NoteContentFileStore(context, sourceNotesRoot),
+        )
+        val bytes = ByteArrayOutputStream().also { sourceService.exportTo(it) }.toByteArray()
+        val targetService = NoteLibraryBackupService(
+            context = context,
+            database = targetDatabase,
+            fileStore = NoteContentFileStore(context, targetNotesRoot),
+        )
+
+        targetService.importFrom(ByteArrayInputStream(bytes))
+
+        val importedNote = targetDatabase.noteDao().getAllNotesSnapshot().single()
+        val importedEntity = targetDatabase.workspaceDao().getWorkspacesSnapshot().single()
+        val importedWorkspace = requireNotNull(WorkspaceSnapshotCodec.decode(importedEntity.snapshotBlob))
+        val importedTab = importedWorkspace.tabs.values.single()
+        val importedSession = requireNotNull(targetDatabase.workspaceDao().getNoteLastSession(importedNote.id))
+        assertNotEquals(sourceWorkspaceId.value, importedWorkspace.workspaceId.value)
+        assertNotEquals(sourceTabId, importedTab.tabId)
+        assertEquals(importedNote.id, importedTab.noteId)
+        assertTrue(importedEntity.isPinned)
+        assertEquals(viewState.readingViewports, importedTab.persistedViewState.readingViewports)
+        assertEquals(viewState, WorkspaceSnapshotCodec.decodeTabViewState(importedSession.stateBlob))
     }
 
     private fun writeFile(file: File, bytes: ByteArray) {

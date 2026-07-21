@@ -149,6 +149,38 @@ class WorkspaceControllerTest {
         assertEquals(MAX_OPEN_TABS, controller.state.tabs.size)
     }
 
+    @Test fun `attaching an existing tab preserves tab identity and reading state`() {
+        val source = WorkspaceController().also { it.openNote(7L) }
+        val originalRef = source.orderedTabsForGlobalBar().single()
+        source.updateViewState(originalRef.tabId) { state ->
+            state.copy(
+                readingViewports = mapOf(
+                    9L to ReadingPageViewportState(9L, 2f, 30.0, 40.0, fitMode = false)
+                )
+            )
+        }
+        val originalTab = source.state.tabs.getValue(originalRef.tabId)
+        val target = WorkspaceController().also { it.openNote(1L) }
+
+        val paneId = target.splitPaneWithExistingTab(ROOT_PANE_ID, SplitDirection.Right, originalTab)
+
+        assertNotNull(paneId)
+        val attachedTab = target.state.tabs.getValue(originalRef.tabId)
+        assertEquals(originalTab.tabId, attachedTab.tabId)
+        assertEquals(originalTab.persistedViewState, attachedTab.persistedViewState)
+    }
+
+    @Test fun `manager global count includes tabs from every workspace`() {
+        val first = WorkspaceController().also { it.openNote(1L); it.openNote(2L) }.state
+        val second = WorkspaceController().also { it.openNote(3L); it.openNote(4L); it.openNote(5L) }.state
+        val manager = WorkspaceManagerState(
+            activeWorkspaceId = first.workspaceId,
+            workspaces = mapOf(first.workspaceId to first, second.workspaceId to second),
+        )
+
+        assertEquals(MAX_OPEN_TABS, manager.globalTabCount)
+    }
+
     private fun noteIdsInPane(controller: WorkspaceController, paneId: PaneId): List<Long> =
         controller.state.panes.getValue(paneId).tabIds.map { controller.state.tabs.getValue(it).noteId }
 

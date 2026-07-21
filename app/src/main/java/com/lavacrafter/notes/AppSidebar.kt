@@ -63,6 +63,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.automation.AutomationTags
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -194,7 +196,7 @@ fun AppSidebar(
                             }
                         }
                     },
-                    modifier = itemsPadding
+                    modifier = itemsPadding.automationTag(AutomationTags.folderItem(folder.id))
                 )
             }
             if (!isExpanded) {
