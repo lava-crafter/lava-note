@@ -54,6 +54,8 @@ import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.workspace.library.WorkspaceLibraryViewModel
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import kotlinx.coroutines.launch
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 
 private const val WORKSPACE_DRAG_LOG_TAG = "WorkspaceDrag"
 
@@ -199,7 +201,10 @@ internal fun WorkspaceRoute(
     }
 
     Box(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)
+        Modifier
+            .fillMaxSize()
+            .automationTag(AutomationTags.workspaceRoot)
+            .windowInsetsPadding(WindowInsets.systemBars)
             .onGloballyPositioned { workspaceBounds = it.boundsInRoot() },
     ) {
         WorkspaceLayoutHost(

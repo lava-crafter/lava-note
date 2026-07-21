@@ -44,6 +44,8 @@ import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import kotlinx.coroutines.launch
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 
 private val workspacePaneColors = listOf(Color(0xFF4EA3FF), Color(0xFFFF8A4E), Color(0xFF70D68C))
 
@@ -85,6 +87,7 @@ internal fun WorkspacePaneHost(
     Box(
         Modifier
             .fillMaxSize()
+            .automationTag(AutomationTags.workspacePane(paneId.value))
             .clipToBounds()
             .onGloballyPositioned {
                 currentPaneBounds = it.boundsInRoot()

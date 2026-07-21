@@ -40,6 +40,8 @@ import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.launch
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -110,7 +112,10 @@ fun HomeRoute(
                                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
                                     items(section, key = { it.workspaceId.value }) { workspace ->
                                         Card(
-                                            modifier = Modifier.padding(end = 10.dp).clickable { onNavigateToWorkspace(workspace.workspaceId) },
+                                            modifier = Modifier
+                                                .padding(end = 10.dp)
+                                                .automationTag(AutomationTags.workspaceCard(workspace.workspaceId.value))
+                                                .clickable { onNavigateToWorkspace(workspace.workspaceId) },
                                         ) {
                                             Column(modifier = Modifier.padding(14.dp)) {
                                                 Text(workspace.metadata.name, style = MaterialTheme.typography.titleMedium)

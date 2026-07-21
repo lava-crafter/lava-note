@@ -217,3 +217,21 @@ tasks.register<Exec>("verifyReleaseIsolation") {
         layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath,
     )
 }
+
+tasks.register<Exec>("deviceGuidedStylus") {
+    group = "verification"
+    description = "Prepares a debug-only note, then guides a physical S Pen session while collecting artifacts."
+    dependsOn("assembleDebug", "assembleDebugAndroidTest")
+    notCompatibleWithConfigurationCache("Interactive S Pen confirmation requires the caller's standard input.")
+    val serial = providers.gradleProperty("serial")
+    val arguments = mutableListOf(
+        "python3",
+        rootProject.file("tools/device-test/run.py").absolutePath,
+        "--suite",
+        "smoke",
+        "--guided-stylus",
+    )
+    serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
+    standardInput = System.`in`
+    commandLine(arguments)
+}

@@ -3,13 +3,29 @@ package com.lavacrafter.notes.automation
 import android.content.Context
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.data.AppDatabase
+import com.lavacrafter.notes.data.BranchPageContentStore
+import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NotePageDefaults
+import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageMetadataStore
+import com.lavacrafter.notes.data.WorkspaceEntity
+import com.lavacrafter.notes.workspace.PaneDocumentViewState
+import com.lavacrafter.notes.workspace.ReadingPageViewportState
+import com.lavacrafter.notes.workspace.ROOT_PANE_ID
+import com.lavacrafter.notes.workspace.TabId
+import com.lavacrafter.notes.workspace.WorkspaceDocument
+import com.lavacrafter.notes.workspace.WorkspaceId
+import com.lavacrafter.notes.workspace.WorkspaceMetadata
+import com.lavacrafter.notes.workspace.WorkspacePaneState
+import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
+import com.lavacrafter.notes.workspace.WorkspaceState
+import com.lavacrafter.notes.workspace.WorkspaceTabState
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,6 +36,8 @@ class DeviceTestFixture(
 ) {
     val database: AppDatabase = AppDatabase.getDatabase(context)
     val fileStore = NoteContentFileStore(context)
+    private val pageMetadataStore = PageMetadataStore(fileStore, ProtoBuf)
+    private val branchPageContentStore = BranchPageContentStore(context, fileStore, pageMetadataStore, ProtoBuf)
 
     fun reset(runId: String, testId: String) = runBlocking {
         database.noteDao().getAllNotesSnapshot().forEach { fileStore.deleteNoteFiles(it.id) }
@@ -43,7 +61,7 @@ class DeviceTestFixture(
                 deletedAt = deletedAt,
             )
         )
-        PageMetadataStore(fileStore).initializeNote(noteId, NotePageDefaults())
+        pageMetadataStore.initializeNote(noteId, NotePageDefaults())
         DebugTestDiagnostics.record(
             context,
             runId,
@@ -53,6 +71,103 @@ class DeviceTestFixture(
             mapOf("noteId" to noteId, "title" to title, "folderId" to folderId),
         )
         noteId
+    }
+
+    fun seedMultiPageNote(runId: String, testId: String, title: String, pageCount: Int): Long = runBlocking {
+        require(pageCount >= 1)
+        val noteId = seedNote(runId, testId, title)
+        val first = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single()
+        val extraIds = pageMetadataStore.allocatePageIds(noteId, pageCount - 1)
+        val pages = buildList {
+            add(first)
+            extraIds.forEachIndexed { index, pageId ->
+                val now = 1_700_000_000_000L + index + 1L
+                add(
+                    first.copy(
+                        pageId = pageId,
+                        pageIndex = index + 1,
+                        pageKind = NotePageKind.STANDARD,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                )
+            }
+        }
+        branchPageContentStore.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pages)
+        DebugTestDiagnostics.record(
+            context,
+            runId,
+            testId,
+            "fixture",
+            "multi-page-note-seeded",
+            mapOf("noteId" to noteId, "pageCount" to pageCount),
+        )
+        noteId
+    }
+
+    fun seedWorkspace(
+        runId: String,
+        testId: String,
+        name: String,
+        noteIds: List<Long>,
+        pinned: Boolean = true,
+        workspaceId: WorkspaceId = WorkspaceId("test-workspace-${name.lowercase().replace(' ', '-')}") ,
+    ): WorkspaceState = runBlocking {
+        require(noteIds.isNotEmpty())
+        val tabIds = noteIds.mapIndexed { index, _ -> TabId("test-tab-$index-${workspaceId.value}") }
+        val tabs = noteIds.indices.associate { index ->
+            val noteId = noteIds[index]
+            val tabId = tabIds[index]
+            tabId to WorkspaceTabState(
+                tabId = tabId,
+                noteId = noteId,
+                title = requireNotNull(database.noteDao().getNoteById(noteId)).title,
+                persistedViewState = PaneDocumentViewState(
+                    branchInitialized = true,
+                    readingViewports = mapOf(
+                        1L to ReadingPageViewportState(1L, 1f + index, 10.0 * index, 20.0 * index, fitMode = index == 0)
+                    ),
+                ),
+                tabOrderKey = index.toLong(),
+            )
+        }
+        val state = WorkspaceState(
+            workspaceId = workspaceId,
+            metadata = WorkspaceMetadata(
+                name = name,
+                isPinned = pinned,
+                createdAtUtcMillis = 1_700_000_000_000L,
+                updatedAtUtcMillis = 1_700_000_000_100L,
+                lastActivatedAtUtcMillis = 1_700_000_000_200L,
+            ),
+            tabs = tabs,
+            documents = noteIds.associateWith { noteId ->
+                WorkspaceDocument(noteId, requireNotNull(database.noteDao().getNoteById(noteId)).title)
+            },
+            panes = mapOf(ROOT_PANE_ID to WorkspacePaneState(ROOT_PANE_ID, tabIds, tabIds.first())),
+        )
+        database.workspaceDao().upsertWorkspace(
+            WorkspaceEntity(
+                workspaceId = state.workspaceId.value,
+                name = state.metadata.name,
+                isPinned = state.metadata.isPinned,
+                createdAtUtcMillis = state.metadata.createdAtUtcMillis,
+                updatedAtUtcMillis = state.metadata.updatedAtUtcMillis,
+                lastActivatedAtUtcMillis = state.metadata.lastActivatedAtUtcMillis,
+                orderKey = state.workspaceOrderKey,
+                snapshotBlob = WorkspaceSnapshotCodec.encode(state),
+                foregroundDirty = false,
+            )
+        )
+        DebugTestDiagnostics.record(
+            context,
+            runId,
+            testId,
+            "fixture",
+            "workspace-seeded",
+            mapOf("workspaceId" to workspaceId.value, "tabCount" to tabIds.size, "pinned" to pinned),
+        )
+        state
     }
 
     fun seedFolderChain(runId: String, testId: String, depth: Int): List<Long> = runBlocking {
@@ -79,6 +194,7 @@ class DeviceTestFixture(
     fun writeStateSnapshot(runId: String, testId: String, name: String): File = runBlocking {
         val notes = database.noteDao().getAllNotesSnapshot()
         val folders = database.noteDao().getAllFoldersSnapshot()
+        val workspaces = database.workspaceDao().getWorkspacesSnapshot()
         val payload = JSONObject()
             .put("runId", runId)
             .put("testId", testId)
@@ -95,6 +211,13 @@ class DeviceTestFixture(
                     .put("id", folder.id)
                     .put("name", folder.name)
                     .put("parentId", folder.parentId)
+            }))
+            .put("workspaces", JSONArray(workspaces.map { workspace ->
+                JSONObject()
+                    .put("workspaceId", workspace.workspaceId)
+                    .put("name", workspace.name)
+                    .put("isPinned", workspace.isPinned)
+                    .put("foregroundDirty", workspace.foregroundDirty)
             }))
         val directory = File(context.filesDir, "test-artifacts/state").apply { mkdirs() }
         File(directory, "$name.json").apply { writeText(payload.toString(2)) }

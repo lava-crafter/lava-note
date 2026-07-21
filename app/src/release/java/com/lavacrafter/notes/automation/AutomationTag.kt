@@ -15,9 +15,13 @@ internal object AutomationTags {
     inline val readingPrevious: String? get() = null
     inline val readingNext: String? get() = null
     inline val readingEnter: String? get() = null
+    inline val workspaceRoot: String? get() = null
 
     inline fun workspaceTab(id: String): String? = null
     inline fun workspaceTabClose(id: String): String? = null
     inline fun noteCard(id: Long): String? = null
     inline fun folderItem(id: Long): String? = null
+    inline fun workspaceCard(id: String): String? = null
+    inline fun workspacePane(id: String): String? = null
+    inline fun workspaceTabDuplicate(id: String): String? = null
 }

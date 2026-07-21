@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
+import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,8 +100,18 @@ def install_debug_apks(adb: str, serial: str) -> None:
             raise RuntimeError(f"Failed to install {apk.name}:\n{result.stdout}{result.stderr}")
 
 
-def instrumentation_args(run_id: str, suite: str) -> list[str]:
+def prepare_device(adb: str, serial: str) -> None:
+    """Keep Compose activities visible during unattended real-device runs."""
+    command(adb, serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP", check=False)
+    command(adb, serial, "shell", "wm", "dismiss-keyguard", check=False)
+    command(adb, serial, "shell", "input", "keyevent", "82", check=False)
+    command(adb, serial, "shell", "svc", "power", "stayon", "true", check=False)
+
+
+def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | None = None) -> list[str]:
     args = ["-e", "runId", run_id]
+    for key, value in (extra_args or {}).items():
+        args += ["-e", key, value]
     suite_packages = {
         "workspace": "com.lavacrafter.notes.workspace",
         "home": "com.lavacrafter.notes",
@@ -112,6 +124,7 @@ def instrumentation_args(run_id: str, suite: str) -> list[str]:
         "com.lavacrafter.notes.workspace.ui.WorkspaceChromeHostComposeUiTest",
         "com.lavacrafter.notes.workspace.ui.WorkspaceTabBarComposeUiTest",
         "com.lavacrafter.notes.automation.MainActivityReadingE2eTest",
+        "com.lavacrafter.notes.data.PdfImportDeviceIntegrationTest",
         "com.lavacrafter.notes.automation.DeviceFixtureSmokeTest",
     ))
     if suite == "smoke":
@@ -123,10 +136,17 @@ def instrumentation_args(run_id: str, suite: str) -> list[str]:
     return args
 
 
-def run_instrumentation(adb: str, serial: str, run_id: str, suite: str, output: Path) -> bool:
+def run_instrumentation(
+    adb: str,
+    serial: str,
+    run_id: str,
+    suite: str,
+    output: Path,
+    extra_args: dict[str, str] | None = None,
+) -> bool:
     args = [
         "shell", "am", "instrument", "-w", "-r",
-        *instrumentation_args(run_id, suite),
+        *instrumentation_args(run_id, suite, extra_args),
         f"{TEST_PACKAGE}/{RUNNER}",
     ]
     result = command(adb, serial, *args, check=False)
@@ -134,6 +154,35 @@ def run_instrumentation(adb: str, serial: str, run_id: str, suite: str, output: 
     output.write_text(transcript, encoding="utf-8")
     failed_markers = ("FAILURES!!!", "INSTRUMENTATION_FAILED", "shortMsg=Process crashed")
     return result.returncode == 0 and not any(marker in transcript for marker in failed_markers)
+
+
+def run_cold_start_suite(
+    adb: str,
+    serial: str,
+    run_id: str,
+    artifacts: Path,
+    prepare_class: str,
+    assert_class: str,
+    assert_argument: str,
+) -> bool:
+    prepare = run_instrumentation(
+        adb,
+        serial,
+        run_id,
+        prepare_class,
+        artifacts / "recovery-prepare.txt",
+    )
+    if not prepare:
+        return False
+    command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
+    return run_instrumentation(
+        adb,
+        serial,
+        run_id,
+        assert_class,
+        artifacts / "instrumentation.txt",
+        {assert_argument: "true"},
+    )
 
 
 def collect_run_as_artifacts(adb: str, serial: str, artifacts: Path) -> None:
@@ -157,17 +206,46 @@ def collect_run_as_artifacts(adb: str, serial: str, artifacts: Path) -> None:
         (artifacts / "lava_note_database.sqlite").write_bytes(database.stdout)
 
 
-def guided_session(adb: str, serial: str, artifacts: Path) -> None:
+def tap_text(adb: str, serial: str, text: str, timeout_seconds: float = 15) -> bool:
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        dump = command(adb, serial, "exec-out", "uiautomator", "dump", "/dev/tty", check=False)
+        try:
+            root = ET.fromstring(dump.stdout)
+        except ET.ParseError:
+            time.sleep(0.25)
+            continue
+        for node in root.iter("node"):
+            if node.attrib.get("text") != text:
+                continue
+            bounds = re.fullmatch(r"\[(\d+),(\d+)]\[(\d+),(\d+)]", node.attrib.get("bounds", ""))
+            if bounds is None:
+                continue
+            left, top, right, bottom = map(int, bounds.groups())
+            command(adb, serial, "shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2), check=False)
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def guided_session(adb: str, serial: str, artifacts: Path, log_file: Path) -> None:
     command(
         adb, serial, "shell", "monkey", "-p", APP_PACKAGE,
         "-c", "android.intent.category.LAUNCHER", "1", check=False,
     )
-    print("\n[人工步骤] 应用已启动。请打开测试笔记，使用 S Pen 连续快速书写 20 笔。")
+    if not tap_text(adb, serial, "Physical stylus guided note"):
+        raise RuntimeError("Unable to open the prepared physical stylus note through UiAutomator")
+    print("\n[人工步骤] 已自动打开测试笔记。请使用 S Pen 连续快速书写 20 笔。")
     print("观察是否闪白、消失或重复；完成后回到此终端按 Enter。")
     input()
     answer = input("是否看到笔迹闪白或短暂消失？ [n/once/many]: ").strip() or "unknown"
+    log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.exists() else ""
     (artifacts / "guided-result.json").write_text(
-        json.dumps({"physicalStylusVisualResult": answer}, ensure_ascii=False, indent=2),
+        json.dumps({
+            "physicalStylusVisualResult": answer,
+            "finishedStrokeCommitLogCount": log_text.count("commitAndDrainFinishedSdkStrokes"),
+            "historyTimeoutRepairLogCount": log_text.count("finished-stroke-history-timeout-repair"),
+        }, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
@@ -197,6 +275,7 @@ def main() -> int:
     )
 
     install_debug_apks(args.adb, serial)
+    prepare_device(args.adb, serial)
     command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
     command(args.adb, serial, "logcat", "-c", check=False)
     uid = resolve_uid(args.adb, serial)
@@ -208,11 +287,29 @@ def main() -> int:
     started = time.monotonic()
     passed = False
     try:
-        passed = run_instrumentation(
-            args.adb, serial, run_id, args.suite, artifacts / "instrumentation.txt"
+        requested_suite = (
+            "com.lavacrafter.notes.automation.DeviceFixtureGuidedStylusPrepareTest"
+            if args.guided_stylus else args.suite
+        )
+        cold_start_suites = {
+            "recovery": (
+                "com.lavacrafter.notes.automation.WorkspaceRecoveryPrepareTest",
+                "com.lavacrafter.notes.automation.MainActivityWorkspaceRecoveryE2eTest",
+                "recoveryAssert",
+            ),
+            "recovery-trash": (
+                "com.lavacrafter.notes.automation.TrashWorkspacePrepareTest",
+                "com.lavacrafter.notes.automation.MainActivityTrashWorkspaceE2eTest",
+                "trashAssert",
+            ),
+        }
+        passed = (
+            run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
+            if args.suite in cold_start_suites and not args.guided_stylus
+            else run_instrumentation(args.adb, serial, run_id, requested_suite, artifacts / "instrumentation.txt")
         )
         if args.guided_stylus:
-            guided_session(args.adb, serial, artifacts)
+            guided_session(args.adb, serial, artifacts, artifacts / "logcat.txt")
     finally:
         for name, adb_args in {
             "activity.txt": ("shell", "dumpsys", "activity", "activities"),

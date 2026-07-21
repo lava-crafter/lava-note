@@ -179,6 +179,7 @@ internal fun WorkspaceTabBar(
                     DropdownMenuItem(
                         text = { Text("Duplicate") },
                         onClick = { menuTab = null; onDuplicate(tab) },
+                        modifier = Modifier.automationTag(AutomationTags.workspaceTabDuplicate(tab.tabId.value)),
                     )
                     DropdownMenuItem(
                         text = { Text("Close") },
