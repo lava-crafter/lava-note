@@ -24,6 +24,7 @@ class LibraryRepository(
     private val contentFileStore: NoteContentFileStore,
     private val appPreferences: AppPreferences,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val clearPdfOverviewCache: (Long) -> Unit = {},
 ) {
     val folders: Flow<List<FolderEntity>> = noteDao.getAllFolders()
     val allNotes: Flow<List<NoteEntity>> = noteDao.getAllNotes()
@@ -101,6 +102,7 @@ class LibraryRepository(
             noteDao.deleteNote(note)
             withContext(ioDispatcher) {
                 contentFileStore.deleteNoteFiles(note.id)
+                clearPdfOverviewCache(note.id)
             }
         }
     }

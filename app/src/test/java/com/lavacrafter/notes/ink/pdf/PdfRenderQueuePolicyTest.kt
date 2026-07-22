@@ -23,34 +23,40 @@ class PdfRenderQueuePolicyTest {
     }
 
     @Test
-    fun policyDropsViewportHighWorkWhileMoving() {
+    fun nearHighIsRetainedForMediumMovementButDroppedForFastOrFarMovement() {
         val moving = PdfViewportContext(1L, 2, ScrollDirection.Down, false, true, 1f, 4L, 0L)
         val fast = moving.copy(isFastScrolling = true)
 
-        assertEquals("interacting", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.HIGH, generation = 4), moving))
-        assertEquals("fast_scrolling", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.HIGH, generation = 4), fast))
+        assertNull(PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.NEAR_HIGH, distance = 2f), moving))
+        assertEquals("near_high_too_fast", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.NEAR_HIGH, distance = 2f), fast))
+        assertEquals(
+            "near_high_too_far(distance=4.0,max=3.0)",
+            PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.NEAR_HIGH, distance = 4f), moving),
+        )
     }
 
     @Test
-    fun policyDropsFarWholePageWork() {
+    fun policyRetainsFarVisibleWholePageFallbacksButDropsFarPrefetches() {
         val context = PdfViewportContext(1L, 2, ScrollDirection.None, false, false, 1f, 4L, 0L)
 
+        assertNull(PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.MEDIUM, distance = 5f, isWholePage = true), context))
+        assertNull(PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.LOW, distance = 9f, isWholePage = true), context))
         assertEquals(
             "medium_too_far(distance=5.0,max=4.0)",
-            PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.MEDIUM, distance = 5f, isWholePage = true), context),
+            PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.MEDIUM, distance = 5f, isWholePage = true, visible = false), context),
         )
         assertEquals(
             "low_too_far(distance=9.0,max=8.0)",
-            PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.LOW, distance = 9f, isWholePage = true), context),
+            PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.LOW, distance = 9f, isWholePage = true, visible = false), context),
         )
     }
 
     @Test
-    fun equivalentVisibleRequestDoesNotReplaceQueuedRequest() {
+    fun visibleIncomingRequestReplacesEquivalentNonVisibleQueuedRequest() {
         val existing = job(priority = 10, generation = 4, visible = false)
         val incoming = job(priority = 10, generation = 4, visible = true)
 
-        assertFalse(PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing, incoming))
+        assertTrue(PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing, incoming))
         assertFalse(PdfRenderQueuePolicy.shouldReplaceQueuedJob(incoming, existing))
         assertFalse(PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing.copy(generation = 5), incoming))
     }
@@ -79,6 +85,14 @@ class PdfRenderQueuePolicyTest {
         assertEquals(2, dropped.size)
         assertFalse(jobs.first() in dropped)
         assertEquals(setOf(12f, 13f), dropped.map { it.distanceToViewport }.toSet())
+    }
+
+    @Test
+    fun onlyOnePurePrefetchMayUseTheTwoRenderSlots() {
+        assertTrue(PdfRenderQueuePolicy.canLaunch(PdfRenderRequestClass.NEARBY_PREFETCH, activePrefetchCount = 0))
+        assertFalse(PdfRenderQueuePolicy.canLaunch(PdfRenderRequestClass.NEARBY_PREFETCH, activePrefetchCount = 1))
+        assertTrue(PdfRenderQueuePolicy.canLaunch(PdfRenderRequestClass.VISIBLE_FOREGROUND, activePrefetchCount = 1))
+        assertTrue(PdfRenderQueuePolicy.canLaunch(PdfRenderRequestClass.VISIBLE_FALLBACK, activePrefetchCount = 1))
     }
 
     @Test
