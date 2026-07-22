@@ -51,6 +51,46 @@ internal object PdfRenderQueuePolicy {
         return requestClass != PdfRenderRequestClass.NEARBY_PREFETCH || activePrefetchCount == 0
     }
 
+    /** A bitmap that cannot fit in its own cache bucket must never be rendered. */
+    fun canAdmitSnapshot(widthPx: Int, heightPx: Int, bucketMaxSizeBytes: Int): Boolean {
+        if (widthPx <= 0 || heightPx <= 0 || bucketMaxSizeBytes <= 0) return false
+        return estimatedBitmapBytes(widthPx, heightPx) <= bucketMaxSizeBytes.toLong()
+    }
+
+    /** Final admission check for decoded bitmaps whose allocation may differ from the request estimate. */
+    fun canAdmitSnapshot(byteCount: Int, bucketMaxSizeBytes: Int): Boolean {
+        return byteCount >= 0 && byteCount <= bucketMaxSizeBytes
+    }
+
+    /**
+     * Nearby prefetch must not evict an already-present fallback just to warm a less
+     * certain page. Existing bytes are discounted because a replacement is not an
+     * additional resident bitmap.
+     */
+    fun canInsertWithoutEviction(
+        currentBytes: Long,
+        existingBytes: Long,
+        incomingBytes: Long,
+        maxBytes: Long,
+    ): Boolean {
+        if (currentBytes < 0L || existingBytes < 0L || incomingBytes < 0L || maxBytes < 0L) {
+            return false
+        }
+        if (existingBytes > currentBytes) return false
+        val retainedBytes = currentBytes - existingBytes
+        if (retainedBytes > maxBytes) return false
+        // Subtraction avoids overflowing retainedBytes + incomingBytes.
+        return incomingBytes <= maxBytes - retainedBytes
+    }
+
+    fun shouldFallbackToLow(status: PdfSnapshotRequestStatus): Boolean {
+        return status == PdfSnapshotRequestStatus.REJECTED || status == PdfSnapshotRequestStatus.COOLDOWN
+    }
+
+    private fun estimatedBitmapBytes(widthPx: Int, heightPx: Int): Long {
+        return widthPx.toLong() * heightPx.toLong() * 4L
+    }
+
     /**
      * A MEDIUM whole-page fallback is only useful if it is likely to finish while
      * the current page remains visible.  This is deliberately pure so the deadline
@@ -95,9 +135,9 @@ internal object PdfRenderQueuePolicy {
         ).toInt()
         val totalBudgetBytes = totalBudgetOverrideBytes?.coerceAtLeast(16 * 1024 * 1024) ?: computedTotalBudgetBytes
         val minimumBucketBytes = min(8 * 1024 * 1024, totalBudgetBytes / 8)
-        val lowBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.08f).roundToInt())
-        val mediumBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.17f).roundToInt())
-        val nearHighBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.20f).roundToInt())
+        val lowBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.15f).roundToInt())
+        val mediumBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.15f).roundToInt())
+        val nearHighBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.15f).roundToInt())
         val highBudgetBytes = max(minimumBucketBytes, totalBudgetBytes - lowBudgetBytes - mediumBudgetBytes - nearHighBudgetBytes)
         return PdfCacheBudgetConfig(
             totalBudgetBytes,

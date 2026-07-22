@@ -68,6 +68,12 @@ class PdfViewportMotionPolicyTest {
     }
 
     @Test
+    fun lowQualityScaleUsesHalfMinimumAndPointSixMaximum() {
+        assertEquals(0.5f, PdfQualityScalePolicy.scaleFor(PdfRenderQuality.LOW, 0.1f), 0f)
+        assertEquals(0.6f, PdfQualityScalePolicy.scaleFor(PdfRenderQuality.LOW, 4.9f), 0f)
+    }
+
+    @Test
     fun motionQualityPlansUseDistinctMovingRefinementLimitsAndNeverHigh() {
         val settled = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.SETTLED)
         val small = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.SMALL_MOVE)
@@ -105,6 +111,42 @@ class PdfViewportMotionPolicyTest {
         assertEquals(PdfRenderQuality.LOW, overloaded.preferredVisibleFallback)
         assertEquals(0, admitted.mediumNearbyRadius)
         assertTrue(admitted.lowNearbyRadius > 0)
+    }
+
+    @Test
+    fun motionPlansUseBoundedNearbyRadii() {
+        val settled = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.SETTLED)
+        val small = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.SMALL_MOVE)
+        val medium = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.MEDIUM_MOVE)
+        val far = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.FAR_OR_FAST_MOVE)
+
+        assertEquals(3, settled.mediumNearbyRadius)
+        assertEquals(4, settled.lowNearbyRadius)
+        assertEquals(2, small.mediumNearbyRadius)
+        assertEquals(3, small.lowNearbyRadius)
+        assertEquals(1, medium.mediumNearbyRadius)
+        assertEquals(3, medium.lowNearbyRadius)
+        assertEquals(0, far.mediumNearbyRadius)
+        assertEquals(4, far.lowNearbyRadius)
+    }
+
+    @Test
+    fun nearbyPlanAlwaysIncludesLowAndAddsMediumForCloserPages() {
+        val plan = PdfNearbyWholePagePlanPolicy.plan(
+            pageCount = 10,
+            centerPageIndex = 5,
+            scrollDirection = com.lavacrafter.notes.ink.ScrollDirection.Down,
+            mediumRadius = 2,
+            lowRadius = 3,
+        )
+        val qualitiesByPage = plan.groupBy({ it.canvasPageIndex }, { it.quality })
+
+        assertEquals(setOf(6, 4, 7, 3, 8, 2), qualitiesByPage.keys)
+        assertTrue(qualitiesByPage.values.all { PdfRenderQuality.LOW in it })
+        assertEquals(setOf(PdfRenderQuality.LOW, PdfRenderQuality.MEDIUM), qualitiesByPage[6]?.toSet())
+        assertEquals(setOf(PdfRenderQuality.LOW, PdfRenderQuality.MEDIUM), qualitiesByPage[3]?.toSet())
+        assertEquals(setOf(PdfRenderQuality.LOW), qualitiesByPage[8]?.toSet())
+        assertEquals(setOf(PdfRenderQuality.LOW), qualitiesByPage[2]?.toSet())
     }
 
     @Test

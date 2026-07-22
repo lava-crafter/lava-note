@@ -107,13 +107,7 @@ internal class PdfRenderCoordinator private constructor(
     private val inFlightJobsByKey: ConcurrentHashMap<PdfBitmapCacheKey, PdfRenderJob> = ConcurrentHashMap()
     private val failureCooldowns: ConcurrentHashMap<PdfBitmapCacheKey, Long> = ConcurrentHashMap()
     private val viewportContexts: ConcurrentHashMap<Long, PdfViewportContext> = ConcurrentHashMap()
-    private data class ProtectedViewport(
-        val noteId: Long,
-        val generation: Long,
-        val frameId: Long,
-        val keys: LinkedHashSet<PdfBitmapCacheKey>,
-    )
-    private val protectedViewports: ConcurrentHashMap<Long, ProtectedViewport> = ConcurrentHashMap()
+    private val protectedViewports: ConcurrentHashMap<Long, PdfProtectedHighQualityViewport> = ConcurrentHashMap()
     private val snapshotGenerationByKey: ConcurrentHashMap<PdfBitmapCacheKey, Long> = ConcurrentHashMap()
     private val sourceValidationResults: ConcurrentHashMap<PdfSourceValidationKey, PdfSourceValidationStatus> = ConcurrentHashMap()
     private val sourceValidationJobs: ConcurrentHashMap<PdfSourceValidationKey, Deferred<PdfSourceValidationStatus>> = ConcurrentHashMap()
@@ -270,11 +264,7 @@ internal class PdfRenderCoordinator private constructor(
         )
         viewportContexts[viewportId] = context
         protectedViewports.compute(viewportId) { _, existing ->
-            if (existing == null || existing.noteId != noteId || existing.generation != generation) {
-                ProtectedViewport(noteId, generation, Long.MIN_VALUE, LinkedHashSet())
-            } else {
-                existing
-            }
+            PdfHighQualityProtectionPolicy.handoff(existing, noteId, generation)
         }
         synchronized(queueLock) {
             pruneQueuedJobsLocked(noteId)
@@ -292,18 +282,30 @@ internal class PdfRenderCoordinator private constructor(
         generation: Long,
         frameId: Long,
         requests: Collection<PdfRenderRequest>,
+        retainedPresentedKeys: Collection<PdfBitmapCacheKey> = emptySet(),
     ) {
-        val keys = requests.asSequence()
+        val requestKeys = requests.asSequence()
             .filter { it.quality == PdfRenderQuality.HIGH && !it.isWholePage }
             .map { it.normalizeViewportRequest().cacheKey() }
             .toCollection(LinkedHashSet())
+        val allowedPresentedSources = requestKeys.mapTo(linkedSetOf()) { key ->
+            key.identity to key.sourceRevision
+        }
+        val filteredRetainedPresentedKeys = retainedPresentedKeys.filter { key ->
+            key.identity.noteId == noteId &&
+                key.quality == PdfRenderQuality.HIGH &&
+                !key.isWholePage &&
+                (key.identity to key.sourceRevision) in allowedPresentedSources
+        }
         protectedViewports.compute(viewportId) { _, existing ->
-            if (existing == null || existing.noteId != noteId || existing.generation != generation || existing.frameId != frameId) {
-                ProtectedViewport(noteId, generation, frameId, keys)
-            } else {
-                existing.keys += keys
-                existing
-            }
+            PdfHighQualityProtectionPolicy.protect(
+                previous = existing,
+                noteId = noteId,
+                generation = generation,
+                frameId = frameId,
+                requestKeys = requestKeys,
+                retainedPresentedKeys = filteredRetainedPresentedKeys,
+            )
         }
     }
 
@@ -849,6 +851,9 @@ internal class PdfRenderCoordinator private constructor(
         observeSourceRevision(request.sourceRevision)
         val cacheKey: PdfBitmapCacheKey = request.cacheKey()
         val cache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> = cacheFor(request.quality)
+        if (!PdfRenderQueuePolicy.canAdmitSnapshot(request.widthPx, request.heightPx, cache.maxSize())) {
+            return PdfSnapshotRequestStatus.REJECTED
+        }
         synchronized(cache) {
             if (cache.get(cacheKey) != null) {
                 return PdfSnapshotRequestStatus.CACHE_HIT
@@ -1192,8 +1197,7 @@ internal class PdfRenderCoordinator private constructor(
                 diskSnapshot.bitmap.recycleIfNeeded()
                 return null
             }
-            putSnapshot(diskSnapshot, generation)
-            return diskSnapshot
+            return if (putSnapshot(diskSnapshot, generation, request.requestClass)) diskSnapshot else null
         }
 
         val handle: PdfiumDocumentHandle? = obtainDocument(request.sourceFile, request.sourceRevision)
@@ -1217,8 +1221,10 @@ internal class PdfRenderCoordinator private constructor(
                     snapshot.bitmap.recycleIfNeeded()
                     return null
                 }
+                if (!putSnapshot(snapshot, generation, request.requestClass)) {
+                    return null
+                }
                 overviewDiskCache.write(snapshot)
-                putSnapshot(snapshot, generation)
                 return snapshot
             }
             recordFailure(request.cacheKey())
@@ -1293,14 +1299,43 @@ internal class PdfRenderCoordinator private constructor(
         }
     }
 
-    private fun putSnapshot(snapshot: PdfBitmapSnapshot, generation: Long) {
+    private fun putSnapshot(
+        snapshot: PdfBitmapSnapshot,
+        generation: Long,
+        requestClass: PdfRenderRequestClass,
+    ): Boolean {
         val cache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> = cacheFor(snapshot.cacheKey.quality)
         synchronized(cache) {
-            if (snapshot.cacheKey.quality == PdfRenderQuality.HIGH &&
-                !makeRoomForHighQualitySnapshotLocked(cache, snapshot)
-            ) {
+            if (!PdfRenderQueuePolicy.canAdmitSnapshot(snapshot.bitmap.byteCount, cache.maxSize())) {
                 snapshot.bitmap.recycleIfNeeded()
-                return
+                return false
+            }
+            if (requestClass == PdfRenderRequestClass.NEARBY_PREFETCH) {
+                val existingBytes = cache.snapshot()[snapshot.cacheKey]?.bitmap?.byteCount?.toLong() ?: 0L
+                if (!PdfRenderQueuePolicy.canInsertWithoutEviction(
+                        currentBytes = cache.size().toLong(),
+                        existingBytes = existingBytes,
+                        incomingBytes = snapshot.bitmap.byteCount.toLong(),
+                        maxBytes = cache.maxSize().toLong(),
+                    )
+                ) {
+                    snapshot.bitmap.recycleIfNeeded()
+                    return false
+                }
+            }
+            val highQualityAdmission = if (snapshot.cacheKey.quality == PdfRenderQuality.HIGH) {
+                makeRoomForHighQualitySnapshotLocked(cache, snapshot)
+            } else {
+                HighQualityAdmission.ADMITTED
+            }
+            if (highQualityAdmission != HighQualityAdmission.ADMITTED) {
+                if (highQualityAdmission == HighQualityAdmission.PROTECTED_BUDGET) {
+                    debugDecisionLog {
+                        "cachePutRejected noteId=${snapshot.cacheKey.identity.noteId} page=${snapshot.cacheKey.identity.pageIndex} quality=HIGH reason=protected_budget bytes=${snapshot.bitmap.byteCount} cache=${cacheSummary()}"
+                    }
+                }
+                snapshot.bitmap.recycleIfNeeded()
+                return false
             }
             cache.put(snapshot.cacheKey, snapshot)
         }
@@ -1313,21 +1348,32 @@ internal class PdfRenderCoordinator private constructor(
         }
         val listeners = synchronized(onSnapshotCachedListeners) { onSnapshotCachedListeners.toList() }
         listeners.forEach { listener -> listener(snapshot.cacheKey) }
+        return true
     }
+
+    private enum class HighQualityAdmission { ADMITTED, TOO_LARGE, PROTECTED_BUDGET }
 
     private fun makeRoomForHighQualitySnapshotLocked(
         cache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot>,
         snapshot: PdfBitmapSnapshot,
-    ): Boolean {
+    ): HighQualityAdmission {
         val existingBytes = cache.snapshot()[snapshot.cacheKey]?.bitmap?.byteCount ?: 0
         val requiredBytes = cache.size().toLong() - existingBytes + snapshot.bitmap.byteCount
-        if (requiredBytes <= cache.maxSize()) return true
-        if (snapshot.bitmap.byteCount > cache.maxSize()) return false
+        if (requiredBytes <= cache.maxSize()) return HighQualityAdmission.ADMITTED
+        if (snapshot.bitmap.byteCount > cache.maxSize()) return HighQualityAdmission.TOO_LARGE
 
+        val cachedKeys = cache.snapshot().keys
         val protectedKeys = protectedHighQualityKeys()
+        val replaceableRetainedKeys = PdfRetainedHighQualityReplacementPolicy.replacementVictims(
+            incomingKey = snapshot.cacheKey,
+            cachedHighKeys = cachedKeys,
+            protectedViewports = protectedViewports.values,
+        )
         val victims = cache.snapshot().keys
             .asSequence()
-            .filter { it != snapshot.cacheKey && it !in protectedKeys }
+            .filter { key ->
+                key != snapshot.cacheKey && (key !in protectedKeys || key in replaceableRetainedKeys)
+            }
             .sortedWith(
                 compareByDescending<PdfBitmapCacheKey> { key ->
                     val context = latestViewportContext(key.identity.noteId)
@@ -1343,7 +1389,11 @@ internal class PdfRenderCoordinator private constructor(
             if (cache.size().toLong() - existingBytes + snapshot.bitmap.byteCount <= cache.maxSize()) break
             cache.remove(victim)
         }
-        return cache.size().toLong() - existingBytes + snapshot.bitmap.byteCount <= cache.maxSize()
+        return if (cache.size().toLong() - existingBytes + snapshot.bitmap.byteCount <= cache.maxSize()) {
+            HighQualityAdmission.ADMITTED
+        } else {
+            HighQualityAdmission.PROTECTED_BUDGET
+        }
     }
 
     private fun protectedHighQualityKeys(): Set<PdfBitmapCacheKey> {

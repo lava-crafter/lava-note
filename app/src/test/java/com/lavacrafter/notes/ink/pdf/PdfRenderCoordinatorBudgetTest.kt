@@ -40,7 +40,7 @@ class PdfRenderCoordinatorBudgetTest {
         assertTrue(result.tileSizePx in setOf(1024, 768, 512, 256))
         assertEquals(4f, result.targetScale, 0f)
         assertTrue(result.renderScale < result.targetScale)
-        assertTrue(result.estimatedBytes <= (40L * 1024L * 1024L / 2L * 0.82f).toLong() + 256L * 256L * 4L)
+        assertTrue(result.estimatedBytes <= (40L * 1024L * 1024L / 2L * 0.95f).toLong() + 256L * 256L * 4L)
         assertTrue(!result.exceedsBudgetShare)
     }
 
@@ -87,6 +87,23 @@ class PdfRenderCoordinatorBudgetTest {
             budget.lowQualityBudgetBytes + budget.mediumQualityBudgetBytes +
                 budget.nearHighQualityBudgetBytes + budget.highQualityBudgetBytes,
         )
+    }
+
+    @Test
+    fun cacheBudgetKeepsHighLargestWhileGivingLowFifteenPercentSafetyNet() {
+        val totalBytes = 100 * 1024 * 1024
+        val budget = PdfRenderQueuePolicy.resolveCacheBudgetConfig(
+            memoryClassMb = 512,
+            totalBudgetOverrideBytes = totalBytes,
+        )
+
+        assertEquals(totalBytes, budget.totalBudgetBytes)
+        assertEquals((totalBytes * 0.15f).toInt(), budget.lowQualityBudgetBytes)
+        assertEquals(budget.lowQualityBudgetBytes, budget.mediumQualityBudgetBytes)
+        assertEquals(budget.lowQualityBudgetBytes, budget.nearHighQualityBudgetBytes)
+        assertTrue(budget.highQualityBudgetBytes > budget.lowQualityBudgetBytes)
+        assertTrue(budget.highQualityBudgetBytes > budget.mediumQualityBudgetBytes)
+        assertTrue(budget.lowQualityBudgetBytes / (1024 * 1024) > (totalBytes * 0.08f).toInt() / (1024 * 1024))
     }
 
     private fun coordinator(): PdfRenderCoordinator {

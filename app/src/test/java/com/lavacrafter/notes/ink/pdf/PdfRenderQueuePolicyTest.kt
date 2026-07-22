@@ -96,6 +96,67 @@ class PdfRenderQueuePolicyTest {
     }
 
     @Test
+    fun snapshotAdmissionRejectsOversizeRequestsAndAcceptsExactBucketFit() {
+        val bucketBytes = 16 * 1024 * 1024
+
+        assertTrue(PdfRenderQueuePolicy.canAdmitSnapshot(2048, 2048, bucketBytes))
+        assertFalse(PdfRenderQueuePolicy.canAdmitSnapshot(2049, 2048, bucketBytes))
+        assertTrue(PdfRenderQueuePolicy.canAdmitSnapshot(bucketBytes, bucketBytes))
+        assertFalse(PdfRenderQueuePolicy.canAdmitSnapshot(bucketBytes + 1, bucketBytes))
+    }
+
+    @Test
+    fun prefetchInsertionWithoutEvictionRespectsCapacityAndSameKeyReplacement() {
+        assertTrue(
+            PdfRenderQueuePolicy.canInsertWithoutEviction(
+                currentBytes = 60L,
+                existingBytes = 0L,
+                incomingBytes = 30L,
+                maxBytes = 100L,
+            ),
+        )
+        assertTrue(
+            PdfRenderQueuePolicy.canInsertWithoutEviction(
+                currentBytes = 60L,
+                existingBytes = 0L,
+                incomingBytes = 40L,
+                maxBytes = 100L,
+            ),
+        )
+        assertFalse(
+            PdfRenderQueuePolicy.canInsertWithoutEviction(
+                currentBytes = 60L,
+                existingBytes = 0L,
+                incomingBytes = 41L,
+                maxBytes = 100L,
+            ),
+        )
+        assertTrue(
+            PdfRenderQueuePolicy.canInsertWithoutEviction(
+                currentBytes = 100L,
+                existingBytes = 40L,
+                incomingBytes = 40L,
+                maxBytes = 100L,
+            ),
+        )
+        assertFalse(
+            PdfRenderQueuePolicy.canInsertWithoutEviction(
+                currentBytes = Long.MAX_VALUE,
+                existingBytes = 0L,
+                incomingBytes = 1L,
+                maxBytes = Long.MAX_VALUE,
+            ),
+        )
+    }
+
+    @Test
+    fun rejectedMediumFallbackSelectsLowSafetyNet() {
+        assertTrue(PdfRenderQueuePolicy.shouldFallbackToLow(PdfSnapshotRequestStatus.REJECTED))
+        assertTrue(PdfRenderQueuePolicy.shouldFallbackToLow(PdfSnapshotRequestStatus.COOLDOWN))
+        assertFalse(PdfRenderQueuePolicy.shouldFallbackToLow(PdfSnapshotRequestStatus.ENQUEUED))
+    }
+
+    @Test
     fun mediumMotionFallbackAdmissionAcceptsIdleSlowViewportAndRejectsPressureOrSpeed() {
         assertTrue(
             PdfRenderQueuePolicy.shouldAdmitMediumMotionFallback(

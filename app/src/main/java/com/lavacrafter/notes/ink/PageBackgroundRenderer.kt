@@ -37,7 +37,9 @@ import com.lavacrafter.notes.ink.pdf.PdfDisplayLeaseManager
 import com.lavacrafter.notes.ink.pdf.PdfDirectionalHighPrefetchPolicy
 import com.lavacrafter.notes.ink.pdf.PdfPageTilePlanner
 import com.lavacrafter.notes.ink.pdf.PdfPageTileRect
+import com.lavacrafter.notes.ink.pdf.PdfPresentedHighQualityRegistry
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
+import com.lavacrafter.notes.ink.pdf.PdfRenderQueuePolicy
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequestClass
@@ -46,6 +48,7 @@ import com.lavacrafter.notes.ink.pdf.PdfQualityScalePolicy
 import com.lavacrafter.notes.ink.pdf.PdfIdleGuardBandPolicy
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionQualityPolicy
+import com.lavacrafter.notes.ink.pdf.PdfNearbyWholePagePlanPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotRequestStatus
 import com.lavacrafter.notes.ink.pdf.PdfSourceValidationStatus
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
@@ -71,7 +74,7 @@ class PageBackgroundRenderer(context: Context) {
     companion object {
         private const val TAG: String = "PageBackgroundRenderer"
         private const val RENDER_SCALE_STEP: Float = 0.25f
-        private const val LOW_QUALITY_WHOLE_PAGE_SCALE: Float = 0.75f
+        private const val LOW_QUALITY_WHOLE_PAGE_SCALE: Float = 0.60f
         // Phase 4: keep medium fallback visibly usable on large zoom factors.
         private const val MEDIUM_QUALITY_WHOLE_PAGE_SCALE: Float = 2.0f
         private const val MEDIUM_QUALITY_PREFETCH_RADIUS: Int = 2
@@ -149,6 +152,7 @@ class PageBackgroundRenderer(context: Context) {
     private val lastPdfDrawOutcomeSignatureByPage = LinkedHashMap<String, String>()
     private var lastPdfScheduleSignature: String? = null
     private val pdfDisplayLeaseManager = PdfDisplayLeaseManager()
+    private val pdfPresentedHighQualityRegistry = PdfPresentedHighQualityRegistry()
 
     val cacheRevision: Long
         get() = PdfRenderCoordinator.shared(applicationContext)?.snapshotRevision ?: 0L
@@ -160,6 +164,7 @@ class PageBackgroundRenderer(context: Context) {
         lastPdfDrawOutcomeSignatureByPage.clear()
         lastPdfScheduleSignature = null
         pdfDisplayLeaseManager.clear()
+        pdfPresentedHighQualityRegistry.clear()
     }
 
     /**
@@ -227,9 +232,7 @@ class PageBackgroundRenderer(context: Context) {
                 )
                 val fallback = if (fallbackPlan.preferredVisibleFallback == PdfRenderQuality.LOW) low else medium
                 val result = coordinator.requestSnapshot(fallback)
-                if (fallback === medium &&
-                    result.status in setOf(PdfSnapshotRequestStatus.REJECTED, PdfSnapshotRequestStatus.COOLDOWN)
-                ) {
+                if (fallback === medium && PdfRenderQueuePolicy.shouldFallbackToLow(result.status)) {
                     coordinator.requestSnapshot(low)
                 }
             }
@@ -448,19 +451,17 @@ class PageBackgroundRenderer(context: Context) {
     ) {
         val layout = state.pageLayout ?: return
         val noteId = state.noteId ?: return
-        val directionSign = when (state.scrollDirection) {
-            ScrollDirection.Down -> 1
-            ScrollDirection.Up -> -1
-            ScrollDirection.None -> 0
-        }
-        val ordered = (1..lowRadius).flatMap { distance ->
-            if (directionSign == 0) listOf(centerPageIndex + distance, centerPageIndex - distance)
-            else listOf(centerPageIndex + distance * directionSign, centerPageIndex - distance * directionSign)
-        }.filter { it in 0 until layout.pageCount }.distinct()
-        ordered.forEachIndexed { order, pageIndex ->
-            val data = resolvePageRequestData(state, pageIndex) ?: return@forEachIndexed
-            val useMedium = order < mediumRadius * 2
-            val quality = if (useMedium) PdfRenderQuality.MEDIUM else PdfRenderQuality.LOW
+        PdfNearbyWholePagePlanPolicy.plan(
+            pageCount = layout.pageCount,
+            centerPageIndex = centerPageIndex,
+            scrollDirection = state.scrollDirection,
+            mediumRadius = mediumRadius,
+            lowRadius = lowRadius,
+        ).forEach { plannedRequest ->
+            val pageIndex = plannedRequest.canvasPageIndex
+            val data = resolvePageRequestData(state, pageIndex) ?: return@forEach
+            val quality = plannedRequest.quality
+            val useMedium = quality == PdfRenderQuality.MEDIUM
             val scale = PdfQualityScalePolicy.scaleFor(quality, state.viewportTransform.safeScale)
             val request = if (useMedium) {
                 buildMediumQualityWholePageRequest(
@@ -736,13 +737,6 @@ class PageBackgroundRenderer(context: Context) {
                 targetScale = targetScaleBucket,
             )
         }
-        coordinator.protectVisibleHighQualityRequests(
-            viewportId = viewportId,
-            noteId = noteId,
-            generation = viewportGeneration,
-            frameId = historyFrameId,
-            requests = highQualityRequests,
-        )
         val visiblePageLocal = PdfPageTileRect(
             left = visibleRect.left - pageRect.left,
             top = visibleRect.top - pageRect.top,
@@ -754,15 +748,31 @@ class PageBackgroundRenderer(context: Context) {
         val sourceRevision = PdfSourceRevision.from(sourceFile)
         val previousLeaseKeys = pdfDisplayLeaseManager.current(leaseKey)
             ?.takeIf { it.sourceRevision == sourceRevision }
+            ?.takeIf { it.quality == PdfRenderQuality.HIGH && it.isComplete }
             ?.bitmapKeys
+            ?.filter { it.quality == PdfRenderQuality.HIGH && !it.isWholePage }
+            ?.toSet()
             .orEmpty()
+        val retainedPresentedKeys = pdfPresentedHighQualityRegistry.retainedKeys(
+            key = leaseKey,
+            sourceRevision = sourceRevision,
+            visibleRegion = visiblePageLocal,
+        )
+        coordinator.protectVisibleHighQualityRequests(
+            viewportId = viewportId,
+            noteId = noteId,
+            generation = viewportGeneration,
+            frameId = historyFrameId,
+            requests = highQualityRequests,
+            retainedPresentedKeys = previousLeaseKeys + retainedPresentedKeys,
+        )
         fun presentationCoverage(): com.lavacrafter.notes.ink.pdf.PdfResolvedHighQualityCoverage {
             val currentKeys = currentHighQualityCoverage.values.flatMapTo(linkedSetOf()) { resolved ->
                 resolved.coveredRegions.map { it.snapshot.cacheKey }
             }
             return coordinator.resolveHighQualityCoverageFromKeys(
                 targetRegion = visiblePageLocal,
-                keys = currentKeys + previousLeaseKeys,
+                keys = currentKeys + previousLeaseKeys + retainedPresentedKeys,
             )
         }
         val initialPresentationCoverage = presentationCoverage()
@@ -808,7 +818,18 @@ class PageBackgroundRenderer(context: Context) {
                 canvas, pageRect, visibleRect, coordinator, noteId, sourcePath, sourceFile,
                 sourcePageIndex, canvasPageIndex, viewportId, targetScaleBucket,
             )
-            drawHighQualityCoverage(initialPresentationCoverage.coveredRegions, canvas, pageRect, visibleRect)
+            val presentedHighKeys = drawHighQualityCoverage(
+                initialPresentationCoverage.coveredRegions,
+                canvas,
+                pageRect,
+                visibleRect,
+            )
+            pdfPresentedHighQualityRegistry.recordPresented(
+                key = leaseKey,
+                sourceRevision = sourceRevision,
+                visibleRegion = visiblePageLocal,
+                keys = presentedHighKeys,
+            )
             val completeTileCount = currentHighQualityCoverage.values.count { it.isComplete }
             val overlayResult = PdfHighQualityOverlayResult(
                 drawnTileCount = completeTileCount,
@@ -827,7 +848,11 @@ class PageBackgroundRenderer(context: Context) {
                 coverage = listOf(initialPresentationCoverage),
                 fallbackResolution = fallbackResolution,
             )
-            val catchUpReason = if (initialHighQualityComplete) null else policy.followUpCatchUpReason(
+            // Presented any-scale coverage is display-only. A retained lower-scale
+            // tile must not suppress catch-up for the current HIGH request scale.
+            val currentHighQualityComplete = currentHighQualityCoverage.isNotEmpty() &&
+                currentHighQualityCoverage.values.all { it.isComplete }
+            val catchUpReason = if (currentHighQualityComplete) null else policy.followUpCatchUpReason(
                 missingHighQualityTiles = overlayResult.missingTileCount,
                 requestedHighQualityTiles = requestedHighQualityTiles,
                 maxHighQualityRequestsPerDraw = policy.maxHighQualityRequestsPerDraw,
@@ -910,7 +935,18 @@ class PageBackgroundRenderer(context: Context) {
             canvas, pageRect, visibleRect, coordinator, noteId, sourcePath, sourceFile,
             sourcePageIndex, canvasPageIndex, viewportId, targetScaleBucket,
         )
-        drawHighQualityCoverage(finalPresentationCoverage.coveredRegions, canvas, pageRect, visibleRect)
+        val presentedHighKeys = drawHighQualityCoverage(
+            finalPresentationCoverage.coveredRegions,
+            canvas,
+            pageRect,
+            visibleRect,
+        )
+        pdfPresentedHighQualityRegistry.recordPresented(
+            key = leaseKey,
+            sourceRevision = sourceRevision,
+            visibleRegion = visiblePageLocal,
+            keys = presentedHighKeys,
+        )
         val finalHighQualityComplete = currentHighQualityCoverage.isNotEmpty() &&
             currentHighQualityCoverage.values.all { it.isComplete }
         updateDisplayLease(
@@ -1078,7 +1114,8 @@ class PageBackgroundRenderer(context: Context) {
         canvas: Canvas,
         pageRect: RectF,
         visibleRect: RectF,
-    ) {
+    ): Set<com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey> {
+        val drawnKeys = linkedSetOf<com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey>()
         coverage.forEach { covered ->
             val destinationRect = RectF(
                 pageRect.left + covered.region.left,
@@ -1089,13 +1126,16 @@ class PageBackgroundRenderer(context: Context) {
             if (!destinationRect.intersect(visibleRect)) {
                 return@forEach
             }
-            drawTileBitmap(
+            if (drawTileBitmap(
                 canvas = canvas,
                 snapshot = covered.snapshot,
                 pageRect = pageRect,
                 destinationRect = destinationRect,
-            )
+            )) {
+                drawnKeys += covered.snapshot.cacheKey
+            }
         }
+        return drawnKeys
     }
 
     private fun drawNearHighQualityCoverage(

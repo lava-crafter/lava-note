@@ -57,21 +57,21 @@ internal object PdfViewportMotionQualityPolicy {
             visibleRefinementLimit = 6,
             preferredVisibleFallback = PdfRenderQuality.MEDIUM,
             mediumNearbyRadius = 3,
-            lowNearbyRadius = 8,
+            lowNearbyRadius = 4,
         )
         PdfViewportMotionState.SMALL_MOVE -> PdfMotionQualityPlan(
             refinementQuality = PdfRenderQuality.NEAR_HIGH,
             visibleRefinementLimit = 2,
             preferredVisibleFallback = PdfRenderQuality.MEDIUM,
             mediumNearbyRadius = 2,
-            lowNearbyRadius = 5,
+            lowNearbyRadius = 3,
         )
         PdfViewportMotionState.MEDIUM_MOVE -> PdfMotionQualityPlan(
             refinementQuality = PdfRenderQuality.NEAR_HIGH,
             visibleRefinementLimit = 1,
             preferredVisibleFallback = PdfRenderQuality.MEDIUM,
             mediumNearbyRadius = 1,
-            lowNearbyRadius = 5,
+            lowNearbyRadius = 3,
         )
         PdfViewportMotionState.FAR_OR_FAST_MOVE -> PdfMotionQualityPlan(
             refinementQuality = null,
@@ -82,7 +82,7 @@ internal object PdfViewportMotionQualityPolicy {
                 PdfRenderQuality.LOW
             },
             mediumNearbyRadius = 0,
-            lowNearbyRadius = 8,
+            lowNearbyRadius = 4,
         )
         PdfViewportMotionState.ZOOM_UNSETTLED,
         PdfViewportMotionState.REALTIME_INK -> PdfMotionQualityPlan(
@@ -92,6 +92,47 @@ internal object PdfViewportMotionQualityPolicy {
             mediumNearbyRadius = 0,
             lowNearbyRadius = 0,
         )
+    }
+}
+
+internal data class PdfNearbyWholePageRequest(
+    val canvasPageIndex: Int,
+    val quality: PdfRenderQuality,
+)
+
+/** Produces LOW safety-net work first, with a separate MEDIUM upgrade for nearer pages. */
+internal object PdfNearbyWholePagePlanPolicy {
+    fun plan(
+        pageCount: Int,
+        centerPageIndex: Int,
+        scrollDirection: com.lavacrafter.notes.ink.ScrollDirection,
+        mediumRadius: Int,
+        lowRadius: Int,
+    ): List<PdfNearbyWholePageRequest> {
+        if (pageCount <= 0 || lowRadius <= 0) return emptyList()
+        val directionSign = when (scrollDirection) {
+            com.lavacrafter.notes.ink.ScrollDirection.Down -> 1
+            com.lavacrafter.notes.ink.ScrollDirection.Up -> -1
+            com.lavacrafter.notes.ink.ScrollDirection.None -> 0
+        }
+        val nearbyPages = (1..lowRadius).flatMap { distance ->
+            if (directionSign == 0) {
+                listOf(centerPageIndex + distance, centerPageIndex - distance)
+            } else {
+                listOf(centerPageIndex + distance * directionSign, centerPageIndex - distance * directionSign)
+            }
+        }.filter { it in 0 until pageCount }.distinct()
+        val mediumPages = nearbyPages.filter {
+            abs(it - centerPageIndex) <= mediumRadius.coerceAtLeast(0)
+        }.toSet()
+        return buildList {
+            nearbyPages.forEach { pageIndex ->
+                add(PdfNearbyWholePageRequest(pageIndex, PdfRenderQuality.LOW))
+                if (pageIndex in mediumPages) {
+                    add(PdfNearbyWholePageRequest(pageIndex, PdfRenderQuality.MEDIUM))
+                }
+            }
+        }
     }
 }
 
@@ -202,6 +243,7 @@ internal class PdfViewportMotionTracker {
 
 internal object PdfQualityScalePolicy {
     private const val STEP = 0.25f
+    private const val LOW_MAXIMUM_SCALE = 0.60f
 
     fun scaleFor(quality: PdfRenderQuality, displayScale: Float): Float {
         val display = displayScale.coerceAtLeast(0.001f)
@@ -211,6 +253,7 @@ internal object PdfQualityScalePolicy {
             PdfRenderQuality.NEAR_HIGH -> (display * 0.82f).coerceAtLeast(0.75f)
             PdfRenderQuality.HIGH -> PdfRenderScalePolicy.targetScale(display)
         }
-        return kotlin.math.ceil(target / STEP) * STEP
+        val bucketed = kotlin.math.ceil(target / STEP) * STEP
+        return if (quality == PdfRenderQuality.LOW) bucketed.coerceAtMost(LOW_MAXIMUM_SCALE) else bucketed
     }
 }

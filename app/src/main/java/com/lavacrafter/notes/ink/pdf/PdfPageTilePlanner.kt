@@ -99,7 +99,7 @@ internal data class PdfViewportWorkingSet(
 
 internal object PdfViewportWorkingSetPolicy {
     private val candidateTileSizes = intArrayOf(1024, 768, 512, 256)
-    private const val TARGET_BUDGET_RATIO = 0.82f
+    private const val TARGET_BUDGET_RATIO = 0.95f
     private const val BYTES_PER_PIXEL = 4L
 
     fun resolve(
