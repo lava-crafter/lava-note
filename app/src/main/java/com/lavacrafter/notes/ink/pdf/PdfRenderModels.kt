@@ -22,12 +22,15 @@ import java.io.File
 internal enum class PdfRenderQuality {
     LOW,
     MEDIUM,
+    NEAR_HIGH,
     HIGH,
 }
 
 internal enum class PdfRenderRequestClass {
     VISIBLE_FOREGROUND,
     VISIBLE_FALLBACK,
+    MOTION_REFINEMENT,
+    IDLE_GUARD_BAND,
     NEARBY_PREFETCH,
 }
 
@@ -85,6 +88,7 @@ internal data class PdfRenderJob(
     val distanceToViewport: Float,
     val directionBias: Int,
     val enqueuedAtUptimeMs: Long,
+    val estimatedBytes: Long = request.widthPx.toLong() * request.heightPx.toLong() * 4L,
 )
 
 internal data class PdfPageIdentity(

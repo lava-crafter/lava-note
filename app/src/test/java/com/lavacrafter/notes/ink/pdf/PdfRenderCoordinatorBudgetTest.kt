@@ -51,7 +51,8 @@ class PdfRenderCoordinatorBudgetTest {
 
         assertEquals(
             budget.totalBudgetBytes,
-            budget.lowQualityBudgetBytes + budget.mediumQualityBudgetBytes + budget.highQualityBudgetBytes,
+            budget.lowQualityBudgetBytes + budget.mediumQualityBudgetBytes +
+                budget.nearHighQualityBudgetBytes + budget.highQualityBudgetBytes,
         )
     }
 

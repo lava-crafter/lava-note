@@ -47,6 +47,22 @@ class PdfPageTilePlannerTest {
     }
 
     @Test
+    fun nearHighTargetCanComposeNearHighAndHighButNotMedium() {
+        val identity = PdfPageIdentity(1L, "doc.pdf", 0)
+        val target = key(identity, width = 1_000, height = 1_000, scale = 1f, leftPx = 0, topPx = 0)
+            .copy(quality = PdfRenderQuality.NEAR_HIGH)
+        val left = key(identity, width = 500, height = 1_000, scale = 1f, leftPx = 0, topPx = 0)
+            .copy(quality = PdfRenderQuality.NEAR_HIGH)
+        val right = key(identity, width = 500, height = 1_000, scale = 1f, leftPx = 500, topPx = 0)
+        val medium = target.copy(quality = PdfRenderQuality.MEDIUM)
+
+        val coverage = PdfPageTileCoverageResolver.resolve(target, listOf(left, right, medium))
+
+        assertTrue(coverage.isComplete)
+        assertEquals(setOf(PdfRenderQuality.NEAR_HIGH, PdfRenderQuality.HIGH), coverage.coveredRegions.map { it.cacheKey.quality }.toSet())
+    }
+
+    @Test
     fun olderLowerScaleHighQualityCoverageCanBePresentedUntilReplacementIsReady() {
         val identity = PdfPageIdentity(1L, "doc.pdf", 0)
         val olderHighQuality = key(identity, width = 1_000, height = 1_000, scale = 1f, leftPx = 0, topPx = 0)

@@ -34,6 +34,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot
 
 data class InkHistoryRenderState(
     val drawingData: DrawingData?,
@@ -66,6 +67,7 @@ data class InkHistoryRenderState(
     val viewportScaleUnsettled: Boolean = false,
     val pdfHighQualityAllowedPages: List<Int> = emptyList(),
     val pdfViewportId: Long = 0L,
+    val pdfMotion: PdfViewportMotionSnapshot = PdfViewportMotionSnapshot.Settled,
     val preferLowQualityPdf: Boolean = false,
     val renderImageObjects: Boolean = true,
     val renderPageBackgrounds: Boolean = true,

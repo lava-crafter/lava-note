@@ -53,6 +53,7 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
+import com.lavacrafter.notes.ink.pdf.PdfViewportMotionTracker
 import kotlin.math.roundToInt
 
 data class HistoryCanvasRenderInputs(
@@ -181,6 +182,9 @@ class HistoryCanvasView : View {
     private var imageSnapshotListenerRegistered: Boolean = false
     private var sourceValidationListenerRegistered: Boolean = false
     private val pdfViewportId: Long = NEXT_PDF_VIEWPORT_ID.getAndIncrement()
+    private val pdfViewportMotionTracker = PdfViewportMotionTracker()
+    @Volatile
+    private var pendingPdfViewportSchedule: Boolean = false
     private var pendingPdfRetry: Boolean = false
     private var pdfRetryAtUptimeMs: Long = Long.MAX_VALUE
     private val settleInvalidateRunnable = Runnable {
@@ -188,6 +192,7 @@ class HistoryCanvasView : View {
         if (!isInteracting) {
             logDebug("pdfSettleRefresh: fired reason=settled")
             cancelSnapshotInvalidate()
+            schedulePdfViewportPlan()
             postInvalidateOnAnimation()
         } else {
             logDebug("pdfSettleRefresh: skipped reason=interacting")
@@ -253,6 +258,11 @@ class HistoryCanvasView : View {
         pdfRetryAtUptimeMs = Long.MAX_VALUE
         scheduleSnapshotInvalidate()
     }
+    private val pdfViewportScheduleRunnable = Runnable {
+        pendingPdfViewportSchedule = false
+        if (!renderingActive || !renderPageBackgrounds) return@Runnable
+        snapshotRenderState()?.let(pageBackgroundRenderer::scheduleViewport)
+    }
     var externalInvalidationDisabled: Boolean = false
 
     var noteId: Long? = null
@@ -317,6 +327,7 @@ class HistoryCanvasView : View {
             updateScrollState(copiedValue)
             viewportGeneration += 1L
             requestLegacyInvalidate("viewport-rect")
+            if (!applyingRenderInputs) schedulePdfViewportPlan()
         }
 
     var onRenderedStrokeIds: ((RenderedStrokeConfirmation) -> Unit)? = null
@@ -334,10 +345,16 @@ class HistoryCanvasView : View {
         style = Paint.Style.FILL
     }
     private val pdfSnapshotCachedListener: (com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey) -> Unit = { cacheKey ->
-        if (isRelevantPdfIdentity(cacheKey.identity)) scheduleSnapshotInvalidate()
+        if (isRelevantPdfIdentity(cacheKey.identity)) {
+            schedulePdfViewportPlan()
+            scheduleSnapshotInvalidate()
+        }
     }
     private val pdfSourceValidationChangedListener: (com.lavacrafter.notes.ink.pdf.PdfPageIdentity) -> Unit = { identity ->
-        if (isRelevantPdfIdentity(identity)) scheduleSnapshotInvalidate()
+        if (isRelevantPdfIdentity(identity)) {
+            schedulePdfViewportPlan()
+            scheduleSnapshotInvalidate()
+        }
     }
     private val imageSnapshotCachedListener: () -> Unit = {
         scheduleSnapshotInvalidate()
@@ -364,6 +381,7 @@ class HistoryCanvasView : View {
         renderingActive = active
         if (active) {
             registerSnapshotListeners()
+            schedulePdfViewportPlan()
             rebuildHistory(HistoryInvalidationScope.Full)
         } else {
             unregisterSnapshotListeners()
@@ -374,6 +392,7 @@ class HistoryCanvasView : View {
             cancelFastScrollSettle()
             cancelIdleHistoryPrefetch("runtime-inactive")
             cancelPdfRetry()
+            cancelPdfViewportPlan()
             com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.clearViewport(pdfViewportId)
         }
     }
@@ -405,6 +424,18 @@ class HistoryCanvasView : View {
                 .removeOnSnapshotCachedListener(imageSnapshotCachedListener)
             imageSnapshotListenerRegistered = false
         }
+    }
+
+    private fun schedulePdfViewportPlan() {
+        if (!renderingActive || !renderPageBackgrounds || pendingPdfViewportSchedule) return
+        pendingPdfViewportSchedule = true
+        post(pdfViewportScheduleRunnable)
+    }
+
+    private fun cancelPdfViewportPlan() {
+        if (!pendingPdfViewportSchedule) return
+        removeCallbacks(pdfViewportScheduleRunnable)
+        pendingPdfViewportSchedule = false
     }
 
     private fun unregisterSnapshotListeners() {
@@ -513,12 +544,14 @@ class HistoryCanvasView : View {
             applyingRenderInputs = false
         }
         registerSnapshotListeners()
+        if (changed) schedulePdfViewportPlan()
         return changed
     }
 
     private fun clearBranchRenderCache() {
         historyRenderer.clearCache()
         pageBackgroundRenderer.clearPrefetchState()
+        pdfViewportMotionTracker.reset()
         historyDirtyRegionTracker.clear()
         pendingHistoryInvalidationScope = HistoryInvalidationScope.Full
         viewportGeneration += 1L
@@ -605,6 +638,7 @@ class HistoryCanvasView : View {
         }
         renderScaleBucket = normalizedScale
         viewportGeneration += 1L
+        schedulePdfViewportPlan()
         if (requestInvalidate) {
             postInvalidateOnAnimation()
         }
@@ -626,6 +660,7 @@ class HistoryCanvasView : View {
             scheduleStableRenderScaleApplyIfNeeded()
         }
         requestLegacyInvalidate("interacting")
+        schedulePdfViewportPlan()
     }
 
     /** Starts bounded visible-tile high-quality catch-up after a pan ends. */
@@ -638,6 +673,7 @@ class HistoryCanvasView : View {
 
     fun markRealtimeInputActive() {
         realtimeInputActiveUntilUptimeMs = SystemClock.uptimeMillis() + REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS
+        schedulePdfViewportPlan()
     }
 
     fun clearCache() {
@@ -666,6 +702,15 @@ class HistoryCanvasView : View {
             effectiveInteracting = effectiveInteracting,
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
+        )
+        val pdfMotion = pdfViewportMotionTracker.resolve(
+            viewportRect = viewportRect,
+            pageLayout = pageLayout,
+            isMoving = effectiveInteracting || isFastScrolling,
+            isFastScrolling = isFastScrolling,
+            zoomUnsettled = pdfZoomingOutActive || viewportScaleUnsettled,
+            realtimeInk = isRealtimeInputActive(),
+            velocityDocumentUnitsPerSecond = scrollVelocityY,
         )
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
@@ -699,6 +744,7 @@ class HistoryCanvasView : View {
             viewportScaleUnsettled = viewportScaleUnsettled,
             pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
             pdfViewportId = pdfViewportId,
+            pdfMotion = pdfMotion,
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
             onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
@@ -893,6 +939,15 @@ class HistoryCanvasView : View {
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
         )
+        val pdfMotion = pdfViewportMotionTracker.resolve(
+            viewportRect = viewportRect,
+            pageLayout = pageLayout,
+            isMoving = effectiveInteracting || isFastScrolling,
+            isFastScrolling = isFastScrolling,
+            zoomUnsettled = pdfZoomingOutActive || viewportScaleUnsettled,
+            realtimeInk = isRealtimeInputActive(),
+            velocityDocumentUnitsPerSecond = scrollVelocityY,
+        )
         val effectiveHistoryRenderScaleBucket = resolveHistoryRenderScaleBucket(
             effectiveInteracting = effectiveInteracting,
             pdfZoomingOutActive = pdfZoomingOutActive,
@@ -943,6 +998,7 @@ class HistoryCanvasView : View {
             viewportScaleUnsettled = viewportScaleUnsettled,
             pdfHighQualityAllowedPages = pdfHighQualityAllowedPages,
             pdfViewportId = pdfViewportId,
+            pdfMotion = pdfMotion,
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
             onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
@@ -1096,7 +1152,10 @@ class HistoryCanvasView : View {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (renderingActive) registerSnapshotListeners()
+        if (renderingActive) {
+            registerSnapshotListeners()
+            schedulePdfViewportPlan()
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -1106,6 +1165,8 @@ class HistoryCanvasView : View {
         cancelStableRenderScaleApply()
         cancelDeferredHistoryCatchUp()
         cancelPdfRetry()
+        cancelPdfViewportPlan()
+        pdfViewportMotionTracker.reset()
         com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)?.clearViewport(pdfViewportId)
         setViewportTransformPresentation(null)
         super.onDetachedFromWindow()
@@ -1133,6 +1194,7 @@ class HistoryCanvasView : View {
 
     private fun schedulePdfHighQualityCatchUp(delayMs: Long) {
         if (!renderingActive) return
+        schedulePdfViewportPlan()
         if (delayMs > 0L) {
             val retryAt = SystemClock.uptimeMillis() + delayMs
             if (pendingPdfRetry && retryAt >= pdfRetryAtUptimeMs) return

@@ -104,6 +104,7 @@ internal class PdfDisplayLeaseManager {
         get() = when (this) {
             PdfRenderQuality.LOW -> 0
             PdfRenderQuality.MEDIUM -> 1
-            PdfRenderQuality.HIGH -> 2
+            PdfRenderQuality.NEAR_HIGH -> 2
+            PdfRenderQuality.HIGH -> 3
         }
 }

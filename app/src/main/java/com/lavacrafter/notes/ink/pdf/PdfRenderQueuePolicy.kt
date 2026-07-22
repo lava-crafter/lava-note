@@ -20,6 +20,7 @@ internal data class PdfCacheBudgetConfig(
     val totalBudgetBytes: Int,
     val lowQualityBudgetBytes: Int,
     val mediumQualityBudgetBytes: Int,
+    val nearHighQualityBudgetBytes: Int,
     val highQualityBudgetBytes: Int,
     val isHighMemoryDevice: Boolean,
 )
@@ -73,10 +74,19 @@ internal object PdfRenderQueuePolicy {
             min(maxCacheMb * 1024L * 1024L, (normalizedMemoryClassMb.toLong() * 1024L * 1024L) / divisor),
         ).toInt()
         val totalBudgetBytes = totalBudgetOverrideBytes?.coerceAtLeast(16 * 1024 * 1024) ?: computedTotalBudgetBytes
-        val lowBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.12f).roundToInt())
-        val mediumBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.28f).roundToInt())
-        val highBudgetBytes = max(8 * 1024 * 1024, totalBudgetBytes - lowBudgetBytes - mediumBudgetBytes)
-        return PdfCacheBudgetConfig(totalBudgetBytes, lowBudgetBytes, mediumBudgetBytes, highBudgetBytes, highMemoryDevice)
+        val minimumBucketBytes = min(8 * 1024 * 1024, totalBudgetBytes / 8)
+        val lowBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.08f).roundToInt())
+        val mediumBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.17f).roundToInt())
+        val nearHighBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.20f).roundToInt())
+        val highBudgetBytes = max(minimumBucketBytes, totalBudgetBytes - lowBudgetBytes - mediumBudgetBytes - nearHighBudgetBytes)
+        return PdfCacheBudgetConfig(
+            totalBudgetBytes,
+            lowBudgetBytes,
+            mediumBudgetBytes,
+            nearHighBudgetBytes,
+            highBudgetBytes,
+            highMemoryDevice,
+        )
     }
 
     fun dropReason(job: PdfRenderJob, context: PdfViewportContext?): String? {
@@ -86,6 +96,13 @@ internal object PdfRenderQueuePolicy {
                 job.generation < context.generation -> "stale_generation"
                 job.request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH && job.distanceToViewport > 1f ->
                     "high_prefetch_too_far(distance=${job.distanceToViewport},max=1.0)"
+                else -> null
+            }
+        }
+        if (job.request.quality == PdfRenderQuality.NEAR_HIGH && !job.request.isWholePage) {
+            return when {
+                context.isFastScrolling -> "near_high_too_fast"
+                job.distanceToViewport > 3f -> "near_high_too_far(distance=${job.distanceToViewport},max=3.0)"
                 else -> null
             }
         }

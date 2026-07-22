@@ -175,7 +175,7 @@ internal object PdfPageTileCoverageResolver {
             .filter { key ->
                 key.identity == target.identity &&
                     key.sourceRevision == target.sourceRevision &&
-                    key.quality == PdfRenderQuality.HIGH &&
+                    key.quality.rank >= target.quality.rank &&
                     !key.isWholePage &&
                     key.scaleBucket >= target.scaleBucket
             }
@@ -243,3 +243,11 @@ internal object PdfPageTileCoverageResolver {
         ).filter { it.width > 0f && it.height > 0f }
     }
 }
+
+internal val PdfRenderQuality.rank: Int
+    get() = when (this) {
+        PdfRenderQuality.LOW -> 0
+        PdfRenderQuality.MEDIUM -> 1
+        PdfRenderQuality.NEAR_HIGH -> 2
+        PdfRenderQuality.HIGH -> 3
+    }

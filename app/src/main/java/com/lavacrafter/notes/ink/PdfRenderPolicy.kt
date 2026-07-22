@@ -1,10 +1,13 @@
 package com.lavacrafter.notes.ink
 
+import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
+
 internal data class PdfRenderPolicy(
     val preferWholePageFallback: Boolean,
     val mayRequestLowQualityWholePageFallback: Boolean,
     val mayRequestMediumQualityWholePageFallback: Boolean,
     val mayRequestHighQualityViewportTiles: Boolean,
+    val mayRequestNearHighQualityTiles: Boolean,
     val shouldOnlyPeekHighQualityCache: Boolean,
     val shouldDeferCacheMisses: Boolean,
     val shouldSchedulePostSettleCatchUp: Boolean,
@@ -41,12 +44,21 @@ internal data class PdfRenderPolicy(
             viewportScaleUnsettled: Boolean,
             allowHighQualityRequests: Boolean,
             deferCacheMisses: Boolean,
+            motionState: PdfViewportMotionState = if (isInteracting || isFastScrolling) {
+                if (isFastScrolling) PdfViewportMotionState.FAR_OR_FAST_MOVE else PdfViewportMotionState.SMALL_MOVE
+            } else {
+                PdfViewportMotionState.SETTLED
+            },
         ): PdfRenderPolicy {
             val preferWholePageFallback =
                 isInteracting || isFastScrolling || preferLowQualityPdf || pdfZoomingOutActive || viewportScaleUnsettled
+            val settled = motionState == PdfViewportMotionState.SETTLED
             val mayRequestHighQualityViewportTiles =
-                allowHighQualityRequests && !deferCacheMisses && !pdfZoomingOutActive &&
+                settled && allowHighQualityRequests && !deferCacheMisses && !pdfZoomingOutActive &&
                     !viewportScaleUnsettled && !preferLowQualityPdf
+            val mayRequestNearHighQualityTiles =
+                !deferCacheMisses && !pdfZoomingOutActive && !viewportScaleUnsettled &&
+                    motionState in setOf(PdfViewportMotionState.SMALL_MOVE, PdfViewportMotionState.MEDIUM_MOVE)
             val highQualitySkipReason = when {
                 deferCacheMisses -> "realtime_defer"
                 pdfZoomingOutActive -> "zooming_out"
@@ -63,6 +75,7 @@ internal data class PdfRenderPolicy(
                 mayRequestLowQualityWholePageFallback = mayRequestWholePageFallback,
                 mayRequestMediumQualityWholePageFallback = mayRequestWholePageFallback,
                 mayRequestHighQualityViewportTiles = mayRequestHighQualityViewportTiles,
+                mayRequestNearHighQualityTiles = mayRequestNearHighQualityTiles,
                 shouldOnlyPeekHighQualityCache = !mayRequestHighQualityViewportTiles,
                 shouldDeferCacheMisses = deferCacheMisses,
                 shouldSchedulePostSettleCatchUp = !mayRequestHighQualityViewportTiles,

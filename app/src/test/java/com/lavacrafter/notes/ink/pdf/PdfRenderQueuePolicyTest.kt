@@ -23,6 +23,19 @@ class PdfRenderQueuePolicyTest {
     }
 
     @Test
+    fun nearHighIsRetainedForMediumMovementButDroppedForFastOrFarMovement() {
+        val moving = PdfViewportContext(1L, 2, ScrollDirection.Down, false, true, 1f, 4L, 0L)
+        val fast = moving.copy(isFastScrolling = true)
+
+        assertNull(PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.NEAR_HIGH, distance = 2f), moving))
+        assertEquals("near_high_too_fast", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.NEAR_HIGH, distance = 2f), fast))
+        assertEquals(
+            "near_high_too_far(distance=4.0,max=3.0)",
+            PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.NEAR_HIGH, distance = 4f), moving),
+        )
+    }
+
+    @Test
     fun policyRetainsFarVisibleWholePageFallbacksButDropsFarPrefetches() {
         val context = PdfViewportContext(1L, 2, ScrollDirection.None, false, false, 1f, 4L, 0L)
 
