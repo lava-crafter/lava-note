@@ -1,0 +1,393 @@
+package com.lavacrafter.notes.workspace
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.NoteDao
+import com.lavacrafter.notes.data.WorkspaceBackAction
+import com.lavacrafter.notes.math.MathEmbedInsertPayload
+import com.lavacrafter.notes.math.MathEmbedReturnTarget
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
+
+sealed interface WorkspaceEvent {
+    data object MaxDocuments : WorkspaceEvent
+}
+
+class WorkspaceViewModel(
+    private val noteDao: NoteDao,
+    private val appPreferences: AppPreferences,
+    private val workspaceRepository: WorkspaceRepository,
+) : ViewModel() {
+    private var controller = WorkspaceController()
+    internal val sessionRegistry = WorkspaceSessionRegistry()
+    private val _state = MutableStateFlow(controller.state)
+    val state = _state.asStateFlow()
+    private val _managerState = MutableStateFlow(
+        WorkspaceManagerState(controller.state.workspaceId, mapOf(controller.state.workspaceId to controller.state))
+    )
+    val managerState = _managerState.asStateFlow()
+    private val _events = MutableSharedFlow<WorkspaceEvent>(extraBufferCapacity = 4)
+    val events = _events.asSharedFlow()
+    private val _rememberedBackAction = MutableStateFlow<WorkspaceBackAction?>(null)
+    val rememberedBackAction = _rememberedBackAction.asStateFlow()
+    private val _recoveryWorkspace = MutableStateFlow<WorkspaceState?>(null)
+    val recoveryWorkspace = _recoveryWorkspace.asStateFlow()
+    private var saveJob: Job? = null
+    private var foregroundDirty = false
+
+    init {
+        viewModelScope.launch { appPreferences.workspaceBackAction.collect { _rememberedBackAction.value = it } }
+        viewModelScope.launch {
+            val dirty = workspaceRepository.dirtyWorkspace()
+            _recoveryWorkspace.value = dirty?.let { reconcileNotes(it) }
+            val restored = if (dirty == null) workspaceRepository.loadAll().map { reconcileNotes(it) } else emptyList()
+            if (restored.isNotEmpty()) {
+                val active = restored.maxBy { it.metadata.lastActivatedAtUtcMillis }
+                controller = WorkspaceController(active)
+                _state.value = active
+                _managerState.value = WorkspaceManagerState(active.workspaceId, restored.associateBy { it.workspaceId })
+            }
+        }
+    }
+
+    fun openNote(noteId: Long): OpenNoteResult {
+        val existingInPane = controller.state.panes[controller.state.focusedPaneId]
+            ?.tabIds
+            ?.any { controller.state.tabs[it]?.noteId == noteId } == true
+        if (!existingInPane && _managerState.value.globalTabCount >= MAX_OPEN_TABS) {
+            _events.tryEmit(WorkspaceEvent.MaxDocuments)
+            return OpenNoteResult.MaxDocuments
+        }
+        val result = controller.openNoteInFocusedPane(noteId)
+        publish()
+        if (result == OpenNoteResult.MaxDocuments) _events.tryEmit(WorkspaceEvent.MaxDocuments)
+        if (result == OpenNoteResult.Opened) {
+            viewModelScope.launch {
+                noteDao.getNoteById(noteId)?.title?.let {
+                    controller.updateDocumentTitle(noteId, it)
+                    publish()
+                }
+            }
+        }
+        return result
+    }
+    fun openStandaloneNote(noteId: Long): OpenNoteResult {
+        if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) {
+            _events.tryEmit(WorkspaceEvent.MaxDocuments)
+            return OpenNoteResult.MaxDocuments
+        }
+        val standalone = WorkspaceController(
+            WorkspaceState(
+                metadata = WorkspaceMetadata(name = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())),
+                workspaceOrderKey = (_managerState.value.workspaces.values.maxOfOrNull { it.workspaceOrderKey } ?: -1L) + 1L,
+            )
+        )
+        val result = standalone.createNewTab(noteId)
+        if (result != OpenNoteResult.Opened) return result
+        controller = standalone
+        val workspace = standalone.state
+        _state.value = workspace
+        _managerState.value = WorkspaceManagerState(
+            workspace.workspaceId,
+            _managerState.value.workspaces + (workspace.workspaceId to workspace),
+        )
+        sessionRegistry.workspaceRuntime(workspace.workspaceId)
+        scheduleSave()
+        viewModelScope.launch {
+            noteDao.getNoteById(noteId)?.title?.let { title ->
+                controller.updateDocumentTitle(noteId, title)
+                publish()
+            }
+        }
+        return result
+    }
+    fun focusPane(paneId: PaneId) {
+        if (controller.focusPane(paneId)) publish()
+    }
+    fun splitPaneWithNote(paneId: PaneId, direction: SplitDirection, noteId: Long): PaneId? {
+        if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
+        val newPaneId = controller.splitPaneWithNote(paneId, direction, noteId)
+        publish()
+        if (newPaneId != null && state.value.documents[noteId]?.title == "笔记 $noteId") {
+            viewModelScope.launch {
+                noteDao.getNoteById(noteId)?.title?.let {
+                    controller.updateDocumentTitle(noteId, it)
+                    publish()
+                }
+            }
+        }
+        return newPaneId
+    }
+    fun allowedDropTargets(paneId: PaneId, noteId: Long): Set<SplitDirection> =
+        controller.allowedDropTargets(paneId, noteId)
+    fun allowedTabMoveTargets(targetWorkspaceId: WorkspaceId, paneId: PaneId, source: WorkspaceTabRef): Set<SplitDirection> {
+        val sourceWorkspace = _managerState.value.workspaces[source.workspaceId] ?: return emptySet()
+        val targetWorkspace = _managerState.value.workspaces[targetWorkspaceId] ?: return emptySet()
+        val standalone = sourceWorkspace.tabs.size == 1 && sourceWorkspace.panes.size == 1 &&
+            sourceWorkspace.tabs[source.tabId]?.noteId == source.noteId
+        if (!standalone || source.workspaceId == targetWorkspaceId || targetWorkspace.panes.size >= MAX_VISIBLE_PANES) return emptySet()
+        return targetWorkspace.layout.allowedSplitDirections(paneId)
+    }
+
+    fun moveStandaloneTabIntoWorkspace(
+        source: WorkspaceTabRef,
+        targetWorkspaceId: WorkspaceId,
+        targetPaneId: PaneId,
+        direction: SplitDirection,
+    ): PaneId? {
+        val manager = _managerState.value
+        val sourceWorkspace = manager.workspaces[source.workspaceId] ?: return null
+        val targetWorkspace = manager.workspaces[targetWorkspaceId] ?: return null
+        if (source.workspaceId == targetWorkspaceId || sourceWorkspace.tabs.size != 1 || sourceWorkspace.panes.size != 1) return null
+        val tab = sourceWorkspace.tabs[source.tabId] ?: return null
+        val targetController = WorkspaceController(targetWorkspace)
+        val newPaneId = targetController.splitPaneWithExistingTab(targetPaneId, direction, tab) ?: return null
+        val updatedTarget = targetController.state
+        val updatedWorkspaces = (manager.workspaces - source.workspaceId) + (targetWorkspaceId to updatedTarget)
+        controller = WorkspaceController(updatedTarget)
+        _state.value = updatedTarget
+        _managerState.value = WorkspaceManagerState(targetWorkspaceId, updatedWorkspaces)
+        sessionRegistry.prune(_managerState.value)
+        viewModelScope.launch {
+            workspaceRepository.save(updatedTarget, foregroundDirty)
+            workspaceRepository.delete(source.workspaceId)
+        }
+        return newPaneId
+    }
+    fun updateSplitRatio(path: WorkspaceLayoutPath, ratio: Float) {
+        controller.updateSplitRatio(path, ratio)
+        publish()
+    }
+    fun switchPaneBranch(paneId: PaneId, noteId: Long, branchId: String) {
+        controller.switchPaneBranch(paneId, noteId, branchId)
+        publish()
+    }
+    fun updateReadingViewport(tabId: TabId, viewport: ReadingPageViewportState) {
+        controller.updateViewState(tabId) { viewState ->
+            viewState.copy(readingViewports = viewState.readingViewports + (viewport.pageId to viewport))
+        }
+        publish()
+    }
+    fun initializePaneBranch(paneId: PaneId, noteId: Long, branchId: String) {
+        if (controller.initializePaneBranch(paneId, noteId, branchId)) publish()
+    }
+    fun handleBranchDeleted(noteId: Long, deletedBranchId: String, fallbackBranchId: String) {
+        controller.replaceDeletedBranch(noteId, deletedBranchId, fallbackBranchId)
+        sessionRegistry.removeBranch(noteId, deletedBranchId)
+        publish()
+    }
+    fun closeWorkspace() {
+        removeCurrentWorkspace()
+    }
+    fun activateWorkspace(workspaceId: WorkspaceId): Boolean {
+        val workspace = _managerState.value.workspaces[workspaceId] ?: return false
+        if (workspaceId == controller.state.workspaceId) return false
+        viewModelScope.launch { workspaceRepository.save(controller.state, foregroundDirty) }
+        controller = WorkspaceController(workspace)
+        _state.value = workspace
+        _managerState.value = _managerState.value.copy(activeWorkspaceId = workspaceId)
+        sessionRegistry.workspaceRuntime(workspaceId)
+        return true
+    }
+    fun resolveRecovery(restore: Boolean) {
+        val pending = _recoveryWorkspace.value ?: return
+        viewModelScope.launch {
+            if (restore) {
+                controller = WorkspaceController(pending)
+                _state.value = pending
+                _managerState.value = WorkspaceManagerState(pending.workspaceId, mapOf(pending.workspaceId to pending))
+            }
+            workspaceRepository.markForegroundDirty(pending.workspaceId, false)
+            _recoveryWorkspace.value = null
+        }
+    }
+    fun onForeground() {
+        foregroundDirty = true
+        viewModelScope.launch { workspaceRepository.save(controller.state, foregroundDirty = true) }
+    }
+    fun flushForBackground() {
+        viewModelScope.launch { flushNow(clearDirty = true) }
+    }
+    fun pinCurrent(pinned: Boolean = true) {
+        setWorkspacePinned(controller.state.workspaceId, pinned)
+    }
+    fun setWorkspacePinned(workspaceId: WorkspaceId, pinned: Boolean) {
+        viewModelScope.launch {
+            val workspace = _managerState.value.workspaces[workspaceId] ?: return@launch
+            val updated = workspaceRepository.setPinned(workspace, pinned)
+            _managerState.value = WorkspaceManagerState(
+                _managerState.value.activeWorkspaceId,
+                _managerState.value.workspaces + (workspaceId to updated),
+            )
+            if (controller.state.workspaceId == workspaceId) {
+                controller = WorkspaceController(updated)
+                _state.value = updated
+            }
+        }
+    }
+    fun renameWorkspace(workspaceId: WorkspaceId, name: String) {
+        val trimmed = name.trim().take(60)
+        if (trimmed.isBlank()) return
+        val workspace = _managerState.value.workspaces[workspaceId] ?: return
+        val updated = workspace.copy(metadata = workspace.metadata.copy(name = trimmed, updatedAtUtcMillis = System.currentTimeMillis()))
+        _managerState.value = WorkspaceManagerState(
+            _managerState.value.activeWorkspaceId,
+            _managerState.value.workspaces + (workspaceId to updated),
+        )
+        if (controller.state.workspaceId == workspaceId) {
+            controller = WorkspaceController(updated)
+            _state.value = updated
+        }
+        viewModelScope.launch { workspaceRepository.save(updated, foregroundDirty) }
+    }
+    fun deleteWorkspace(workspaceId: WorkspaceId) {
+        val deletingCurrent = controller.state.workspaceId == workspaceId
+        removeWorkspace(workspaceId)
+        if (deletingCurrent) {
+            val replacement = _managerState.value.activeWorkspaceId?.let { _managerState.value.workspaces[it] }
+            val next = replacement ?: WorkspaceState()
+            controller = WorkspaceController(next)
+            _state.value = next
+        }
+    }
+    fun rememberBackAction(action: WorkspaceBackAction) {
+        _rememberedBackAction.value = action
+        viewModelScope.launch { appPreferences.setWorkspaceBackAction(action) }
+    }
+
+    fun activate(tab: WorkspaceTabRef) {
+        if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
+        controller.activateTab(tab)
+        publish()
+    }
+    fun duplicate(tab: WorkspaceTabRef): WorkspaceTabRef? {
+        if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
+        if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
+        return controller.duplicateTab(tab).also { publish() }
+    }
+    fun setTabBarCollapsed(collapsed: Boolean) { controller.setTabBarCollapsed(collapsed); publish() }
+    fun close(tab: WorkspaceTabRef) {
+        if (tab.workspaceId != controller.state.workspaceId) {
+            val workspace = _managerState.value.workspaces[tab.workspaceId] ?: return
+            val otherController = WorkspaceController(workspace)
+            if (!otherController.closeTab(tab)) return
+            if (otherController.state.tabs.isEmpty()) {
+                removeWorkspace(tab.workspaceId)
+            } else {
+                val workspaces = _managerState.value.workspaces + (tab.workspaceId to otherController.state)
+                _managerState.value = WorkspaceManagerState(controller.state.workspaceId, workspaces)
+                viewModelScope.launch { workspaceRepository.save(otherController.state, foregroundDirty) }
+            }
+            sessionRegistry.prune(_managerState.value)
+            return
+        }
+        controller.closeTab(tab)
+        if (controller.state.tabs.isEmpty()) removeCurrentWorkspace() else publish()
+    }
+    fun openMath(paneId: PaneId, noteId: Long, target: MathEmbedReturnTarget) {
+        controller.updateViewState(paneId, noteId) {
+            it.copy(destination = PaneDestination.MathPage(target.workspaceId, target.workspacePageId, target))
+        }
+        publish()
+    }
+    fun showCanvas(paneId: PaneId, noteId: Long) {
+        controller.updateViewState(paneId, noteId) { it.copy(destination = PaneDestination.Canvas) }
+        publish()
+    }
+    fun confirmMathEmbed(paneId: PaneId, noteId: Long, payload: MathEmbedInsertPayload) {
+        controller.updateViewState(paneId, noteId) {
+            it.copy(
+                destination = PaneDestination.Canvas,
+                pendingMathEmbedInsert = payload,
+                mathRefreshToken = it.mathRefreshToken + 1,
+            )
+        }
+        publish()
+    }
+    fun consumeMathEmbed(paneId: PaneId, noteId: Long) {
+        controller.updateViewState(paneId, noteId) { it.copy(pendingMathEmbedInsert = null) }
+        publish()
+    }
+    internal fun documentSession(noteId: Long): WorkspaceRetainedDocumentState =
+        sessionRegistry.documentState(noteId)
+
+    internal fun paneSession(key: PaneDocumentKey): WorkspaceRetainedPaneState =
+        sessionRegistry.paneState(key)
+
+    private fun publish() {
+        _state.value = controller.state
+        val workspaces = _managerState.value.workspaces + (controller.state.workspaceId to controller.state)
+        _managerState.value = WorkspaceManagerState(controller.state.workspaceId, workspaces)
+        sessionRegistry.prune(_managerState.value)
+        scheduleSave()
+    }
+
+    private fun scheduleSave() {
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(250L)
+            workspaceRepository.save(controller.state, foregroundDirty)
+        }
+    }
+
+    private fun removeCurrentWorkspace() {
+        removeWorkspace(controller.state.workspaceId)
+        val replacement = _managerState.value.activeWorkspaceId?.let { _managerState.value.workspaces[it] }
+        if (replacement != null) {
+            controller = WorkspaceController(replacement)
+            _state.value = replacement
+        } else {
+            val empty = WorkspaceState()
+            controller = WorkspaceController(empty)
+            _state.value = empty
+        }
+    }
+
+    private fun removeWorkspace(workspaceId: WorkspaceId) {
+        val remaining = _managerState.value.workspaces - workspaceId
+        val nextId = _managerState.value.activeWorkspaceId
+            ?.takeIf { it != workspaceId && it in remaining }
+            ?: remaining.values.maxByOrNull { it.metadata.lastActivatedAtUtcMillis }?.workspaceId
+        _managerState.value = WorkspaceManagerState(nextId, remaining)
+        sessionRegistry.prune(_managerState.value)
+        viewModelScope.launch { workspaceRepository.delete(workspaceId) }
+    }
+
+    private suspend fun flushNow(clearDirty: Boolean) {
+        saveJob?.cancelAndJoin()
+        saveJob = null
+        workspaceRepository.save(controller.state, foregroundDirty = !clearDirty)
+        if (clearDirty) {
+            foregroundDirty = false
+            workspaceRepository.markForegroundDirty(controller.state.workspaceId, false)
+        }
+    }
+
+    private suspend fun reconcileNotes(restored: WorkspaceState): WorkspaceState {
+        val restoredController = WorkspaceController(restored)
+        val notesById = mutableMapOf<Long, com.lavacrafter.notes.data.NoteEntity?>()
+        restored.tabs.values.map { it.noteId }.distinct().forEach { noteId ->
+            notesById[noteId] = noteDao.getNoteById(noteId)
+        }
+        restored.tabs.values.toList().forEach { tab ->
+            val note = notesById[tab.noteId]
+            val paneId = restoredController.state.panes.values
+                .firstOrNull { tab.tabId in it.tabIds }
+                ?.paneId
+                ?: return@forEach
+            when {
+                note == null -> restoredController.closeTab(paneId, tab.tabId)
+                note.deletedAt != null -> restoredController.updateTabAvailability(tab.tabId, WorkspaceTabAvailability.InTrash)
+                else -> restoredController.updateTabAvailability(tab.tabId, WorkspaceTabAvailability.Available)
+            }
+        }
+        return restoredController.state
+    }
+}

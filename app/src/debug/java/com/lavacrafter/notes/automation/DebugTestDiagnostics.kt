@@ -1,0 +1,44 @@
+package com.lavacrafter.notes.automation
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import org.json.JSONObject
+import java.io.File
+
+/** Debug-only structured event sink. It is absent from release source sets. */
+object DebugTestDiagnostics {
+    private const val LOG_TAG = "LavaTest"
+    private const val FILE_NAME = "events.jsonl"
+
+    @Synchronized
+    fun record(
+        context: Context,
+        runId: String,
+        testId: String,
+        step: String,
+        event: String,
+        values: Map<String, Any?> = emptyMap(),
+    ) {
+        val payload = JSONObject()
+            .put("runId", runId)
+            .put("testId", testId)
+            .put("step", step)
+            .put("event", event)
+            .put("elapsedRealtimeMs", SystemClock.elapsedRealtime())
+            .put("wallTimeUtcMillis", System.currentTimeMillis())
+        values.forEach { (key, value) -> payload.put(key, JSONObject.wrap(value)) }
+        val line = payload.toString()
+        Log.i(LOG_TAG, line)
+        eventFile(context).appendText(line + "\n")
+    }
+
+    fun eventFile(context: Context): File = File(
+        File(context.filesDir, "test-artifacts").apply { mkdirs() },
+        FILE_NAME,
+    )
+
+    fun reset(context: Context) {
+        eventFile(context).delete()
+    }
+}

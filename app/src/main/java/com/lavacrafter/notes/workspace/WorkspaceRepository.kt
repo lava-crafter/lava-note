@@ -1,0 +1,89 @@
+package com.lavacrafter.notes.workspace
+
+import com.lavacrafter.notes.data.NoteLastSessionEntity
+import com.lavacrafter.notes.data.WorkspaceDao
+import com.lavacrafter.notes.data.WorkspaceEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+class WorkspaceRepository(
+    private val dao: WorkspaceDao,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    fun observeWorkspaceEntities(): Flow<List<WorkspaceEntity>> = dao.observeWorkspaces()
+
+    fun observeSaved(): Flow<List<WorkspaceEntity>> = observeWorkspaceEntities().map { rows ->
+        rows.filter { it.isPinned }
+    }
+
+    fun observeRecent(): Flow<List<WorkspaceEntity>> = observeWorkspaceEntities().map { rows ->
+        rows.filterNot { it.isPinned }.take(MAX_RECENT_WORKSPACES)
+    }
+
+    suspend fun loadLatest(): WorkspaceState? = dao.getLatestWorkspace()?.decode()
+
+    suspend fun loadAll(): List<WorkspaceState> = dao.getWorkspacesSnapshot().mapNotNull { it.decode() }
+
+    suspend fun load(workspaceId: WorkspaceId): WorkspaceState? = dao.getWorkspace(workspaceId.value)?.decode()
+
+    suspend fun dirtyWorkspace(): WorkspaceState? = dao.getDirtyWorkspace()?.decode()
+
+    suspend fun save(state: WorkspaceState, foregroundDirty: Boolean? = null) {
+        val now = clock()
+        val metadata = state.metadata
+        val previous = dao.getWorkspace(state.workspaceId.value)
+        dao.upsertWorkspace(
+            WorkspaceEntity(
+                workspaceId = state.workspaceId.value,
+                name = metadata.name,
+                isPinned = metadata.isPinned,
+                createdAtUtcMillis = metadata.createdAtUtcMillis,
+                updatedAtUtcMillis = now,
+                lastActivatedAtUtcMillis = metadata.lastActivatedAtUtcMillis,
+                orderKey = state.workspaceOrderKey,
+                snapshotBlob = WorkspaceSnapshotCodec.encode(
+                    state.copy(metadata = metadata.copy(updatedAtUtcMillis = now))
+                ),
+                foregroundDirty = foregroundDirty ?: previous?.foregroundDirty ?: false,
+            )
+        )
+        pruneRecent()
+    }
+
+    suspend fun setPinned(state: WorkspaceState, pinned: Boolean): WorkspaceState {
+        val updated = state.copy(metadata = state.metadata.copy(isPinned = pinned, updatedAtUtcMillis = clock()))
+        save(updated)
+        return updated
+    }
+
+    suspend fun markForegroundDirty(workspaceId: WorkspaceId, dirty: Boolean) {
+        dao.setForegroundDirty(workspaceId.value, dirty)
+    }
+
+    suspend fun delete(workspaceId: WorkspaceId) {
+        dao.deleteWorkspace(workspaceId.value)
+    }
+
+    suspend fun saveNoteLastSession(noteId: Long, state: PaneDocumentViewState) {
+        dao.upsertNoteLastSession(
+            NoteLastSessionEntity(noteId, clock(), WorkspaceSnapshotCodec.encodeTabViewState(state))
+        )
+    }
+
+    suspend fun loadNoteLastSession(noteId: Long): PaneDocumentViewState? =
+        dao.getNoteLastSession(noteId)?.stateBlob?.let(WorkspaceSnapshotCodec::decodeTabViewState)
+
+    private suspend fun pruneRecent() {
+        val retained = dao.getWorkspacesSnapshot()
+            .filterNot { it.isPinned }
+            .take(MAX_RECENT_WORKSPACES)
+            .map { it.workspaceId }
+        if (retained.isNotEmpty()) dao.deleteUnpinnedExcept(retained)
+    }
+
+    private fun WorkspaceEntity.decode(): WorkspaceState? = WorkspaceSnapshotCodec.decode(snapshotBlob)
+
+    private companion object {
+        const val MAX_RECENT_WORKSPACES = 10
+    }
+}

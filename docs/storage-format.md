@@ -17,27 +17,32 @@ Room currently stores note/folder metadata. Heavy note content stays in the note
 ```text
 notes/<noteId>/
   branches.bin
-  page_content.bin
-  math_snapshot.bin
+  page_id_allocator.bin
+  page_defaults.bin
   preview.png
+  math/
+    math_snapshot.bin
   pdf/
   images/
   branches/<branchId>/
     snapshot.bin
     operation.bin
+    page_content.bin
     image_objects.bin
+    note_math_embeds.bin
 ```
 
 Rules:
 
-- `page_content.bin` is the source of truth for per-page document metadata.
+- `branches/<branchId>/page_content.bin` is the source of truth for that branch's ordered page metadata.
 - `pdf/` holds imported PDF assets.
 - `images/` is a shared asset pool for imported images.
-- branch-local stroke and image placement live under `branches/<branchId>/`.
+- strokes, page ordering, image placement, and note-page math embeds are branch-local.
+- page defaults and math workspace source data are note-owned and shared across branches.
 
 ## Page content payload
 
-`page_content.bin` stores `PageContentSnapshot` / `PageContentData` entries.
+Each branch-local `page_content.bin` stores `PageContentSnapshot` / `PageContentData` entries.
 
 Current fields:
 
@@ -63,7 +68,9 @@ Current payloads:
 
 - `snapshot.bin` → ink branch snapshot
 - `operation.bin` → ink branch operation log
+- `page_content.bin` → branch-local ordered pages and PDF bindings
 - `image_objects.bin` → branch-local image placements
+- `note_math_embeds.bin` → branch-local note-page math embeds
 
 ## Current Room metadata
 

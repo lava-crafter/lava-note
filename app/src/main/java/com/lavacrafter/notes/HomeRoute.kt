@@ -1,0 +1,250 @@
+package com.lavacrafter.notes
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.workspace.WorkspaceId
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.launch
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeRoute(
+    onNavigateToCanvas: (Long) -> Unit,
+    onNavigateToSettings: () -> Unit,
+    windowWidthSizeClass: WindowWidthSizeClass,
+    viewModel: LibraryViewModel,
+    workspaceViewModel: WorkspaceViewModel,
+    onNavigateToWorkspace: (WorkspaceId) -> Unit,
+) {
+    val folders by viewModel.folders.collectAsState()
+    val notes by viewModel.notes.collectAsState()
+    val selectedFolderId by viewModel.selectedFolderId.collectAsState()
+    val workspaceManager by workspaceViewModel.managerState.collectAsState()
+    val scope = rememberCoroutineScope()
+    var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
+    var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
+    var showCreateNoteDialog by remember { mutableStateOf(false) }
+    var showFolderPicker by remember { mutableStateOf(false) }
+    var folderPickerMode by remember { mutableStateOf(PickerMode.Move) }
+    var workspaceForRename by remember { mutableStateOf<com.lavacrafter.notes.workspace.WorkspaceState?>(null) }
+
+    HomeSidebar(
+        folders = folders,
+        selectedFolderId = selectedFolderId,
+        windowWidthSizeClass = windowWidthSizeClass,
+        onFolderSelected = viewModel::selectFolder,
+        onAddFolder = viewModel::addFolder,
+        onSettingsClick = onNavigateToSettings,
+    ) { onToggleSidebar ->
+        Scaffold(
+            topBar = {
+                LargeTopAppBar(
+                    title = { Text(homeTitle(selectedFolderId, folders)) },
+                    navigationIcon = {
+                        IconButton(onClick = onToggleSidebar) {
+                            Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar")
+                        }
+                    },
+                    colors = TopAppBarDefaults.largeTopAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            },
+            floatingActionButton = {
+                FloatingActionButton(onClick = { showCreateNoteDialog = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "New Note")
+                }
+            },
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .padding(padding)
+                    .background(MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (selectedFolderId == null && workspaceManager.workspaces.isNotEmpty()) {
+                        val orderedWorkspaces = workspaceManager.workspaces.values.sortedWith(
+                            compareByDescending<com.lavacrafter.notes.workspace.WorkspaceState> { it.metadata.isPinned }
+                                .thenByDescending { it.metadata.updatedAtUtcMillis }
+                        )
+                        Text("Workspaces", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp))
+                        listOf(true to "Saved", false to "Recent").forEach { (pinned, heading) ->
+                            val section = orderedWorkspaces.filter { it.metadata.isPinned == pinned }
+                            if (section.isNotEmpty()) {
+                                Text(heading, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+                                    items(section, key = { it.workspaceId.value }) { workspace ->
+                                        Card(
+                                            modifier = Modifier
+                                                .padding(end = 10.dp)
+                                                .automationTag(AutomationTags.workspaceCard(workspace.workspaceId.value))
+                                                .clickable { onNavigateToWorkspace(workspace.workspaceId) },
+                                        ) {
+                                            Column(modifier = Modifier.padding(14.dp)) {
+                                                Text(workspace.metadata.name, style = MaterialTheme.typography.titleMedium)
+                                                Text(DateFormat.getDateTimeInstance().format(Date(workspace.metadata.updatedAtUtcMillis)))
+                                                Text("${workspace.panes.size} panes · ${workspace.tabs.values.joinToString { it.title }.take(80)}", maxLines = 2)
+                                                androidx.compose.foundation.layout.Row {
+                                                    androidx.compose.material3.TextButton(onClick = {
+                                                        workspaceViewModel.setWorkspacePinned(workspace.workspaceId, !workspace.metadata.isPinned)
+                                                    }) { Text(if (workspace.metadata.isPinned) "Unpin" else "Pin") }
+                                                    if (workspace.metadata.isPinned) {
+                                                        androidx.compose.material3.TextButton(onClick = { workspaceForRename = workspace }) { Text("Rename") }
+                                                    }
+                                                    androidx.compose.material3.TextButton(onClick = { workspaceViewModel.deleteWorkspace(workspace.workspaceId) }) { Text("Delete") }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val selectedFolder = selectedFolderId
+                    val childFolders = folders
+                        .filter { selectedFolder != null && selectedFolder >= 0L && it.parentId == selectedFolder }
+                        .sortedBy { it.name.lowercase() }
+                    if (childFolders.isNotEmpty()) {
+                        Text("Folders", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            items(childFolders, key = { it.id }) { folder ->
+                                Card(
+                                    modifier = Modifier.padding(end = 8.dp).clickable { viewModel.selectFolder(folder.id) },
+                                ) {
+                                    Text(folder.name, modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp), maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    NoteGrid(
+                        notes = notes,
+                        onNoteClick = { note ->
+                            if (note.deletedAt == null) onNavigateToCanvas(note.id)
+                        },
+                        onNoteLongClick = { noteForOptions = it },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
+                }
+            }
+        }
+    }
+
+    noteForOptions?.let { note ->
+        NoteOptionsDialog(
+            note = note,
+            onDismiss = { noteForOptions = null },
+            onDuplicate = { viewModel.duplicateNote(note); noteForOptions = null },
+            onRename = { noteForRename = note; noteForOptions = null },
+            onDelete = { viewModel.deleteNote(note); noteForOptions = null },
+            onRestore = { viewModel.restoreNote(note); noteForOptions = null },
+            onMove = { folderPickerMode = PickerMode.Move; showFolderPicker = true },
+            onCopy = { folderPickerMode = PickerMode.Copy; showFolderPicker = true },
+        )
+    }
+
+    if (showCreateNoteDialog) {
+        NoteNameDialog(
+            title = "New Note",
+            initialName = "New Note",
+            confirmLabel = "Create",
+            onDismiss = { showCreateNoteDialog = false },
+            onConfirm = { noteTitle ->
+                showCreateNoteDialog = false
+                scope.launch {
+                    val targetFolderId = selectedFolderId?.takeIf { it >= 0L }
+                    viewModel.createNote(noteTitle, targetFolderId).collect(onNavigateToCanvas)
+                }
+            },
+        )
+    }
+
+    noteForRename?.let { note ->
+        NoteNameDialog(
+            title = "Rename Note",
+            initialName = note.title,
+            confirmLabel = "Rename",
+            onDismiss = { noteForRename = null },
+            onConfirm = { title -> viewModel.renameNote(note, title); noteForRename = null },
+        )
+    }
+
+    if (showFolderPicker) {
+        noteForOptions?.let { note ->
+            FolderPickerDialog(
+                folders = folders,
+                onDismiss = { showFolderPicker = false; noteForOptions = null },
+                onFolderSelected = { targetFolderId ->
+                    if (folderPickerMode == PickerMode.Move) {
+                        viewModel.moveNote(note, targetFolderId)
+                    } else {
+                        viewModel.copyNoteToFolder(note, targetFolderId)
+                    }
+                    showFolderPicker = false
+                    noteForOptions = null
+                },
+            )
+        }
+    }
+    workspaceForRename?.let { workspace ->
+        NoteNameDialog(
+            title = "Rename Workspace",
+            initialName = workspace.metadata.name,
+            confirmLabel = "Rename",
+            onDismiss = { workspaceForRename = null },
+            onConfirm = { name ->
+                workspaceViewModel.renameWorkspace(workspace.workspaceId, name)
+                workspaceForRename = null
+            },
+        )
+    }
+}
+
+private fun homeTitle(selectedFolderId: Long?, folders: List<com.lavacrafter.notes.data.FolderEntity>): String = when (selectedFolderId) {
+    null -> "All Notes"
+    RECENT_FOLDER_ID -> "Recent"
+    TRASH_FOLDER_ID -> "Trash"
+    else -> folders.find { it.id == selectedFolderId }?.name ?: "Folder"
+}
+
+private const val RECENT_FOLDER_ID = -1L
+private const val TRASH_FOLDER_ID = -2L

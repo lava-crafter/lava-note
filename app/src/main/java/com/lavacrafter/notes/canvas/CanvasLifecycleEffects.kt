@@ -1,0 +1,212 @@
+package com.lavacrafter.notes.canvas
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator
+import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
+import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
+import com.lavacrafter.notes.canvas.math.CanvasMathController
+import com.lavacrafter.notes.canvas.math.CanvasMathOverlayBridge
+import com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator
+import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.NotePageDefaults
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.math.MathEmbedInsertPayload
+import com.lavacrafter.notes.ui.system.WindowExperienceController
+import java.util.concurrent.atomic.AtomicReference
+
+@Composable
+internal fun CanvasHistoryRuntimeEffect(
+    retainedHistoryCoordinator: CanvasHistoryCoordinator?,
+    activeBranchId: String,
+    historyRedrawScheduler: HistoryRedrawScheduler,
+) {
+    DisposableEffect(retainedHistoryCoordinator, activeBranchId, historyRedrawScheduler) {
+        val coordinator = retainedHistoryCoordinator
+        if (coordinator == null) {
+            onDispose { }
+        } else {
+            val runtimeId = Any()
+            coordinator.registerRuntime(activeBranchId, runtimeId) {
+                historyRedrawScheduler.requestRedraw(
+                    reason = "shared-branch-mutation",
+                    invalidationScope = HistoryInvalidationScope.Full,
+                )
+            }
+            onDispose { coordinator.unregisterRuntime(activeBranchId, runtimeId) }
+        }
+    }
+}
+
+@Composable
+internal fun CanvasStrokeSessionReferenceEffect(
+    strokeSessionRef: AtomicReference<CanvasStrokeSession?>,
+    strokeSession: CanvasStrokeSession,
+) {
+    DisposableEffect(strokeSession) {
+        strokeSessionRef.set(strokeSession)
+        onDispose {
+            if (strokeSessionRef.get() === strokeSession) {
+                strokeSessionRef.set(null)
+            }
+        }
+    }
+}
+
+@Stable
+internal class CanvasPageDefaultsState(initialDefaults: NotePageDefaults = NotePageDefaults()) {
+    var defaults by mutableStateOf(initialDefaults)
+}
+
+@Composable
+internal fun rememberCanvasPageDefaultsState(
+    noteId: Long,
+    contentRepository: DocumentSource,
+): CanvasPageDefaultsState {
+    val state = remember(noteId) { CanvasPageDefaultsState() }
+    LaunchedEffect(noteId) {
+        state.defaults = contentRepository.loadPageDefaults(noteId)
+    }
+    return state
+}
+
+@Composable
+internal fun CanvasWindowExperienceEffect(
+    activity: ComponentActivity?,
+    manageWindowExperience: Boolean,
+) {
+    DisposableEffect(activity, manageWindowExperience) {
+        if (activity == null || !manageWindowExperience) {
+            onDispose { }
+        } else {
+            val immersiveSession = WindowExperienceController.enterImmersive(activity)
+            val refreshSession = WindowExperienceController.enterHighestRefreshRate(activity)
+            onDispose {
+                refreshSession.restore()
+                immersiveSession.restore()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CanvasDocumentLoadEffect(
+    noteId: Long,
+    activeBranchId: String,
+    refreshToken: Int,
+    retainedLoadCoordinator: CanvasDocumentLoadCoordinator?,
+    loadController: CanvasLoadController,
+    loadUiResetController: CanvasLoadUiResetController,
+    defaultCanvasPageHeight: Float?,
+    clearFinishedStrokeHandoffOverlay: () -> Unit,
+    onLoadingChanged: (Boolean) -> Unit,
+) {
+    LaunchedEffect(noteId, activeBranchId, refreshToken) {
+        onLoadingChanged(true)
+        try {
+            fun resetAfterLoad(loadResult: CanvasLoadResult) {
+                clearFinishedStrokeHandoffOverlay()
+                loadUiResetController.resetAfterLoad(
+                    loadResult = loadResult,
+                    defaultCanvasPageHeight = defaultCanvasPageHeight,
+                )
+            }
+
+            var loadComplete = false
+            while (!loadComplete) {
+                when (val lease = retainedLoadCoordinator?.acquire(refreshToken)) {
+                    is CanvasDocumentLoadCoordinator.Lease.Follower -> {
+                        android.util.Log.d("CanvasLoad", "note=$noteId token=$refreshToken lease=follower")
+                        when (val result = retainedLoadCoordinator.await(lease)) {
+                            is CanvasDocumentLoadCoordinator.AwaitResult.Completed -> {
+                                resetAfterLoad(result.loadResult)
+                                android.util.Log.d("CanvasLoad", "note=$noteId token=$refreshToken shared-load-complete")
+                                loadComplete = true
+                            }
+                            CanvasDocumentLoadCoordinator.AwaitResult.Retry -> Unit
+                            is CanvasDocumentLoadCoordinator.AwaitResult.Failed -> throw result.cause
+                        }
+                    }
+                    is CanvasDocumentLoadCoordinator.Lease.Loaded -> {
+                        android.util.Log.d("CanvasLoad", "note=$noteId token=$refreshToken lease=loaded")
+                        resetAfterLoad(lease.loadResult)
+                        loadComplete = true
+                    }
+                    is CanvasDocumentLoadCoordinator.Lease.Owner -> {
+                        android.util.Log.d("CanvasLoad", "note=$noteId token=$refreshToken lease=owner")
+                        try {
+                            val loadResult = loadController.loadNote()
+                            resetAfterLoad(loadResult)
+                            retainedLoadCoordinator.complete(lease, loadResult)
+                            android.util.Log.d("CanvasLoad", "note=$noteId token=$refreshToken owner-load-complete")
+                            loadComplete = true
+                        } catch (t: Throwable) {
+                            retainedLoadCoordinator.fail(lease, t)
+                            android.util.Log.w("CanvasLoad", "note=$noteId token=$refreshToken owner-load-failed", t)
+                            throw t
+                        }
+                    }
+                    null -> {
+                        resetAfterLoad(loadController.loadNote())
+                        loadComplete = true
+                    }
+                }
+            }
+        } finally {
+            onLoadingChanged(false)
+        }
+    }
+}
+
+@Composable
+internal fun CanvasMathRefreshEffect(
+    noteId: Long,
+    mathRefreshToken: Long,
+    noteLoading: Boolean,
+    pendingMathEmbedInsert: MathEmbedInsertPayload?,
+    contentRepository: DocumentSource,
+    documentState: CanvasDocumentState,
+    mathController: CanvasMathController,
+    selectedMathWidgetIndex: Int?,
+    setSelectedMathWidgetIndex: (Int?) -> Unit,
+    onPageBackgroundInvalidated: () -> Unit,
+    mathOverlayBridge: CanvasMathOverlayBridge,
+) {
+    LaunchedEffect(noteId, mathRefreshToken, noteLoading, pendingMathEmbedInsert) {
+        if (mathRefreshToken == 0L || noteLoading || pendingMathEmbedInsert != null) {
+            return@LaunchedEffect
+        }
+        val selectedWidgetIdBeforeRefresh = selectedMathWidgetIndex
+            ?.let { index -> mathController.currentMainNoteWidgets().getOrNull(index) }
+            ?.id
+        val refreshedMathWidgets = try {
+            contentRepository.loadMathWidgets(noteId, documentState.activeNoteBranchId)
+        } catch (t: Throwable) {
+            if (t is java.util.concurrent.CancellationException) {
+                throw t
+            }
+            android.util.Log.e("CanvasScreen", "loadMathWidgets failed noteId=$noteId", t)
+            null
+        }
+        if (refreshedMathWidgets != null) {
+            documentState.replaceMathWidgets(refreshedMathWidgets)
+            setSelectedMathWidgetIndex(
+                selectedWidgetIdBeforeRefresh
+                    ?.let { widgetId ->
+                        mathController.currentMainNoteWidgets()
+                            .indexOfFirst { it.id == widgetId }
+                            .takeIf { it >= 0 }
+                    },
+            )
+            onPageBackgroundInvalidated()
+            mathOverlayBridge.onWidgetsChanged()
+        }
+    }
+}

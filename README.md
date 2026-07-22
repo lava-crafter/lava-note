@@ -72,7 +72,8 @@ The app is still a single `:app` module, but most code already lives in separate
 - `ui/toolbar/*`
 - `ui/system/*`
 
-See `docs/architecture.md` for the target split and `storage.md` for the current file layout.
+See `docs/current-architecture.md` for the implemented architecture,
+`docs/architecture.md` for the target boundaries, and `storage.md` for storage lifecycle notes.
 
 ## Tooling
 
@@ -104,11 +105,12 @@ See `docs/performance.md` and `docs/testing.md`.
 ## Notes
 
 - `CanvasScreen` is still the main coordinator, but canvas state and layers are already split out.
-- Current storage uses `page_content.bin`, `branches.bin`, branch snapshots, `math_snapshot.bin`, `preview.png`, `pdf/`, and `images/`.
+- Current storage uses branch-local `page_content.bin`, stroke/image/math-embed branch payloads, note-owned math workspace data, `branches.bin`, `preview.png`, `pdf/`, and `images/`.
 - PDF rendering and annotation rendering should stay independent.
 
 ## Documentation index
 
+- `docs/current-architecture.md`
 - `docs/architecture.md`
 - `docs/storage-format.md`
 - `docs/pdf-annotation-model.md`

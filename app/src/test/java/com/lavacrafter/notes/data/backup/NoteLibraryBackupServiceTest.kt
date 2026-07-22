@@ -1,0 +1,365 @@
+package com.lavacrafter.notes.data.backup
+
+import androidx.room.Room
+import com.lavacrafter.notes.data.AppDatabase
+import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
+import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.NoteLastSessionEntity
+import com.lavacrafter.notes.data.WorkspaceEntity
+import com.lavacrafter.notes.workspace.PaneDocumentViewState
+import com.lavacrafter.notes.workspace.ReadingPageViewportState
+import com.lavacrafter.notes.workspace.ROOT_PANE_ID
+import com.lavacrafter.notes.workspace.TabId
+import com.lavacrafter.notes.workspace.WorkspaceDocument
+import com.lavacrafter.notes.workspace.WorkspaceId
+import com.lavacrafter.notes.workspace.WorkspaceMetadata
+import com.lavacrafter.notes.workspace.WorkspacePaneState
+import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
+import com.lavacrafter.notes.workspace.WorkspaceState
+import com.lavacrafter.notes.workspace.WorkspaceTabState
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(ExperimentalSerializationApi::class)
+class NoteLibraryBackupServiceTest {
+    private val context = RuntimeEnvironment.getApplication()
+
+    private lateinit var sourceDatabase: AppDatabase
+    private lateinit var targetDatabase: AppDatabase
+    private lateinit var sourceNotesRoot: File
+    private lateinit var targetNotesRoot: File
+
+    @Before
+    fun setUp() {
+        sourceDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        targetDatabase = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        sourceNotesRoot = Files.createTempDirectory("backup-source-notes").toFile()
+        targetNotesRoot = Files.createTempDirectory("backup-target-notes").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        sourceDatabase.close()
+        targetDatabase.close()
+        sourceNotesRoot.deleteRecursively()
+        targetNotesRoot.deleteRecursively()
+    }
+
+    @Test
+    fun exportAndImportRoundTripPreservesMetadataAndRebasesPreviewPath() = runBlocking {
+        val sourceDao = sourceDatabase.noteDao()
+        val sourceFileStore = NoteContentFileStore(context, sourceNotesRoot)
+        val sourceParentFolderId = sourceDao.insertFolder(
+            FolderEntity(name = "Parent", iconName = "work", iconColor = "#D32F2F"),
+        )
+        val sourceChildFolderId = sourceDao.insertFolder(
+            FolderEntity(
+                name = "Child",
+                parentId = sourceParentFolderId,
+                iconName = "school",
+                iconColor = "#00897B",
+            )
+        )
+        val sourceNoteId = sourceDao.insertNote(
+            NoteEntity(
+                title = "Round Trip Note",
+                folderId = sourceChildFolderId,
+                createdAt = 111L,
+                deletedAt = 222L,
+                previewPath = "/old/device/path/preview.png",
+                canvasWidth = 1200f,
+                canvasHeight = 2400f,
+                canvasPageHeight = 800f,
+            )
+        )
+        val metadataOnlyNoteId = sourceDao.insertNote(
+            NoteEntity(
+                title = "Metadata Only",
+                folderId = null,
+                createdAt = 333L,
+                deletedAt = null,
+                previewPath = null,
+                canvasWidth = null,
+                canvasHeight = null,
+                canvasPageHeight = null,
+            )
+        )
+
+        writeFile(sourceFileStore.branchPageContentFile(sourceNoteId, DEFAULT_NOTE_BRANCH_ID), byteArrayOf(1, 2, 3))
+        writeFile(sourceFileStore.branchesFile(sourceNoteId), byteArrayOf(4, 5, 6))
+        writeFile(File(sourceFileStore.ensureBranchDir(sourceNoteId, "main"), "snapshot.bin"), byteArrayOf(7, 8))
+        writeFile(sourceFileStore.mathSnapshotFile(sourceNoteId), byteArrayOf(9, 10))
+        writeFile(sourceFileStore.previewFile(sourceNoteId), byteArrayOf(11, 12, 13))
+        writeFile(File(sourceFileStore.ensurePdfAssetsDir(sourceNoteId), "doc.bin"), byteArrayOf(14))
+        writeFile(File(sourceFileStore.ensureImageAssetsDir(sourceNoteId), "image.bin"), byteArrayOf(15, 16))
+        writeFile(File(sourceFileStore.noteDir(sourceNoteId), "extra.dat"), byteArrayOf(17, 18, 19))
+
+        val sourceService = NoteLibraryBackupService(
+            context = context,
+            database = sourceDatabase,
+            fileStore = sourceFileStore,
+            clock = { 1_700_000_000_000L },
+        )
+        val backupBytes = ByteArrayOutputStream().also { output ->
+            sourceService.exportTo(output)
+        }.toByteArray()
+
+        val targetDao = targetDatabase.noteDao()
+        targetDao.insertFolder(FolderEntity(name = "Existing"))
+        targetDao.insertNote(NoteEntity(title = "Existing Note", folderId = null, createdAt = 999L))
+        val targetFileStore = NoteContentFileStore(context, targetNotesRoot)
+        val targetService = NoteLibraryBackupService(
+            context = context,
+            database = targetDatabase,
+            fileStore = targetFileStore,
+        )
+
+        val importResult = targetService.importFrom(ByteArrayInputStream(backupBytes))
+
+        assertEquals(2, importResult.folderCount)
+        assertEquals(2, importResult.noteCount)
+
+        val importedFolders = targetDao.getAllFoldersSnapshot()
+        assertEquals(3, importedFolders.size)
+        val importedParent = importedFolders.first { it.name == "Parent" }
+        val importedChild = importedFolders.first { it.name == "Child" }
+        assertNotEquals(sourceParentFolderId, importedParent.id)
+        assertNotEquals(sourceChildFolderId, importedChild.id)
+        assertEquals(importedParent.id, importedChild.parentId)
+        assertEquals("work", importedParent.iconName)
+        assertEquals("school", importedChild.iconName)
+        assertEquals("#D32F2F", importedParent.iconColor)
+        assertEquals("#00897B", importedChild.iconColor)
+
+        val importedNotes = targetDao.getAllNotesSnapshot()
+        assertEquals(3, importedNotes.size)
+
+        val importedRoundTripNote = importedNotes.first { it.title == "Round Trip Note" }
+        assertNotEquals(sourceNoteId, importedRoundTripNote.id)
+        assertEquals(importedChild.id, importedRoundTripNote.folderId)
+        assertEquals(111L, importedRoundTripNote.createdAt)
+        assertEquals(222L, importedRoundTripNote.deletedAt)
+        assertEquals(1200f, importedRoundTripNote.canvasWidth)
+        assertEquals(2400f, importedRoundTripNote.canvasHeight)
+        assertEquals(800f, importedRoundTripNote.canvasPageHeight)
+        assertEquals(
+            targetFileStore.previewFile(importedRoundTripNote.id).absolutePath,
+            importedRoundTripNote.previewPath,
+        )
+
+        assertArrayEquals(
+            byteArrayOf(1, 2, 3),
+            targetFileStore.branchPageContentFile(importedRoundTripNote.id, DEFAULT_NOTE_BRANCH_ID).readBytes(),
+        )
+        assertArrayEquals(
+            byteArrayOf(4, 5, 6),
+            targetFileStore.branchesFile(importedRoundTripNote.id).readBytes(),
+        )
+        assertArrayEquals(
+            byteArrayOf(7, 8),
+            File(targetFileStore.branchDir(importedRoundTripNote.id, "main"), "snapshot.bin").readBytes(),
+        )
+        assertArrayEquals(
+            byteArrayOf(11, 12, 13),
+            targetFileStore.previewFile(importedRoundTripNote.id).readBytes(),
+        )
+        assertArrayEquals(
+            byteArrayOf(14),
+            File(targetFileStore.pdfAssetsDir(importedRoundTripNote.id), "doc.bin").readBytes(),
+        )
+        assertArrayEquals(
+            byteArrayOf(15, 16),
+            File(targetFileStore.imageAssetsDir(importedRoundTripNote.id), "image.bin").readBytes(),
+        )
+        assertArrayEquals(
+            byteArrayOf(17, 18, 19),
+            File(targetFileStore.noteDir(importedRoundTripNote.id), "extra.dat").readBytes(),
+        )
+
+        val importedMetadataOnlyNote = importedNotes.first { it.title == "Metadata Only" }
+        assertNotEquals(metadataOnlyNoteId, importedMetadataOnlyNote.id)
+        assertNull(importedMetadataOnlyNote.folderId)
+        assertEquals(333L, importedMetadataOnlyNote.createdAt)
+        assertNull(importedMetadataOnlyNote.deletedAt)
+        assertNull(importedMetadataOnlyNote.previewPath)
+        assertFalse(targetFileStore.noteDir(importedMetadataOnlyNote.id).exists())
+    }
+
+    @Test
+    fun importFailsWhenNoteFolderReferenceCannotBeRemappedAndLeavesNoImportedFiles() = runBlocking {
+        val targetDao = targetDatabase.noteDao()
+        targetDao.insertFolder(FolderEntity(name = "Existing"))
+        targetDao.insertNote(NoteEntity(title = "Existing Note", folderId = null, createdAt = 999L))
+
+        val targetFileStore = NoteContentFileStore(context, targetNotesRoot)
+        val targetService = NoteLibraryBackupService(
+            context = context,
+            database = targetDatabase,
+            fileStore = targetFileStore,
+        )
+
+        val malformedBackupBytes = createBackupZip(
+            manifest = NoteLibraryBackupManifest(
+                exportedAt = 123L,
+                folders = emptyList(),
+                notes = listOf(
+                    ArchivedNote(
+                        id = 77L,
+                        title = "Broken Note",
+                        folderId = 999L,
+                        createdAt = 456L,
+                        previewFileName = NOTE_LIBRARY_BACKUP_PREVIEW_FILE_NAME,
+                    )
+                ),
+            ),
+            noteEntries = mapOf(
+                "77/page_content.bin" to byteArrayOf(1, 2, 3),
+                "77/preview.png" to byteArrayOf(4, 5, 6),
+            ),
+        )
+
+        try {
+            targetService.importFrom(ByteArrayInputStream(malformedBackupBytes))
+            fail("Expected import to fail for missing folder reference")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("references missing folder 999"))
+        }
+
+        val notesAfterFailure = targetDao.getAllNotesSnapshot()
+        val foldersAfterFailure = targetDao.getAllFoldersSnapshot()
+        assertEquals(1, notesAfterFailure.size)
+        assertEquals("Existing Note", notesAfterFailure.single().title)
+        assertEquals(1, foldersAfterFailure.size)
+        assertEquals("Existing", foldersAfterFailure.single().name)
+        assertTrue(targetNotesRoot.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun backupRoundTripRemapsPinnedWorkspaceTabsAndLastSession() = runBlocking {
+        val sourceNoteId = sourceDatabase.noteDao().insertNote(
+            NoteEntity(title = "Workspace note", folderId = null, createdAt = 10L)
+        )
+        val sourceWorkspaceId = WorkspaceId("source-workspace")
+        val sourceTabId = TabId("source-tab")
+        val viewState = PaneDocumentViewState(
+            branchInitialized = true,
+            readingViewports = mapOf(
+                5L to ReadingPageViewportState(5L, 2.25f, 11.0, 22.0, fitMode = false)
+            ),
+        )
+        val workspace = WorkspaceState(
+            workspaceId = sourceWorkspaceId,
+            metadata = WorkspaceMetadata(
+                name = "Pinned score",
+                isPinned = true,
+                createdAtUtcMillis = 1L,
+                updatedAtUtcMillis = 2L,
+                lastActivatedAtUtcMillis = 3L,
+            ),
+            tabs = mapOf(sourceTabId to WorkspaceTabState(sourceTabId, sourceNoteId, "Workspace note", viewState)),
+            documents = mapOf(sourceNoteId to WorkspaceDocument(sourceNoteId, "Workspace note")),
+            panes = mapOf(ROOT_PANE_ID to WorkspacePaneState(ROOT_PANE_ID, listOf(sourceTabId), sourceTabId)),
+        )
+        sourceDatabase.workspaceDao().upsertWorkspace(
+            WorkspaceEntity(
+                workspaceId = sourceWorkspaceId.value,
+                name = "Pinned score",
+                isPinned = true,
+                createdAtUtcMillis = 1L,
+                updatedAtUtcMillis = 2L,
+                lastActivatedAtUtcMillis = 3L,
+                orderKey = 0L,
+                snapshotBlob = WorkspaceSnapshotCodec.encode(workspace),
+            )
+        )
+        sourceDatabase.workspaceDao().upsertNoteLastSession(
+            NoteLastSessionEntity(sourceNoteId, 4L, WorkspaceSnapshotCodec.encodeTabViewState(viewState))
+        )
+        val sourceService = NoteLibraryBackupService(
+            context = context,
+            database = sourceDatabase,
+            fileStore = NoteContentFileStore(context, sourceNotesRoot),
+        )
+        val bytes = ByteArrayOutputStream().also { sourceService.exportTo(it) }.toByteArray()
+        val targetService = NoteLibraryBackupService(
+            context = context,
+            database = targetDatabase,
+            fileStore = NoteContentFileStore(context, targetNotesRoot),
+        )
+
+        targetService.importFrom(ByteArrayInputStream(bytes))
+
+        val importedNote = targetDatabase.noteDao().getAllNotesSnapshot().single()
+        val importedEntity = targetDatabase.workspaceDao().getWorkspacesSnapshot().single()
+        val importedWorkspace = requireNotNull(WorkspaceSnapshotCodec.decode(importedEntity.snapshotBlob))
+        val importedTab = importedWorkspace.tabs.values.single()
+        val importedSession = requireNotNull(targetDatabase.workspaceDao().getNoteLastSession(importedNote.id))
+        assertNotEquals(sourceWorkspaceId.value, importedWorkspace.workspaceId.value)
+        assertNotEquals(sourceTabId, importedTab.tabId)
+        assertEquals(importedNote.id, importedTab.noteId)
+        assertTrue(importedEntity.isPinned)
+        assertEquals(viewState.readingViewports, importedTab.persistedViewState.readingViewports)
+        assertEquals(viewState, WorkspaceSnapshotCodec.decodeTabViewState(importedSession.stateBlob))
+    }
+
+    private fun writeFile(file: File, bytes: ByteArray) {
+        file.parentFile?.mkdirs()
+        file.writeBytes(bytes)
+        assertTrue(file.exists())
+        assertNotNull(file.parentFile)
+    }
+
+    private fun createBackupZip(
+        manifest: NoteLibraryBackupManifest,
+        noteEntries: Map<String, ByteArray>,
+    ): ByteArray {
+        return ByteArrayOutputStream().use { outputStream ->
+            ZipOutputStream(outputStream).use { zipOutputStream ->
+                zipOutputStream.putNextEntry(ZipEntry(NOTE_LIBRARY_BACKUP_MANIFEST_ENTRY))
+                zipOutputStream.write(
+                    ProtoBuf.encodeToByteArray(NoteLibraryBackupManifest.serializer(), manifest)
+                )
+                zipOutputStream.closeEntry()
+
+                noteEntries.forEach { (relativePath, bytes) ->
+                    zipOutputStream.putNextEntry(
+                        ZipEntry("$NOTE_LIBRARY_BACKUP_NOTES_ROOT/$relativePath")
+                    )
+                    zipOutputStream.write(bytes)
+                    zipOutputStream.closeEntry()
+                }
+            }
+            outputStream.toByteArray()
+        }
+    }
+}

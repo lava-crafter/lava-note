@@ -1,0 +1,90 @@
+package com.lavacrafter.notes
+
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.PermanentDrawerSheet
+import androidx.compose.material3.PermanentNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.data.FolderEntity
+import kotlinx.coroutines.launch
+
+@Composable
+fun HomeSidebar(
+    folders: List<FolderEntity>,
+    selectedFolderId: Long?,
+    windowWidthSizeClass: WindowWidthSizeClass,
+    onFolderSelected: (Long?) -> Unit,
+    onAddFolder: (String, Long?, String, String) -> Unit,
+    onSettingsClick: () -> Unit,
+    content: @Composable (onToggleSidebar: () -> Unit) -> Unit,
+) {
+    val isCompact = windowWidthSizeClass == WindowWidthSizeClass.Compact
+    if (isCompact) {
+        val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+        val scope = rememberCoroutineScope()
+        val drawerWidth = (LocalConfiguration.current.screenWidthDp.dp * 0.9f).coerceAtMost(320.dp)
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ModalDrawerSheet(
+                    modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = drawerWidth)
+                        .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
+                    drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    AppSidebar(
+                        folders = folders,
+                        selectedFolderId = selectedFolderId,
+                        isExpanded = true,
+                        onFolderSelected = { folderId ->
+                            onFolderSelected(folderId)
+                            scope.launch { drawerState.close() }
+                        },
+                        onAddFolder = onAddFolder,
+                        onSettingsClick = onSettingsClick,
+                    )
+                }
+            },
+        ) {
+            content { scope.launch { drawerState.open() } }
+        }
+    } else {
+        var isExpanded by remember { mutableStateOf(true) }
+        PermanentNavigationDrawer(
+            drawerContent = {
+                PermanentDrawerSheet(
+                    modifier = Modifier.width(if (isExpanded) 300.dp else 80.dp)
+                        .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)),
+                    drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    AppSidebar(
+                        folders = folders,
+                        selectedFolderId = selectedFolderId,
+                        isExpanded = isExpanded,
+                        onFolderSelected = onFolderSelected,
+                        onAddFolder = onAddFolder,
+                        onSettingsClick = onSettingsClick,
+                    )
+                }
+            },
+        ) {
+            content { isExpanded = !isExpanded }
+        }
+    }
+}

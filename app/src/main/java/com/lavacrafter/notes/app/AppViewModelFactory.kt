@@ -1,0 +1,37 @@
+package com.lavacrafter.notes.app
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.lavacrafter.notes.BackupViewModel
+import com.lavacrafter.notes.LibraryViewModel
+import com.lavacrafter.notes.SettingsViewModel
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.NoteDao
+import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
+import com.lavacrafter.notes.library.LibraryRepository
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.workspace.WorkspaceRepository
+import com.lavacrafter.notes.workspace.library.WorkspaceLibraryViewModel
+
+class AppViewModelFactory(
+    private val libraryRepository: LibraryRepository,
+    private val noteDao: NoteDao,
+    private val appPreferences: AppPreferences,
+    private val backupService: NoteLibraryBackupService,
+    private val workspaceRepository: WorkspaceRepository,
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
+        modelClass.isAssignableFrom(LibraryViewModel::class.java) ->
+            LibraryViewModel(libraryRepository) as T
+        modelClass.isAssignableFrom(WorkspaceLibraryViewModel::class.java) ->
+            WorkspaceLibraryViewModel(libraryRepository) as T
+        modelClass.isAssignableFrom(SettingsViewModel::class.java) ->
+            SettingsViewModel(appPreferences) as T
+        modelClass.isAssignableFrom(BackupViewModel::class.java) ->
+            BackupViewModel(backupService) as T
+        modelClass.isAssignableFrom(WorkspaceViewModel::class.java) ->
+            WorkspaceViewModel(noteDao, appPreferences, workspaceRepository) as T
+        else -> error("Unknown ViewModel class: ${modelClass.name}")
+    }
+}

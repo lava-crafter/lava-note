@@ -1,0 +1,35 @@
+package com.lavacrafter.notes.automation
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.filters.LargeTest
+import com.lavacrafter.notes.MainActivity
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+
+@LargeTest
+class MainActivityTrashWorkspaceE2eTest {
+    @get:Rule
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun restoredWorkspaceShowsInTrashTabAsSafePlaceholder() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("trashAssert") == "true")
+        val fixture = DeviceTestFixture()
+        val testId = "WORKSPACE-TRASH-E2E-01"
+        val workspaceId = "test-workspace-trash-workspace"
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodesWithTag("workspace-card:$workspaceId").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("workspace-card:$workspaceId").performClick()
+        composeRule.onNodeWithText("此笔记位于回收站").assertIsDisplayed()
+        composeRule.onNodeWithText("从工作区移除").assertIsDisplayed()
+        DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "workspace", "trash-placeholder-confirmed")
+    }
+}

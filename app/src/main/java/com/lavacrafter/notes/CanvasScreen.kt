@@ -1,0 +1,2149 @@
+package com.lavacrafter.notes
+/*
+Copyright 2026 The Lava Note Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.net.Uri
+import android.util.Log
+import android.widget.OverScroller
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.activity.compose.BackHandler
+import android.view.WindowManager
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.concurrent.atomic.AtomicReference
+import androidx.ink.authoring.InProgressStrokesView
+import com.lavacrafter.notes.*
+import com.lavacrafter.notes.canvas.logCanvasDebug
+import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
+import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
+import com.lavacrafter.notes.canvas.CanvasDocumentLoadEffect
+import com.lavacrafter.notes.canvas.CanvasHistoryRuntimeEffect
+import com.lavacrafter.notes.canvas.CanvasMathRefreshEffect
+import com.lavacrafter.notes.canvas.CanvasStrokeSessionReferenceEffect
+import com.lavacrafter.notes.canvas.CanvasWindowExperienceEffect
+import com.lavacrafter.notes.canvas.rememberCanvasPageDefaultsState
+import com.lavacrafter.notes.canvas.rememberCanvasController
+import com.lavacrafter.notes.canvas.CanvasImportExportUiState
+import com.lavacrafter.notes.canvas.rememberCanvasImportExportLaunchActions
+import com.lavacrafter.notes.canvas.rememberCanvasToolChangeActions
+import com.lavacrafter.notes.canvas.input.CanvasInputRouter
+import com.lavacrafter.notes.canvas.input.CanvasRouteInputEnvironmentFactory
+import com.lavacrafter.notes.canvas.input.handleViewportGestures
+import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
+import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
+import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
+import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
+import com.lavacrafter.notes.canvas.input.TouchNavigationController
+import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
+import com.lavacrafter.notes.canvas.rememberCanvasToolbarActions
+import com.lavacrafter.notes.canvas.rememberCanvasImportExportActions
+import com.lavacrafter.notes.canvas.math.CanvasMathOverlayBridge
+import com.lavacrafter.notes.canvas.rememberCanvasMathActions
+import com.lavacrafter.notes.canvas.rememberCanvasDialogActions
+import com.lavacrafter.notes.canvas.rememberCanvasUiState
+import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
+import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayTouchInput
+import com.lavacrafter.notes.canvas.selection.rememberCanvasSelectionSession
+import com.lavacrafter.notes.canvas.ui.CanvasChromeLayer
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
+import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
+import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
+import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
+import com.lavacrafter.notes.canvas.ui.CanvasFastScrollInteraction
+import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
+import com.lavacrafter.notes.canvas.ui.isFastScrollGutterHit
+import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
+import com.lavacrafter.notes.canvas.ui.CanvasInputOwner
+import com.lavacrafter.notes.canvas.ui.CanvasPointerAction
+import com.lavacrafter.notes.canvas.ui.CanvasInputRouteState
+import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
+import com.lavacrafter.notes.canvas.ui.CanvasRouteViewportState
+import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
+import com.lavacrafter.notes.canvas.ui.CanvasRouteLayerStateFactory
+import com.lavacrafter.notes.canvas.rememberCanvasSession
+import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
+import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
+import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
+import com.lavacrafter.notes.canvas.page.CanvasNextPageRequest
+import com.lavacrafter.notes.canvas.page.rememberCanvasRoutePageActions
+import com.lavacrafter.notes.data.*
+import com.lavacrafter.notes.ink.*
+import com.lavacrafter.notes.manager.*
+import com.lavacrafter.notes.math.*
+import com.lavacrafter.notes.canvas.eraseStrokesAt
+import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
+import com.lavacrafter.notes.model.*
+import com.lavacrafter.notes.workspace.ReadingPageViewportState
+import com.lavacrafter.notes.workspace.ReadingPageBounds
+import com.lavacrafter.notes.workspace.ReadingViewportPolicy
+import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.automation.AutomationTags
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
+@Composable
+internal fun CanvasScreen(
+    noteId: Long,
+    strokeManager: StrokeManager,
+    contentRepository: DocumentSource,
+    appPreferences: AppPreferences,
+    noteDao: NoteDao,
+    onPreviewPathUpdated: (String?) -> Unit,
+    pendingMathEmbedInsert: MathEmbedInsertPayload? = null,
+    onConsumePendingMathEmbedInsert: () -> Unit = {},
+    mathRefreshToken: Long = 0L,
+    onNavigateToMathPage: (MathEmbedReturnTarget) -> Unit = {},
+    onNavigateBack: () -> Unit = {},
+    handleSystemBack: Boolean = true,
+    notesSidebarContent: (@Composable () -> Unit)? = null,
+    retainedDocumentState: com.lavacrafter.notes.canvas.CanvasDocumentState? = null,
+    retainedCanvasUiState: com.lavacrafter.notes.canvas.CanvasUiState? = null,
+    retainedLoadCoordinator: com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator? = null,
+    retainedHistoryStateProvider: ((String) -> com.lavacrafter.notes.canvas.history.CanvasHistoryState)? = null,
+    retainedHistoryCoordinator: com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator? = null,
+    runtimeActive: Boolean = true,
+    showWorkspaceChrome: Boolean = true,
+    branchDocumentStateProvider: ((String) -> com.lavacrafter.notes.canvas.CanvasDocumentState)? = null,
+    onBranchActivated: (String) -> Unit = {},
+    onBranchDeleted: (String, String) -> Unit = { _, _ -> },
+    applySystemBarsInsets: Boolean = true,
+    manageWindowExperience: Boolean = true,
+    keepSidebarComposed: Boolean = false,
+    hostWorkspaceChrome: Boolean = false,
+    onWorkspaceChromeContent: ((@Composable BoxScope.() -> Unit)?) -> Unit = {},
+    workspaceSidebarState: CanvasSidebarHostState? = null,
+    onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
+    workspaceChromeIdentity: Any? = null,
+    workspaceToolbarBounds: Rect? = null,
+    workspacePaneBounds: Rect? = null,
+    onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit = {},
+    onDocumentInteractionStart: () -> Unit = {},
+    readingModeActive: Boolean = false,
+    initialReadingViewports: Map<Long, ReadingPageViewportState> = emptyMap(),
+    onReadingViewportChanged: (ReadingPageViewportState) -> Unit = {},
+    onReadingModeChanged: (Boolean) -> Unit = {},
+    initialReadingEntryViewport: PreciseViewportPosition? = null,
+    onReadingEntryViewportChanged: (PreciseViewportPosition?) -> Unit = {},
+) {
+    // --- State Management ---
+    // drawingData holds the current set of strokes and history (undo/redo) for the active note.
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val activity = context as? ComponentActivity
+    // Use lifecycleScope for operations that should be cancelled when the screen is destroyed.
+    val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
+    
+    val viewRefs = rememberCanvasViewRefs()
+    val selectionOverlayViewRef = viewRefs.selectionOverlayViewRef
+    val inProgressViewRef = viewRefs.inProgressViewRef
+    val lowLatencyHostRef = viewRefs.lowLatencyHostRef
+    val pageBackgroundCanvasViewRef = viewRefs.pageBackgroundCanvasViewRef
+    val historyCanvasViewRef = viewRefs.historyCanvasViewRef
+    val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
+    val mathOverlayViewRef = viewRefs.mathOverlayViewRef
+    val strokeSessionRef = remember { AtomicReference<CanvasStrokeSession?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val defaultCanvasConfig by appPreferences.defaultCanvasConfig.collectAsState(
+        initial = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
+    )
+    val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
+    val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
+    val postStrokeCorrectionEnabled by appPreferences.postStrokeCorrectionEnabled.collectAsState(initial = false)
+    val currentPostStrokeCorrectionEnabled = rememberUpdatedState(postStrokeCorrectionEnabled)
+    val rememberedCanvasUiState = rememberCanvasUiState(
+        noteId = noteId,
+        initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
+    )
+    val canvasUiState = retainedCanvasUiState ?: rememberedCanvasUiState
+    val effectiveToolbarConfig = toolbarConfig
+    val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
+    val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
+    val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
+    val canvasConfig = defaultCanvasConfig
+    val canvasPageGapPx = with(density) { 18.dp.toPx() }
+    val session = rememberCanvasSession(
+        noteId = noteId,
+        contentRepository = contentRepository,
+        appPreferences = appPreferences,
+        strokeManager = strokeManager,
+        canvasConfig = canvasConfig,
+        canvasUiState = canvasUiState,
+        noteDao = noteDao,
+        viewportScroller = viewportScroller,
+        notePdfExporter = notePdfExporter,
+        canvasPageGapPx = canvasPageGapPx,
+        noteContentFileStore = noteContentFileStore,
+        historyCanvasViewProvider = { historyCanvasViewRef.value },
+        finishActiveStrokeForCompaction = { strokeSessionRef.get()?.finishActiveStrokeForCompaction() },
+        onPreviewPathUpdated = onPreviewPathUpdated,
+        scope = scope,
+        retainedDocumentState = retainedDocumentState,
+        retainedHistoryStateProvider = retainedHistoryStateProvider,
+        retainedHistoryCoordinator = retainedHistoryCoordinator,
+        branchDocumentStateProvider = branchDocumentStateProvider,
+        onBranchActivated = onBranchActivated,
+        onBranchDeleted = onBranchDeleted,
+    )
+    CanvasHistoryRuntimeEffect(
+        retainedHistoryCoordinator = retainedHistoryCoordinator,
+        activeBranchId = session.documentState.activeNoteBranchId,
+        historyRedrawScheduler = session.historyRedrawScheduler,
+    )
+    val documentState = session.documentState
+    val sceneCoordinator = remember(noteId, documentState) {
+        com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator()
+    }
+    val drawingData = documentState.drawingData
+    val mathWidgets = documentState.mathWidgets
+    val pageContents = documentState.pageContents
+    val imageObjects = documentState.imageObjects
+    val selectionController = session.selectionController
+    val strokeSelectionState = session.strokeSelectionState
+    val historyController = session.historyController
+    val imageSelectionController = session.imageSelectionController
+    val selectionSessionController = session.selectionSessionController
+    val brushState = session.brushState
+    val brushController = session.brushController
+    val viewportState = canvasUiState.viewport
+    val toolState = canvasUiState.tool
+    val selectionState = canvasUiState.selection
+    val inputState = canvasUiState.input
+    val transientState = canvasUiState.transient
+    val routeViewportState = CanvasRouteViewportState.from(viewportState, transientState)
+    val inputRouteState = CanvasInputRouteState.from(inputState, transientState)
+
+    // Versioning to trigger redraws when content is loaded from disk.
+    var loadVersion by routeViewportState::loadVersion
+    var appliedLoadVersion by routeViewportState::appliedLoadVersion
+
+    var selectionMenuVisible by selectionState::selectionMenuVisible
+    var selectionMenuAnchor by selectionState::selectionMenuAnchor
+
+    // Viewport transformation: scale and offset for panning and zooming.
+    var scale by routeViewportState::scale
+    var offsetX by routeViewportState::offsetX
+    var offsetY by routeViewportState::offsetY
+    var preciseScreenOriginDocumentX by routeViewportState::preciseScreenOriginDocumentX
+    var preciseScreenOriginDocumentY by routeViewportState::preciseScreenOriginDocumentY
+    var isTransforming by routeViewportState::isTransforming
+
+    val toolbarRouteBindings = CanvasToolbarRouteBindings.from(toolState, brushState)
+    var shapesModeEnabled by toolbarRouteBindings::shapesModeEnabled
+
+    val useAndroidxInkBackend = true
+    val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
+    var activeLassoPageIndex by selectionState::activeLassoPageIndex
+    val strokeInputState = rememberStrokeInputState(noteId, canvasUiState)
+    val touchNavigationController = remember(noteId, strokeInputState) { TouchNavigationController(strokeInputState) }
+    val mathState = session.mathState
+    var selectedImageObjectId by selectionState::selectedImageObjectId
+    var imageTransformStartObject by selectionState::imageTransformStartObject
+    var savedCanvasPageHeight by routeViewportState::savedCanvasPageHeight
+    var viewportFlingJob by routeViewportState::viewportFlingJob
+    val historyPrefetchJobRef = remember(noteId) { AtomicReference<Job?>(null) }
+    var historyZoomPresentationActive by remember(noteId) { mutableStateOf(false) }
+    val toolbarHeightDp = 45.dp
+    val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
+    val canvasTopGapPx = with(density) { 12.dp.toPx() }
+    val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
+    var mathModeEnabled by mathState::mathModeEnabled
+    var mathMenuVisible by routeViewportState::mathMenuVisible
+    var showMathEditor by mathState::showMathEditor
+    var stylusPointPreviewPinned by mathState::stylusPointPreviewPinned
+    var mathEditorOperation by mathState::mathEditorOperation
+    var mathSelectionPreviewWidgetIndex by mathState::mathSelectionPreviewWidgetIndex
+    val dialogState = session.dialogState
+    val pdfImport = dialogState.pdfImport
+    val imageImport = dialogState.imageImport
+    val pdfExport = dialogState.pdfExport
+    val activeBranchId = documentState.activeNoteBranchId
+    var noteLoading by remember(noteId, activeBranchId) { mutableStateOf(true) }
+    val documentMutationBlocked = noteLoading || pdfImport.inFlight
+    val documentMutationBlockedMessage = when {
+        noteLoading -> "笔记还没加载好，请稍候。"
+        pdfImport.inFlight -> "PDF 正在导入，请稍候。"
+        else -> "当前操作尚未完成，请稍候。"
+    }
+    val modalUiVisible =
+        documentMutationBlocked ||
+        pdfExport.showExportScreen ||
+            pdfImport.showDialog ||
+            pdfImport.errorMessage != null ||
+            imageImport.errorMessage != null ||
+            pdfExport.errorMessage != null ||
+            showMathEditor
+    var pendingPdfExportOptions by routeViewportState::pendingPdfExportOptions
+    var toolbarBoundsPx by routeViewportState::toolbarBoundsPx
+    var statusBarHeightPx by routeViewportState::statusBarHeightPx
+
+    LaunchedEffect(hostWorkspaceChrome, workspaceToolbarBounds, workspacePaneBounds) {
+        if (hostWorkspaceChrome) {
+            toolbarBoundsPx = if (workspaceToolbarBounds != null && workspacePaneBounds != null) {
+                Rect(
+                    left = workspaceToolbarBounds.left - workspacePaneBounds.left,
+                    top = workspaceToolbarBounds.top - workspacePaneBounds.top,
+                    right = workspaceToolbarBounds.right - workspacePaneBounds.left,
+                    bottom = workspaceToolbarBounds.bottom - workspacePaneBounds.top,
+                )
+            } else {
+                null
+            }
+        }
+    }
+
+    var savedCanvasWidth by routeViewportState::savedCanvasWidth
+    var savedCanvasHeight by routeViewportState::savedCanvasHeight
+
+    var selectedToolType by toolbarRouteBindings::selectedToolType
+    var selectedShapeMode by toolbarRouteBindings::selectedShapeMode
+    var brushSettingsLoaded by toolState::brushSettingsLoaded
+
+    var initialViewportSet by routeViewportState::initialViewportSet
+    var lastViewportSize by routeViewportState::lastViewportSize
+
+    val pdfImportController = session.pdfImportController
+
+    fun refreshInProgressOverlayVisibility() {
+        lowLatencyHostRef.value?.let { host ->
+            host.visibility = android.view.View.VISIBLE
+            host.alpha = if (inputRouteState.inProgressOverlayVisible && !isTransforming) 1f else 0f
+            host.inProgressView.visibility = android.view.View.VISIBLE
+        }
+    }
+
+    val mathOverlayBridge = remember(mathOverlayViewRef) {
+        CanvasMathOverlayBridge { mathOverlayViewRef.value }
+    }
+
+    val loadUiResetController = remember(canvasUiState, selectionOverlayViewRef, mathOverlayViewRef) {
+        CanvasLoadUiResetController(
+            viewportState = viewportState,
+            selectionState = selectionState,
+            mathState = mathState,
+            transientState = transientState,
+            selectionOverlayViewProvider = { selectionOverlayViewRef.value },
+            onMathOverlayInvalidated = mathOverlayBridge::syncMathOverlay,
+        )
+    }
+
+    fun cancelHistoryPrefetch() {
+        val existingJob = historyPrefetchJobRef.getAndSet(null)
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            Log.d("CanvasScreen", "historyPrefetch: cancel hadJob=${existingJob != null}")
+        }
+        existingJob?.cancel()
+    }
+
+    fun markHistoryZoomObserved() {
+        historyZoomPresentationActive = true
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            Log.d(
+                "CanvasScreen",
+                "historyPrefetch: zoomObserved presentationActive=$historyZoomPresentationActive isTransforming=$isTransforming"
+            )
+        }
+    }
+    
+    fun scheduleHistoryPrefetch() {
+        historyZoomPresentationActive = false
+        if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+            Log.d("CanvasScreen", "historyPrefetch: schedule viewport-settle initialDelayMs=180 presentationActive=$historyZoomPresentationActive")
+        }
+        cancelHistoryPrefetch()
+        val job = scope.launch {
+            delay(180L)
+            repeat(8) { attempt ->
+                val view = historyCanvasViewRef.value
+                if (view == null) {
+                    if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                        Log.d("CanvasScreen", "historyPrefetch: abort reason=no_history_view attempt=$attempt")
+                    }
+                    return@launch
+                }
+                val snapshotState = view.snapshotRenderState()
+                if (snapshotState == null) {
+                    if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                        Log.d("CanvasScreen", "historyPrefetch: abort reason=no_snapshot_state attempt=$attempt")
+                    }
+                    return@launch
+                }
+                val unstable = snapshotState.isInteracting ||
+                    snapshotState.pdfZoomingOutActive ||
+                    snapshotState.viewportScaleUnsettled ||
+                    isTransforming
+                if (!unstable) {
+                    val targetScale = snapshotState.viewportTransform.safeScale
+                    if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                        Log.d(
+                            "CanvasScreen",
+                            "historyPrefetch: execute targetScale=$targetScale renderScaleBucket=${snapshotState.renderScaleBucket} historyRenderScaleBucket=${snapshotState.historyRenderScaleBucket} viewportRect=${snapshotState.viewportRect} interacting=${snapshotState.isInteracting} zoomOut=${snapshotState.pdfZoomingOutActive} scaleUnsettled=${snapshotState.viewportScaleUnsettled} viewportGeneration=${snapshotState.viewportGeneration} attempt=$attempt"
+                        )
+                    }
+                    view.prefetchHistoryCache(listOf(targetScale))
+                    session.historyRedrawScheduler.requestRedraw("history-viewport-prefetch")
+                    return@launch
+                }
+                if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                    Log.d(
+                        "CanvasScreen",
+                        "historyPrefetch: wait reason=unstable attempt=$attempt renderScaleBucket=${snapshotState.renderScaleBucket} historyRenderScaleBucket=${snapshotState.historyRenderScaleBucket} interacting=${snapshotState.isInteracting} zoomOut=${snapshotState.pdfZoomingOutActive} scaleUnsettled=${snapshotState.viewportScaleUnsettled} routeTransforming=$isTransforming viewportGeneration=${snapshotState.viewportGeneration}"
+                    )
+                }
+                delay(80L)
+            }
+            if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
+                Log.d("CanvasScreen", "historyPrefetch: abort reason=stable_wait_timeout")
+            }
+        }
+        historyPrefetchJobRef.set(job)
+    }
+
+    fun setHistoryCanvasInteracting(interacting: Boolean) {
+        pageBackgroundCanvasViewRef.value?.setInteracting(interacting)
+        historyCanvasViewRef.value?.setInteracting(interacting)
+        if (!interacting) {
+            pageBackgroundCanvasViewRef.value?.postInvalidateOnAnimation()
+            historyCanvasViewRef.value?.requestImmediateViewportCatchUp()
+        }
+    }
+
+    fun beginViewportTouchInteraction() {
+        isTransforming = true
+        setHistoryCanvasInteracting(true)
+        cancelHistoryPrefetch()
+    }
+
+    fun endViewportTouchInteraction() {
+        isTransforming = false
+        setHistoryCanvasInteracting(false)
+        scheduleHistoryPrefetch()
+    }
+
+    fun markRealtimeInputActive() {
+        historyCanvasViewRef.value?.markRealtimeInputActive()
+    }
+
+    fun notifyIfDocumentMutationBlocked(): Boolean {
+        if (!documentMutationBlocked) {
+            return false
+        }
+        Toast.makeText(context, documentMutationBlockedMessage, Toast.LENGTH_SHORT).show()
+        return true
+    }
+
+    fun replaceImageObject(updated: ImageObjectData) {
+        imageSelectionController.replaceImageObject(updated)
+    }
+
+
+    fun clearFinishedStrokeHandoffOverlay() {
+        strokeSessionRef.get()?.clearHandoffState()
+        finishedStrokeHandoffOverlayRef.value?.clearStrokes()
+    }
+
+    fun onHistoryStrokeIdsRendered(confirmation: com.lavacrafter.notes.ink.RenderedStrokeConfirmation) {
+        strokeSessionRef.get()?.onHistoryStrokeIdsRendered(inProgressViewRef.value, confirmation)
+    }
+
+    fun onHandoffOverlayStrokeIdsRendered(renderedStrokeIds: Set<Int>) {
+        strokeSessionRef.get()?.onHandoffOverlayStrokeIdsRendered(inProgressViewRef.value, renderedStrokeIds)
+    }
+
+    fun drainFinishedInkCleanupQueue(inkView: InProgressStrokesView) {
+        strokeSessionRef.get()?.commitAndDrainFinishedSdkStrokes(inkView, null)
+    }
+
+    val persistenceController = session.persistenceController
+    val loadController = session.loadController
+    val exitNavigationInProgress = persistenceController.exitNavigationInProgress
+
+    fun persistChanges(label: String, block: suspend () -> Unit): Job {
+        return persistenceController.persistChanges(label, block)
+    }
+
+    fun compactNow(): Job? {
+        return persistenceController.compactNow()
+    }
+
+    val strokeSession = rememberCanvasStrokeSession(
+        noteId = noteId,
+        canvasUiState = canvasUiState,
+        strokeInputState = strokeInputState,
+        historyController = historyController,
+        persistenceController = persistenceController,
+        drawingData = drawingData,
+        historyRedrawScheduler = session.historyRedrawScheduler,
+        currentBrushProvider = { brushController.currentBrush(selectedToolType) },
+        postStrokeCorrectionEnabledProvider = { currentPostStrokeCorrectionEnabled.value },
+        eraserSizeProvider = { brushState.eraserSize },
+        currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
+        currentBranchIdProvider = { documentState.activeNoteBranchId },
+        currentSceneGenerationProvider = sceneCoordinator::currentGeneration,
+        currentViewportGenerationProvider = { historyCanvasViewRef.value?.currentViewportGeneration() ?: 0L },
+        onCommittedContentChanged = sceneCoordinator::invalidateContent,
+        strokeManager = strokeManager,
+        noteContentFileStore = noteContentFileStore,
+        pageLayoutProvider = { session.viewportController.currentPageLayout() },
+        selectedShapeMode = selectedShapeMode,
+        onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
+        displayRefreshRateProvider = { resolveDisplayRefreshRate(context) },
+        isSamsungSpenLike = ::isSamsungSpenLike,
+        viewportProvider = {
+            CanvasViewportTransform(
+                scale = session.viewportController.currentCanvasScale(),
+                offsetX = offsetX,
+                offsetY = offsetY,
+                screenOriginDocumentX = preciseScreenOriginDocumentX,
+                screenOriginDocumentY = preciseScreenOriginDocumentY,
+            )
+        },
+        onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
+        onHandoffStrokeAdded = { stroke ->
+            finishedStrokeHandoffOverlayRef.value?.addStroke(stroke) != null
+        },
+        onHandoffStrokeRemoveRequested = { strokeIds ->
+            finishedStrokeHandoffOverlayRef.value?.removeStrokes(strokeIds)
+        },
+        scheduleAfterNextFrame = { block ->
+            val scheduler = finishedStrokeHandoffOverlayRef.value ?: lowLatencyHostRef.value
+            if (scheduler != null) {
+                scheduler.postOnAnimation { block() }
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post(block)
+            }
+        },
+        inkBackend = inkBackend,
+        touchNavigationController = touchNavigationController,
+        shapeRecognitionScope = scope,
+    )
+    CanvasStrokeSessionReferenceEffect(
+        strokeSessionRef = strokeSessionRef,
+        strokeSession = strokeSession,
+    )
+
+    val mathController = session.mathController
+    var activeMathPageIndex by mathState::activeMathPageIndex
+    var selectedMathWidgetIndex by mathState::selectedMathWidgetIndex
+
+    val viewportController = session.viewportController
+
+    val pageController = session.pageController
+    val pageDefaultsState = rememberCanvasPageDefaultsState(noteId, contentRepository)
+
+    fun persistMathWidgets() {
+        mathController.persistMathWidgets()
+    }
+
+    fun persistImageObjects() {
+        val branchId = documentState.activeNoteBranchId
+        val snapshot = imageObjects.toList()
+        persistChanges("saveImageObjects noteId=$noteId") {
+            contentRepository.saveImageObjects(noteId, branchId, snapshot)
+        }
+    }
+
+    fun canvasTopInsetPx(): Float {
+        return viewportController.canvasTopInsetPx(
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )
+    }
+
+    val statusBarHeight = with(density) { WindowInsets.systemBars.asPaddingValues().calculateTopPadding().toPx() }
+    LaunchedEffect(statusBarHeight) {
+        statusBarHeightPx = statusBarHeight
+    }
+    CanvasWindowExperienceEffect(activity, manageWindowExperience)
+    CanvasDocumentLoadEffect(
+        noteId = noteId,
+        activeBranchId = activeBranchId,
+        refreshToken = pdfImport.refreshToken,
+        retainedLoadCoordinator = retainedLoadCoordinator,
+        loadController = loadController,
+        loadUiResetController = loadUiResetController,
+        defaultCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat(),
+        clearFinishedStrokeHandoffOverlay = ::clearFinishedStrokeHandoffOverlay,
+        onLoadingChanged = { noteLoading = it },
+    )
+    LaunchedEffect(noteId, activeBranchId, noteLoading) {
+        if (!noteLoading) {
+            scheduleHistoryPrefetch()
+        }
+    }
+    CanvasMathRefreshEffect(
+        noteId = noteId,
+        mathRefreshToken = mathRefreshToken,
+        noteLoading = noteLoading,
+        pendingMathEmbedInsert = pendingMathEmbedInsert,
+        contentRepository = contentRepository,
+        documentState = documentState,
+        mathController = mathController,
+        selectedMathWidgetIndex = selectedMathWidgetIndex,
+        setSelectedMathWidgetIndex = { selectedMathWidgetIndex = it },
+        onPageBackgroundInvalidated = { pageBackgroundCanvasViewRef.value?.invalidate() },
+        mathOverlayBridge = mathOverlayBridge,
+    )
+
+    var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
+    var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
+
+    val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
+    val canvasInputRouter = remember(noteId, selectionSessionController) { CanvasInputRouter(canvasUiState, selectionSessionController) }
+    val canvasInputOwnership = remember(noteId) { CanvasInputOwnership() }
+    val canvasFastScrollInteraction = remember(noteId) { CanvasFastScrollInteraction() }
+
+    fun openMathEditor(operation: MathEditorOperation) {
+        mathController.openMathEditor(operation)
+    }
+
+    LaunchedEffect(noteId) {
+        brushController.load()
+        brushSettingsLoaded = true
+    }
+
+    LaunchedEffect(
+        brushSettingsLoaded,
+        brushState.selectedPenPresetId,
+        brushState.selectedHighlighterPresetId,
+        brushState.penPreset1.color,
+        brushState.penPreset1.size,
+        brushState.penPreset1.alpha,
+        brushState.penPreset2.color,
+        brushState.penPreset2.size,
+        brushState.penPreset2.alpha,
+        brushState.pencilPreset.color,
+        brushState.pencilPreset.size,
+        brushState.pencilPreset.alpha,
+        brushState.highlighterPreset1.color,
+        brushState.highlighterPreset1.size,
+        brushState.highlighterPreset1.alpha,
+        brushState.highlighterPreset2.color,
+        brushState.highlighterPreset2.size,
+        brushState.highlighterPreset2.alpha,
+        brushState.eraserSize,
+    ) {
+        if (!brushSettingsLoaded) {
+            return@LaunchedEffect
+        }
+        delay(250)
+        brushController.saveDebounced()
+    }
+
+    val currentBrush = brushController.currentBrush(selectedToolType)
+    val selectedToolTypeState = rememberUpdatedState(selectedToolType)
+    val palmRejectionEnabledState = rememberUpdatedState(palmRejectionEnabled)
+    val touchNavigationActiveState = rememberUpdatedState(inputRouteState.touchNavigationActive)
+    val currentBrushState = rememberUpdatedState(currentBrush)
+
+    fun resetLassoState() {
+        inputRouteState.activePointerId = -1
+        activeLassoPageIndex = null
+        selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
+    }
+
+    LaunchedEffect(mathState.mathModeEnabled, selectedToolType) {
+        if (!mathState.mathModeEnabled) {
+            mathMenuVisible = false
+            mathController.onMathEditorDismissed()
+            return@LaunchedEffect
+        }
+        if (selectedToolType == ToolType.LASSO) {
+            selectedToolType = ToolType.PEN
+        }
+    }
+
+    fun currentCanvasScale(): Float {
+        return viewportController.currentCanvasScale()
+    }
+
+    val viewportScale = currentCanvasScale()
+    val viewportTransform = remember(viewportScale, offsetX, offsetY, preciseScreenOriginDocumentX, preciseScreenOriginDocumentY) {
+        CanvasViewportTransform(
+            scale = viewportScale,
+            offsetX = offsetX,
+            offsetY = offsetY,
+            screenOriginDocumentX = preciseScreenOriginDocumentX,
+            screenOriginDocumentY = preciseScreenOriginDocumentY,
+        )
+    }
+    val viewportTransformState = rememberUpdatedState(viewportTransform)
+    val selectionPageRectForIndex: (Int) -> android.graphics.RectF? = { pageIndex ->
+        StrokeSpaceHelper.resolvePageRect(
+            pageIndex = pageIndex,
+            pageLayout = viewportController.currentPageLayout(),
+            canvasDimensions = canvasConfig.dimensions,
+            canvasConfig = canvasConfig,
+        )
+    }
+
+    val selectionSession = rememberCanvasSelectionSession(
+        noteId = noteId,
+        selectionController = selectionController,
+        strokeSelectionState = strokeSelectionState,
+        historyCanvasViewProvider = { historyCanvasViewRef.value },
+        selectionOverlayViewProvider = { selectionOverlayViewRef.value },
+        selectedImageObjectIdSetter = { selectedImageObjectId = it },
+        imageTransformStartObjectSetter = { imageTransformStartObject = it },
+        selectionMenuVisibleSetter = { selectionMenuVisible = it },
+        selectionMenuVisibleProvider = { selectionMenuVisible },
+        selectionMenuAnchorSetter = { selectionMenuAnchor = it },
+        activeLassoPageIndexSetter = { activeLassoPageIndex = it },
+        activeLassoPageIndexProvider = { activeLassoPageIndex },
+        currentPageLayoutProvider = { viewportController.currentPageLayout() },
+        viewportTransformProvider = { viewportTransform },
+        selectedToolTypeProvider = { selectedToolType },
+        selectionSessionController = selectionSessionController,
+        strokeIntersectsLasso = { stroke, lassoPoints ->
+            strokeIntersectsLasso(
+                stroke = stroke,
+                lassoPoints = lassoPoints,
+                pageRect = selectionPageRectForIndex(stroke.pageIndex),
+            )
+        },
+        selectionBoundsFromStrokeDataProvider = ::selectionBoundsFromStrokeData,
+        selectionBoundsFromStrokesProvider = { strokes ->
+            selectionBoundsFromStrokes(strokes) { stroke -> selectionPageRectForIndex(stroke.pageIndex) }
+        },
+        selectedStrokesProvider = {
+            synchronized(drawingData.lock) {
+                drawingData.strokes.filter { it.id in strokeSelectionState.selectedStrokeIds.toSet() }
+            }
+        },
+        imageSelectionController = imageSelectionController,
+        historyController = historyController,
+        persistImageObjects = ::persistImageObjects,
+        persistSelectionMutation = { removedIds, addedStrokes ->
+            persistenceController.persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
+        },
+        currentCanvasScaleProvider = ::currentCanvasScale,
+        currentDocumentHeightProvider = { viewportController.currentDocumentHeightPx() },
+        canvasConfigProvider = { canvasConfig },
+        imageObjectsProvider = { imageObjects.toList() },
+        selectedImageObjectIdProvider = { selectedImageObjectId },
+        selectedImageObjectProvider = { imageSelectionController.selectedImageObject(selectedImageObjectId) },
+        imageTransformStartObjectProvider = { imageTransformStartObject },
+        replaceImageObject = ::replaceImageObject,
+        historyRedrawScheduler = session.historyRedrawScheduler,
+        transformStroke = { stroke, matrix ->
+            transformStroke(
+                stroke = stroke,
+                matrix = matrix,
+                strokeManager = strokeManager,
+                pageRect = selectionPageRectForIndex(stroke.pageIndex),
+            )
+        },
+        buildStrokeFromData = { strokeData, translationX, translationY ->
+            inkBackend.buildStrokeFromData(
+                strokeData = strokeData,
+                strokeId = inkBackend.allocateStrokeId(),
+                translationX = translationX,
+                translationY = translationY,
+            )
+        },
+    )
+    val selectionUiController = selectionSession.uiController
+    val selectionOverlayController = selectionSession.overlayController
+    val toolChangeActions = rememberCanvasToolChangeActions(
+        strokeSession = strokeSession,
+        selectionUiController = selectionUiController,
+        setShapesModeEnabled = { shapesModeEnabled = it },
+        resetLassoState = ::resetLassoState,
+    )
+
+    LaunchedEffect(selectedToolType) {
+        toolChangeActions.onToolChanged(selectedToolType)
+    }
+
+    val imageImportController = session.imageImportController
+    val pdfExportController = session.pdfExportController
+    val importExportLaunchActions = rememberCanvasImportExportLaunchActions(
+        pdfImport = pdfImport,
+        imageImport = imageImport,
+        pdfExport = pdfExport,
+        pdfImportController = pdfImportController,
+        imageImportController = imageImportController,
+        pdfExportController = pdfExportController,
+        resolvePdfImportInsertAtPageIndex = ::resolvePdfImportInsertAtPageIndex,
+        onImageImported = { imageObject ->
+            selectionUiController.selectImageObject(imageObject, showMenu = true)
+        },
+        showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
+        pendingPdfExportOptionsProvider = { pendingPdfExportOptions },
+        setPendingPdfExportOptions = { pendingPdfExportOptions = it },
+    )
+
+    val pdfImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        importExportLaunchActions.onPdfImportResult(uri)
+    }
+
+    val imageImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        importExportLaunchActions.onImageImportResult(uri)
+    }
+
+    fun rebuildSelectionFromCurrentStrokes(showMenu: Boolean = false) {
+        selectionUiController.rebuildSelectionFromCurrentStrokes(
+            selectedStrokesSnapshot = {
+                synchronized(drawingData.lock) {
+                    drawingData.strokes.filter { it.id in strokeSelectionState.selectedStrokeIds.toSet() }
+                }
+            },
+            selectionBoundsFromStrokes = ::selectionBoundsFromStrokes,
+            showMenu = showMenu,
+        )
+    }
+
+    val historyActions = remember(noteId, historyController, historyCanvasViewRef, persistenceController) {
+        CanvasHistoryActions(
+            historyController = historyController,
+            historyRedrawScheduler = strokeSession.historyRedrawScheduler,
+            flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
+            setSelectedImageObjectId = { selectedImageObjectId = it },
+            persistSelectionMutation = { removedIds, addedStrokes ->
+                persistenceController.persistSelectionMutation(removedIds = removedIds, addedStrokes = addedStrokes)
+            },
+            persistImageObjects = ::persistImageObjects,
+            setSelectionMenuVisible = { selectionMenuVisible = it },
+            rebuildSelectionFromCurrentStrokes = { rebuildSelectionFromCurrentStrokes(showMenu = false) },
+            clearFinishedStrokeHandoffOverlay = ::clearFinishedStrokeHandoffOverlay,
+        )
+    }
+
+    fun clearPageMutationUi() {
+        selectionUiController.clearSelectionUi()
+        resetLassoState()
+        selectionMenuVisible = false
+        selectionMenuAnchor = null
+        selectedImageObjectId = null
+        clearFinishedStrokeHandoffOverlay()
+    }
+
+    val pageActions = rememberCanvasRoutePageActions(
+        scope = scope,
+        pageController = pageController,
+        notifyIfDocumentMutationBlocked = ::notifyIfDocumentMutationBlocked,
+        clearPageMutationUi = ::clearPageMutationUi,
+        onPageDefaultsChanged = { pageDefaultsState.defaults = it },
+    )
+
+    CanvasLifecyclePersistenceBridge(
+        lifecycleOwner = lifecycleOwner,
+        noteId = noteId,
+        exitNavigationInProgress = exitNavigationInProgress,
+        persistenceScope = persistenceScope,
+        compactNow = ::compactNow,
+        flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
+        onNavigateBack = onNavigateBack,
+        backHandlerEnabled = handleSystemBack,
+    )
+
+    val pageLayout = viewportController.currentPageLayout()
+    val canvasDimensions = pageLayout?.let {
+        android.util.Size(it.documentWidthPx.roundToInt(), it.documentHeightPx.roundToInt())
+    } ?: if (savedCanvasWidth != null && savedCanvasHeight != null) {
+        android.util.Size(savedCanvasWidth!!.toInt(), savedCanvasHeight!!.toInt())
+    } else {
+        canvasConfig.dimensions
+    }
+
+    val pdfExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri: Uri? ->
+        importExportLaunchActions.onPdfExportResult(uri)
+    }
+
+    LaunchedEffect(pageLayout?.renderSignature) {
+        clearFinishedStrokeHandoffOverlay()
+        viewportController.persistCanvasMetrics()
+    }
+
+    val drawingSurfaceModifier = Modifier.fillMaxSize()
+    val historySurfaceModifier = drawingSurfaceModifier
+    var readingMode by remember(noteId) { mutableStateOf(readingModeActive) }
+    var readingPageIndex by remember(noteId) { mutableIntStateOf(0) }
+    var readingControlsVisible by remember(noteId) { mutableStateOf(true) }
+    var readingEdgeDragPx by remember(noteId) { mutableFloatStateOf(0f) }
+    var readingEntryViewport by remember(noteId) { mutableStateOf(initialReadingEntryViewport) }
+    val readingViewports = remember(noteId) {
+        mutableStateMapOf<Long, ReadingPageViewportState>().apply { putAll(initialReadingViewports) }
+    }
+
+    LaunchedEffect(readingModeActive) { readingMode = readingModeActive }
+
+    fun setReadingMode(enabled: Boolean) {
+        if (enabled && !readingMode) {
+            readingEntryViewport = PreciseViewportPosition(
+                scale = currentCanvasScale(),
+                screenOriginDocumentX = preciseScreenOriginDocumentX,
+                screenOriginDocumentY = preciseScreenOriginDocumentY,
+            ).also(onReadingEntryViewportChanged)
+        } else if (!enabled && readingMode) {
+            readingEntryViewport?.let(canvasUiState::updateViewport)
+            readingEntryViewport = null
+            onReadingEntryViewportChanged(null)
+        }
+        readingMode = enabled
+        onReadingModeChanged(enabled)
+    }
+
+    DisposableEffect(readingMode, activity) {
+        if (readingMode) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            if (readingMode) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+    BackHandler(enabled = readingMode) { setReadingMode(false) }
+
+    CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE8E8EA))) {
+        val routeMetrics = CanvasRouteMetrics.from(
+            viewportWidth = constraints.maxWidth.toFloat(),
+            viewportHeight = constraints.maxHeight.toFloat(),
+            pageLayout = pageLayout,
+            screenOriginDocumentX = preciseScreenOriginDocumentX,
+            screenOriginDocumentY = preciseScreenOriginDocumentY,
+            viewportScale = scale,
+            currentCanvasScale = currentCanvasScale(),
+            topAnchorY = canvasTopInsetPx(),
+        )
+        val maxWidth = routeMetrics.viewportWidth
+        val maxHeight = routeMetrics.viewportHeight
+        val topAnchorY = routeMetrics.topAnchorY
+        val minCanvasScale = routeMetrics.minCanvasScale
+        val pageCount = routeMetrics.pageCount
+        val currentPageIndex = routeMetrics.currentPageIndex
+
+        fun showReadingPage(index: Int, forceFit: Boolean = false) {
+            val layout = pageLayout ?: return
+            val spec = layout.pageSpec(index.coerceIn(0, layout.pageCount - 1)) ?: return
+            val restored = readingViewports[spec.pageId].takeUnless { forceFit }
+            if (restored != null) {
+                readingPageIndex = spec.index
+                canvasUiState.updateViewport(PreciseViewportPosition(restored.scale, restored.originX, restored.originY))
+                return
+            }
+            val viewport = ReadingViewportPolicy.fit(
+                pageId = spec.pageId,
+                bounds = ReadingPageBounds(
+                    left = layout.pageLeft(spec).toDouble(),
+                    top = spec.topPx.toDouble(),
+                    right = (layout.pageLeft(spec) + spec.widthPx).toDouble(),
+                    bottom = (spec.topPx + spec.heightPx).toDouble(),
+                ),
+                viewportWidthPx = maxWidth,
+                viewportHeightPx = maxHeight,
+            )
+            readingViewports[spec.pageId] = viewport
+            onReadingViewportChanged(viewport)
+            readingPageIndex = spec.index
+            canvasUiState.updateViewport(
+                PreciseViewportPosition(
+                    scale = viewport.scale,
+                    screenOriginDocumentX = viewport.originX,
+                    screenOriginDocumentY = viewport.originY,
+                )
+            )
+        }
+
+        val fastScrollState = rememberCanvasFastScrollState()
+        val fastScrollDraggingState = rememberUpdatedState(fastScrollState.dragging)
+        val currentScale = routeMetrics.currentScale
+        val scrollProgress = fastScrollState.scrollProgress(
+            viewportTopDocument = preciseScreenOriginDocumentY,
+            documentHeightPx = viewportController.currentDocumentHeightPx(),
+            currentScale = currentScale,
+            viewportHeight = maxHeight,
+            topAnchorY = viewportController.canvasTopInsetPx(
+                toolbarHeightPx = toolbarHeightPx,
+                canvasTopGapPx = canvasTopGapPx,
+            ),
+        )
+
+        LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null) {
+            fastScrollState.updateScrollState(
+                offsetY = offsetY,
+                isTransforming = isTransforming,
+                flingActive = viewportFlingJob != null,
+            )
+        }
+
+        LaunchedEffect(inputRouteState.touchNavigationActive, inputState.touchNavigationPointerCount) {
+            if (inputRouteState.touchNavigationActive && inputState.touchNavigationPointerCount >= 2) {
+                markHistoryZoomObserved()
+            }
+        }
+
+        LaunchedEffect(currentPageIndex) {
+            mathController.onCurrentPageChanged(currentPageIndex)
+            mathOverlayBridge.onCurrentPageChanged()
+        }
+
+        fun addNextPage() {
+            pageActions.addNextPage(
+                CanvasNextPageRequest(
+                    currentOffsetX = offsetX,
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight,
+                    currentScale = currentCanvasScale(),
+                    topAnchorY = topAnchorY,
+                    toolbarHeightPx = toolbarHeightPx,
+                    canvasTopGapPx = canvasTopGapPx,
+                    setOffsets = { newOffsetX, newOffsetY ->
+                        offsetX = newOffsetX
+                        offsetY = newOffsetY
+                    },
+                    clearSelectionUi = {
+                        selectionMenuVisible = false
+                        selectionMenuAnchor = null
+                    },
+                ),
+            )
+        }
+    
+        LaunchedEffect(
+            noteLoading,
+            loadVersion,
+            pageLayout?.renderSignature,
+            canvasDimensions,
+            minCanvasScale,
+            maxWidth,
+            maxHeight,
+            toolbarBoundsPx,
+            topAnchorY,
+        ) {
+            viewportController.handleViewportSizeChanged(
+                canvasDimensions = canvasDimensions,
+                isRealPageLayout = !noteLoading && pageLayout != null,
+                documentWidthPx = pageLayout?.documentWidthPx,
+                documentHeightPx = pageLayout?.documentHeightPx,
+                viewportWidth = maxWidth,
+                viewportHeight = maxHeight,
+                minCanvasScale = minCanvasScale,
+                toolbarHeightPx = toolbarHeightPx,
+                canvasTopGapPx = canvasTopGapPx,
+            )
+            if (toolbarBoundsPx != null && initialViewportSet && canvasDimensions != null) {
+                val normalizedPosition = viewportController.normalizedViewportPosition(
+                    proposedScreenOriginDocumentX = preciseScreenOriginDocumentX,
+                    proposedScreenOriginDocumentY = preciseScreenOriginDocumentY,
+                    currentScale = currentCanvasScale(),
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight,
+                    toolbarHeightPx = toolbarHeightPx,
+                    canvasTopGapPx = canvasTopGapPx,
+                )
+                if (
+                    normalizedPosition.screenOriginDocumentX != preciseScreenOriginDocumentX ||
+                        normalizedPosition.screenOriginDocumentY != preciseScreenOriginDocumentY
+                ) {
+                    canvasUiState.updateViewport(normalizedPosition)
+                }
+            }
+        }
+        
+        val viewportRect = routeMetrics.viewportRect
+        val currentMathPageWidgets = mathController.currentMainNoteWidgets()
+        val selectedMathEmbedWidget = selectedMathWidgetIndex
+            ?.let { index -> currentMathPageWidgets.getOrNull(index) }
+            ?.takeIf { widget -> widget.isEmbedWidget() }
+
+        fun openMathWorkspaceFromCanvas(editingEmbedId: Long? = null) {
+            val targetEmbedWidget = editingEmbedId
+                ?.let { widgetId -> currentMathPageWidgets.firstOrNull { it.id == widgetId && it.isEmbedWidget() } }
+            onNavigateToMathPage(
+                MathEmbedReturnTarget(
+                    noteId = noteId,
+                    branchId = documentState.activeNoteBranchId,
+                    notePageId = pageLayout?.pageIdForIndex(currentPageIndex) ?: 0L,
+                    workspaceId = targetEmbedWidget?.workspaceId ?: DEFAULT_MATH_WORKSPACE_ID,
+                    workspacePageId = targetEmbedWidget?.workspacePageId ?: DEFAULT_MATH_WORKSPACE_PAGE_ID,
+                    notePageIndex = currentPageIndex,
+                    viewportCenterDocumentX = viewportRect.centerX(),
+                    viewportCenterDocumentY = viewportRect.centerY(),
+                    editingEmbedId = editingEmbedId,
+                    targetContentViewportLeft = targetEmbedWidget?.contentViewport?.left,
+                    targetContentViewportTop = targetEmbedWidget?.contentViewport?.top,
+                    targetContentViewportRight = targetEmbedWidget?.contentViewport?.right,
+                    targetContentViewportBottom = targetEmbedWidget?.contentViewport?.bottom,
+                ),
+            )
+        }
+
+        LaunchedEffect(pendingMathEmbedInsert, pageLayout, noteLoading) {
+            val payload = pendingMathEmbedInsert ?: return@LaunchedEffect
+            if (payload.returnTarget.noteId != noteId || noteLoading) {
+                return@LaunchedEffect
+            }
+            val layout = pageLayout ?: return@LaunchedEffect
+            val targetPageIndex = payload.returnTarget.notePageId
+                .takeIf { it > 0L }
+                ?.let(layout::pageIndexForId)
+                ?: payload.returnTarget.notePageIndex
+            val notePageRect = layout.pageRect(targetPageIndex) ?: return@LaunchedEffect
+            try {
+                val branchId = documentState.activeNoteBranchId
+                val latestWidgets = contentRepository.loadMathWidgets(noteId, branchId)
+                val upsertResult = upsertMathEmbedWidget(
+                    widgets = latestWidgets,
+                    payload = payload,
+                    notePageRect = notePageRect,
+                    visibleDocumentRect = viewportRect,
+                )
+                val previewPath = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
+                onPreviewPathUpdated(previewPath)
+                documentState.replaceMathWidgets(upsertResult.widgets)
+                val insertedWidgets = mathController.currentMainNoteWidgets()
+                selectedMathWidgetIndex = insertedWidgets
+                    .indexOfFirst { it.id == upsertResult.selectedWidgetId }
+                    .takeIf { it >= 0 }
+                pageBackgroundCanvasViewRef.value?.invalidate()
+                mathOverlayBridge.onWidgetsChanged()
+            } catch (t: Throwable) {
+                if (t is java.util.concurrent.CancellationException) {
+                    throw t
+                }
+                android.util.Log.e("CanvasScreen", "upsert math embed failed noteId=$noteId", t)
+            } finally {
+                onConsumePendingMathEmbedInsert()
+            }
+        }
+
+        fun setMathSelectionPreview(previewWidgetIndex: Int?) {
+            if (mathSelectionPreviewWidgetIndex == previewWidgetIndex) {
+                return
+            }
+            mathSelectionPreviewWidgetIndex = previewWidgetIndex
+            mathOverlayViewRef.value?.previewWidgetIndex = previewWidgetIndex
+        }
+
+        val mathEmbedHitRadiusPx = with(density) { 40.dp.toPx() }
+        val canvasEmbedTouchRouter = remember(noteId, mathEmbedHitRadiusPx) {
+            MathTouchRouter(
+                widgetsProvider = {
+                    mathController.currentMainNoteWidgets().filter { widget -> widget.isEmbedWidget() }
+                },
+                updateWidget = { embedIndex, updater ->
+                    val embedWidget = mathController.currentMainNoteWidgets()
+                        .filter { widget -> widget.isEmbedWidget() }
+                        .getOrNull(embedIndex)
+                    if (embedWidget != null) {
+                        mathController.updateMathWidgetById(embedWidget.id) { widget ->
+                            updater(widget).copy(
+                                interactionMode = MathWidgetInteractionMode.EMBED,
+                                storageRole = MathWidgetStorageRole.EMBED,
+                            )
+                        }
+                    }
+                },
+                screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
+                hitRadiusPx = mathEmbedHitRadiusPx,
+                displayScaleProvider = { viewportTransformState.value.safeScale },
+                onWidgetsChanged = { changedWidgetIds ->
+                    changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
+                        selectedMathWidgetIndex = mathController.currentMainNoteWidgets()
+                            .indexOfFirst { it.id == changedWidgetId }
+                            .takeIf { it >= 0 }
+                    }
+                    mathOverlayBridge.onWidgetsChanged()
+                },
+                onDragFinished = { widget ->
+                    selectedMathWidgetIndex = mathController.currentMainNoteWidgets()
+                        .indexOfFirst { it.id == widget.id }
+                        .takeIf { it >= 0 }
+                    mathOverlayBridge.onWidgetsChanged()
+                    persistMathWidgets()
+                },
+                onFocusedWidgetChanged = { embedIndex ->
+                    val selectedId = mathController.currentMainNoteWidgets()
+                        .filter { widget -> widget.isEmbedWidget() }
+                        .getOrNull(embedIndex ?: -1)
+                        ?.id
+                    selectedMathWidgetIndex = selectedId
+                        ?.let { widgetId -> mathController.currentMainNoteWidgets().indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
+                },
+                onWidgetTapped = { embedIndex, _ ->
+                    val selectedId = mathController.currentMainNoteWidgets()
+                        .filter { widget -> widget.isEmbedWidget() }
+                        .getOrNull(embedIndex)
+                        ?.id
+                    selectedMathWidgetIndex = selectedId
+                        ?.let { widgetId -> mathController.currentMainNoteWidgets().indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
+                },
+            ).also { router ->
+                router.allowStylusDirectInteraction = false
+                router.allowRotationHandleInteraction = false
+            }
+        }
+        val canvasEmbedLongPressDetector = remember(noteId, context) {
+            GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+                private fun openEmbedSourceAt(screenX: Float, screenY: Float): Boolean {
+                    val documentPoint = viewportTransformState.value.screenToDocument(Offset(screenX, screenY))
+                    val widgetId = when (val target = canvasEmbedTouchRouter.pickTargetAt(documentPoint)) {
+                        is MathWidgetPickTarget.Widget -> target.widgetId
+                        is MathWidgetPickTarget.Anchor -> target.anchorHit.widgetId
+                        is MathWidgetPickTarget.PointOnLine -> target.widgetId
+                        null -> null
+                    } ?: return false
+                    val selectedIndex = mathController.currentMainNoteWidgets()
+                        .indexOfFirst { it.id == widgetId }
+                        .takeIf { it >= 0 }
+                    selectedMathWidgetIndex = selectedIndex
+                    openMathWorkspaceFromCanvas(editingEmbedId = widgetId)
+                    return true
+                }
+
+                override fun onDown(e: MotionEvent): Boolean {
+                    val documentPoint = viewportTransformState.value.screenToDocument(Offset(e.x, e.y))
+                    return canvasEmbedTouchRouter.pickTargetAt(documentPoint) != null
+                }
+
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    return openEmbedSourceAt(e.x, e.y)
+                }
+
+                override fun onLongPress(e: MotionEvent) {
+                    openEmbedSourceAt(e.x, e.y)
+                }
+            })
+        }
+        fun handleCanvasEmbedTouchEvent(event: MotionEvent): Boolean {
+            canvasEmbedLongPressDetector.onTouchEvent(event)
+            val consumed = canvasEmbedTouchRouter.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                val cancelEvent = MotionEvent.obtain(event)
+                cancelEvent.action = MotionEvent.ACTION_CANCEL
+                canvasEmbedLongPressDetector.onTouchEvent(cancelEvent)
+                cancelEvent.recycle()
+            }
+            return consumed
+        }
+
+        val inputEnvironment = CanvasRouteInputEnvironmentFactory.create(
+            viewportTransformProvider = { viewportTransformState.value },
+            currentCanvasScaleProvider = ::currentCanvasScale,
+            currentPageLayoutProvider = { pageLayout },
+            currentDocumentHeightPxProvider = { pageLayout?.documentHeightPx ?: viewportController.currentDocumentHeightPx() },
+            currentViewportWidthPxProvider = { maxWidth },
+            currentViewportHeightPxProvider = { maxHeight },
+            canvasConfigProvider = { canvasConfig },
+            displayRefreshRateProvider = { displayRefreshRate },
+            currentBrushProvider = { currentBrushState.value },
+            currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
+            selectedToolTypeProvider = { selectedToolTypeState.value },
+            palmRejectionEnabledProvider = { palmRejectionEnabledState.value },
+        )
+
+        val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
+            environment = inputEnvironment,
+            isStylusLikeToolType = canvasInputRouter::isStylusLikeToolType,
+            isSamsungSpenLike = ::isSamsungSpenLike,
+            onApplyTouchNavigationGesture = { event ->
+                canvasInputRouter.applyTouchNavigationGesture(
+                    event = event,
+                    currentViewportPosition = viewportController.currentPreciseViewportPosition(),
+                    minCanvasScale = minCanvasScale,
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight,
+                    normalizeViewportOffsets = { proposedOffsetX, proposedOffsetY, currentScale, viewportWidth, viewportHeight ->
+                        viewportController.normalizedViewportOffsets(
+                            proposedOffsetX = proposedOffsetX,
+                            proposedOffsetY = proposedOffsetY,
+                            currentScale = currentScale,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                        )
+                    },
+                    normalizeViewportPosition = { proposedDocumentX, proposedDocumentY, currentScale, viewportWidth, viewportHeight ->
+                        viewportController.normalizedViewportPosition(
+                            proposedScreenOriginDocumentX = proposedDocumentX,
+                            proposedScreenOriginDocumentY = proposedDocumentY,
+                            currentScale = currentScale,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                        )
+                    },
+                    applyViewportPosition = { position ->
+                        canvasUiState.updateViewport(position)
+                    },
+                )
+            },
+            cancelViewportFling = viewportController::cancelFling,
+            onTouchNavigationInteractionStart = ::beginViewportTouchInteraction,
+            onTouchNavigationInteractionEnd = ::endViewportTouchInteraction,
+            canStartViewportFling = { canvasDimensions != null && pageLayout != null },
+            startViewportFling = { velocityX, velocityY ->
+                viewportController.startFling(
+                    velocityX = velocityX,
+                    velocityY = velocityY,
+                    viewportWidth = maxWidth,
+                    viewportHeight = maxHeight,
+                    toolbarHeightPx = toolbarHeightPx,
+                    canvasTopGapPx = canvasTopGapPx,
+                )
+            },
+            onRealtimeInkInputActivity = ::markRealtimeInputActive,
+        )
+
+    CanvasRouteSlots(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (applySystemBarsInsets) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier)
+            .pointerInput(palmRejectionEnabled, selectedToolType, modalUiVisible) {
+                handleViewportGestures(
+                    state = viewportState,
+                    touchNavigationActive = { touchNavigationActiveState.value },
+                    palmRejectionEnabled = { palmRejectionEnabledState.value },
+                    fastScrollDragging = { fastScrollDraggingState.value },
+                    gesturesEnabled = { !modalUiVisible },
+                    currentCanvasScale = ::currentCanvasScale,
+                    currentPreciseViewportPosition = viewportController::currentPreciseViewportPosition,
+                    minCanvasScale = { minCanvasScale },
+                    viewportWidth = { maxWidth },
+                    viewportHeight = { maxHeight },
+                    cancelViewportFling = viewportController::cancelFling,
+                    normalizedViewportOffsets = { proposedOffsetX, proposedOffsetY, currentScale, viewportWidth, viewportHeight ->
+                        viewportController.normalizedViewportOffsets(
+                            proposedOffsetX = proposedOffsetX,
+                            proposedOffsetY = proposedOffsetY,
+                            currentScale = currentScale,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                        )
+                    },
+                    normalizedViewportPosition = { proposedDocumentX, proposedDocumentY, currentScale, viewportWidth, viewportHeight ->
+                        viewportController.normalizedViewportPosition(
+                            proposedScreenOriginDocumentX = proposedDocumentX,
+                            proposedScreenOriginDocumentY = proposedDocumentY,
+                            currentScale = currentScale,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                        )
+                    },
+                    applyPreciseViewportPosition = { position -> canvasUiState.updateViewport(position) },
+                    startViewportFling = { velocityX, velocityY, viewportWidth, viewportHeight ->
+                        viewportController.startFling(
+                            velocityX = velocityX,
+                            velocityY = velocityY,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                        )
+                    },
+                    cancelHistoryPrefetch = ::cancelHistoryPrefetch,
+                    scheduleHistoryPrefetch = ::scheduleHistoryPrefetch,
+                    setTransforming = { isTransforming = it },
+                    setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                    onHistoryZoomGestureObserved = ::markHistoryZoomObserved,
+                    canStartViewportFling = { canvasDimensions != null && pageLayout != null },
+                    pageIndexProvider = { routeMetrics.currentPageIndex },
+                    shouldIgnoreGestureStart = { position ->
+                        val sidebarHit =
+                            toolbarRouteBindings.sidebarVisible &&
+                                position.x <= with(density) { 280.dp.toPx() }
+                        val fastScrollHit = isFastScrollGutterHit(
+                            position = position,
+                            viewportWidth = maxWidth,
+                            viewportHeight = maxHeight,
+                            density = density,
+                            fastScrollInteractive = fastScrollState.interactive,
+                        )
+                        sidebarHit || fastScrollHit
+                    },
+                )
+            },
+        contentAlignment = Alignment.TopStart,
+        surfaceLayer = {
+            val sceneSnapshot = sceneCoordinator.snapshot(
+                com.lavacrafter.notes.canvas.scene.CanvasSceneInput(
+                    noteId = noteId,
+                    branchId = documentState.activeNoteBranchId,
+                    drawingData = drawingData,
+                    layoutRevision = documentState.layoutRevision.toLong(),
+                    canvasConfig = canvasConfig,
+                    canvasDimensions = canvasDimensions,
+                    pageLayout = pageLayout,
+                    pageGapPx = canvasPageGapPx,
+                    pageContents = pageContents,
+                    imageObjects = imageObjects,
+                    mathWidgets = mathController.currentMainNoteWidgets(),
+                    noteContentFileStore = noteContentFileStore,
+                    viewportTransform = viewportTransform,
+                    viewportRect = viewportRect,
+                    isInteracting = isTransforming,
+                )
+            )
+            val surfaceLayerState = CanvasRouteLayerStateFactory.surface(
+                sceneSnapshot = sceneSnapshot,
+                mathState = mathState,
+                loadVersion = loadVersion,
+                appliedLoadVersion = appliedLoadVersion,
+                useAndroidxInkBackend = useAndroidxInkBackend,
+                inputRouteState = inputRouteState,
+                selectedToolType = selectedToolTypeState.value,
+                runtimeActive = runtimeActive,
+            )
+            CanvasSurfaceLayer(
+                modifier = drawingSurfaceModifier,
+                contentState = surfaceLayerState.content,
+                mathState = surfaceLayerState.math,
+                renderState = surfaceLayerState.render,
+                callbacks = CanvasSurfaceCallbacks(
+                    onAppliedLoadVersionChange = { appliedLoadVersion = it },
+                    onRequestHistoryRedraw = { reason, immediate ->
+                        if (immediate) {
+                            session.historyRedrawScheduler.flushNow(reason)
+                        } else {
+                            session.historyRedrawScheduler.requestRedraw(reason)
+                        }
+                    },
+                    onPageBackgroundCanvasViewCreated = { pageBackgroundCanvasViewRef.value = it },
+                    onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
+                    onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },
+                    onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
+                    onMathOverlayTouchEvent = { event ->
+                        if (modalUiVisible || documentMutationBlocked) {
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                                Log.d("CanvasInput", "route=math-overlay-blocked note=$noteId loading=$noteLoading pdfImport=${pdfImport.inFlight} modal=$modalUiVisible")
+                            }
+                            true
+                        } else {
+                            handleCanvasEmbedTouchEvent(event)
+                        }
+                    },
+                    onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
+                    onFinishedStrokeHandoffOverlayCreated = { finishedStrokeHandoffOverlayRef.value = it },
+                    onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
+                    onInProgressViewCreated = { inProgressViewRef.value = it },
+                    onLowLatencyTouchEvent = { inkView, rawEvent ->
+                        if (documentMutationBlocked) {
+                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                                Log.d("CanvasInput", "route=document-blocked note=$noteId loading=$noteLoading pdfImport=${pdfImport.inFlight}")
+                            }
+                            true
+                        } else {
+                        val motionAction = when (rawEvent.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> CanvasPointerAction.Down
+                            MotionEvent.ACTION_MOVE -> CanvasPointerAction.Move
+                            MotionEvent.ACTION_UP,
+                            MotionEvent.ACTION_POINTER_UP -> CanvasPointerAction.Up
+                            MotionEvent.ACTION_CANCEL -> CanvasPointerAction.Cancel
+                            else -> CanvasPointerAction.Other
+                        }
+                        val pointerIndex = rawEvent.actionIndex
+                        val isStylusOrEraser = pointerIndex >= 0 && (
+                            rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_STYLUS ||
+                                rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_ERASER ||
+                                rawEvent.isFromSource(android.view.InputDevice.SOURCE_STYLUS) ||
+                                isSamsungSpenLike(rawEvent)
+                            )
+                        val isTouchPointer = pointerIndex >= 0 &&
+                            rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER
+                        val action = if (
+                            rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN && isStylusOrEraser
+                        ) {
+                            CanvasPointerAction.Down
+                        } else {
+                            motionAction
+                        }
+                        val fastScrollGutterHit = action == CanvasPointerAction.Down && isFastScrollGutterHit(
+                            position = Offset(rawEvent.x, rawEvent.y),
+                            viewportWidth = maxWidth,
+                            viewportHeight = maxHeight,
+                            density = density,
+                            fastScrollInteractive = fastScrollState.interactive && isTouchPointer,
+                        )
+                        val mathOwnsDown =
+                            action == CanvasPointerAction.Down &&
+                                !isStylusOrEraser &&
+                                !fastScrollGutterHit &&
+                                handleCanvasEmbedTouchEvent(rawEvent)
+                        if (
+                            rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
+                                isStylusOrEraser &&
+                                canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll &&
+                                canvasFastScrollInteraction.finish()
+                        ) {
+                            fastScrollState.onDragStateChange(
+                                dragging = false,
+                                cancelViewportFling = viewportController::cancelFling,
+                                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                            )
+                        }
+                        val inputOwner = canvasInputOwnership.route(
+                            action = action,
+                            pointerId = rawEvent.getPointerId(pointerIndex),
+                            isStylusOrEraser = isStylusOrEraser,
+                            isFastScrollGutterHit = fastScrollGutterHit,
+                            fastScrollInteractive = fastScrollState.interactive,
+                            mathOwnsDown = mathOwnsDown,
+                        )
+                        if (inputOwner == CanvasInputOwner.FastScroll) {
+                            val track = canvasFastScrollTrack(maxWidth, maxHeight, density)
+                            val updateFastScrollProgress: (Float) -> Unit = { progress ->
+                                fastScrollState.applyProgress(
+                                    progress = progress,
+                                    currentScale = currentScale,
+                                    viewportWidth = maxWidth,
+                                    viewportHeight = maxHeight,
+                                    toolbarHeightPx = toolbarHeightPx,
+                                    canvasTopGapPx = canvasTopGapPx,
+                                    viewportController = viewportController,
+                                    applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
+                                )
+                            }
+                            when (action) {
+                                CanvasPointerAction.Down -> {
+                                    canvasFastScrollInteraction.start(
+                                        pointerId = rawEvent.getPointerId(pointerIndex),
+                                        position = Offset(rawEvent.x, rawEvent.y),
+                                        track = track,
+                                        currentProgress = scrollProgress,
+                                    )?.let { progress ->
+                                        Log.d("CanvasInput", "route=fast-scroll note=$noteId")
+                                        fastScrollState.onDragStateChange(
+                                            dragging = true,
+                                            cancelViewportFling = viewportController::cancelFling,
+                                            setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                                        )
+                                        updateFastScrollProgress(progress)
+                                    }
+                                }
+
+                                CanvasPointerAction.Move -> {
+                                    canvasFastScrollInteraction.activePointerId()?.let { activePointerId ->
+                                        val activePointerIndex = rawEvent.findPointerIndex(activePointerId)
+                                        if (activePointerIndex >= 0) {
+                                            canvasFastScrollInteraction.move(
+                                                pointerId = activePointerId,
+                                                position = Offset(rawEvent.getX(activePointerIndex), rawEvent.getY(activePointerIndex)),
+                                                track = track,
+                                            )?.let(updateFastScrollProgress)
+                                        }
+                                    }
+                                }
+
+                                CanvasPointerAction.Up,
+                                CanvasPointerAction.Cancel -> {
+                                    val pointerId = if (action == CanvasPointerAction.Cancel) null else rawEvent.getPointerId(pointerIndex)
+                                    if (canvasFastScrollInteraction.finish(pointerId)) {
+                                        fastScrollState.onDragStateChange(
+                                            dragging = false,
+                                            cancelViewportFling = viewportController::cancelFling,
+                                            setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                                        )
+                                    }
+                                }
+
+                                CanvasPointerAction.Other -> Unit
+                            }
+                            true
+                        } else if (inputOwner == CanvasInputOwner.Math) {
+                            if (action == CanvasPointerAction.Down) {
+                                Log.d("CanvasInput", "route=math-embed note=$noteId")
+                                true
+                            } else {
+                                handleCanvasEmbedTouchEvent(rawEvent)
+                            }
+                        } else {
+                            val handled = lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
+                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                                onDocumentInteractionStart()
+                            }
+                            handled
+                        }
+                        }
+                    },
+                    onFinishedInkStrokes = { inkView, strokes ->
+                        strokeSession.commitAndDrainFinishedSdkStrokes(inkView, strokes)
+                    },
+                    onDrainFinishedInkCleanupQueue = ::drainFinishedInkCleanupQueue,
+                    onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
+                    selectionOverlayLongPressDetectorFactory = { ctx ->
+                        GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
+                            override fun onDown(e: MotionEvent): Boolean = true
+
+                            override fun onLongPress(e: MotionEvent) {
+                                selectionOverlayController.handleLongPressPaste(e.x, e.y)
+                            }
+                        })
+                    },
+                    onSelectionOverlayTouchEvent = { event ->
+                        selectionOverlayController.handleTouchEvent(
+                            CanvasSelectionOverlayTouchInput(
+                                event = event,
+                                selectedToolIsLasso = selectedToolTypeState.value == ToolType.LASSO,
+                                palmRejectionEnabled = palmRejectionEnabledState.value,
+                                isSamsungSpenLike = ::isSamsungSpenLike,
+                                currentScale = currentCanvasScale(),
+                                screenToDocument = { point -> viewportTransform.screenToDocument(point) },
+                                selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
+                            ),
+                        )
+                    },
+                    onSelectionOverlayLongPressDetectorCreated = { detector ->
+                        selectionOverlayController.setSelectionOverlayLongPressDetector(detector)
+                    },
+                    onSelectionOverlayViewCreated = { selectionOverlayViewRef.value = it },
+                ),
+            )
+        },
+        overlayLayer = {
+            CanvasOverlayLayer(
+                state = CanvasRouteLayerStateFactory.overlay(
+                    pageLayout = pageLayout,
+                    pageCount = pageCount,
+                    viewportTransform = viewportTransform,
+                    viewportScale = viewportScale,
+                    offsetX = offsetX,
+                    offsetY = offsetY,
+                    inputRouteState = inputRouteState,
+                    eraserSize = toolbarRouteBindings.eraserSize,
+                    selectionMenuVisible = selectionMenuVisible,
+                    selectionMenuAnchor = selectionMenuAnchor,
+                    selectedImageObjectId = selectedImageObjectId,
+                    fastScrollVisible = fastScrollState.visible,
+                    scrollProgress = scrollProgress,
+                    sidebarVisible = toolbarRouteBindings.sidebarVisible,
+                    keepSidebarComposed = keepSidebarComposed,
+                    drawingData = drawingData,
+                    canvasConfig = canvasConfig,
+                    canvasPageGapPx = canvasPageGapPx,
+                    noteId = noteId,
+                    pageContents = pageContents,
+                    imageObjects = imageObjects,
+                    noteBranches = documentState.noteBranches.toList(),
+                    activeNoteBranchId = documentState.activeNoteBranchId,
+                    branchActionInFlight = branchActionInFlight,
+                    pageActionInFlight = pageActions.inFlight,
+                    pageDefaults = pageDefaultsState.defaults,
+                    noteContentFileStore = noteContentFileStore,
+                ),
+                onCutSelection = {
+                    selectionUiController.copySelection(
+                        selectedImageObjectId = selectedImageObjectId,
+                        toStrokeData = inkBackend::toStrokeData,
+                    )
+                    selectionUiController.deleteSelection(
+                        selectedImageObjectId = selectedImageObjectId,
+                        keepClipboard = true,
+                    )
+                },
+                onCopySelection = {
+                    selectionUiController.copySelection(
+                        selectedImageObjectId = selectedImageObjectId,
+                        toStrokeData = inkBackend::toStrokeData,
+                    )
+                },
+                onDeleteSelection = {
+                    selectionUiController.deleteSelection(
+                        selectedImageObjectId = selectedImageObjectId,
+                        keepClipboard = false,
+                    )
+                },
+                onSidebarVisibleChange = { visible ->
+                    if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
+                    else toolbarRouteBindings.sidebarVisible = visible
+                },
+                onPageSelected = { index ->
+                    fastScrollState.applyPageSelection(
+                        pageIndex = index,
+                        currentScale = currentScale,
+                        viewportWidth = maxWidth,
+                        viewportHeight = maxHeight,
+                        toolbarHeightPx = toolbarHeightPx,
+                        canvasTopGapPx = canvasTopGapPx,
+                        viewportController = viewportController,
+                        applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
+                        onPageSelectedCallback = {
+                            if (workspaceSidebarState != null) workspaceSidebarState.visible = false
+                            else toolbarRouteBindings.sidebarVisible = false
+                        },
+                    )
+                },
+                onInsertPageAfter = { _, pageIndex ->
+                    pageActions.insertPageAfter(pageIndex)
+                },
+                onDuplicatePage = { pageId, pageIndex ->
+                    pageActions.duplicatePage(pageId, pageIndex)
+                },
+                onDeletePage = { pageId ->
+                    pageActions.deletePage(pageId)
+                },
+                onMovePageAfter = { sourcePageId, sourcePageIndex, targetPageId, targetPageIndex ->
+                    pageActions.movePageAfter(sourcePageId, sourcePageIndex, targetPageId, targetPageIndex)
+                },
+                onUpdatePageDefaults = { defaults ->
+                    pageActions.updatePageDefaults(defaults)
+                },
+                onSwitchNoteBranch = { branchId ->
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            val result = session.noteBranchController.switchTo(branchId)
+                            if (result != null) {
+                                selectionMenuVisible = false
+                                selectedImageObjectId = null
+                                clearFinishedStrokeHandoffOverlay()
+                                loadVersion += 1
+                            }
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onRenameNoteBranch = { branchId, name ->
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            session.noteBranchController.rename(branchId, name)
+                            clearFinishedStrokeHandoffOverlay()
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onDuplicateNoteBranch = { branchId, name ->
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            session.noteBranchController.duplicate(branchId, name)
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            clearFinishedStrokeHandoffOverlay()
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onDeleteNoteBranch = { branchId ->
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            val deletingActiveBranch = branchId == documentState.activeNoteBranchId
+                            if (deletingActiveBranch) {
+                                selectionUiController.clearSelectionUi()
+                                resetLassoState()
+                            }
+                            val result = session.noteBranchController.delete(branchId)
+                            if (result != null) {
+                                if (deletingActiveBranch) {
+                                    selectionMenuVisible = false
+                                    selectedImageObjectId = null
+                                }
+                                clearFinishedStrokeHandoffOverlay()
+                                loadVersion += 1
+                            }
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onCreateNoteBranchFromCurrent = { name ->
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            session.noteBranchController.createAndSwitchTo(name)
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            clearFinishedStrokeHandoffOverlay()
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                onCreateEmptyNoteBranch = { name ->
+                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
+                    scope.launch {
+                        branchActionInFlight = true
+                        try {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                            session.noteBranchController.createEmptyAndSwitchTo(name)
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            clearFinishedStrokeHandoffOverlay()
+                            loadVersion += 1
+                        } finally {
+                            branchActionInFlight = false
+                        }
+                    }
+                },
+                notesContent = notesSidebarContent,
+                showSidebarToggle = !hostWorkspaceChrome,
+                workspaceSidebarState = workspaceSidebarState,
+                onWorkspaceSidebarContent = onWorkspaceSidebarContent,
+            )
+            if (readingMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .automationTag(AutomationTags.readingSurface)
+                        .pointerInput(readingPageIndex, pageCount, pageLayout?.renderSignature) {
+                            detectTransformGestures { centroid, pan, zoom, _ ->
+                                val layout = pageLayout ?: return@detectTransformGestures
+                                val spec = layout.pageSpec(readingPageIndex) ?: return@detectTransformGestures
+                                val rect = layout.pageRect(spec)
+                                val transform = ReadingViewportPolicy.transform(
+                                    pageId = spec.pageId,
+                                    bounds = ReadingPageBounds(rect.left.toDouble(), rect.top.toDouble(), rect.right.toDouble(), rect.bottom.toDouble()),
+                                    currentScale = currentCanvasScale(),
+                                    currentOriginX = preciseScreenOriginDocumentX,
+                                    currentOriginY = preciseScreenOriginDocumentY,
+                                    viewportWidthPx = maxWidth,
+                                    viewportHeightPx = maxHeight,
+                                    centroidX = centroid.x,
+                                    centroidY = centroid.y,
+                                    panX = pan.x,
+                                    panY = pan.y,
+                                    zoomFactor = zoom,
+                                )
+                                val edgeDrag = ReadingViewportPolicy.accumulateEdgeDrag(
+                                    accumulatedPx = readingEdgeDragPx,
+                                    currentOriginX = preciseScreenOriginDocumentX,
+                                    minOriginX = transform.minOriginX,
+                                    maxOriginX = transform.maxOriginX,
+                                    panX = pan.x,
+                                    zoomFactor = zoom,
+                                    thresholdPx = with(density) { 72.dp.toPx() },
+                                )
+                                readingEdgeDragPx = edgeDrag.accumulatedPx
+                                if (edgeDrag.pageDelta != 0) {
+                                    val next = readingPageIndex + edgeDrag.pageDelta
+                                    if (next in 0 until pageCount) showReadingPage(next)
+                                    else Toast.makeText(context, if (next < 0) "已经是第一页" else "已经是最后一页", Toast.LENGTH_SHORT).show()
+                                    return@detectTransformGestures
+                                }
+                                val viewport = transform.viewport
+                                readingViewports[spec.pageId] = viewport
+                                onReadingViewportChanged(viewport)
+                                canvasUiState.updateViewport(PreciseViewportPosition(viewport.scale, viewport.originX, viewport.originY))
+                            }
+                        }
+                        .pointerInput(readingPageIndex, pageCount) {
+                            detectTapGestures(
+                                onLongPress = { readingControlsVisible = !readingControlsVisible },
+                                onDoubleTap = { showReadingPage(readingPageIndex, forceFit = true) },
+                                onTap = { position ->
+                                    val next = if (position.x < size.width / 2f) readingPageIndex - 1 else readingPageIndex + 1
+                                    if (next !in 0 until pageCount) {
+                                        Toast.makeText(context, if (next < 0) "已经是第一页" else "已经是最后一页", Toast.LENGTH_SHORT).show()
+                                    } else showReadingPage(next)
+                                },
+                            )
+                        },
+                ) {
+                    if (readingControlsVisible) {
+                        Surface(
+                            modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),
+                            color = ComposeColor(0xDD303030),
+                            shape = MaterialTheme.shapes.large,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Button(onClick = { setReadingMode(false) }, modifier = Modifier.automationTag(AutomationTags.readingExit)) { Text("退出") }
+                                Text("${readingPageIndex + 1} / $pageCount", color = ComposeColor.White, modifier = Modifier.automationTag(AutomationTags.readingPageIndicator))
+                                FilledTonalButton(
+                                    onClick = { showReadingPage(readingPageIndex, forceFit = true) },
+                                    modifier = Modifier.automationTag(AutomationTags.readingFit),
+                                ) { Text("适配页面") }
+                                Button(
+                                    onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
+                                    modifier = Modifier.automationTag(AutomationTags.readingPrevious),
+                                ) { Text("上一页") }
+                                Button(
+                                    onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
+                                    modifier = Modifier.automationTag(AutomationTags.readingNext),
+                                ) { Text("下一页") }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        chromeLayer = {
+            if (!showWorkspaceChrome && !hostWorkspaceChrome) {
+                return@CanvasRouteSlots
+            }
+            val workspaceChrome: @Composable BoxScope.() -> Unit = {
+            val toolbarActions = rememberCanvasToolbarActions(
+                toolbarConfig = effectiveToolbarConfig,
+                onToolbarConfigChange = { newConfig ->
+                    scope.launch { appPreferences.setToolbarConfig(newConfig) }
+                },
+                onToolbarBoundsChange = { bounds ->
+                    if (hostWorkspaceChrome) onWorkspaceToolbarBoundsChanged(bounds) else toolbarBoundsPx = bounds
+                },
+                routeBindings = toolbarRouteBindings,
+                onUndo = historyActions::performUndo,
+                onRedo = historyActions::performRedo,
+                onAddPage = ::addNextPage,
+                documentMutationBlocked = documentMutationBlocked,
+                documentMutationBlockedMessage = documentMutationBlockedMessage,
+                showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
+            )
+            val importExportActions = rememberCanvasImportExportActions(
+                uiState = CanvasImportExportUiState.from(
+                    currentPageIndex = currentPageIndex,
+                    pageCount = pageCount,
+                    pageLayoutProvider = { pageLayout },
+                    pdfImport = pdfImport,
+                    imageImport = imageImport,
+                    pdfExport = pdfExport,
+                    pdfImportLauncher = { mimeTypes -> pdfImportLauncher.launch(mimeTypes) },
+                    imageImportLauncher = { mimeTypes -> imageImportLauncher.launch(mimeTypes) },
+                    pdfExportController = pdfExportController,
+                    setPendingPdfExportOptions = { pendingPdfExportOptions = it },
+                    launchPdfExport = { exportFileName -> pdfExportLauncher.launch(exportFileName) },
+                    documentMutationBlocked = documentMutationBlocked,
+                    documentMutationBlockedMessage = documentMutationBlockedMessage,
+                    showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
+                ),
+            )
+            val mathActions = rememberCanvasMathActions(
+                onNavigateToMathPage = { openMathWorkspaceFromCanvas() },
+                onOpenMathEditor = ::openMathEditor,
+                onSelectedShapeModeChange = { selectedShapeMode = it },
+                onFlushPendingShapeStrokesForModeChange = { strokeSession.flushPendingShapeStrokes("shape-mode-changed") },
+                onDismissMathEditor = {
+                    mathController.onMathEditorDismissed()
+                    setMathSelectionPreview(null)
+                    mathOverlayBridge.onMathEditorDismissed()
+                },
+                onMathEditorRequestChange = { newRequest ->
+                    val selectionChanged = mathController.onMathEditorRequestChange(newRequest)
+                    if (selectionChanged) {
+                        setMathSelectionPreview(null)
+                        mathOverlayBridge.syncMathOverlay()
+                    }
+                },
+                onCreateMathWidgets = { newWidgets ->
+                    val storedPageIndex = notePageIndexToStoredMathPageIndex(currentPageIndex)
+                    mathController.addMathWidgets(
+                        newWidgets.map { widget ->
+                            widget.copy(
+                                pageIndex = storedPageIndex,
+                                storageRole = MathWidgetStorageRole.NOTE_PAGE,
+                            )
+                        },
+                    )
+                    setMathSelectionPreview(null)
+                    mathOverlayBridge.onWidgetsChanged()
+                    persistMathWidgets()
+                },
+                onRenameSelectedWidget = { newLabel ->
+                    selectedMathWidgetIndex?.let { index ->
+                        mathController.updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
+                        mathOverlayBridge.onWidgetsChanged()
+                        persistMathWidgets()
+                    }
+                },
+            )
+            val dialogActions = rememberCanvasDialogActions(
+                onPdfImportInsertionPointChange = { pdfImport.insertionPoint = it },
+                onDismissPdfImportDialog = { if (!pdfImport.inFlight) pdfImport.showDialog = false },
+                onDismissPdfExportScreen = { if (!pdfExport.inFlight) pdfExport.showExportScreen = false },
+                onDismissPdfImportError = { pdfImport.errorMessage = null },
+                onDismissImageImportError = { imageImport.errorMessage = null },
+                onDismissPdfExportError = { pdfExport.errorMessage = null },
+            )
+            val canvasController = rememberCanvasController(
+                toolbarActions = toolbarActions,
+                importExportActions = importExportActions,
+                mathActions = mathActions,
+                dialogActions = dialogActions,
+            )
+
+            if (!readingMode) CanvasSidebarToggle(
+                sidebarVisible = workspaceSidebarState?.visible ?: toolbarRouteBindings.sidebarVisible,
+                onSidebarVisibleChange = { visible ->
+                    if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
+                    else toolbarRouteBindings.sidebarVisible = visible
+                },
+            )
+            if (!readingMode) CanvasChromeLayer(
+                controller = canvasController,
+                toolbarUiState = CanvasRouteLayerStateFactory.toolbar(
+                    toolbarConfig = effectiveToolbarConfig,
+                    routeBindings = toolbarRouteBindings,
+                    brushState = brushState,
+                    interactionKey = workspaceChromeIdentity,
+                    pdfImportInFlight = pdfImport.inFlight,
+                    imageImportInFlight = imageImport.inFlight,
+                    pdfExportInFlight = pdfExport.inFlight,
+                ),
+                dialogsUiState = dialogState.toCanvasDialogsUiState(
+                    noteId = noteId,
+                    pageLayout = pageLayout,
+                    drawingData = drawingData,
+                    canvasConfig = canvasConfig,
+                    pageContents = pageContents,
+                    imageObjects = imageObjects,
+                    mathWidgets = mathWidgets.toList(),
+                    noteContentFileStore = noteContentFileStore,
+                    mathState = mathState,
+                    currentMathPageWidgets = mathController.currentMathPageWidgets(),
+                ),
+            )
+            if (!readingMode) {
+                FilledTonalButton(
+                    onClick = {
+                        setReadingMode(true)
+                        readingControlsVisible = true
+                        showReadingPage(currentPageIndex)
+                    },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp).automationTag(AutomationTags.readingEnter),
+                ) { Text("阅读") }
+            }
+            selectedMathEmbedWidget?.let { embedWidget ->
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 28.dp),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 2.dp,
+                    shape = MaterialTheme.shapes.large,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(onClick = { openMathWorkspaceFromCanvas(editingEmbedId = embedWidget.id) }) {
+                            Text("打开源工作区")
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                if (mathController.removeMathWidgetById(embedWidget.id)) {
+                                    selectedMathWidgetIndex = null
+                                    mathOverlayBridge.onWidgetsChanged()
+                                    persistMathWidgets()
+                                }
+                            },
+                        ) {
+                            Text("删除嵌入")
+                        }
+                    }
+                }
+            }
+            when {
+                noteLoading -> CanvasBlockingStatusOverlay("正在加载笔记...")
+                pdfImport.inFlight -> CanvasBlockingStatusOverlay("正在导入 PDF...")
+            }
+            }
+            if (hostWorkspaceChrome) {
+                val latestWorkspaceChrome by rememberUpdatedState(workspaceChrome)
+                val hostedWorkspaceChrome: @Composable BoxScope.() -> Unit = remember {
+                    { latestWorkspaceChrome() }
+                }
+                DisposableEffect(hostedWorkspaceChrome) {
+                    onWorkspaceChromeContent(hostedWorkspaceChrome)
+                    onDispose { onWorkspaceChromeContent(null) }
+                }
+            } else {
+                if (showWorkspaceChrome) workspaceChrome()
+            }
+        },
+    )
+}
+}
+
+@Composable
+private fun BoxScope.CanvasBlockingStatusOverlay(message: String) {
+    Box(
+        modifier = Modifier
+            .matchParentSize()
+            .background(ComposeColor.Black.copy(alpha = 0.18f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 6.dp,
+            shape = MaterialTheme.shapes.large,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 28.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator()
+                Text(text = message, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
