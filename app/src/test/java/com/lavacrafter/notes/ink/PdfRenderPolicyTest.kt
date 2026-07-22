@@ -25,7 +25,7 @@ class PdfRenderPolicyTest {
     }
 
     @Test
-    fun interactingViewportDisablesHighAndAllowsNearHighRefinement() {
+    fun interactingViewportDisablesHighQualityRequests() {
         val policy = PdfRenderPolicy.resolve(
             isInteracting = true,
             isFastScrolling = false,
@@ -38,10 +38,8 @@ class PdfRenderPolicyTest {
 
         assertTrue(policy.preferWholePageFallback)
         assertFalse(policy.mayRequestHighQualityViewportTiles)
-        assertTrue(policy.mayRequestNearHighQualityTiles)
         assertTrue(policy.shouldOnlyPeekHighQualityCache)
-        assertEquals(1, policy.maxHighQualityRequestsPerDraw)
-        assertEquals("interacting_limited", policy.highQualitySkipReason)
+        assertEquals("interacting", policy.highQualitySkipReason)
     }
 
     @Test
@@ -97,7 +95,7 @@ class PdfRenderPolicyTest {
     }
 
     @Test
-    fun throttledHighQualityRequestsWaitForSnapshotCompletion() {
+    fun throttledHighQualityRequestsScheduleFollowUpCatchUp() {
         val policy = PdfRenderPolicy.resolve(
             isInteracting = false,
             isFastScrolling = false,
@@ -108,6 +106,6 @@ class PdfRenderPolicyTest {
             deferCacheMisses = false,
         )
 
-        assertEquals(null, policy.followUpCatchUpReason(2, 2, 2))
+        assertEquals("throttle", policy.followUpCatchUpReason(2, 2, 2))
     }
 }

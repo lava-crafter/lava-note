@@ -24,7 +24,6 @@ import android.util.Log
 import android.util.LruCache
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.ScrollDirection
-import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import kotlinx.coroutines.CoroutineScope
@@ -99,7 +98,6 @@ internal class PdfRenderCoordinator private constructor(
 
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val backend: PdfiumBackend = PdfiumBackend(applicationContext)
-    private val overviewDiskCache = PdfOverviewDiskCache.shared(applicationContext)
     private val documentHandles: LinkedHashMap<PdfSourceRevision, PdfiumDocumentHandle> = LinkedHashMap(16, 0.75f, true)
     private val latestSourceRevisions: ConcurrentHashMap<String, PdfSourceRevision> = ConcurrentHashMap()
     private val requestVersions: ConcurrentHashMap<PdfBitmapCacheKey, AtomicLong> = ConcurrentHashMap()
@@ -145,8 +143,7 @@ internal class PdfRenderCoordinator private constructor(
     init {
         val activityManager = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
         val memoryClassMb: Int = activityManager?.memoryClass ?: 128
-        val processBudget = RenderMemoryCoordinator.resolveBudget(memoryClassMb)
-        val budgetConfig = PdfRenderQueuePolicy.resolveCacheBudgetConfig(memoryClassMb, processBudget.pdfCacheBytes)
+        val budgetConfig = PdfRenderQueuePolicy.resolveCacheBudgetConfig(memoryClassMb)
         lowQualityBudgetBytes = budgetConfig.lowQualityBudgetBytes
         mediumQualityBudgetBytes = budgetConfig.mediumQualityBudgetBytes
         nearHighQualityBudgetBytes = budgetConfig.nearHighQualityBudgetBytes
@@ -158,8 +155,7 @@ internal class PdfRenderCoordinator private constructor(
     }
 
     internal fun resolveCacheBudgetConfig(memoryClassMb: Int): PdfCacheBudgetConfig {
-        val processBudget = RenderMemoryCoordinator.resolveBudget(memoryClassMb)
-        return PdfRenderQueuePolicy.resolveCacheBudgetConfig(memoryClassMb, processBudget.pdfCacheBytes)
+        return PdfRenderQueuePolicy.resolveCacheBudgetConfig(memoryClassMb)
     }
 
     fun memorySummary(): String {
@@ -368,11 +364,8 @@ internal class PdfRenderCoordinator private constructor(
                 return snapshot
             }
         }
-        return resolveHighQualityCoverage(normalizedRequest)
-            .takeIf { it.isComplete }
-            ?.coveredRegions
-            ?.firstOrNull()
-            ?.snapshot
+        findHighQualityViewportFallback(normalizedRequest, exactKey)?.let { return it }
+        return findAnyHighQualityFallback(normalizedRequest)
     }
 
     /**
@@ -833,12 +826,6 @@ internal class PdfRenderCoordinator private constructor(
                 return PdfSnapshotRequestStatus.CACHE_HIT
             }
         }
-        if (request.quality == PdfRenderQuality.HIGH && !request.isWholePage &&
-            resolveHighQualityCoverage(request).isComplete
-        ) {
-            return PdfSnapshotRequestStatus.CACHE_HIT
-        }
-
         val failureAt: Long? = failureCooldowns[cacheKey]
         if (failureAt != null && SystemClock.elapsedRealtime() - failureAt < FAILURE_COOLDOWN_MS) {
             return PdfSnapshotRequestStatus.COOLDOWN
@@ -881,34 +868,17 @@ internal class PdfRenderCoordinator private constructor(
 
     private fun pumpQueueLocked() {
         while (activeRenderCount < MAX_ACTIVE_RENDERS) {
-            val activePrefetchCount = inFlightJobsByKey.values.count {
-                it.request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH
-            }
-            val nextJob = pollNextRunnableJobLocked(activePrefetchCount) ?: return
+            val nextJob = pollNextRunnableJobLocked() ?: return
             launchRenderLocked(nextJob)
         }
     }
 
-    private fun pollNextRunnableJobLocked(activePrefetchCount: Int): PdfRenderJob? {
-        val temporarilyBlocked = ArrayList<PdfRenderJob>()
+    private fun pollNextRunnableJobLocked(): PdfRenderJob? {
         while (queuedJobs.isNotEmpty()) {
-            val job = queuedJobs.poll() ?: run {
-                queuedJobs.addAll(temporarilyBlocked)
-                return null
-            }
+            val job = queuedJobs.poll() ?: return null
             val key = job.request.cacheKey()
             val trackedJob = queuedJobsByKey[key]
             if (trackedJob !== job) {
-                continue
-            }
-            if (!PdfRenderQueuePolicy.canLaunch(job.request.requestClass, activePrefetchCount)) {
-                temporarilyBlocked += job
-                continue
-            }
-            val inFlightBudget = ((lowQualityBudgetBytes + mediumQualityBudgetBytes + nearHighQualityBudgetBytes + highQualityBudgetBytes) *
-                MAX_IN_FLIGHT_BITMAP_BUDGET_RATIO).toLong()
-            if (activeRenderCount > 0 && inFlightReservedBytes + job.estimatedBytes > inFlightBudget) {
-                temporarilyBlocked += job
                 continue
             }
             queuedJobsByKey.remove(key)
@@ -923,10 +893,8 @@ internal class PdfRenderCoordinator private constructor(
             if (cached != null) {
                 continue
             }
-            queuedJobs.addAll(temporarilyBlocked)
             return job
         }
-        queuedJobs.addAll(temporarilyBlocked)
         return null
     }
 
@@ -1012,8 +980,12 @@ internal class PdfRenderCoordinator private constructor(
             if (job.request.viewportId != viewportId) return@forEach
             val context = viewportContexts[viewportId] ?: return@forEach
             val jobGeneration = job.generation
-            if (jobGeneration < generation) {
-                val reason = "stale_generation"
+            if (jobGeneration < generation || context.isFastScrolling || context.isInteracting) {
+                val reason = when {
+                    jobGeneration < generation -> "stale_generation"
+                    context.isFastScrolling -> "fast_scrolling"
+                    else -> "interacting"
+                }
                 debugDecisionLog {
                     "cancelInFlightHigh noteId=$noteId page=${key.identity.pageIndex} reason=$reason jobGeneration=$jobGeneration currentGeneration=$generation"
                 }
@@ -1054,13 +1026,11 @@ internal class PdfRenderCoordinator private constructor(
             context.isInteracting || context.isFastScrolling || context.stableRenderScale < 1.0f
         } == true
         val basePriority = when {
-            request.requestClass == PdfRenderRequestClass.VISIBLE_FOREGROUND -> 120
-            zoomedOutFallbackMode && request.requestClass == PdfRenderRequestClass.VISIBLE_FALLBACK &&
-                request.quality == PdfRenderQuality.LOW -> 115
-            request.requestClass == PdfRenderRequestClass.VISIBLE_FALLBACK -> 105
-            request.quality == PdfRenderQuality.HIGH && !request.isWholePage -> 90
-            request.quality == PdfRenderQuality.NEAR_HIGH && !request.isWholePage ->
-                if (request.requestClass == PdfRenderRequestClass.MOTION_REFINEMENT) 108 else 82
+            zoomedOutFallbackMode && request.quality == PdfRenderQuality.MEDIUM -> 110
+            zoomedOutFallbackMode && request.quality == PdfRenderQuality.LOW -> if (distance <= 4f) 70 else 20
+            zoomedOutFallbackMode && request.quality == PdfRenderQuality.HIGH && !request.isWholePage -> 30
+            request.quality == PdfRenderQuality.HIGH && !request.isWholePage -> 100
+            request.quality == PdfRenderQuality.NEAR_HIGH && !request.isWholePage -> 90
             request.quality == PdfRenderQuality.MEDIUM -> if (directionBias > 0) 80 else 60
             request.quality == PdfRenderQuality.LOW -> if (distance <= 4f) 40 else 10
             else -> 20
@@ -1163,15 +1133,6 @@ internal class PdfRenderCoordinator private constructor(
             return null
         }
 
-        overviewDiskCache.read(request)?.let { diskSnapshot ->
-            if (!isCurrent(versionedKey, version)) {
-                diskSnapshot.bitmap.recycleIfNeeded()
-                return null
-            }
-            putSnapshot(diskSnapshot, generation)
-            return diskSnapshot
-        }
-
         val handle: PdfiumDocumentHandle? = obtainDocument(request.sourceFile, request.sourceRevision)
         if (handle == null) {
             recordFailure(request.cacheKey())
@@ -1193,7 +1154,6 @@ internal class PdfRenderCoordinator private constructor(
                     snapshot.bitmap.recycleIfNeeded()
                     return null
                 }
-                overviewDiskCache.write(snapshot)
                 putSnapshot(snapshot, generation)
                 return snapshot
             }

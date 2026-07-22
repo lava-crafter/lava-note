@@ -346,13 +346,11 @@ class HistoryCanvasView : View {
     }
     private val pdfSnapshotCachedListener: (com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey) -> Unit = { cacheKey ->
         if (isRelevantPdfIdentity(cacheKey.identity)) {
-            schedulePdfViewportPlan()
             scheduleSnapshotInvalidate()
         }
     }
     private val pdfSourceValidationChangedListener: (com.lavacrafter.notes.ink.pdf.PdfPageIdentity) -> Unit = { identity ->
         if (isRelevantPdfIdentity(identity)) {
-            schedulePdfViewportPlan()
             scheduleSnapshotInvalidate()
         }
     }
@@ -427,9 +425,9 @@ class HistoryCanvasView : View {
     }
 
     private fun schedulePdfViewportPlan() {
-        if (!renderingActive || !renderPageBackgrounds || pendingPdfViewportSchedule) return
-        pendingPdfViewportSchedule = true
-        post(pdfViewportScheduleRunnable)
+        // PDF requests intentionally remain draw-driven, matching 3587f7d.
+        // Viewport mutations already invalidate this view; snapshot completion
+        // schedules the next bounded draw-time request.
     }
 
     private fun cancelPdfViewportPlan() {

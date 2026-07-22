@@ -41,9 +41,6 @@ internal object PdfRenderQueuePolicy {
         .thenBy { it.enqueuedAtUptimeMs }
 
     fun shouldReplaceQueuedJob(existing: PdfRenderJob, incoming: PdfRenderJob): Boolean {
-        if (incoming.request.visible && !existing.request.visible && incoming.generation >= existing.generation) {
-            return true
-        }
         return existing.priority < incoming.priority || existing.generation < incoming.generation
     }
 
@@ -74,10 +71,12 @@ internal object PdfRenderQueuePolicy {
             min(maxCacheMb * 1024L * 1024L, (normalizedMemoryClassMb.toLong() * 1024L * 1024L) / divisor),
         ).toInt()
         val totalBudgetBytes = totalBudgetOverrideBytes?.coerceAtLeast(16 * 1024 * 1024) ?: computedTotalBudgetBytes
-        val minimumBucketBytes = min(8 * 1024 * 1024, totalBudgetBytes / 8)
-        val lowBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.08f).roundToInt())
-        val mediumBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.17f).roundToInt())
-        val nearHighBudgetBytes = max(minimumBucketBytes, (totalBudgetBytes * 0.20f).roundToInt())
+        val minimumBucketBytes = min(1024 * 1024, totalBudgetBytes / 32)
+        val lowBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.20f).roundToInt())
+        val mediumBudgetBytes = max(8 * 1024 * 1024, (totalBudgetBytes * 0.35f).roundToInt())
+        // NEAR_HIGH is retained only as a compatibility bucket while callers are
+        // migrated; the 3587f7d render path never schedules it.
+        val nearHighBudgetBytes = minimumBucketBytes
         val highBudgetBytes = max(minimumBucketBytes, totalBudgetBytes - lowBudgetBytes - mediumBudgetBytes - nearHighBudgetBytes)
         return PdfCacheBudgetConfig(
             totalBudgetBytes,
@@ -94,8 +93,8 @@ internal object PdfRenderQueuePolicy {
         if (job.request.quality == PdfRenderQuality.HIGH && !job.request.isWholePage) {
             return when {
                 job.generation < context.generation -> "stale_generation"
-                job.request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH && job.distanceToViewport > 1f ->
-                    "high_prefetch_too_far(distance=${job.distanceToViewport},max=1.0)"
+                context.isFastScrolling -> "fast_scrolling"
+                context.isInteracting -> "interacting"
                 else -> null
             }
         }
@@ -107,16 +106,10 @@ internal object PdfRenderQueuePolicy {
             }
         }
         if (job.request.quality == PdfRenderQuality.MEDIUM) {
-            if (job.request.isWholePage && job.request.visible) {
-                return null
-            }
             val maxDistance = if (context.isFastScrolling) 8f else 4f
             return if (job.distanceToViewport > maxDistance) "medium_too_far(distance=${job.distanceToViewport},max=$maxDistance)" else null
         }
         if (job.request.quality == PdfRenderQuality.LOW) {
-            if (job.request.isWholePage && job.request.visible) {
-                return null
-            }
             if (job.distanceToViewport > 8f) {
                 return "low_too_far(distance=${job.distanceToViewport},max=8.0)"
             }

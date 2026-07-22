@@ -9,7 +9,6 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.manager.StrokeManager
-import com.lavacrafter.notes.ink.pdf.PdfOverviewDiskCache
 import com.lavacrafter.notes.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 
@@ -30,7 +29,6 @@ class AppContainer(context: Context) {
         noteDao = noteDao,
         contentFileStore = contentFileStore,
         appPreferences = appPreferences,
-        clearPdfOverviewCache = PdfOverviewDiskCache.shared(applicationContext)::clearNote,
     )
 
     val strokeManager = StrokeManager()

@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
-import com.lavacrafter.notes.ink.pdf.PdfOverviewDiskCache
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -106,7 +105,6 @@ internal class PdfImportService(
                     existingPages.drop(insertedPageStart)
                 ).mapIndexed { index, page -> page.copy(pageIndex = index) }
             branchPageContentStore.savePageContents(noteId, branchId, updatedPages)
-            PdfOverviewDiskCache.shared(applicationContext).warmSource(noteId, targetFile, dimensions)
             PdfImportResult(insertedPageStart, dimensions.size, relativePath)
         } catch (error: Throwable) {
             Log.w(TAG, "import failed noteId=$noteId", error)
