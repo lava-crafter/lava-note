@@ -5,6 +5,7 @@ import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.PageSpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,5 +65,56 @@ class PdfViewportMotionPolicyTest {
         assertTrue(medium < near)
         assertTrue(near < high)
         assertTrue(high >= display)
+    }
+
+    @Test
+    fun motionQualityPlansUseDistinctMovingRefinementLimitsAndNeverHigh() {
+        val settled = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.SETTLED)
+        val small = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.SMALL_MOVE)
+        val medium = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.MEDIUM_MOVE)
+        val far = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.FAR_OR_FAST_MOVE)
+        val zoom = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.ZOOM_UNSETTLED)
+        val realtime = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.REALTIME_INK)
+
+        assertEquals(PdfRenderQuality.HIGH, settled.refinementQuality)
+        assertTrue(settled.visibleRefinementLimit >= 4)
+        assertEquals(PdfRenderQuality.NEAR_HIGH, small.refinementQuality)
+        assertEquals(2, small.visibleRefinementLimit)
+        assertEquals(PdfRenderQuality.NEAR_HIGH, medium.refinementQuality)
+        assertEquals(1, medium.visibleRefinementLimit)
+        assertNull(far.refinementQuality)
+        assertNull(zoom.refinementQuality)
+        assertNull(realtime.refinementQuality)
+        listOf(small, medium, far, zoom, realtime).forEach {
+            assertTrue(it.refinementQuality != PdfRenderQuality.HIGH)
+        }
+    }
+
+    @Test
+    fun farPlanAllowsMediumAdmissionToFallBackToLow() {
+        val admitted = PdfViewportMotionQualityPolicy.planFor(
+            PdfViewportMotionState.FAR_OR_FAST_MOVE,
+            mediumMotionFallbackAdmitted = true,
+        )
+        val overloaded = PdfViewportMotionQualityPolicy.planFor(
+            PdfViewportMotionState.FAR_OR_FAST_MOVE,
+            mediumMotionFallbackAdmitted = false,
+        )
+
+        assertEquals(PdfRenderQuality.MEDIUM, admitted.preferredVisibleFallback)
+        assertEquals(PdfRenderQuality.LOW, overloaded.preferredVisibleFallback)
+        assertEquals(0, admitted.mediumNearbyRadius)
+        assertTrue(admitted.lowNearbyRadius > 0)
+    }
+
+    @Test
+    fun idleGuardBandUsesNearHighAtHighZoomAndBoundsBothPlans() {
+        val normal = PdfIdleGuardBandPolicy.resolve(3.9f)
+        val highZoom = PdfIdleGuardBandPolicy.resolve(4f)
+
+        assertEquals(PdfRenderQuality.HIGH, normal.quality)
+        assertEquals(8, normal.tileLimit)
+        assertEquals(PdfRenderQuality.NEAR_HIGH, highZoom.quality)
+        assertEquals(4, highZoom.tileLimit)
     }
 }

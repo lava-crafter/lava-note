@@ -1,7 +1,6 @@
 package com.lavacrafter.notes.canvas.ui
 
 import android.graphics.RectF
-import android.util.Size
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
@@ -25,7 +24,12 @@ internal data class CanvasRouteSurfaceLayerState(
     val render: CanvasSurfaceRenderState,
 )
 
-/** Resolves the single viewport presented by every retained canvas layer during a gesture. */
+internal data class CanvasBackgroundViewport(
+    val transform: CanvasViewportTransform,
+    val documentRect: RectF,
+)
+
+/** Resolves presentation for retained layers and live render inputs for the PDF background. */
 internal object CanvasHistoryPresentationPolicy {
     fun resolve(
         isTransforming: Boolean,
@@ -34,6 +38,38 @@ internal object CanvasHistoryPresentationPolicy {
     ): CanvasViewportTransform? {
         if (!isTransforming) return null
         return historyPresentationTransform
+    }
+
+    /**
+     * The scene snapshot intentionally freezes during a gesture.  The background renderer cannot
+     * use that frozen viewport because PDF tile selection is part of its draw inputs, not just a
+     * visual View transform.  Convert the live presentation transform back into document bounds.
+     */
+    fun resolveBackgroundViewport(
+        isTransforming: Boolean,
+        settledTransform: CanvasViewportTransform,
+        settledViewport: RectF,
+        historyPresentationTransform: CanvasViewportTransform?,
+        surfaceWidthPx: Int,
+        surfaceHeightPx: Int,
+    ): CanvasBackgroundViewport {
+        val liveTransform = if (isTransforming) historyPresentationTransform else null
+        if (liveTransform == null || surfaceWidthPx <= 0 || surfaceHeightPx <= 0) {
+            return CanvasBackgroundViewport(settledTransform, RectF(settledViewport))
+        }
+        val first = liveTransform.screenToDocument(Offset.Zero)
+        val last = liveTransform.screenToDocument(
+            Offset(surfaceWidthPx.toFloat(), surfaceHeightPx.toFloat()),
+        )
+        return CanvasBackgroundViewport(
+            transform = liveTransform,
+            documentRect = RectF(
+                minOf(first.x, last.x),
+                minOf(first.y, last.y),
+                maxOf(first.x, last.x),
+                maxOf(first.y, last.y),
+            ),
+        )
     }
 }
 

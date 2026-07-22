@@ -178,6 +178,23 @@ internal class PdfRenderCoordinator private constructor(
         return estimatedCompletionMs <= availableMs
     }
 
+    fun shouldAdmitMediumMotionFallback(request: PdfRenderRequest, pagesPerSecond: Float): Boolean {
+        if (request.quality != PdfRenderQuality.MEDIUM) return true
+        val estimatedRenderMs = renderDurationEmaMs[PdfRenderQuality.MEDIUM]
+            ?: estimateRenderDurationMs(request)
+        val queuedAndActiveCount = synchronized(queueLock) { queuedJobsByKey.size + activeRenderCount }
+        return PdfRenderQueuePolicy.shouldAdmitMediumMotionFallback(
+            estimatedRenderMs = estimatedRenderMs,
+            queuedAndActiveCount = queuedAndActiveCount,
+            pagesPerSecond = pagesPerSecond,
+        )
+    }
+
+    private fun estimateRenderDurationMs(request: PdfRenderRequest): Double {
+        return 12.0 + request.widthPx.toLong() * request.heightPx.toLong() * 4.0 /
+            (40.0 * 1024.0 * 1024.0) * 1_000.0
+    }
+
     private val onSnapshotCachedListeners = LinkedHashSet<(PdfBitmapCacheKey) -> Unit>()
     private val onSourceValidationChangedListeners = LinkedHashSet<(PdfPageIdentity) -> Unit>()
 
@@ -562,6 +579,10 @@ internal class PdfRenderCoordinator private constructor(
             snapshotCacheHitCounter.incrementAndGet()
             return PdfSnapshotRequestResult(PdfSnapshotRequestStatus.CACHE_HIT, exactSnapshot)
         }
+        reusableLowWholePageSnapshot(normalizedRequest)?.let { snapshot ->
+            snapshotCacheHitCounter.incrementAndGet()
+            return PdfSnapshotRequestResult(PdfSnapshotRequestStatus.CACHE_HIT, snapshot)
+        }
         val status = schedule(normalizedRequest)
         if (status == PdfSnapshotRequestStatus.CACHE_HIT) snapshotCacheHitCounter.incrementAndGet()
         val failureAt = failureCooldowns[exactKey]
@@ -832,6 +853,9 @@ internal class PdfRenderCoordinator private constructor(
             if (cache.get(cacheKey) != null) {
                 return PdfSnapshotRequestStatus.CACHE_HIT
             }
+        }
+        if (hasReusableLowWholePageSnapshot(request)) {
+            return PdfSnapshotRequestStatus.CACHE_HIT
         }
         if (request.quality == PdfRenderQuality.HIGH && !request.isWholePage &&
             resolveHighQualityCoverage(request).isComplete
@@ -1484,6 +1508,24 @@ internal class PdfRenderCoordinator private constructor(
         return synchronized(cache) {
             keys.mapNotNull { key -> cache.get(key) }
         }
+    }
+
+    private fun reusableLowWholePageSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
+        if (request.quality != PdfRenderQuality.LOW || !request.isWholePage) return null
+        return snapshotsForIdentity(lowQualityCache, lowQualityKeysByIdentity, request.identity)
+            .asSequence()
+            .filter { snapshot ->
+                PdfLowOverviewCachePolicy.hasReusableFallback(request, listOf(snapshot.cacheKey))
+            }
+            .maxByOrNull { it.cacheKey.scaleBucket }
+    }
+
+    private fun hasReusableLowWholePageSnapshot(request: PdfRenderRequest): Boolean {
+        if (request.quality != PdfRenderQuality.LOW || !request.isWholePage) return false
+        val keys = synchronized(lowQualityKeysByIdentity) {
+            lowQualityKeysByIdentity[request.identity]?.toList().orEmpty()
+        }
+        return PdfLowOverviewCachePolicy.hasReusableFallback(request, keys)
     }
 
     private fun indexCacheKey(cacheKey: PdfBitmapCacheKey) {

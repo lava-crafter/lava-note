@@ -35,6 +35,85 @@ data class PdfViewportMotionSnapshot(
 }
 
 /**
+ * Keeps scheduling decisions tied to the movement classification.  In particular,
+ * a moving viewport may reuse cached HIGH tiles, but it must never enqueue new HIGH
+ * work that is likely to be stale before it completes.
+ */
+internal data class PdfMotionQualityPlan(
+    val refinementQuality: PdfRenderQuality?,
+    val visibleRefinementLimit: Int,
+    val preferredVisibleFallback: PdfRenderQuality,
+    val mediumNearbyRadius: Int,
+    val lowNearbyRadius: Int,
+)
+
+internal object PdfViewportMotionQualityPolicy {
+    fun planFor(
+        state: PdfViewportMotionState,
+        mediumMotionFallbackAdmitted: Boolean = true,
+    ): PdfMotionQualityPlan = when (state) {
+        PdfViewportMotionState.SETTLED -> PdfMotionQualityPlan(
+            refinementQuality = PdfRenderQuality.HIGH,
+            visibleRefinementLimit = 6,
+            preferredVisibleFallback = PdfRenderQuality.MEDIUM,
+            mediumNearbyRadius = 3,
+            lowNearbyRadius = 8,
+        )
+        PdfViewportMotionState.SMALL_MOVE -> PdfMotionQualityPlan(
+            refinementQuality = PdfRenderQuality.NEAR_HIGH,
+            visibleRefinementLimit = 2,
+            preferredVisibleFallback = PdfRenderQuality.MEDIUM,
+            mediumNearbyRadius = 2,
+            lowNearbyRadius = 5,
+        )
+        PdfViewportMotionState.MEDIUM_MOVE -> PdfMotionQualityPlan(
+            refinementQuality = PdfRenderQuality.NEAR_HIGH,
+            visibleRefinementLimit = 1,
+            preferredVisibleFallback = PdfRenderQuality.MEDIUM,
+            mediumNearbyRadius = 1,
+            lowNearbyRadius = 5,
+        )
+        PdfViewportMotionState.FAR_OR_FAST_MOVE -> PdfMotionQualityPlan(
+            refinementQuality = null,
+            visibleRefinementLimit = 0,
+            preferredVisibleFallback = if (mediumMotionFallbackAdmitted) {
+                PdfRenderQuality.MEDIUM
+            } else {
+                PdfRenderQuality.LOW
+            },
+            mediumNearbyRadius = 0,
+            lowNearbyRadius = 8,
+        )
+        PdfViewportMotionState.ZOOM_UNSETTLED,
+        PdfViewportMotionState.REALTIME_INK -> PdfMotionQualityPlan(
+            refinementQuality = null,
+            visibleRefinementLimit = 0,
+            preferredVisibleFallback = PdfRenderQuality.MEDIUM,
+            mediumNearbyRadius = 0,
+            lowNearbyRadius = 0,
+        )
+    }
+}
+
+internal data class PdfIdleGuardBandPlan(
+    val quality: PdfRenderQuality,
+    val tileLimit: Int,
+)
+
+/** Keeps a settled guard band useful without allowing high-zoom tiles to evict visible work. */
+internal object PdfIdleGuardBandPolicy {
+    private const val HIGH_ZOOM_THRESHOLD = 4f
+
+    fun resolve(displayScale: Float): PdfIdleGuardBandPlan {
+        return if (displayScale >= HIGH_ZOOM_THRESHOLD) {
+            PdfIdleGuardBandPlan(PdfRenderQuality.NEAR_HIGH, tileLimit = 4)
+        } else {
+            PdfIdleGuardBandPlan(PdfRenderQuality.HIGH, tileLimit = 8)
+        }
+    }
+}
+
+/**
  * Tracks movement relative to the last settled viewport. Distances are normalized
  * to pages/screenfuls so quality policy is independent of document coordinates.
  */
@@ -129,7 +208,7 @@ internal object PdfQualityScalePolicy {
         val target = when (quality) {
             PdfRenderQuality.LOW -> (display * 0.35f).coerceIn(0.5f, 0.75f)
             PdfRenderQuality.MEDIUM -> (display * 0.55f).coerceIn(0.75f, 1.25f)
-            PdfRenderQuality.NEAR_HIGH -> (display * 0.78f).coerceAtLeast(0.75f)
+            PdfRenderQuality.NEAR_HIGH -> (display * 0.82f).coerceAtLeast(0.75f)
             PdfRenderQuality.HIGH -> PdfRenderScalePolicy.targetScale(display)
         }
         return kotlin.math.ceil(target / STEP) * STEP

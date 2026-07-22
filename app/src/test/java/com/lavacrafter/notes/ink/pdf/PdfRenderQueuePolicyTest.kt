@@ -96,6 +96,31 @@ class PdfRenderQueuePolicyTest {
     }
 
     @Test
+    fun mediumMotionFallbackAdmissionAcceptsIdleSlowViewportAndRejectsPressureOrSpeed() {
+        assertTrue(
+            PdfRenderQueuePolicy.shouldAdmitMediumMotionFallback(
+                estimatedRenderMs = 40.0,
+                queuedAndActiveCount = 0,
+                pagesPerSecond = 0.5f,
+            ),
+        )
+        assertFalse(
+            PdfRenderQueuePolicy.shouldAdmitMediumMotionFallback(
+                estimatedRenderMs = 80.0,
+                queuedAndActiveCount = 5,
+                pagesPerSecond = 0.5f,
+            ),
+        )
+        assertFalse(
+            PdfRenderQueuePolicy.shouldAdmitMediumMotionFallback(
+                estimatedRenderMs = 100.0,
+                queuedAndActiveCount = 0,
+                pagesPerSecond = 12f,
+            ),
+        )
+    }
+
+    @Test
     fun viewportCancellationDoesNotAffectAnotherViewport() {
         val first = job(quality = PdfRenderQuality.HIGH, viewportId = 11L)
         val second = job(quality = PdfRenderQuality.HIGH, viewportId = 22L)

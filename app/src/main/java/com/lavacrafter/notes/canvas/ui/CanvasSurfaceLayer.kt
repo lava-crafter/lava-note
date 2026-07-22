@@ -24,10 +24,14 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lavacrafter.notes.FinishedStrokeHandoffOverlayView
 import com.lavacrafter.notes.HistoryCanvasView
@@ -188,6 +192,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
     val callbacksState = rememberUpdatedState(callbacks)
     val embedWidgets = mathState.currentMathPageWidgets.filter { widget -> widget.isEmbedWidget() }
     val backgroundDrawingData = androidx.compose.runtime.remember { DrawingData() }
+    // This is the physical Compose surface occupied by the background AndroidView, not the
+    // document canvas dimensions (which can span many pages).
+    val backgroundSurfaceSize = remember { mutableStateOf(IntSize.Zero) }
     // Zoom retains already-rendered content through a View transform.  Pan uses live inputs so the
     // history renderer can fill newly visible tiles with its bounded interactive budget.
     val sharedPresentationTransform = CanvasHistoryPresentationPolicy.resolve(
@@ -195,9 +202,19 @@ internal fun BoxScope.CanvasSurfaceLayer(
         viewportTransform = renderState.viewportTransform,
         historyPresentationTransform = renderState.historyPresentationTransform,
     )
+    val backgroundViewport = CanvasHistoryPresentationPolicy.resolveBackgroundViewport(
+        isTransforming = renderState.isTransforming,
+        settledTransform = renderState.viewportTransform,
+        settledViewport = renderState.viewportRect,
+        historyPresentationTransform = renderState.historyPresentationTransform,
+        surfaceWidthPx = backgroundSurfaceSize.value.width,
+        surfaceHeightPx = backgroundSurfaceSize.value.height,
+    )
 
     AndroidView(
-        modifier = modifier,
+        modifier = modifier.onSizeChanged { surfaceSize ->
+            backgroundSurfaceSize.value = surfaceSize
+        },
         factory = { ctx ->
             HistoryCanvasView(
                 context = ctx,
@@ -210,21 +227,19 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 isFocusableInTouchMode = false
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 externalInvalidationDisabled = true
-                applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData))
+                applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData, backgroundViewport))
                 callbacks.onPageBackgroundCanvasViewCreated(this)
             }
         },
         update = { view ->
             view.setRenderingActive(renderState.runtimeActive)
             view.setInteracting(renderState.isTransforming)
-            if (sharedPresentationTransform != null) {
-                view.setViewportTransformPresentation(sharedPresentationTransform)
-                CanvasSceneDiagnostics.record("background", renderState.sceneSnapshot)
-                callbacks.onPageBackgroundCanvasViewCreated(view)
-                return@AndroidView
-            }
+            // Unlike ink/history, PDF viewport and tile inputs must follow the live transform.
+            // Do not leave this layer frozen behind a View-only presentation transform.
             view.setViewportTransformPresentation(null)
-            val changed = view.applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData))
+            val changed = view.applyRenderInputs(
+                backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData, backgroundViewport),
+            )
             if (renderState.runtimeActive && (
                     renderState.appliedLoadVersion != renderState.loadVersion ||
                         changed ||
@@ -562,6 +577,7 @@ private fun backgroundHistoryCanvasRenderInputs(
     contentState: CanvasSurfaceContentState,
     renderState: CanvasSurfaceRenderState,
     backgroundDrawingData: DrawingData,
+    backgroundViewport: CanvasBackgroundViewport,
 ): HistoryCanvasRenderInputs {
     return HistoryCanvasRenderInputs(
         drawingData = backgroundDrawingData,
@@ -569,10 +585,10 @@ private fun backgroundHistoryCanvasRenderInputs(
         allowInteractiveTileMissRenders = false,
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
-        viewportTransform = renderState.viewportTransform,
-        renderScaleBucket = renderState.viewportTransform.safeScale,
+        viewportTransform = backgroundViewport.transform,
+        renderScaleBucket = backgroundViewport.transform.safeScale,
         renderPageBackgrounds = true,
-        viewportRect = renderState.viewportRect,
+        viewportRect = backgroundViewport.documentRect,
         pageLayout = contentState.pageLayout,
         pageGapPx = contentState.canvasPageGapPx,
         noteId = contentState.noteId,

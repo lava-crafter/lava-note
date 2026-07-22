@@ -43,7 +43,9 @@ import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequestClass
 import com.lavacrafter.notes.ink.pdf.PdfRenderScalePolicy
 import com.lavacrafter.notes.ink.pdf.PdfQualityScalePolicy
+import com.lavacrafter.notes.ink.pdf.PdfIdleGuardBandPolicy
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
+import com.lavacrafter.notes.ink.pdf.PdfViewportMotionQualityPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotRequestStatus
 import com.lavacrafter.notes.ink.pdf.PdfSourceValidationStatus
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
@@ -53,6 +55,17 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/** NEAR_HIGH may replace the whole-page fallback only after its complete visible grid is ready. */
+internal fun shouldPresentNearHighCoverage(
+    expectedTileCount: Int,
+    resolvedTileCount: Int,
+    completeTileCount: Int,
+): Boolean {
+    return expectedTileCount > 0 &&
+        resolvedTileCount == expectedTileCount &&
+        completeTileCount == expectedTileCount
+}
 
 class PageBackgroundRenderer(context: Context) {
     companion object {
@@ -187,6 +200,7 @@ class PageBackgroundRenderer(context: Context) {
                 "pdfPlan state=${state.pdfMotion.state} anchor=${state.pdfMotion.anchorPageIndex} current=$centerPageIndex pageDistance=${state.pdfMotion.pageDistance} screenfulDistance=${state.pdfMotion.screenfulDistance} pagesPerSecond=${state.pdfMotion.pagesPerSecond} generation=${state.viewportGeneration}",
             )
         }
+        val motionPlan = PdfViewportMotionQualityPolicy.planFor(state.pdfMotion.state)
         // A visible fallback is always admitted before refinement. This makes a
         // cold-cache frame converge to content instead of blank paper.
         visibleSpecs.forEach { spec ->
@@ -204,9 +218,20 @@ class PageBackgroundRenderer(context: Context) {
                 visible = true, nearVisible = true, requestedScale = lowScale,
             )
             if (coordinator.peekSnapshot(medium) == null && coordinator.peekSnapshot(low) == null) {
-                coordinator.requestSnapshot(
-                    if (state.pdfMotion.state == PdfViewportMotionState.FAR_OR_FAST_MOVE) low else medium
+                val mediumMotionFallbackAdmitted =
+                    state.pdfMotion.state != PdfViewportMotionState.FAR_OR_FAST_MOVE ||
+                        coordinator.shouldAdmitMediumMotionFallback(medium, state.pdfMotion.pagesPerSecond)
+                val fallbackPlan = PdfViewportMotionQualityPolicy.planFor(
+                    state.pdfMotion.state,
+                    mediumMotionFallbackAdmitted = mediumMotionFallbackAdmitted,
                 )
+                val fallback = if (fallbackPlan.preferredVisibleFallback == PdfRenderQuality.LOW) low else medium
+                val result = coordinator.requestSnapshot(fallback)
+                if (fallback === medium &&
+                    result.status in setOf(PdfSnapshotRequestStatus.REJECTED, PdfSnapshotRequestStatus.COOLDOWN)
+                ) {
+                    coordinator.requestSnapshot(low)
+                }
             }
         }
 
@@ -222,18 +247,33 @@ class PageBackgroundRenderer(context: Context) {
         when (state.pdfMotion.state) {
             PdfViewportMotionState.SETTLED -> {
                 scheduleOverviewWarmup(state)
-                scheduleVisibleTiles(state, coordinator, visibleSpecs.map { it.index }, PdfRenderQuality.HIGH, 4)
+                scheduleVisibleTiles(
+                    state, coordinator, visibleSpecs.map { it.index },
+                    motionPlan.refinementQuality ?: return, motionPlan.visibleRefinementLimit,
+                )
                 scheduleIdleGuardBand(state, coordinator)
                 scheduleNearbyNearHighBands(state, coordinator, centerPageIndex)
-                scheduleNearbyWholePages(state, coordinator, centerPageIndex, mediumRadius = 3, lowRadius = 8)
+                scheduleNearbyWholePages(
+                    state, coordinator, centerPageIndex,
+                    mediumRadius = motionPlan.mediumNearbyRadius, lowRadius = motionPlan.lowNearbyRadius,
+                )
             }
             PdfViewportMotionState.SMALL_MOVE,
             PdfViewportMotionState.MEDIUM_MOVE -> {
-                scheduleVisibleTiles(state, coordinator, visibleSpecs.map { it.index }, PdfRenderQuality.NEAR_HIGH, 1)
-                scheduleNearbyWholePages(state, coordinator, centerPageIndex, mediumRadius = 3, lowRadius = 5)
+                scheduleVisibleTiles(
+                    state, coordinator, visibleSpecs.map { it.index },
+                    motionPlan.refinementQuality ?: return, motionPlan.visibleRefinementLimit,
+                )
+                scheduleNearbyWholePages(
+                    state, coordinator, centerPageIndex,
+                    mediumRadius = motionPlan.mediumNearbyRadius, lowRadius = motionPlan.lowNearbyRadius,
+                )
             }
             PdfViewportMotionState.FAR_OR_FAST_MOVE ->
-                scheduleNearbyWholePages(state, coordinator, centerPageIndex, mediumRadius = 0, lowRadius = 8)
+                scheduleNearbyWholePages(
+                    state, coordinator, centerPageIndex,
+                    mediumRadius = motionPlan.mediumNearbyRadius, lowRadius = motionPlan.lowNearbyRadius,
+                )
             PdfViewportMotionState.ZOOM_UNSETTLED,
             PdfViewportMotionState.REALTIME_INK -> Unit
         }
@@ -300,6 +340,7 @@ class PageBackgroundRenderer(context: Context) {
         } else {
             PdfRenderRequestClass.MOTION_REFINEMENT
         },
+        highQualityWorkingSetViewport: RectF? = null,
     ) {
         val viewport = state.viewportRect ?: return
         val noteId = state.noteId ?: return
@@ -316,8 +357,30 @@ class PageBackgroundRenderer(context: Context) {
                 visibleDocument.right - data.pageRectDocument.left,
                 visibleDocument.bottom - data.pageRectDocument.top,
             )
-            val tileSize = if (quality == PdfRenderQuality.HIGH) 768 else 512
-            visibleRectTiles(data.pageRectLocal, visibleLocal, scale, tileSize)
+            val workingSet = if (quality == PdfRenderQuality.HIGH) {
+                val referenceDocument = RectF(data.pageRectDocument)
+                if (!referenceDocument.intersect(highQualityWorkingSetViewport ?: viewport)) return@forEach
+                val referenceLocal = RectF(
+                    referenceDocument.left - data.pageRectDocument.left,
+                    referenceDocument.top - data.pageRectDocument.top,
+                    referenceDocument.right - data.pageRectDocument.left,
+                    referenceDocument.bottom - data.pageRectDocument.top,
+                )
+                resolveHighQualityWorkingSet(
+                    state = state,
+                    coordinator = coordinator,
+                    noteId = noteId,
+                    pageRect = data.pageRectLocal,
+                    visibleRect = referenceLocal,
+                )
+            } else {
+                null
+            }
+            val renderScale = workingSet?.let { bucketRenderScaleDown(it.renderScale) } ?: scale
+            val targetScale = workingSet?.targetScale
+                ?: if (quality == PdfRenderQuality.HIGH) scale else PdfRenderScalePolicy.targetScale(state.viewportTransform.safeScale)
+            val tileSize = workingSet?.tileSizePx ?: 512
+            visibleRectTiles(data.pageRectLocal, visibleLocal, renderScale, tileSize)
                 .sortedBy { tile ->
                     val dx = tile.centerX() - visibleLocal.centerX()
                     val dy = tile.centerY() - visibleLocal.centerY()
@@ -334,8 +397,8 @@ class PageBackgroundRenderer(context: Context) {
                         sourcePageIndex = data.sourcePageIndex,
                         pageRect = data.pageRectLocal,
                         visibleRect = tile,
-                        renderScale = scale,
-                        targetScale = if (quality == PdfRenderQuality.HIGH) scale else PdfRenderScalePolicy.targetScale(state.viewportTransform.safeScale),
+                        renderScale = renderScale,
+                        targetScale = targetScale,
                         quality = quality,
                         visible = requestClass == PdfRenderRequestClass.VISIBLE_FOREGROUND ||
                             requestClass == PdfRenderRequestClass.MOTION_REFINEMENT,
@@ -353,19 +416,26 @@ class PageBackgroundRenderer(context: Context) {
         val viewport = state.viewportRect ?: return
         val layout = state.pageLayout ?: return
         val expanded = RectF(
-            viewport.left - viewport.width() * 0.25f,
-            viewport.top - viewport.height() * 0.35f,
-            viewport.right + viewport.width() * 0.25f,
-            viewport.bottom + viewport.height() * 0.35f,
+            viewport.left - viewport.width() * 0.55f,
+            viewport.top - viewport.height() * 0.55f,
+            viewport.right + viewport.width() * 0.55f,
+            viewport.bottom + viewport.height() * 0.55f,
         )
-        val guardPages = layout.visiblePageSpecs(expanded).map { it.index }
+        val guardPlan = PdfIdleGuardBandPolicy.resolve(state.viewportTransform.safeScale)
+        val guardPages = if (guardPlan.quality == PdfRenderQuality.HIGH) {
+            // Keep HIGH guard keys on the same per-page grid as the current onDraw viewport.
+            layout.visiblePageSpecs(viewport).map { it.index }
+        } else {
+            layout.visiblePageSpecs(expanded).map { it.index }
+        }
         if (guardPages.isNotEmpty()) scheduleVisibleTiles(
             state.copy(viewportRect = expanded),
             coordinator,
             guardPages,
-            PdfRenderQuality.HIGH,
-            8,
+            guardPlan.quality,
+            guardPlan.tileLimit,
             PdfRenderRequestClass.IDLE_GUARD_BAND,
+            highQualityWorkingSetViewport = if (guardPlan.quality == PdfRenderQuality.HIGH) viewport else null,
         )
     }
 
@@ -456,6 +526,28 @@ class PageBackgroundRenderer(context: Context) {
         }
     }
 
+    /** Shared by HIGH scheduling and onDraw so their cache-key grid inputs cannot diverge. */
+    private fun resolveHighQualityWorkingSet(
+        state: InkHistoryRenderState,
+        coordinator: PdfRenderCoordinator,
+        noteId: Long,
+        pageRect: RectF,
+        visibleRect: RectF,
+    ) = PdfViewportWorkingSetPolicy.resolve(
+        visiblePageLocal = PdfPageTileRect(
+            visibleRect.left - pageRect.left,
+            visibleRect.top - pageRect.top,
+            visibleRect.right - pageRect.left,
+            visibleRect.bottom - pageRect.top,
+        ),
+        pageWidthPoints = pageRect.width(),
+        pageHeightPoints = pageRect.height(),
+        requestedRenderScale = PdfRenderScalePolicy.targetScale(state.renderScaleBucket ?: 1f),
+        highQualityBudgetBytes = coordinator.highQualityCacheBudgetBytes(),
+        visiblePageCount = state.pdfHighQualityAllowedPages.size.coerceAtLeast(1),
+        activeViewportCount = coordinator.activeViewportCount(noteId),
+    )
+
     fun renderPage(
         canvas: Canvas,
         pageIndex: Int,
@@ -522,20 +614,12 @@ class PageBackgroundRenderer(context: Context) {
             PdfSourceValidationStatus.VALID -> Unit
         }
 
-        val requestedHighQualityScale = PdfRenderScalePolicy.targetScale(state.renderScaleBucket ?: 1f)
-        val workingSet = PdfViewportWorkingSetPolicy.resolve(
-            visiblePageLocal = PdfPageTileRect(
-                visibleRect.left - pageRect.left,
-                visibleRect.top - pageRect.top,
-                visibleRect.right - pageRect.left,
-                visibleRect.bottom - pageRect.top,
-            ),
-            pageWidthPoints = pageRect.width(),
-            pageHeightPoints = pageRect.height(),
-            requestedRenderScale = requestedHighQualityScale,
-            highQualityBudgetBytes = coordinator.highQualityCacheBudgetBytes(),
-            visiblePageCount = state.pdfHighQualityAllowedPages.size.coerceAtLeast(1),
-            activeViewportCount = coordinator.activeViewportCount(noteId),
+        val workingSet = resolveHighQualityWorkingSet(
+            state = state,
+            coordinator = coordinator,
+            noteId = noteId,
+            pageRect = pageRect,
+            visibleRect = visibleRect,
         )
         val resolvedHighQualityScale = bucketRenderScaleDown(workingSet.renderScale)
 
@@ -1028,7 +1112,8 @@ class PageBackgroundRenderer(context: Context) {
         displayScale: Float,
     ) {
         val scale = PdfQualityScalePolicy.scaleFor(PdfRenderQuality.NEAR_HIGH, displayScale)
-        visibleRectTiles(pageRect, visibleRect, scale, 512).forEach { tile ->
+        val visibleTiles = visibleRectTiles(pageRect, visibleRect, scale, 512)
+        val coverageByTile = visibleTiles.mapNotNull { tile ->
             val request = buildRenderRequest(
                 canvasPageIndex = canvasPageIndex,
                 noteId = noteId,
@@ -1042,9 +1127,18 @@ class PageBackgroundRenderer(context: Context) {
                 targetScale = PdfRenderScalePolicy.targetScale(displayScale),
                 quality = PdfRenderQuality.NEAR_HIGH,
                 requestClass = PdfRenderRequestClass.MOTION_REFINEMENT,
-            ) ?: return@forEach
-            val coverage = coordinator.resolveNearHighQualityCoverage(request)
-            drawHighQualityCoverage(coverage.coveredRegions, canvas, pageRect, visibleRect)
+            ) ?: return@mapNotNull null
+            coordinator.resolveNearHighQualityCoverage(request)
+        }
+        if (shouldPresentNearHighCoverage(
+                expectedTileCount = visibleTiles.size,
+                resolvedTileCount = coverageByTile.size,
+                completeTileCount = coverageByTile.count { it.isComplete },
+            )
+        ) {
+            coverageByTile.forEach { coverage ->
+                drawHighQualityCoverage(coverage.coveredRegions, canvas, pageRect, visibleRect)
+            }
         }
     }
 

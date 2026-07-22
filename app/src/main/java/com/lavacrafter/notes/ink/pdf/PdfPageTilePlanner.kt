@@ -124,16 +124,23 @@ internal object PdfViewportWorkingSetPolicy {
         }
 
         val minimumEdge = candidateTileSizes.last()
-        val requestedBytes = estimateBytes(visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, minimumEdge)
-        // Visible coverage is a correctness target. Keep the requested display
-        // scale and let the cache evict older/non-visible tiles rather than
-        // permanently marking a lower-scale image as HIGH-complete.
+        val minimumScale = minOf(0.5f, requestedScale)
+        var effectiveScale = requestedScale
+        var effectiveBytes = estimateBytes(
+            visiblePageLocal, pageWidthPoints, pageHeightPoints, effectiveScale, minimumEdge,
+        )
+        while (effectiveBytes > targetBytes && effectiveScale > minimumScale) {
+            effectiveScale = (effectiveScale - 0.25f).coerceAtLeast(minimumScale)
+            effectiveBytes = estimateBytes(
+                visiblePageLocal, pageWidthPoints, pageHeightPoints, effectiveScale, minimumEdge,
+            )
+        }
         return PdfViewportWorkingSet(
             targetScale = requestedScale,
-            renderScale = requestedScale,
+            renderScale = effectiveScale,
             tileSizePx = minimumEdge,
-            estimatedBytes = requestedBytes,
-            exceedsBudgetShare = requestedBytes > targetBytes,
+            estimatedBytes = effectiveBytes,
+            exceedsBudgetShare = effectiveBytes > targetBytes,
         )
     }
 

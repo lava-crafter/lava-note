@@ -51,6 +51,26 @@ internal object PdfRenderQueuePolicy {
         return requestClass != PdfRenderRequestClass.NEARBY_PREFETCH || activePrefetchCount == 0
     }
 
+    /**
+     * A MEDIUM whole-page fallback is only useful if it is likely to finish while
+     * the current page remains visible.  This is deliberately pure so the deadline
+     * stays testable independently of the coordinator's queue implementation.
+     */
+    fun shouldAdmitMediumMotionFallback(
+        estimatedRenderMs: Double,
+        queuedAndActiveCount: Int,
+        pagesPerSecond: Float,
+    ): Boolean {
+        val dwellDeadlineMs = if (pagesPerSecond > 0.05f) {
+            (750.0 / pagesPerSecond).coerceIn(75.0, 450.0)
+        } else {
+            450.0
+        }
+        val estimatedCompletionMs = estimatedRenderMs.coerceAtLeast(0.0) *
+            (queuedAndActiveCount.coerceAtLeast(0) + 1)
+        return estimatedCompletionMs <= dwellDeadlineMs
+    }
+
     fun matchesViewportCancellation(
         job: PdfRenderJob,
         noteId: Long?,

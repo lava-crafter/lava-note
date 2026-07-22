@@ -26,7 +26,7 @@ class PdfRenderCoordinatorBudgetTest {
 
 
     @Test
-    fun viewportWorkingSetKeepsTargetScaleWhenBudgetShareIsExceeded() {
+    fun highZoomWorkingSetReducesEffectiveScaleToFitBudgetShare() {
         val result = PdfViewportWorkingSetPolicy.resolve(
             visiblePageLocal = PdfPageTileRect(0f, 0f, 1600f, 2560f),
             pageWidthPoints = 1600f,
@@ -39,9 +39,42 @@ class PdfRenderCoordinatorBudgetTest {
 
         assertTrue(result.tileSizePx in setOf(1024, 768, 512, 256))
         assertEquals(4f, result.targetScale, 0f)
-        assertEquals(4f, result.renderScale, 0f)
-        assertTrue(result.exceedsBudgetShare)
-        assertTrue(result.estimatedBytes > 20L * 1024L * 1024L)
+        assertTrue(result.renderScale < result.targetScale)
+        assertTrue(result.estimatedBytes <= (40L * 1024L * 1024L / 2L * 0.82f).toLong() + 256L * 256L * 4L)
+        assertTrue(!result.exceedsBudgetShare)
+    }
+
+    @Test
+    fun fittingViewportKeepsRequestedEffectiveScale() {
+        val result = PdfViewportWorkingSetPolicy.resolve(
+            visiblePageLocal = PdfPageTileRect(0f, 0f, 300f, 400f),
+            pageWidthPoints = 600f,
+            pageHeightPoints = 900f,
+            requestedRenderScale = 2f,
+            highQualityBudgetBytes = 40 * 1024 * 1024,
+            visiblePageCount = 1,
+            activeViewportCount = 1,
+        )
+
+        assertEquals(2f, result.targetScale, 0f)
+        assertEquals(2f, result.renderScale, 0f)
+        assertTrue(!result.exceedsBudgetShare)
+    }
+
+    @Test
+    fun extremeBudgetCanReduceEffectiveScaleToHalf() {
+        val result = PdfViewportWorkingSetPolicy.resolve(
+            visiblePageLocal = PdfPageTileRect(0f, 0f, 350f, 350f),
+            pageWidthPoints = 350f,
+            pageHeightPoints = 350f,
+            requestedRenderScale = 0.75f,
+            highQualityBudgetBytes = 1,
+            visiblePageCount = 1,
+            activeViewportCount = 1,
+        )
+
+        assertEquals(0.5f, result.renderScale, 0f)
+        assertTrue(!result.exceedsBudgetShare)
     }
 
     @Test
