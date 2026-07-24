@@ -472,10 +472,13 @@ internal fun CanvasScreen(
     }
 
     fun notifyIfDocumentMutationBlocked(): Boolean {
-        if (!documentMutationBlocked) {
-            return false
+        val currentMessage = when {
+            noteLoading -> "笔记还没加载好，请稍候。"
+            pdfImport.inFlight -> "PDF 正在导入，请稍候。"
+            else -> null
         }
-        Toast.makeText(context, documentMutationBlockedMessage, Toast.LENGTH_SHORT).show()
+        if (currentMessage == null) return false
+        Toast.makeText(context, currentMessage, Toast.LENGTH_SHORT).show()
         return true
     }
 
@@ -813,7 +816,11 @@ internal fun CanvasScreen(
         pdfExportController = pdfExportController,
         resolvePdfImportInsertAtPageIndex = ::resolvePdfImportInsertAtPageIndex,
         onImageImported = { imageObject ->
-            selectionUiController.selectImageObject(imageObject, showMenu = true)
+            com.lavacrafter.notes.canvas.activateImportedImageInteraction(
+                imageObject = imageObject,
+                selectTool = { selectedToolType = it },
+                selectImageObject = { selectionUiController.selectImageObject(it, showMenu = true) },
+            )
         },
         showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
         pendingPdfExportOptionsProvider = { pendingPdfExportOptions },

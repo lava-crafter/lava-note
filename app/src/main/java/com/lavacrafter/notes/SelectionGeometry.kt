@@ -55,6 +55,25 @@ fun selectionMenuAnchorForBounds(
     return viewportTransform.documentToScreen(handlePositions.topRight)
 }
 
+fun constrainOverlayToViewport(
+    anchor: Offset,
+    overlayWidth: Float,
+    overlayHeight: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    margin: Float,
+): Offset {
+    val safeMargin = margin.coerceAtLeast(0f)
+    val maxX = (viewportWidth - overlayWidth - safeMargin).coerceAtLeast(0f)
+    val maxY = (viewportHeight - overlayHeight - safeMargin).coerceAtLeast(0f)
+    val minX = safeMargin.coerceAtMost(maxX)
+    val minY = safeMargin.coerceAtMost(maxY)
+    return Offset(
+        x = anchor.x.coerceIn(minX, maxX),
+        y = anchor.y.coerceIn(minY, maxY),
+    )
+}
+
 fun imageObjectSelectionBounds(imageObject: ImageObjectData, pageLayout: PageLayout?): SelectionBounds? {
     val pageTop = pageLayout?.pageTop(imageObject.pageIndex) ?: 0f
     val pageLeft = pageLayout?.pageSpec(imageObject.pageIndex)?.let { pageLayout.pageLeft(it) } ?: 0f

@@ -79,7 +79,6 @@ class TiledInkHistoryRenderer(
         val destinationRect: RectF,
     )
 
-    private val imageObjectRenderer = ImageObjectRenderer()
     private val historyTileBitmapSamplingOverrideEnabled =
         BuildConfig.DEBUG && DISABLE_HISTORY_TILE_BITMAP_SAMPLING_FOR_DEBUG
     private val historyTileDestinationRectSnapOverrideEnabled =
@@ -427,12 +426,7 @@ class TiledInkHistoryRenderer(
         } else {
             state
         }
-        val renderState = if (backgroundRenderState.renderImageObjects && backgroundRenderState.imageObjects.isNotEmpty()) {
-            drawVisibleImageObjects(canvas, backgroundRenderState, clippedVisibleDocumentRect)
-            backgroundRenderState.copy(renderImageObjects = false)
-        } else {
-            backgroundRenderState
-        }
+        val renderState = backgroundRenderState
         val qualityProtectionActive = state.isInteracting || state.viewportScaleUnsettled || state.pdfZoomingOutActive
         val gestureFence = if (qualityProtectionActive) {
             val stableVisibleTiles = planTiles(state,
@@ -919,54 +913,6 @@ class TiledInkHistoryRenderer(
         }
     }
 
-    private fun drawVisibleImageObjects(
-        canvas: Canvas,
-        state: InkHistoryRenderState,
-        visibleDocumentRect: RectF,
-    ) {
-        val pageLayout = state.pageLayout
-        if (pageLayout != null) {
-            pageLayout.visiblePageSpecs(visibleDocumentRect).forEach { pageSpec ->
-                val pageRect = pageLayout.pageRect(pageSpec)
-                renderPageLocal(canvas, state, pageRect, visibleDocumentRect) { pageRectLocal, visibleRectLocal ->
-                    val saveCount = canvas.save()
-                    try {
-                        canvas.clipRect(pageRectLocal)
-                        imageObjectRenderer.renderPageImages(
-                            canvas = canvas,
-                            pageIndex = pageSpec.index,
-                            pageTopPx = 0f,
-                            pageLeftPx = 0f,
-                            viewportRect = visibleRectLocal,
-                            state = state,
-                        )
-                    } finally {
-                        canvas.restoreToCount(saveCount)
-                    }
-                }
-            }
-            return
-        }
-
-        val documentBounds = state.resolveHistoryDocumentBounds() ?: return
-        renderPageLocal(canvas, state, documentBounds, visibleDocumentRect) { pageRectLocal, visibleRectLocal ->
-            val saveCount = canvas.save()
-            try {
-                canvas.clipRect(pageRectLocal)
-                imageObjectRenderer.renderPageImages(
-                    canvas = canvas,
-                    pageIndex = 0,
-                    pageTopPx = 0f,
-                    pageLeftPx = 0f,
-                    viewportRect = visibleRectLocal,
-                    state = state,
-                )
-            } finally {
-                canvas.restoreToCount(saveCount)
-            }
-        }
-    }
-
     private inline fun renderPageLocal(
         canvas: Canvas,
         state: InkHistoryRenderState,
@@ -1127,7 +1073,7 @@ class TiledInkHistoryRenderer(
             return
         }
 
-        val prefetchState = if (state.hasPdfBackground() || state.imageObjects.isNotEmpty()) {
+        val prefetchState = if (state.hasPdfBackground()) {
             state.copy(
                 renderPageBackgrounds = false,
                 renderImageObjects = false,
@@ -1239,7 +1185,6 @@ class TiledInkHistoryRenderer(
         latestTileKeyByFallbackKey.clear()
         scratchBitmapPool.clear()
         drainRetiredDisplayBitmaps(force = true, trigger = "clearCache")
-        imageObjectRenderer.clearCache()
     }
 
     @Suppress("DEPRECATION")
@@ -1256,7 +1201,6 @@ class TiledInkHistoryRenderer(
                 latestTileKeyByFallbackKey.clear()
                 scratchBitmapPool.clear()
                 drainRetiredDisplayBitmaps(force = true, trigger = "trimMemoryCritical")
-                imageObjectRenderer.clearCache()
             }
 
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
@@ -1271,7 +1215,6 @@ class TiledInkHistoryRenderer(
                     trigger = "trimMemoryRunning-afterTrim",
                     minRenderFrameAge = LOW_MEMORY_RETIRED_DISPLAY_BITMAP_MIN_RENDER_FRAME_AGE,
                 )
-                imageObjectRenderer.trimToHalf()
             }
         }
         historyTileExperimentLog {

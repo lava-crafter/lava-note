@@ -210,8 +210,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
     }
 
     private val strokeRenderer = CanvasStrokeRenderer.create()
-    private val imageObjectRenderer = ImageObjectRenderer()
-
     override fun render(
         canvas: Canvas,
         state: InkHistoryRenderState,
@@ -269,16 +267,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                                 )
                             }
                             canvas.clipRect(paperRectDocument)
-
-                            if (state.renderImageObjects) {
-                                imageObjectRenderer.renderPageImages(
-                                    canvas = canvas,
-                                    pageIndex = pageSpec.index,
-                                    pageTopPx = pageSpec.topPx,
-                                    viewportRect = visibleRect,
-                                    state = state,
-                                )
-                            }
 
                             val pageStrokeViewport = visibleRect?.let { visible ->
                                 RectF(visible).apply { intersect(paperRectDocument) }
@@ -345,16 +333,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                         }
                         canvas.clipRect(paperRect)
 
-                        if (state.renderImageObjects) {
-                            imageObjectRenderer.renderPageImages(
-                                canvas = canvas,
-                                pageIndex = 0,
-                                pageTopPx = 0f,
-                                viewportRect = visibleRect,
-                                state = state,
-                            )
-                        }
-
                         val readLock = drawingData.lock.readLock()
                         readLock.lock()
                         try {
@@ -411,9 +389,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
         state.confirmRenderedStrokes(renderedStrokeIds)
     }
 
-    override fun clearCache() {
-        imageObjectRenderer.clearCache()
-    }
+    override fun clearCache() = Unit
 
     override fun renderTileLocal(
         canvas: Canvas,

@@ -19,6 +19,7 @@ limitations under the License.
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.NotePdfExportOptions
 import com.lavacrafter.notes.PdfImportInsertionPoint
@@ -71,6 +72,15 @@ internal data class CanvasImportExportLaunchActions(
     val onImageImportResult: (Uri?) -> Unit,
     val onPdfExportResult: (Uri?) -> Unit,
 )
+
+internal fun activateImportedImageInteraction(
+    imageObject: com.lavacrafter.notes.data.ImageObjectData,
+    selectTool: (ToolType) -> Unit,
+    selectImageObject: (com.lavacrafter.notes.data.ImageObjectData) -> Unit,
+) {
+    selectTool(ToolType.LASSO)
+    selectImageObject(imageObject)
+}
 
 @Composable
 internal fun rememberCanvasToolChangeActions(
@@ -305,6 +315,7 @@ internal fun rememberCanvasController(
     }
 }
 
+@Composable
 internal fun rememberCanvasToolbarActions(
     toolbarConfig: ToolbarLayoutConfig,
     onToolbarConfigChange: (ToolbarLayoutConfig) -> Unit,
@@ -317,27 +328,44 @@ internal fun rememberCanvasToolbarActions(
     documentMutationBlockedMessage: String = "Please wait for the current operation to finish.",
     showToast: (String) -> Unit = {},
 ): CanvasToolbarActions {
-    fun runIfUnblocked(action: () -> Unit) {
-        if (documentMutationBlocked) {
-            showToast(documentMutationBlockedMessage)
-            return
-        }
-        action()
-    }
+    val latestToolbarConfig = rememberUpdatedState(toolbarConfig)
+    val latestToolbarConfigChange = rememberUpdatedState(onToolbarConfigChange)
+    val latestToolbarBoundsChange = rememberUpdatedState(onToolbarBoundsChange)
+    val latestRouteBindings = rememberUpdatedState(routeBindings)
+    val latestUndo = rememberUpdatedState(onUndo)
+    val latestRedo = rememberUpdatedState(onRedo)
+    val latestAddPage = rememberUpdatedState(onAddPage)
+    val latestMutationBlocked = rememberUpdatedState(documentMutationBlocked)
+    val latestBlockedMessage = rememberUpdatedState(documentMutationBlockedMessage)
+    val latestShowToast = rememberUpdatedState(showToast)
 
-    return CanvasToolbarActions(
-        onToolbarPositionChanged = { newPos -> onToolbarConfigChange(toolbarConfig.copy(position = newPos)) },
-        onToolbarBoundsChanged = onToolbarBoundsChange,
-        onActiveMenuToolChange = { routeBindings.activeMenuTool = it },
-        onSelectedToolTypeChange = { routeBindings.selectedToolType = it },
-        onShapesModeEnabled = { routeBindings.shapesModeEnabled = true },
-        onSelectedPenPresetIdChange = { routeBindings.selectedPenPresetId = it },
-        onSelectedHighlighterPresetIdChange = { routeBindings.selectedHighlighterPresetId = it },
-        onEraserSizeChange = { routeBindings.eraserSize = it },
-        onUndo = { runIfUnblocked(onUndo) },
-        onRedo = { runIfUnblocked(onRedo) },
-        onAddPage = { runIfUnblocked(onAddPage) },
-    )
+    return remember {
+        fun runIfUnblocked(action: () -> Unit) {
+            if (latestMutationBlocked.value) {
+                latestShowToast.value(latestBlockedMessage.value)
+                return
+            }
+            action()
+        }
+
+        CanvasToolbarActions(
+            onToolbarPositionChanged = { newPos ->
+                latestToolbarConfigChange.value(latestToolbarConfig.value.copy(position = newPos))
+            },
+            onToolbarBoundsChanged = { latestToolbarBoundsChange.value(it) },
+            onActiveMenuToolChange = { latestRouteBindings.value.activeMenuTool = it },
+            onSelectedToolTypeChange = { latestRouteBindings.value.selectedToolType = it },
+            onShapesModeEnabled = { latestRouteBindings.value.shapesModeEnabled = true },
+            onSelectedPenPresetIdChange = { latestRouteBindings.value.selectedPenPresetId = it },
+            onSelectedHighlighterPresetIdChange = { latestRouteBindings.value.selectedHighlighterPresetId = it },
+            onEraserSizeChange = { latestRouteBindings.value.eraserSize = it },
+            onUndo = { runIfUnblocked { latestUndo.value() } },
+            onRedo = { runIfUnblocked { latestRedo.value() } },
+            // Page actions own the authoritative mutation gate and already read its latest state.
+            // Gating here as well can retain a stale loading value in workspace-hosted chrome.
+            onAddPage = { latestAddPage.value() },
+        )
+    }
 }
 
 internal fun rememberCanvasImportExportActions(

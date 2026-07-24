@@ -42,11 +42,34 @@ enum class CanvasSceneLayerKind {
     Math,
 }
 
+enum class CanvasSceneLayerBand {
+    Background,
+    Content,
+    InkHistory,
+}
+
 data class CanvasSceneLayerDescriptor(
     val stableResourceId: String,
     val kind: CanvasSceneLayerKind,
+    val band: CanvasSceneLayerBand,
+    val orderInBand: Long,
     val revision: Long,
+    val contentId: Long? = null,
+    val sourceIndex: Int? = null,
 )
+
+internal object CanvasSceneLayerOrder {
+    val comparator: Comparator<CanvasSceneLayerDescriptor> =
+        compareBy<CanvasSceneLayerDescriptor>({ it.band.ordinal }, { it.orderInBand }, { it.stableResourceId })
+
+    fun ordered(layers: List<CanvasSceneLayerDescriptor>): List<CanvasSceneLayerDescriptor> {
+        return layers.sortedWith(comparator)
+    }
+
+    fun hitTestOrder(layers: List<CanvasSceneLayerDescriptor>): List<CanvasSceneLayerDescriptor> {
+        return ordered(layers).asReversed()
+    }
+}
 
 /** Immutable runtime adapter consumed by every persistent canvas layer. */
 data class CanvasSceneSnapshot(
@@ -131,7 +154,7 @@ internal class CanvasSceneCoordinator {
         val revisions = CanvasSceneContentRevision(
             drawing = input.drawingData.contentRevision,
             images = stableListRevision(imageObjects),
-            math = stableListRevision(mathWidgets),
+            math = stableMathListRevision(mathWidgets),
             pageBackground = stableListRevision(pageContents),
             layout = combineRevision(input.layoutRevision, input.pageLayout?.renderSignature?.toLong() ?: 0L),
         )
@@ -149,13 +172,63 @@ internal class CanvasSceneCoordinator {
                 viewportSize = input.canvasDimensions,
                 presentationTransform = null,
             ),
-            layers = buildList {
-                add(CanvasSceneLayerDescriptor("$resourcePrefix:background", CanvasSceneLayerKind.PageBackground, revisions.pageBackground))
-                if (hasPdf) add(CanvasSceneLayerDescriptor("$resourcePrefix:pdf", CanvasSceneLayerKind.Pdf, revisions.pageBackground))
-                add(CanvasSceneLayerDescriptor("$resourcePrefix:ink", CanvasSceneLayerKind.InkHistory, revisions.drawing))
-                add(CanvasSceneLayerDescriptor("$resourcePrefix:image", CanvasSceneLayerKind.Image, revisions.images))
-                add(CanvasSceneLayerDescriptor("$resourcePrefix:math", CanvasSceneLayerKind.Math, revisions.math))
-            },
+            layers = CanvasSceneLayerOrder.ordered(buildList {
+                add(
+                    CanvasSceneLayerDescriptor(
+                        stableResourceId = "$resourcePrefix:background",
+                        kind = CanvasSceneLayerKind.PageBackground,
+                        band = CanvasSceneLayerBand.Background,
+                        orderInBand = 0L,
+                        revision = revisions.pageBackground,
+                    )
+                )
+                if (hasPdf) {
+                    add(
+                        CanvasSceneLayerDescriptor(
+                            stableResourceId = "$resourcePrefix:pdf",
+                            kind = CanvasSceneLayerKind.Pdf,
+                            band = CanvasSceneLayerBand.Background,
+                            orderInBand = 1L,
+                            revision = revisions.pageBackground,
+                        )
+                    )
+                }
+                imageObjects.forEachIndexed { index, image ->
+                    add(
+                        CanvasSceneLayerDescriptor(
+                            stableResourceId = "$resourcePrefix:image:${image.id}",
+                            kind = CanvasSceneLayerKind.Image,
+                            band = CanvasSceneLayerBand.Content,
+                            orderInBand = index.toLong(),
+                            revision = image.hashCode().toLong(),
+                            contentId = image.id,
+                            sourceIndex = index,
+                        )
+                    )
+                }
+                mathWidgets.forEachIndexed { index, widget ->
+                    add(
+                        CanvasSceneLayerDescriptor(
+                            stableResourceId = "$resourcePrefix:${widget.stableSceneResourceId()}",
+                            kind = CanvasSceneLayerKind.Math,
+                            band = CanvasSceneLayerBand.Content,
+                            orderInBand = imageObjects.size.toLong() + index,
+                            revision = stableMathWidgetRevision(widget),
+                            contentId = widget.id.takeIf { it != 0L },
+                            sourceIndex = index,
+                        )
+                    )
+                }
+                add(
+                    CanvasSceneLayerDescriptor(
+                        stableResourceId = "$resourcePrefix:ink",
+                        kind = CanvasSceneLayerKind.InkHistory,
+                        band = CanvasSceneLayerBand.InkHistory,
+                        orderInBand = 0L,
+                        revision = revisions.drawing,
+                    )
+                )
+            }),
             drawingData = input.drawingData,
             canvasConfig = input.canvasConfig,
             canvasDimensions = input.canvasDimensions,
@@ -191,12 +264,48 @@ internal class CanvasSceneCoordinator {
         return revision
     }
 
+    private fun stableMathListRevision(widgets: List<MathWidget>): Long {
+        var revision = 1_125_899_906_842_597L
+        widgets.forEach { widget -> revision = combineRevision(revision, stableMathWidgetRevision(widget)) }
+        return revision
+    }
+
+    private fun stableMathWidgetRevision(widget: MathWidget): Long {
+        val platformHash = try {
+            widget.hashCode().toLong()
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (platformHash != null) return platformHash
+
+        var revision = widget.id
+        revision = combineRevision(revision, widget.bounds.left.toBits().toLong())
+        revision = combineRevision(revision, widget.bounds.top.toBits().toLong())
+        revision = combineRevision(revision, widget.bounds.right.toBits().toLong())
+        revision = combineRevision(revision, widget.bounds.bottom.toBits().toLong())
+        revision = combineRevision(revision, widget.geoObjects.size.toLong())
+        revision = combineRevision(revision, widget.pageIndex.toLong())
+        revision = combineRevision(revision, widget.notePageId ?: 0L)
+        revision = combineRevision(revision, widget.workspaceId ?: 0L)
+        revision = combineRevision(revision, widget.workspacePageId ?: 0L)
+        revision = combineRevision(revision, widget.storageRole.ordinal.toLong())
+        revision = combineRevision(revision, widget.interactionMode.ordinal.toLong())
+        return revision
+    }
+
     private fun sameRect(left: RectF, right: RectF): Boolean {
         return left.left == right.left && left.top == right.top &&
             left.right == right.right && left.bottom == right.bottom
     }
 
     private fun combineRevision(left: Long, right: Long): Long = (left * 31L) xor right
+
+    private fun MathWidget.stableSceneResourceId(): String {
+        if (id != 0L) return "math:$id"
+        return "math:legacy:${storageRole.name}:${workspaceId ?: 0L}:${workspacePageId ?: 0L}:" +
+            "${notePageId ?: 0L}:${bounds.left.toBits()}:${bounds.top.toBits()}:" +
+            "${bounds.right.toBits()}:${bounds.bottom.toBits()}"
+    }
 }
 
 internal object CanvasSceneDiagnostics {
