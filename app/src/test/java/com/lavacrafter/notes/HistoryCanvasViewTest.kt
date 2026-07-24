@@ -637,7 +637,6 @@ class HistoryCanvasViewTest {
             pageGapPx = 0f,
             noteId = 1L,
             pageContents = emptyList(),
-            imageObjects = emptyList(),
             noteContentFileStore = null,
         )
     }

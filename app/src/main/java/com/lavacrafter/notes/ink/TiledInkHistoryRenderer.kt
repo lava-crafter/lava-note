@@ -1076,7 +1076,6 @@ class TiledInkHistoryRenderer(
         val prefetchState = if (state.hasPdfBackground()) {
             state.copy(
                 renderPageBackgrounds = false,
-                renderImageObjects = false,
             )
         } else {
             state
@@ -1515,7 +1514,6 @@ class TiledInkHistoryRenderer(
                     canvas = snapshotCanvas,
                     state = state.copy(
                         renderPageBackgrounds = false,
-                        renderImageObjects = false,
                         onCacheMissDeferred = null,
                         onRenderedStrokeIds = null,
                     ),

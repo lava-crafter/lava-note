@@ -35,6 +35,30 @@ class CanvasSceneCoordinatorTest {
     }
 
     @Test
+    fun imageMutationPublishesDuringGestureWithoutAdvancingFrozenViewport() {
+        val coordinator = CanvasSceneCoordinator()
+        val initialTransform = CanvasViewportTransform(1f, 0f, 0f)
+        val presentedTransform = CanvasViewportTransform(1f, -30f, -40f)
+        val initial = coordinator.snapshot(
+            input(transform = initialTransform, imageObjects = listOf(image(11L)))
+        )
+        val movedImage = image(11L).copy(xOnPage = 80f, yOnPage = 90f)
+
+        val updated = coordinator.snapshot(
+            input(
+                transform = presentedTransform,
+                interacting = true,
+                imageObjects = listOf(movedImage),
+            )
+        )
+
+        assertTrue(updated.generation.value > initial.generation.value)
+        assertEquals(movedImage, updated.imageObjects.single())
+        assertEquals(initialTransform, updated.viewport.transform)
+        assertEquals(presentedTransform, updated.viewport.presentationTransform)
+    }
+
+    @Test
     fun branchAndContentChangesPublishNewGenerations() {
         val coordinator = CanvasSceneCoordinator()
         val drawingData = DrawingData()

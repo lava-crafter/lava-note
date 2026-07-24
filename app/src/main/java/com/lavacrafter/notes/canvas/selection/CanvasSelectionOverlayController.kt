@@ -16,6 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import android.graphics.RectF
 import android.graphics.Matrix
 import android.util.Log
 import android.view.GestureDetector
@@ -327,6 +328,12 @@ internal class CanvasSelectionOverlayController(
             anchorDocument = anchorDocument,
             targetPageIndex = targetPageSpec.index,
             targetPageId = targetPageSpec.pageId,
+            targetPageRect = pageLayout?.pageRect(targetPageSpec) ?: RectF(
+                0f,
+                targetPageSpec.topPx,
+                targetPageSpec.widthPx,
+                targetPageSpec.bottomPx,
+            ),
             selectionBoundsFromStrokeData = selectionBoundsFromStrokeDataProvider,
             selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
             buildStrokeFromData = buildStrokeFromData,

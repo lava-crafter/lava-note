@@ -28,7 +28,6 @@ import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.DrawingData
-import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -60,7 +59,6 @@ data class InkHistoryRenderState(
     val noteId: Long? = null,
     val activeBranchId: String? = null,
     val pageContents: List<PageContentData> = emptyList(),
-    val imageObjects: List<ImageObjectData> = emptyList(),
     val noteContentFileStore: NoteContentFileStore? = null,
     val pageBackgroundRenderer: PageBackgroundRenderer,
     val pdfZoomingOutActive: Boolean = false,
@@ -69,7 +67,6 @@ data class InkHistoryRenderState(
     val pdfViewportId: Long = 0L,
     val pdfMotion: PdfViewportMotionSnapshot = PdfViewportMotionSnapshot.Settled,
     val preferLowQualityPdf: Boolean = false,
-    val renderImageObjects: Boolean = true,
     val renderPageBackgrounds: Boolean = true,
     val deferCacheMisses: Boolean = false,
     val onCacheMissDeferred: (() -> Unit)? = null,

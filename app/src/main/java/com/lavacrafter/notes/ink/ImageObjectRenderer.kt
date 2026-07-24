@@ -23,36 +23,6 @@ class ImageObjectRenderer {
         }
     }
 
-    fun renderPageImages(
-        canvas: Canvas,
-        pageIndex: Int,
-        pageTopPx: Float,
-        pageLeftPx: Float? = null,
-        viewportRect: RectF?,
-        state: InkHistoryRenderState,
-    ) {
-        val noteId = state.noteId ?: return
-        val pageLayout = state.pageLayout
-        val resolvedPageLeftPx = pageLeftPx ?: pageLayout?.pageSpec(pageIndex)?.let { pageLayout.pageLeft(it) } ?: 0f
-        state.imageObjects
-            .asSequence()
-            .filter { it.pageIndex == pageIndex }
-            .forEach { imageObject ->
-                val bounds = imageObject.documentBounds(pageTopPx, resolvedPageLeftPx)
-                if (viewportRect == null || RectF.intersects(bounds, viewportRect)) {
-                    renderImage(
-                        canvas = canvas,
-                        imageObject = imageObject,
-                        noteId = noteId,
-                        fileStore = state.noteContentFileStore,
-                        pageTopPx = pageTopPx,
-                        pageLeftPx = resolvedPageLeftPx,
-                        scale = state.viewportTransform.scale,
-                    )
-                }
-            }
-    }
-
     fun renderImage(
         canvas: Canvas,
         imageObject: ImageObjectData,

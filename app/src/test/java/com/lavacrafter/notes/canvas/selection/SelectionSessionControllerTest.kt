@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.canvas.selection
 
+import android.graphics.RectF
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.SelectionController
@@ -7,6 +8,7 @@ import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.ImageObjectData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,6 +25,7 @@ class SelectionSessionControllerTest {
         val selectionController = SelectionController()
         val sessionController = SelectionSessionController(
             drawingData = drawingData,
+            imageObjects = mutableListOf(),
             selectionController = selectionController,
             strokeSelectionState = StrokeSelectionState(),
             historyController = CanvasHistoryController(drawingData, mutableListOf()),
@@ -55,6 +58,60 @@ class SelectionSessionControllerTest {
 
         assertEquals(1, appendCallbackCount)
         assertEquals(2, selectionController.lassoPoints.size)
+    }
+
+    @Test
+    fun copiedImageCanBePastedAsNewSelectedObjectOnTargetPage() {
+        val drawingData = DrawingData()
+        val selectionController = SelectionController()
+        val imageObjects = mutableListOf(
+            ImageObjectData(
+                id = 7L,
+                pageIndex = 0,
+                pageId = 10L,
+                sourcePath = "images/source.webp",
+                xOnPage = 20f,
+                yOnPage = 30f,
+                width = 120f,
+                height = 80f,
+                intrinsicWidth = 600,
+                intrinsicHeight = 400,
+            ),
+        )
+        val selectionState = StrokeSelectionState()
+        val historyController = CanvasHistoryController(drawingData, imageObjects)
+        val sessionController = SelectionSessionController(
+            drawingData = drawingData,
+            imageObjects = imageObjects,
+            selectionController = selectionController,
+            strokeSelectionState = selectionState,
+            historyController = historyController,
+        )
+
+        assertTrue(sessionController.copySelection(imageObjects.single()) { error("No stroke conversion expected") })
+        val pasted = sessionController.pasteSelectionAt(
+            anchorDocument = Offset(300f, 450f),
+            targetPageIndex = 1,
+            targetPageId = 11L,
+            targetPageRect = RectF(100f, 200f, 700f, 1000f),
+            selectionBoundsFromStrokeData = { null },
+            selectionBoundsFromStrokes = { null },
+            buildStrokeFromData = { _, _, _ -> null },
+        )
+
+        val pastedImage = requireNotNull(pasted?.pastedImageObject)
+        assertEquals(8L, pastedImage.id)
+        assertEquals(1, pastedImage.pageIndex)
+        assertEquals(11L, pastedImage.pageId)
+        assertEquals("images/source.webp", pastedImage.sourcePath)
+        assertEquals(140f, pastedImage.xOnPage)
+        assertEquals(210f, pastedImage.yOnPage)
+        assertEquals(2, imageObjects.size)
+        assertEquals(imageObjects.first(), selectionState.clipboardImageObject)
+        assertTrue(selectionController.hasSelection())
+
+        assertTrue(historyController.performUndo()?.imageObjectsChanged == true)
+        assertEquals(listOf(7L), imageObjects.map { it.id })
     }
 
     private fun dispatch(

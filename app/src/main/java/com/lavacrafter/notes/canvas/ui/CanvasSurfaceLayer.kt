@@ -257,6 +257,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             CanvasSceneDiagnostics.record("background", renderState.sceneSnapshot)
             callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
 
+            contentView.applyScene(renderState.sceneSnapshot)
             if (sharedPresentationTransform != null) {
                 contentView.setViewportTransformPresentation(sharedPresentationTransform)
                 CanvasSceneDiagnostics.record("document-content", renderState.sceneSnapshot)
@@ -269,7 +270,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 } else {
                     android.view.View.INVISIBLE
                 }
-                contentView.applyScene(renderState.sceneSnapshot)
                 CanvasSceneDiagnostics.record("document-content", renderState.sceneSnapshot)
             }
 
@@ -338,6 +338,11 @@ internal fun BoxScope.CanvasSurfaceLayer(
         },
         update = { view ->
             view.sceneGeneration = renderState.sceneSnapshot.generation.value
+            view.viewportRect = renderState.viewportRect
+            view.mathWidgets = mathState.currentMathPageWidgets
+            view.selectedWidgetIndex = mathState.selectedMathWidgetIndex
+            view.previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
+            view.showAnchors = mathState.mathModeEnabled
             if (sharedPresentationTransform != null) {
                 view.setViewportTransformPresentation(sharedPresentationTransform)
                 CanvasSceneDiagnostics.record("math-interactive", renderState.sceneSnapshot)
@@ -361,11 +366,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.renderEmbedBody = false
             view.showWidgetChrome = true
             view.viewportTransform = renderState.viewportTransform
-            view.viewportRect = renderState.viewportRect
-            view.mathWidgets = mathState.currentMathPageWidgets
-            view.selectedWidgetIndex = mathState.selectedMathWidgetIndex
-            view.previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
-            view.showAnchors = mathState.mathModeEnabled
             view.invalidate()
             CanvasSceneDiagnostics.record("math-interactive", renderState.sceneSnapshot)
             callbacks.onMathOverlayViewCreated(view)
@@ -482,13 +482,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
         },
         update = { overlayView ->
             val lassoActive = renderState.selectedToolType == ToolType.LASSO
-            overlayView.scaleX = 1f
-            overlayView.scaleY = 1f
-            overlayView.translationX = 0f
-            overlayView.translationY = 0f
-            overlayView.pivotX = 0f
-            overlayView.pivotY = 0f
             overlayView.setViewportTransform(renderState.viewportTransform)
+            overlayView.setViewportTransformPresentation(sharedPresentationTransform)
             overlayView.isClickable = lassoActive
             if (lassoActive && overlayView.visibility != android.view.View.VISIBLE) {
                 overlayView.visibility = android.view.View.VISIBLE
@@ -526,7 +521,6 @@ private fun historyCanvasRenderInputs(
         pageGapPx = contentState.canvasPageGapPx,
         noteId = contentState.noteId,
         pageContents = contentState.pageContents,
-        imageObjects = emptyList(),
         noteContentFileStore = contentState.noteContentFileStore,
         sceneGeneration = contentState.sceneSnapshot.generation.value,
     )
@@ -552,7 +546,6 @@ private fun backgroundHistoryCanvasRenderInputs(
         pageGapPx = contentState.canvasPageGapPx,
         noteId = contentState.noteId,
         pageContents = contentState.pageContents,
-        imageObjects = emptyList(),
         noteContentFileStore = contentState.noteContentFileStore,
         sceneGeneration = contentState.sceneSnapshot.generation.value,
     )

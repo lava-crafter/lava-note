@@ -7,7 +7,6 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Size
-import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.manager.Stroke
@@ -727,7 +726,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun prefetchDoesNotBakePdfBackgroundsOrImagesIntoHistoryTiles() {
+    fun prefetchDoesNotBakePdfBackgroundsIntoHistoryTiles() {
         val delegate = PrefetchRecordingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -747,23 +746,11 @@ class TiledInkHistoryRendererTest {
                         sourcePageHeight = 100f,
                     ),
                 ),
-                imageObjects = listOf(
-                    ImageObjectData(
-                        id = 1L,
-                        pageIndex = 0,
-                        sourcePath = "image.png",
-                        xOnPage = 0f,
-                        yOnPage = 0f,
-                        width = 10f,
-                        height = 10f,
-                    ),
-                ),
             ),
         )
 
         assertTrue(delegate.prefetchStates.isNotEmpty())
         assertTrue(delegate.prefetchStates.all { !it.renderPageBackgrounds })
-        assertTrue(delegate.prefetchStates.all { !it.renderImageObjects })
     }
 
 
@@ -1076,7 +1063,6 @@ class TiledInkHistoryRendererTest {
         historyRenderScaleBucket: Float = renderScaleBucket,
         viewportRect: RectF = RectF(0f, 0f, 200f, 100f),
         pageContents: List<PageContentData> = emptyList(),
-        imageObjects: List<ImageObjectData> = emptyList(),
         historyFrameId: Long = 0L,
         immediateViewportCatchUp: Boolean = false,
         onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
@@ -1097,7 +1083,6 @@ class TiledInkHistoryRendererTest {
             isFastScrolling = isFastScrolling,
             contentRevision = contentRevision,
             pageContents = pageContents,
-            imageObjects = imageObjects,
             pageBackgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication()),
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,

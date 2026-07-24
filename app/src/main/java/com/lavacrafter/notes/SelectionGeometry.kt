@@ -250,11 +250,36 @@ fun hitTestSelectionTouchHandle(
     return SelectionHandle.NONE
 }
 
+fun isSelectionInteractionHit(
+    screenPoint: Offset,
+    bounds: SelectionBounds,
+    transform: SelectionTransform,
+    viewportTransform: CanvasViewportTransform,
+    touchRadiusPx: Float,
+): Boolean {
+    val documentPoint = viewportTransform.screenToDocument(screenPoint)
+    val scale = viewportTransform.safeScale
+    return hitTestSelectionTouchHandle(
+        point = documentPoint,
+        bounds = bounds,
+        transform = transform,
+        cornerRadius = touchRadiusPx / scale,
+        edgeRadius = (touchRadiusPx * 0.58f) / scale,
+        rotationRadius = (touchRadiusPx * 0.48f) / scale,
+        rotationHandleOffset = 34f / scale,
+    ) != SelectionHandle.NONE
+}
+
 fun hitTestSelectionBody(point: Offset, bounds: SelectionBounds, transform: SelectionTransform): Boolean {
     val matrix = buildSelectionMatrix(bounds, transform)
-    val path = buildSelectionPath(bounds, matrix)
-    val region = regionFromPath(path)
-    return region.contains(point.x.roundToInt(), point.y.roundToInt())
+    val inverse = Matrix()
+    if (!matrix.invert(inverse)) return false
+    val mapped = floatArrayOf(point.x, point.y)
+    inverse.mapPoints(mapped)
+    return mapped[0] >= bounds.left &&
+        mapped[0] <= bounds.right &&
+        mapped[1] >= bounds.top &&
+        mapped[1] <= bounds.bottom
 }
 
 fun buildSelectionPath(bounds: SelectionBounds, matrix: Matrix): Path {

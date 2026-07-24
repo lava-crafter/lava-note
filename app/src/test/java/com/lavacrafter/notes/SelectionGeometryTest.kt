@@ -88,6 +88,27 @@ class SelectionGeometryTest {
         assertEquals(8f, constrained.y, 0.001f)
     }
 
+    @Test
+    fun selectedImageBodyClaimsViewportGestureStart() {
+        val viewport = com.lavacrafter.notes.model.CanvasViewportTransform(
+            scale = 2f,
+            offsetX = -100f,
+            offsetY = -200f,
+        )
+        val bounds = SelectionBounds(left = 100f, top = 150f, right = 300f, bottom = 350f)
+        val screenCenter = viewport.documentToScreen(Offset(200f, 250f))
+
+        assertTrue(
+            isSelectionInteractionHit(
+                screenPoint = screenCenter,
+                bounds = bounds,
+                transform = SelectionTransform(),
+                viewportTransform = viewport,
+                touchRadiusPx = 48f,
+            )
+        )
+    }
+
     private fun testStroke(
         coordinateSpace: StrokeCoordinateSpace,
         pageIndex: Int,

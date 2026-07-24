@@ -311,7 +311,6 @@ internal fun BoxScope.CanvasOverlayLayer(
     if (selectionMenuVisible && selectionMenuAnchor != null) {
         ConstrainedSelectionActionMenu(
             anchor = selectionMenuAnchor,
-            imageSelected = selectedImageObjectId != null,
             onCutSelection = onCutSelection,
             onCopySelection = onCopySelection,
             onDeleteSelection = onDeleteSelection,
@@ -373,7 +372,6 @@ internal fun BoxScope.CanvasOverlayLayer(
 @Composable
 internal fun BoxScope.ConstrainedSelectionActionMenu(
     anchor: Offset,
-    imageSelected: Boolean,
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
     onDeleteSelection: () -> Unit,
@@ -408,8 +406,8 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                 shadowElevation = 6.dp,
             ) {
                 Row(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    TextButton(onClick = onCutSelection, enabled = !imageSelected) { Text("剪切") }
-                    TextButton(onClick = onCopySelection, enabled = !imageSelected) { Text("复制") }
+                    TextButton(onClick = onCutSelection) { Text("剪切") }
+                    TextButton(onClick = onCopySelection) { Text("复制") }
                     TextButton(onClick = onDeleteSelection) { Text("删除") }
                 }
             }
@@ -760,11 +758,9 @@ private fun PageThumbnailItem(
                     contentRevision = drawingData.contentRevision,
                     noteId = noteId,
                     pageContents = pageContents,
-                    imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
                     pageBackgroundRenderer = PageBackgroundRenderer(context),
                     preferLowQualityPdf = true,
-                    renderImageObjects = false,
                 )
             )
             canvas.save()

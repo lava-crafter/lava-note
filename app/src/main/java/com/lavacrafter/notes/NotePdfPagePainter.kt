@@ -210,10 +210,8 @@ internal class NotePdfPagePainter(context: Context) {
                 contentRevision = drawingData.contentRevision,
                 noteId = noteId,
                 pageContents = pageContents,
-                imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
                 pageBackgroundRenderer = PageBackgroundRenderer(applicationContext),
-                renderImageObjects = false,
                 renderPageBackgrounds = false,
             )
         )

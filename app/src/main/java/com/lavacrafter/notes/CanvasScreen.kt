@@ -1413,7 +1413,19 @@ internal fun CanvasScreen(
                             density = density,
                             fastScrollInteractive = fastScrollState.interactive,
                         )
-                        sidebarHit || fastScrollHit
+                        val selectedImageHit =
+                            selectedToolTypeState.value == ToolType.LASSO &&
+                                selectedImageObjectId != null &&
+                                selectionController.selectionBounds?.let { bounds ->
+                                    isSelectionInteractionHit(
+                                        screenPoint = position,
+                                        bounds = bounds,
+                                        transform = selectionController.transform,
+                                        viewportTransform = viewportTransformState.value,
+                                        touchRadiusPx = selectionHandleTouchRadiusPx,
+                                    )
+                                } == true
+                        sidebarHit || fastScrollHit || selectedImageHit
                     },
                 )
             },

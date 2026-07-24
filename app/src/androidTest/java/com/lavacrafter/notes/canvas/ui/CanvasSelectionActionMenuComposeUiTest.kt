@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
@@ -28,7 +29,6 @@ class CanvasSelectionActionMenuComposeUiTest {
             ) {
                 ConstrainedSelectionActionMenu(
                     anchor = Offset(10_000f, 10_000f),
-                    imageSelected = true,
                     onCutSelection = {},
                     onCopySelection = {},
                     onDeleteSelection = {},
@@ -40,6 +40,7 @@ class CanvasSelectionActionMenuComposeUiTest {
         val viewport = composeRule.onNodeWithTag("selection-menu-viewport")
             .fetchSemanticsNode().boundsInRoot
         listOf("剪切", "复制", "删除").forEach { label ->
+            composeRule.onNodeWithText(label).assertIsEnabled()
             val item = composeRule.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
             assertTrue("$label exceeds right edge: $item vs $viewport", item.right <= viewport.right)
             assertTrue("$label exceeds bottom edge: $item vs $viewport", item.bottom <= viewport.bottom)

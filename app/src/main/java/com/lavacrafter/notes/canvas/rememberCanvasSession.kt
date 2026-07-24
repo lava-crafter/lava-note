@@ -126,9 +126,17 @@ internal fun rememberCanvasSession(
     val imageSelectionController = remember(noteId, documentState.imageObjects) {
         ImageSelectionController(imageObjects = documentState.imageObjects)
     }
-    val selectionSessionController = remember(noteId, documentState.drawingData, selectionController, strokeSelectionState, historyController) {
+    val selectionSessionController = remember(
+        noteId,
+        documentState.drawingData,
+        documentState.imageObjects,
+        selectionController,
+        strokeSelectionState,
+        historyController,
+    ) {
         SelectionSessionController(
             drawingData = documentState.drawingData,
+            imageObjects = documentState.imageObjects,
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             historyController = historyController,

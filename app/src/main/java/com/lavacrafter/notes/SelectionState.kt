@@ -17,6 +17,7 @@ limitations under the License.
 
 
 import androidx.compose.ui.geometry.Offset
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
 
 enum class SelectionMode {
@@ -173,6 +174,7 @@ class SelectionController {
 class StrokeSelectionState {
     val selectedStrokeIds = linkedSetOf<Int>()
     var clipboardStrokeData: List<StrokeData> = emptyList()
+    var clipboardImageObject: ImageObjectData? = null
 
     fun hasSelectedStrokes(): Boolean {
         return selectedStrokeIds.isNotEmpty()

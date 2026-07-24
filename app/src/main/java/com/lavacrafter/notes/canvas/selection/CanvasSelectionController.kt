@@ -17,6 +17,7 @@ limitations under the License.
 */
 
 import android.graphics.Matrix
+import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.SelectionBounds
@@ -169,6 +170,7 @@ internal class CanvasSelectionController(
         anchorDocument: Offset,
         targetPageIndex: Int,
         targetPageId: Long,
+        targetPageRect: RectF,
         selectionBoundsFromStrokeData: (List<StrokeData>) -> SelectionBounds?,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
         buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
@@ -178,10 +180,19 @@ internal class CanvasSelectionController(
             anchorDocument = anchorDocument,
             targetPageIndex = targetPageIndex,
             targetPageId = targetPageId,
+            targetPageRect = targetPageRect,
             selectionBoundsFromStrokeData = selectionBoundsFromStrokeData,
             selectionBoundsFromStrokes = selectionBoundsFromStrokes,
             buildStrokeFromData = buildStrokeFromData,
         ) ?: return false
+        pastedSelection.pastedImageObject?.let { pastedImage ->
+            selectedImageObjectIdSetter(pastedImage.id)
+            persistImageObjects()
+            historyRedrawScheduler.requestRedraw("selection-mutated")
+            refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
+            openSelectionMenu()
+            return true
+        }
         persistSelectionMutation(emptyList(), pastedSelection.pastedStrokes)
         setHistoryHiddenStrokeIds(emptySet())
         historyRedrawScheduler.requestRedraw(
@@ -243,11 +254,8 @@ internal class CanvasSelectionController(
     }
 
     fun copySelection(selectedImageObjectId: Long?, toStrokeData: (Stroke) -> StrokeData): Boolean {
-        val copied = selectionSessionController.copySelection(selectedImageObjectId, toStrokeData)
-        if (selectedImageObjectId != null) {
-            selectionMenuVisibleSetter(false)
-            return false
-        }
+        val selectedImageObject = imageSelectionController.selectedImageObject(selectedImageObjectId)
+        val copied = selectionSessionController.copySelection(selectedImageObject, toStrokeData)
         if (!copied) {
             return false
         }

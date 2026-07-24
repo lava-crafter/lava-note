@@ -30,7 +30,6 @@ import android.view.View
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.data.DrawingData
-import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.ink.InkBackendFactory
@@ -70,7 +69,6 @@ data class HistoryCanvasRenderInputs(
     val pageGapPx: Float,
     val noteId: Long?,
     val pageContents: List<PageContentData>,
-    val imageObjects: List<ImageObjectData>,
     val noteContentFileStore: NoteContentFileStore?,
     val sceneGeneration: Long = 0L,
 )
@@ -179,7 +177,6 @@ class HistoryCanvasView : View {
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
     private var renderingActive: Boolean = true
     private var pdfSnapshotListenerRegistered: Boolean = false
-    private var imageSnapshotListenerRegistered: Boolean = false
     private var sourceValidationListenerRegistered: Boolean = false
     private val pdfViewportId: Long = NEXT_PDF_VIEWPORT_ID.getAndIncrement()
     private val pdfViewportMotionTracker = PdfViewportMotionTracker()
@@ -267,7 +264,6 @@ class HistoryCanvasView : View {
 
     var noteId: Long? = null
     var pageContents: List<PageContentData> = emptyList()
-    var imageObjects: List<ImageObjectData> = emptyList()
     var noteContentFileStore: NoteContentFileStore? = null
     var renderPageBackgrounds: Boolean = true
 
@@ -356,9 +352,6 @@ class HistoryCanvasView : View {
             scheduleSnapshotInvalidate()
         }
     }
-    private val imageSnapshotCachedListener: () -> Unit = {
-        scheduleSnapshotInvalidate()
-    }
     init {
         setWillNotDraw(false)
         setBackgroundColor(Color.TRANSPARENT)
@@ -408,21 +401,11 @@ class HistoryCanvasView : View {
             pdfCoordinator?.addOnSourceValidationChangedListener(pdfSourceValidationChangedListener)
             sourceValidationListenerRegistered = pdfCoordinator != null
         }
-        if (imageObjects.isNotEmpty() && !imageSnapshotListenerRegistered) {
-            com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared()
-                .addOnSnapshotCachedListener(imageSnapshotCachedListener)
-            imageSnapshotListenerRegistered = true
-        }
         if (!renderPageBackgrounds && (pdfSnapshotListenerRegistered || sourceValidationListenerRegistered)) {
             if (pdfSnapshotListenerRegistered) pdfCoordinator?.removeOnSnapshotCachedListener(pdfSnapshotCachedListener)
             if (sourceValidationListenerRegistered) pdfCoordinator?.removeOnSourceValidationChangedListener(pdfSourceValidationChangedListener)
             pdfSnapshotListenerRegistered = false
             sourceValidationListenerRegistered = false
-        }
-        if (imageObjects.isEmpty() && imageSnapshotListenerRegistered) {
-            com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared()
-                .removeOnSnapshotCachedListener(imageSnapshotCachedListener)
-            imageSnapshotListenerRegistered = false
         }
     }
 
@@ -442,13 +425,8 @@ class HistoryCanvasView : View {
         val pdfCoordinator = com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)
         if (pdfSnapshotListenerRegistered) pdfCoordinator?.removeOnSnapshotCachedListener(pdfSnapshotCachedListener)
         if (sourceValidationListenerRegistered) pdfCoordinator?.removeOnSourceValidationChangedListener(pdfSourceValidationChangedListener)
-        if (imageSnapshotListenerRegistered) {
-            com.lavacrafter.notes.ink.image.ImageRenderCoordinator.shared()
-                .removeOnSnapshotCachedListener(imageSnapshotCachedListener)
-        }
         pdfSnapshotListenerRegistered = false
         sourceValidationListenerRegistered = false
-        imageSnapshotListenerRegistered = false
     }
 
     private fun isRelevantPdfIdentity(identity: com.lavacrafter.notes.ink.pdf.PdfPageIdentity): Boolean {
@@ -530,10 +508,6 @@ class HistoryCanvasView : View {
             }
             if (pageContents != inputs.pageContents) {
                 pageContents = inputs.pageContents
-                changed = true
-            }
-            if (imageObjects != inputs.imageObjects) {
-                imageObjects = inputs.imageObjects
                 changed = true
             }
             if (noteContentFileStore != inputs.noteContentFileStore) {
@@ -736,7 +710,6 @@ class HistoryCanvasView : View {
             noteId = noteId,
             activeBranchId = activeBranchId,
             pageContents = pageContents,
-            imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
             pageBackgroundRenderer = pageBackgroundRenderer,
             renderPageBackgrounds = renderPageBackgrounds,
@@ -990,7 +963,6 @@ class HistoryCanvasView : View {
             noteId = noteId,
             activeBranchId = activeBranchId,
             pageContents = pageContents,
-            imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
             pageBackgroundRenderer = pageBackgroundRenderer,
             renderPageBackgrounds = renderPageBackgrounds,

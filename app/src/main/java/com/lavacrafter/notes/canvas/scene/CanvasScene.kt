@@ -130,10 +130,20 @@ internal class CanvasSceneCoordinator {
         invalidationTick
         val current = published
         if (input.isInteracting && current != null && sameDocument(current, input)) {
-            return current.copy(
+            val candidate = buildSnapshot(input, CanvasSceneGeneration(nextGeneration))
+            if (sameDocumentContent(current, candidate)) {
+                return current.copy(
+                    viewport = current.viewport.copy(presentationTransform = input.viewportTransform),
+                    isInteracting = true,
+                )
+            }
+            val updated = candidate.copy(
                 viewport = current.viewport.copy(presentationTransform = input.viewportTransform),
                 isInteracting = true,
             )
+            nextGeneration += 1L
+            published = updated
+            return updated
         }
 
         val candidate = buildSnapshot(input, CanvasSceneGeneration(nextGeneration))
@@ -247,13 +257,17 @@ internal class CanvasSceneCoordinator {
     }
 
     private fun samePublication(left: CanvasSceneSnapshot, right: CanvasSceneSnapshot): Boolean {
+        return sameDocumentContent(left, right) &&
+            left.viewport.transform == right.viewport.transform &&
+            sameRect(left.viewport.documentRect, right.viewport.documentRect) &&
+            left.viewport.viewportSize == right.viewport.viewportSize
+    }
+
+    private fun sameDocumentContent(left: CanvasSceneSnapshot, right: CanvasSceneSnapshot): Boolean {
         return left.noteId == right.noteId &&
             left.branchId == right.branchId &&
             left.pageIds == right.pageIds &&
             left.contentRevision == right.contentRevision &&
-            left.viewport.transform == right.viewport.transform &&
-            sameRect(left.viewport.documentRect, right.viewport.documentRect) &&
-            left.viewport.viewportSize == right.viewport.viewportSize &&
             left.canvasConfig == right.canvasConfig &&
             left.pageGapPx == right.pageGapPx
     }
