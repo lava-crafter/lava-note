@@ -1170,6 +1170,177 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun cacheOnlyCompositionRejectsSnapshotBelowEffectiveDensityFloor() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(200, 100),
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 0.5f,
+                viewportRect = RectF(0f, 0f, 200f, 100f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        val liveCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = liveCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                canvasDimensions = Size(200, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 0.5f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertTrue(liveCanvas.drawBitmapCalls.isEmpty())
+        assertTrue((diagnostics?.lowQualitySnapshotRejectedCount ?: 0) > 0)
+    }
+
+    @Test
+    fun cacheOnlyCompositionDoesNotOverlayHigherDensitySnapshotWithLowerDensitySnapshot() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 2048,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        renderer.render(
+            canvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(200, 100),
+                viewportTransform = CanvasViewportTransform(scale = 0.75f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.75f,
+                historyRenderScaleBucket = 0.75f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            ),
+        )
+        val highWarmCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(
+            canvas = highWarmCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(200, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            ),
+        )
+        val highDensitySnapshot = highWarmCanvas.drawnBitmaps.single()
+        val liveCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = liveCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                canvasDimensions = Size(200, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.75f,
+                historyRenderScaleBucket = 0.75f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            ),
+        )
+
+        assertEquals(1, liveCanvas.drawnBitmaps.size)
+        assertSame(highDensitySnapshot, liveCanvas.drawnBitmaps.single())
+    }
+
+    @Test
+    fun settledExactTilesAndVectorBridgeCoverInkWithoutTransparentDoubleDraw() {
+        val delegate = AlphaBridgeHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+        )
+        val drawingData = DrawingData().apply {
+            repeat(8) { tileX ->
+                strokes.add(
+                    testStroke(
+                        id = tileX + 1,
+                        bounds = RectF(tileX * 100f + 40f, 40f, tileX * 100f + 60f, 60f),
+                    )
+                )
+            }
+        }
+        val tracker = HistoryDirtyRegionTracker()
+        var firstDiagnostics: HistoryTileFrameDiagnostics? = null
+        val firstCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(800, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(
+            canvas = firstCanvas,
+            state = renderState(
+                contentRevision = drawingData.contentRevision,
+                tracker = tracker,
+                drawingData = drawingData,
+                canvasDimensions = Size(800, 100),
+                renderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 0.5f,
+                viewportRect = RectF(0f, 0f, 800f, 100f),
+                immediateViewportCatchUp = true,
+                renderPageBackgrounds = false,
+                onHistoryTileFrameDiagnostics = { firstDiagnostics = it },
+            ),
+        )
+
+        assertEquals(2, firstDiagnostics?.visibleExactMissTileCount)
+        assertEquals(2, firstDiagnostics?.visibleExactBridgeTileCount)
+        assertEquals(1, delegate.bridgeRenderCount)
+        assertEquals(6, firstCanvas.drawBitmapCalls.size)
+        assertEquals(8, firstCanvas.drawBitmapCalls.size + (firstDiagnostics?.visibleExactBridgeTileCount ?: 0))
+        assertEquals(6, firstCanvas.drawBitmapCalls.map { it.dst }.distinct().size)
+
+        var secondDiagnostics: HistoryTileFrameDiagnostics? = null
+        val secondCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(800, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(
+            canvas = secondCanvas,
+            state = renderState(
+                contentRevision = drawingData.contentRevision,
+                tracker = tracker,
+                drawingData = drawingData,
+                canvasDimensions = Size(800, 100),
+                renderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 0.5f,
+                viewportRect = RectF(0f, 0f, 800f, 100f),
+                immediateViewportCatchUp = true,
+                renderPageBackgrounds = false,
+                onHistoryTileFrameDiagnostics = { secondDiagnostics = it },
+            ),
+        )
+
+        assertEquals(0, secondDiagnostics?.visibleExactMissTileCount)
+        assertEquals(0, secondDiagnostics?.visibleExactBridgeTileCount)
+        assertEquals(1, delegate.bridgeRenderCount)
+        assertEquals(8, secondCanvas.drawBitmapCalls.size)
+        assertEquals(8, secondCanvas.drawBitmapCalls.map { it.dst }.distinct().size)
+    }
+
+    @Test
     fun renderPublishesFrameDiagnostics() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
@@ -1405,6 +1576,7 @@ class TiledInkHistoryRendererTest {
         pageContents: List<PageContentData> = emptyList(),
         historyFrameId: Long = 0L,
         immediateViewportCatchUp: Boolean = false,
+        renderPageBackgrounds: Boolean = true,
         onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     ): InkHistoryRenderState {
         return InkHistoryRenderState(
@@ -1425,6 +1597,7 @@ class TiledInkHistoryRendererTest {
             contentRevision = contentRevision,
             pageContents = pageContents,
             pageBackgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication()),
+            renderPageBackgrounds = renderPageBackgrounds,
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
             deferCacheMisses = deferCacheMisses,
@@ -1540,6 +1713,36 @@ class TiledInkHistoryRendererTest {
         ): Set<Int> {
             appendCallCount += 1
             return strokes.mapTo(linkedSetOf()) { it.id }
+        }
+    }
+
+    private class AlphaBridgeHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRenderer {
+        var bridgeRenderCount = 0
+        private val translucentInkPaint = Paint().apply {
+            color = android.graphics.Color.argb(128, 30, 60, 90)
+            style = Paint.Style.FILL
+        }
+
+        override fun render(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ) {
+            bridgeRenderCount += 1
+            canvas.drawRect(-10_000f, -10_000f, 10_000f, 10_000f, translucentInkPaint)
+        }
+
+        override fun renderTileLocal(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            renderDocumentRect: RectF,
+            tileOriginDocumentX: Double,
+            tileOriginDocumentY: Double,
+            scaleBucket: Float,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ): Set<Int> {
+            canvas.drawRect(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat(), translucentInkPaint)
+            return state.drawingData?.strokes?.mapTo(linkedSetOf()) { it.id }.orEmpty()
         }
     }
 

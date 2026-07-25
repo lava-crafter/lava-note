@@ -139,6 +139,10 @@ data class HistoryTileFrameDiagnostics(
     val visibleFallbackTileCount: Int = 0,
     /** Visible ink tiles still missing an exact bitmap for the requested scale. */
     val visibleExactMissTileCount: Int = 0,
+    /** Visible exact-miss tiles covered by the transient settled vector bridge. */
+    val visibleExactBridgeTileCount: Int = 0,
+    /** Cached snapshots rejected because enlargement would fall below the density floor. */
+    val lowQualitySnapshotRejectedCount: Int = 0,
     /** True when the current render state forbids producing any new history tile bitmap. */
     val newTileRendersSuppressed: Boolean = false,
 )
