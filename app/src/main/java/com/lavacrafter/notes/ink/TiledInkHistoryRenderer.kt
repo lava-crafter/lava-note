@@ -50,7 +50,6 @@ class TiledInkHistoryRenderer(
     private val scratchPoolMaxSizeBytes: Int? = null,
     private val scaleBucketStep: Float = 0.125f,
     private val presentationMode: PresentationMode = PresentationMode.LEGACY,
-    private val displayQualityPolicy: HistoryTileDisplayQualityPolicy = HistoryTileDisplayQualityPolicy(),
 ) : InkHistoryRenderer {
     enum class PresentationMode(
         val logName: String,
@@ -164,8 +163,6 @@ class TiledInkHistoryRenderer(
         var visibleUncoveredTileCount: Int = 0,
         var visibleFallbackTileCount: Int = 0,
         var visibleExactMissTileCount: Int = 0,
-        var visibleExactBridgeTileCount: Int = 0,
-        var lowQualitySnapshotRejectedCount: Int = 0,
     ) {
         val fallbackCount: Int
             get() = fallback075Count + fallback05Count
@@ -274,6 +271,7 @@ class TiledInkHistoryRenderer(
     private var activeProtectedDisplayBitmapRefs: IdentityHashMap<Bitmap, Int>? = null
     private var deferredProtectedDisplayBitmapReleases: IdentityHashMap<Bitmap, DeferredDisplayBitmapRelease>? = null
     private var presentationRenderFrameId = 0L
+    private val latestTileKeyByFallbackKey = LinkedHashMap<TileFallbackKey, TileKey>()
     private val cache = PriorityTileSnapshotCache(
         maxSizeKb = maxCacheSizeKb,
         onEntryRemoved = ::onCacheEntryRemoved,
@@ -288,7 +286,6 @@ class TiledInkHistoryRenderer(
     private var cacheMutationRevision = 0L
     private var strokeQueryLogCounter = 0
     private var tileDrawTraceLogCounter = 0
-    private val exactBridgeRenderer = HistoryExactBridgeRenderer(delegate)
 
     private fun isSamePageFallbackSoftFloorProtected(
         entry: CacheEntry,
@@ -307,6 +304,9 @@ class TiledInkHistoryRenderer(
         oldEntry: CacheEntry,
         newEntry: CacheEntry?,
     ) {
+        if (latestTileKeyByFallbackKey[key.fallbackKey] == key) {
+            latestTileKeyByFallbackKey.remove(key.fallbackKey)
+        }
         historyTileExperimentLog {
             "historyTileCacheEntryRemoved: evicted=$evicted reason=$reason mode=${presentationMode.logName} tier=${oldEntry.tier.label} key=${tileKeySummary(key)} old=${bitmapSummary(oldEntry.snapshot.bitmap)} oldRevision=${oldEntry.snapshot.contentRevision} new=${newEntry?.snapshot?.bitmap?.let(::bitmapSummary) ?: "none"} newTier=${newEntry?.tier?.label ?: "none"} releaseDisplayBitmap=${oldEntry.snapshot.bitmap !== newEntry?.snapshot?.bitmap && !oldEntry.snapshot.bitmap.isRecycled} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
         }
@@ -392,19 +392,12 @@ class TiledInkHistoryRenderer(
             return
         }
 
+        val scaleBucket = bucketScale(state.historyRenderScaleBucket ?: state.renderScaleBucket ?: state.viewportTransform.safeScale)
         val stableForViewportCatchUp = !state.isInteracting &&
             !state.isFastScrolling &&
             !state.pdfZoomingOutActive &&
             !state.viewportScaleUnsettled &&
             !state.deferCacheMisses
-        val requestedHistoryScale = if (stableForViewportCatchUp && state.immediateViewportCatchUp) {
-            // The first genuinely settled frame targets the live scale immediately. The retained
-            // settled bucket remains a cache candidate, but must not redefine "exact" after zoom.
-            state.viewportTransform.safeScale
-        } else {
-            state.historyRenderScaleBucket ?: state.renderScaleBucket ?: state.viewportTransform.safeScale
-        }
-        val scaleBucket = bucketScale(requestedHistoryScale)
         val boundedInteractiveTileRendering = state.isInteracting &&
             state.allowInteractiveTileMissRenders &&
             !state.pdfZoomingOutActive &&
@@ -416,7 +409,6 @@ class TiledInkHistoryRenderer(
         val settled = !(state.isInteracting || state.viewportScaleUnsettled || state.deferCacheMisses)
         val visibleBounds = RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat())
         val viewportCatchUpActive = stableForViewportCatchUp
-        val exactBridgeActive = stableForViewportCatchUp && state.drawingData != null
         val stableScaleBucket = bucketScale(state.renderScaleBucket ?: state.viewportTransform.safeScale)
         val visibleTiles = planTiles(state,
             visibleDocumentRect = clippedVisibleDocumentRect,
@@ -492,7 +484,6 @@ class TiledInkHistoryRenderer(
         val requiredVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
         val renderedVisibleTileCountByStrokeId = linkedMapOf<Int, Int>()
         val skippedTiles = ArrayList<HistoryRenderTile>()
-        val exactBridgeDocumentRegions = ArrayList<RectF>()
         val staleTiles = ArrayList<HistoryRenderTile>()
         val diagnostics = RenderPassDiagnostics()
         val frameFingerprintSamples = if (historyTileExperimentLogsEnabled) ArrayList<FrameFingerprintSample>(visibleTiles.size) else null
@@ -619,7 +610,7 @@ class TiledInkHistoryRenderer(
                 scaleBucket = scaleBucket,
                 strokeDrawer = strokeDrawer,
                 allowSynchronousRender = !useCachedTilesOnly || priorityTile,
-                allowFallbacks = !zoomReuseActive && !exactBridgeActive,
+                allowFallbacks = !zoomReuseActive,
                 diagnostics = diagnostics,
                 protectedSnapshots = protectedRenderPassSnapshots,
             )
@@ -633,22 +624,6 @@ class TiledInkHistoryRenderer(
                 skippedTiles += tile
                 diagnostics.visibleUncoveredTileCount += 1
                 diagnostics.visibleExactMissTileCount += 1
-                if (exactBridgeActive) {
-                    documentRectIntersection(tile.documentRect, clippedVisibleDocumentRect)?.let(exactBridgeDocumentRegions::add)
-                }
-                continue
-            }
-            if (qualityProtectionActive &&
-                !displayQualityPolicy.isPrimaryQualityAcceptable(
-                    snapshotScaleBucket = obtained.snapshot.scaleBucket,
-                    liveViewportScale = state.viewportTransform.safeScale,
-                )
-            ) {
-                diagnostics.lowQualitySnapshotRejectedCount += 1
-                diagnostics.visibleUncoveredTileCount += 1
-                debugHistoryTileLog {
-                    "historyTileDrawSkip: frame=${state.historyFrameId} ${tileSummary(tile)} reason=effectiveDensityFloor snapshotScale=${obtained.snapshot.scaleBucket} liveScale=${state.viewportTransform.safeScale} minimum=${displayQualityPolicy.minimumEffectiveDensity}"
-                }
                 continue
             }
             if (!obtained.currentForRequestedKey) {
@@ -715,15 +690,6 @@ class TiledInkHistoryRenderer(
                 frameFingerprintSamples = frameFingerprintSamples,
             )
         }
-        if (exactBridgeDocumentRegions.isNotEmpty()) {
-            exactBridgeRenderer.render(
-                canvas = canvas,
-                state = renderState,
-                documentRegions = exactBridgeDocumentRegions,
-                strokeDrawer = strokeDrawer,
-            )
-            diagnostics.visibleExactBridgeTileCount = exactBridgeDocumentRegions.size
-        }
         warmNearbyViewportCatchUpTiles(
             state = renderState,
             visibleDocumentRect = clippedVisibleDocumentRect,
@@ -760,8 +726,6 @@ class TiledInkHistoryRenderer(
                 visibleUncoveredTileCount = diagnostics.visibleUncoveredTileCount,
                 visibleFallbackTileCount = diagnostics.visibleFallbackTileCount,
                 visibleExactMissTileCount = diagnostics.visibleExactMissTileCount,
-                visibleExactBridgeTileCount = diagnostics.visibleExactBridgeTileCount,
-                lowQualitySnapshotRejectedCount = diagnostics.lowQualitySnapshotRejectedCount,
                 zoomPatchBudgetUsed = 0,
                 newTileRendersSuppressed = suppressNewTileRenders,
                 visiblePageIds = visibleTiles.mapTo(linkedSetOf()) { it.pageId },
@@ -1233,6 +1197,7 @@ class TiledInkHistoryRenderer(
         currentVisibleHighFence = null
         gestureVisibleHighFence = null
         cache.evictAll()
+        latestTileKeyByFallbackKey.clear()
         scratchBitmapPool.clear()
         drainRetiredDisplayBitmaps(force = true, trigger = "clearCache")
     }
@@ -1248,6 +1213,7 @@ class TiledInkHistoryRenderer(
             ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
             ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
                 cache.evictAll()
+                latestTileKeyByFallbackKey.clear()
                 scratchBitmapPool.clear()
                 drainRetiredDisplayBitmaps(force = true, trigger = "trimMemoryCritical")
             }
@@ -1374,7 +1340,7 @@ class TiledInkHistoryRenderer(
                 state.onCacheMissDeferred?.invoke()
             }
             if (allowFallbacks) {
-                findDisplayFallbackSnapshot(
+                findLowerScaleFallbackSnapshot(
                     state = state,
                     tile = tile,
                     requestedScaleBucket = scaleBucket,
@@ -1396,6 +1362,40 @@ class TiledInkHistoryRenderer(
                         pathClassification = "scaleFallback${fallbackSnapshot.scaleBucket}",
                         publishedBitmapScope = "lowerScale",
                     )
+                }
+                synchronized(cache) {
+                    cache.get(key)?.let { staleSnapshot ->
+                        diagnostics.staleResultCount += 1
+                        logHistoryTile(
+                            "frame=${state.historyFrameId} historyTile: dirtyFallback ${tileSummary(tile)} stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
+                        )
+                        historyTileExperimentLog {
+                            "historyTileCacheHit: frame=${state.historyFrameId} path=dirtyFallback scope=requestedKey ${tileSummary(tile)} key=${tileKeySummary(key)} bitmap=${bitmapSummary(staleSnapshot.bitmap)} bitmapFp=${bitmapFingerprint(staleSnapshot.bitmap)} snapshotRevision=${staleSnapshot.contentRevision} stateRevision=${state.contentRevision}"
+                        }
+                        return ObtainedTileSnapshot(
+                            snapshot = staleSnapshot,
+                            currentForRequestedKey = false,
+                            pathClassification = "dirtyFallback",
+                            publishedBitmapScope = "requestedKey",
+                        )
+                    }
+                    latestTileKeyByFallbackKey[key.fallbackKey]?.let { latestTileKey ->
+                        cache.get(latestTileKey)?.let { staleSnapshot ->
+                            diagnostics.staleResultCount += 1
+                            logHistoryTile(
+                                "frame=${state.historyFrameId} historyTile: staleFallback ${tileSummary(tile)} stateRevision=${state.contentRevision} staleRevision=${staleSnapshot.contentRevision}"
+                            )
+                            historyTileExperimentLog {
+                                "historyTileCacheHit: frame=${state.historyFrameId} path=staleFallback scope=fallbackKey ${tileSummary(tile)} requestedKey=${tileKeySummary(key)} fallbackKey=${tileKeySummary(latestTileKey)} bitmap=${bitmapSummary(staleSnapshot.bitmap)} bitmapFp=${bitmapFingerprint(staleSnapshot.bitmap)} snapshotRevision=${staleSnapshot.contentRevision} stateRevision=${state.contentRevision}"
+                            }
+                            return ObtainedTileSnapshot(
+                                snapshot = staleSnapshot,
+                                currentForRequestedKey = false,
+                                pathClassification = "staleFallback",
+                                publishedBitmapScope = "fallbackKey",
+                            )
+                        }
+                    }
                 }
             } else {
                 historyTileExperimentLog {
@@ -1427,6 +1427,9 @@ class TiledInkHistoryRenderer(
                 synchronized(cache) {
                     replacedSnapshot = cache.put(key, updatedSnapshot.snapshot, cacheTier)
                     cacheMutationRevision += 1L
+                    if (cache.get(key) != null) {
+                        latestTileKeyByFallbackKey[key.fallbackKey] = key
+                    }
                 }
                 historyTileExperimentLog {
                     "historyTileCachePut: frame=${state.historyFrameId} path=${updatedSnapshot.mode} ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} oldFp=${bitmapFingerprintOrNone(replacedSnapshot?.bitmap)} new=${bitmapSummary(updatedSnapshot.snapshot.bitmap)} newFp=${bitmapFingerprint(updatedSnapshot.snapshot.bitmap)} snapshotRevision=${updatedSnapshot.snapshot.contentRevision} stateRevision=${state.contentRevision} tier=${cacheTier.label}"
@@ -1456,6 +1459,9 @@ class TiledInkHistoryRenderer(
         synchronized(cache) {
             replacedSnapshot = cache.put(key, tileSnapshot, cacheTier)
             cacheMutationRevision += 1L
+            if (cache.get(key) != null) {
+                latestTileKeyByFallbackKey[key.fallbackKey] = key
+            }
         }
         historyTileExperimentLog {
             "historyTileCachePut: frame=${state.historyFrameId} path=renderedCurrent ${tileSummary(tile)} key=${tileKeySummary(key)} old=${replacedSnapshot?.bitmap?.let(::bitmapSummary) ?: "none"} oldFp=${bitmapFingerprintOrNone(replacedSnapshot?.bitmap)} new=${bitmapSummary(tileSnapshot.bitmap)} newFp=${bitmapFingerprint(tileSnapshot.bitmap)} snapshotRevision=${tileSnapshot.contentRevision} stateRevision=${state.contentRevision} tier=${cacheTier.label} cacheSizeKb=${cache.size()}/${cache.maxSize()} cacheByScale=${cacheScaleSummary()} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
@@ -1481,46 +1487,40 @@ class TiledInkHistoryRenderer(
     }
 
 
-    private fun findDisplayFallbackSnapshot(
+    private fun findLowerScaleFallbackSnapshot(
         state: InkHistoryRenderState,
         tile: HistoryRenderTile,
         requestedScaleBucket: Float,
     ): TileSnapshot? {
+        val fallbackScaleBuckets = lowerFallbackScaleBuckets(requestedScaleBucket)
+        if (fallbackScaleBuckets.isEmpty()) {
+            return null
+        }
         val (documentWidthPx, documentHeightPx) = resolveTileDocumentDimensions(state, tile.documentRect)
         val reuseContextKey = buildTileReuseContextKey(
             state = state,
             documentWidthPx = documentWidthPx,
             documentHeightPx = documentHeightPx,
         )
-        val candidates = synchronized(cache) {
+        return synchronized(cache) {
             cache.snapshot().values
                 .asSequence()
                 .filter { snapshot ->
                     !snapshot.bitmap.isRecycled &&
                         snapshot.reuseContextKey == reuseContextKey &&
                         snapshot.pageId == tile.pageId &&
+                        fallbackScaleBuckets.any { abs(snapshot.scaleBucket - it) <= 0.001f } &&
                         containsDocumentRect(snapshot.coreDocumentRect, tile.documentRect) &&
-                        displayQualityPolicy.isPrimaryQualityAcceptable(
-                            snapshotScaleBucket = snapshot.scaleBucket,
-                            liveViewportScale = state.viewportTransform.safeScale,
-                        )
+                        isSnapshotCurrentForReuse(state, snapshot)
                 }
-                .map { snapshot ->
-                    HistoryTileDisplayQualityPolicy.Candidate(
-                        value = snapshot,
-                        scaleBucket = snapshot.scaleBucket,
-                        isCurrent = isSnapshotCurrentForReuse(state, snapshot),
-                        isPreviousSettled = abs(snapshot.scaleBucket - state.stableRenderScale) <= 0.001f,
-                    )
-                }
-                .filter { it.isCurrent || it.isPreviousSettled }
-                .toList()
+                .sortedWith(
+                    compareByDescending<TileSnapshot> { it.scaleBucket }
+                        .thenBy { distanceSquaredBetweenCenters(it.coreDocumentRect, tile.documentRect) }
+                        .thenBy { it.tileX }
+                        .thenBy { it.tileY }
+                )
+                .firstOrNull()
         }
-        return displayQualityPolicy.selectPrimaryCandidate(
-            candidates = candidates,
-            targetScaleBucket = requestedScaleBucket,
-            liveViewportScale = state.viewportTransform.safeScale,
-        )?.value
     }
 
     private fun lowerFallbackScaleBuckets(requestedScaleBucket: Float): List<Float> {
@@ -2947,10 +2947,7 @@ class TiledInkHistoryRenderer(
                 .filter { snapshot ->
                     !snapshot.bitmap.isRecycled &&
                         snapshot.reuseContextKey == reuseContextKey &&
-                        displayQualityPolicy.isPrimaryQualityAcceptable(
-                            snapshotScaleBucket = snapshot.scaleBucket,
-                            liveViewportScale = state.viewportTransform.safeScale,
-                        ) &&
+                        snapshot.scaleBucket <= stableScaleBucket + 0.0001f &&
                         RectF.intersects(snapshot.coreDocumentRect, visibleDocumentRect) &&
                         isSnapshotCurrentForReuse(state, snapshot)
                 }
