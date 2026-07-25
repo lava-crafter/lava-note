@@ -99,8 +99,6 @@ class TiledInkHistoryRenderer(
         private const val IMMEDIATE_CATCH_UP_TIME_BUDGET_MS = 8L
         private const val VIEWPORT_CATCH_UP_TIME_BUDGET_MS = 6L
         private const val MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES = 4
-        private const val BASE_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES = 2
-        private const val MAX_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES = 4
         private const val MAX_VISIBLE_HIGH_PREFETCH_TARGET_TILES = 56
         private const val MAX_VISIBLE_HIGH_PREFETCH_SLICE_TILES = 4
         private const val VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER = 0.5f
@@ -160,6 +158,8 @@ class TiledInkHistoryRenderer(
         var fallback075Count: Int = 0,
         var fallback05Count: Int = 0,
         var nonExactTileCount: Int = 0,
+        var visibleInkTileCount: Int = 0,
+        var visibleEmptyTileCount: Int = 0,
         var visibleUncoveredTileCount: Int = 0,
         var visibleFallbackTileCount: Int = 0,
         var visibleExactMissTileCount: Int = 0,
@@ -460,7 +460,7 @@ class TiledInkHistoryRenderer(
             advancesRetireAging = true,
         )
         val zoomReuseActive = useCachedTilesOnly && suppressNewTileRenders && stableScaleBucket > scaleBucket + 0.0001f
-        val zoomUncoveredPatchPlan = if (zoomReuseActive) {
+        val zoomReusePlan = if (zoomReuseActive) {
             drawZoomOutReusedCachedTiles(
                 canvas = canvas,
                 state = renderState,
@@ -545,9 +545,24 @@ class TiledInkHistoryRenderer(
 
         for (tile in visibleTiles) {
             val tileStrokeIds = renderableStrokeIdsForTile(renderState, tile.documentRect)
-            if (renderState.drawingData?.strokes?.isEmpty() == true && tileStrokeIds.isEmpty()) {
+            if (!hasRenderableInkForTile(
+                    state = renderState,
+                    tile = tile,
+                    documentBounds = documentBounds,
+                    scaleBucket = scaleBucket,
+                    coreTileStrokeIds = tileStrokeIds,
+                )
+            ) {
+                removeCurrentTileSnapshotForEmptyTile(
+                    state = renderState,
+                    tile = tile,
+                    documentBounds = documentBounds,
+                    scaleBucket = scaleBucket,
+                )
+                diagnostics.visibleEmptyTileCount += 1
                 continue
             }
+            diagnostics.visibleInkTileCount += 1
             tileStrokeIds.forEach { strokeId ->
                 requiredVisibleTileCountByStrokeId[strokeId] = (requiredVisibleTileCountByStrokeId[strokeId] ?: 0) + 1
             }
@@ -557,34 +572,29 @@ class TiledInkHistoryRenderer(
                 shouldRenderViewportCatchUpTile(renderState)
             }
             val tileCoordinates = tile.coordinate()
-            val zoomUncoveredPatchTile = useCachedTilesOnly &&
-                suppressNewTileRenders &&
-                tileCoordinates in zoomUncoveredPatchPlan.tileCoordinates
             val zoomReuseCoveredTile = zoomReuseActive &&
-                tileCoordinates in zoomUncoveredPatchPlan.coveredByZoomReuseTileCoordinates
+                tileCoordinates in zoomReusePlan.coveredByZoomReuseTileCoordinates
             val zoomReuseHigherQualityOverlapTile = zoomReuseActive &&
-                tileCoordinates in zoomUncoveredPatchPlan.skippedByHigherQualityOverlapTileCoordinates
-            val priorityTile = zoomUncoveredPatchTile || (
-                useCachedTilesOnly &&
-                    !suppressNewTileRenders &&
-                    prioritySynchronousTiles < prioritySynchronousTileBudget &&
-                    SystemClock.uptimeMillis() - viewportCatchUpStartMs < synchronousRenderTimeBudgetMs &&
-                    (
-                        shouldRenderPriorityTile(renderState, tileStrokeIds) ||
-                            viewportCatchUpTile ||
-                            tileCoordinates in interactivePriorityTileCoordinates
-                        )
-                )
+                tileCoordinates in zoomReusePlan.skippedByHigherQualityOverlapTileCoordinates
+            val priorityTile = useCachedTilesOnly &&
+                !suppressNewTileRenders &&
+                prioritySynchronousTiles < prioritySynchronousTileBudget &&
+                SystemClock.uptimeMillis() - viewportCatchUpStartMs < synchronousRenderTimeBudgetMs &&
+                (
+                    shouldRenderPriorityTile(renderState, tileStrokeIds) ||
+                        viewportCatchUpTile ||
+                        tileCoordinates in interactivePriorityTileCoordinates
+                    )
             debugHistoryTileLog {
-                "historyTilePlan: frame=${state.historyFrameId} mode=${presentationMode.logName} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile zoomUncoveredPatchTile=$zoomUncoveredPatchTile zoomReuseCoveredTile=$zoomReuseCoveredTile zoomReuseHigherQualityOverlapTile=$zoomReuseHigherQualityOverlapTile useCachedTilesOnly=$useCachedTilesOnly settled=$settled"
+                "historyTilePlan: frame=${state.historyFrameId} mode=${presentationMode.logName} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile zoomReuseCoveredTile=$zoomReuseCoveredTile zoomReuseHigherQualityOverlapTile=$zoomReuseHigherQualityOverlapTile useCachedTilesOnly=$useCachedTilesOnly suppressNewTileRenders=$suppressNewTileRenders settled=$settled"
             }
-            if (zoomReuseCoveredTile && !zoomUncoveredPatchTile) {
+            if (zoomReuseCoveredTile) {
                 debugHistoryTileLog {
                     "historyTileDrawSkip: frame=${state.historyFrameId} ${tileSummary(tile)} reason=coveredByZoomReuse useCachedTilesOnly=$useCachedTilesOnly priorityTile=$priorityTile"
                 }
                 continue
             }
-            if (zoomReuseHigherQualityOverlapTile && !zoomUncoveredPatchTile) {
+            if (zoomReuseHigherQualityOverlapTile) {
                 debugHistoryTileLog {
                     "historyTileDrawSkip: frame=${state.historyFrameId} ${tileSummary(tile)} reason=higherQualityReuseOverlap useCachedTilesOnly=$useCachedTilesOnly priorityTile=$priorityTile"
                 }
@@ -708,10 +718,13 @@ class TiledInkHistoryRenderer(
                 fallback075Count = diagnostics.fallback075Count,
                 fallback05Count = diagnostics.fallback05Count,
                 nonExactTileCount = diagnostics.nonExactTileCount,
+                visibleInkTileCount = diagnostics.visibleInkTileCount,
+                visibleEmptyTileCount = diagnostics.visibleEmptyTileCount,
                 visibleUncoveredTileCount = diagnostics.visibleUncoveredTileCount,
                 visibleFallbackTileCount = diagnostics.visibleFallbackTileCount,
                 visibleExactMissTileCount = diagnostics.visibleExactMissTileCount,
-                zoomPatchBudgetUsed = zoomUncoveredPatchPlan.synchronousTileBudget,
+                zoomPatchBudgetUsed = 0,
+                newTileRendersSuppressed = suppressNewTileRenders,
                 visiblePageIds = visibleTiles.mapTo(linkedSetOf()) { it.pageId },
                 skippedTileCount = skippedTiles.size,
                 staleTileCount = staleTiles.size,
@@ -1221,6 +1234,55 @@ class TiledInkHistoryRenderer(
         }
     }
 
+    private fun hasRenderableInkForTile(
+        state: InkHistoryRenderState,
+        tile: HistoryRenderTile,
+        documentBounds: RectF,
+        scaleBucket: Float,
+        coreTileStrokeIds: Set<Int>,
+    ): Boolean {
+        if (state.drawingData == null) {
+            // Some lightweight/test renderers do not expose DrawingData and must retain the
+            // historical behavior of treating planned tiles as renderable.
+            return true
+        }
+        if (coreTileStrokeIds.isNotEmpty()) {
+            return true
+        }
+        val renderDocumentRect = paddedRenderDocumentRect(
+            tile.documentRect,
+            tileBounds(state, tile, documentBounds),
+            scaleBucket,
+        )
+        return renderableStrokesForTile(state, renderDocumentRect).isNotEmpty()
+    }
+
+    private fun removeCurrentTileSnapshotForEmptyTile(
+        state: InkHistoryRenderState,
+        tile: HistoryRenderTile,
+        documentBounds: RectF,
+        scaleBucket: Float,
+    ) {
+        val renderDocumentRect = paddedRenderDocumentRect(
+            tile.documentRect,
+            tileBounds(state, tile, documentBounds),
+            scaleBucket,
+        )
+        val key = buildTileKey(
+            state = state,
+            renderDocumentRect = renderDocumentRect,
+            scaleBucket = scaleBucket,
+            tileX = tile.tileX,
+            tileY = tile.tileY,
+            pageId = tile.pageId,
+        )
+        synchronized(cache) {
+            if (cache.remove(key, "emptyTile") != null) {
+                cacheMutationRevision += 1L
+            }
+        }
+    }
+
     private fun obtainTileBitmap(
         state: InkHistoryRenderState,
         tile: HistoryRenderTile,
@@ -1233,6 +1295,7 @@ class TiledInkHistoryRenderer(
         protectedSnapshots: ProtectedRenderPassSnapshots? = null,
         cacheTier: HistoryPrefetchTier = HistoryPrefetchTier.VisibleHigh,
     ): ObtainedTileSnapshot? {
+        val synchronousRenderAllowed = allowSynchronousRender && !state.shouldSuppressNewHistoryTileRenders()
         val renderDocumentRect = paddedRenderDocumentRect(tile.documentRect, tileBounds(state, tile, documentBounds), scaleBucket)
         val key = buildTileKey(state, renderDocumentRect, scaleBucket, tile.tileX, tile.tileY, tile.pageId)
         protectedSnapshots?.snapshotsByKey?.get(key)?.let { protectedSnapshot ->
@@ -1269,7 +1332,7 @@ class TiledInkHistoryRenderer(
                 staleExactSnapshot = it
             }
         }
-        if (!allowSynchronousRender) {
+        if (!synchronousRenderAllowed) {
             if (state.deferCacheMisses) {
                 state.onCacheMissDeferred?.invoke()
             }
@@ -1333,7 +1396,7 @@ class TiledInkHistoryRenderer(
                 }
             } else {
                 historyTileExperimentLog {
-                    "historyTileFallbackDisabled: frame=${state.historyFrameId} ${tileSummary(tile)} renderScaleBucket=$scaleBucket allowSync=$allowSynchronousRender"
+                    "historyTileFallbackDisabled: frame=${state.historyFrameId} ${tileSummary(tile)} renderScaleBucket=$scaleBucket allowSyncRequested=$allowSynchronousRender allowSyncEffective=$synchronousRenderAllowed"
                 }
             }
             if (!state.deferCacheMisses) {
@@ -1341,18 +1404,11 @@ class TiledInkHistoryRenderer(
             }
             diagnostics.cacheMissSkipCount += 1
             logHistoryTile(
-                "frame=${state.historyFrameId} historyTile: cacheMissSkip ${tileSummary(tile)} stateRevision=${state.contentRevision} renderScaleBucket=$scaleBucket interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} deferCacheMisses=${state.deferCacheMisses} allowSync=$allowSynchronousRender"
+                "frame=${state.historyFrameId} historyTile: cacheMissSkip ${tileSummary(tile)} stateRevision=${state.contentRevision} renderScaleBucket=$scaleBucket interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} deferCacheMisses=${state.deferCacheMisses} allowSyncRequested=$allowSynchronousRender allowSyncEffective=$synchronousRenderAllowed"
             )
             historyTileExperimentLog {
-                "historyTileCacheMiss: frame=${state.historyFrameId} path=cacheMissSkip ${tileSummary(tile)} key=${tileKeySummary(key)} stateRevision=${state.contentRevision} renderScaleBucket=$scaleBucket interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} deferCacheMisses=${state.deferCacheMisses} allowSync=$allowSynchronousRender"
+                "historyTileCacheMiss: frame=${state.historyFrameId} path=cacheMissSkip ${tileSummary(tile)} key=${tileKeySummary(key)} stateRevision=${state.contentRevision} renderScaleBucket=$scaleBucket interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} deferCacheMisses=${state.deferCacheMisses} allowSyncRequested=$allowSynchronousRender allowSyncEffective=$synchronousRenderAllowed"
             }
-            return null
-        }
-
-        // Page backgrounds/images are drawn outside the ink cache. Blank ink tiles must not
-        // allocate a bitmap merely to cache transparency.
-        if (state.drawingData != null && renderableStrokesForTile(state, renderDocumentRect).isEmpty()) {
-            synchronized(cache) { cache.remove(key, "emptyTile") }
             return null
         }
 
@@ -1850,13 +1906,16 @@ class TiledInkHistoryRenderer(
         var tierObtainedCount = 0
         var pendingCount = 0
         var timeExpired = false
+        var unvisitedScaleBuckets = false
         val tierStartMs = SystemClock.uptimeMillis()
         val tierCacheBeforeKb = cache.size()
         for (prefetchScaleBucket in tier.scaleBuckets) {
             if (remainingTierTargetBudget <= 0) {
+                unvisitedScaleBuckets = true
                 break
             }
             if (remainingSliceBudget <= 0) {
+                unvisitedScaleBuckets = true
                 historyTileExperimentLog {
                     "historyTilePrefetchTierBudgetExhausted: frame=${state.historyFrameId} tier=${tier.tier.label} scaleBucket=$prefetchScaleBucket selectedSoFar=$tierSelectedCount budget=${tier.synchronousTileBudget} sliceBudget=$sliceTileBudget cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
                 }
@@ -1897,12 +1956,7 @@ class TiledInkHistoryRenderer(
                 }
                 continue
             }
-            val rankedTargetTiles = rankViewportCatchUpPriorityTiles(
-                visibleTiles = tierCandidateTiles,
-                bounds = expandedBounds,
-            ).take(remainingTierTargetBudget)
-            remainingTierTargetBudget -= rankedTargetTiles.size
-            val missingTargetTiles = rankedTargetTiles.filterNot { tile ->
+            val missingCandidateTiles = tierCandidateTiles.filterNot { tile ->
                 hasExactCurrentTileSnapshot(
                     state = state,
                     tile = tile,
@@ -1910,10 +1964,22 @@ class TiledInkHistoryRenderer(
                     scaleBucket = prefetchScaleBucket,
                 )
             }
-            pendingCount += missingTargetTiles.size
+            if (missingCandidateTiles.isEmpty()) {
+                debugHistoryTileLog {
+                    "historyTilePrefetchTierSkip: frame=${state.historyFrameId} tier=${tier.tier.label} reason=exact_coverage scaleBucket=$prefetchScaleBucket candidates=${tierCandidateTiles.size} expandedRange=$expandedDocumentRect expandedBounds=$expandedBounds"
+                }
+                continue
+            }
+            val rankedTargetTiles = rankViewportCatchUpPriorityTiles(
+                visibleTiles = missingCandidateTiles,
+                bounds = expandedBounds,
+            ).take(remainingTierTargetBudget)
+            remainingTierTargetBudget -= rankedTargetTiles.size
+            pendingCount += missingCandidateTiles.size
+            val missingTargetTiles = rankedTargetTiles
             val selectedTiles = missingTargetTiles.take(remainingSliceBudget)
             debugHistoryTileLog {
-                "historyTileVisualPrefetchBatch: frame=${state.historyFrameId} tier=${tier.tier.label} scaleBucket=$prefetchScaleBucket overscan=${tier.overscanMultiplier} budget=${tier.synchronousTileBudget} sliceBudget=$remainingSliceBudget planned=${plannedTiles.size} alreadyPrefetched=$skippedAlreadyPrefetched outsideExpandedBounds=$skippedOutsideExpandedBounds otherPage=$skippedOtherPage emptyStroke=$skippedEmptyStroke candidates=${tierCandidateTiles.size} target=${rankedTargetTiles.size} missingTargets=${missingTargetTiles.size} candidateRange=${tierCandidateTiles.tileRangeSummary()} selected=${selectedTiles.size} selectedRange=${selectedTiles.tileRangeSummary()} expandedRange=$expandedDocumentRect expandedBounds=$expandedBounds cacheByScale=${cacheScaleSummary()} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
+                "historyTileVisualPrefetchBatch: frame=${state.historyFrameId} tier=${tier.tier.label} scaleBucket=$prefetchScaleBucket overscan=${tier.overscanMultiplier} budget=${tier.synchronousTileBudget} sliceBudget=$remainingSliceBudget planned=${plannedTiles.size} alreadyPrefetched=$skippedAlreadyPrefetched outsideExpandedBounds=$skippedOutsideExpandedBounds otherPage=$skippedOtherPage emptyStroke=$skippedEmptyStroke candidates=${tierCandidateTiles.size} missingCandidates=${missingCandidateTiles.size} target=${rankedTargetTiles.size} candidateRange=${tierCandidateTiles.tileRangeSummary()} selected=${selectedTiles.size} selectedRange=${selectedTiles.tileRangeSummary()} expandedRange=$expandedDocumentRect expandedBounds=$expandedBounds cacheByScale=${cacheScaleSummary()} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
             }
             for (tile in selectedTiles) {
                 if (isIdlePrefetchSliceExpired(sliceDeadlineMs)) {
@@ -1958,9 +2024,9 @@ class TiledInkHistoryRenderer(
                 break
             }
         }
-        val pending = pendingCount > tierSelectedCount || timeExpired
+        val pending = pendingCount > tierSelectedCount || timeExpired || unvisitedScaleBuckets
         historyTileExperimentLog {
-            "historyTilePrefetchTierSummary: frame=${state.historyFrameId} tier=${tier.tier.label} scaleBuckets=${tier.scaleBuckets} selected=$tierSelectedCount obtained=$tierObtainedCount rendered=$tierRenderedCount budget=${tier.synchronousTileBudget} remainingTargetBudget=$remainingTierTargetBudget sliceBudget=$sliceTileBudget pendingTargets=$pendingCount pending=$pending timeExpired=$timeExpired durationMs=${SystemClock.uptimeMillis() - tierStartMs} cacheBeforeKb=$tierCacheBeforeKb cacheAfterKb=${cache.size()} cacheMaxKb=${cache.maxSize()} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
+            "historyTilePrefetchTierSummary: frame=${state.historyFrameId} tier=${tier.tier.label} scaleBuckets=${tier.scaleBuckets} selected=$tierSelectedCount obtained=$tierObtainedCount rendered=$tierRenderedCount budget=${tier.synchronousTileBudget} remainingTargetBudget=$remainingTierTargetBudget sliceBudget=$sliceTileBudget pendingTargets=$pendingCount unvisitedScaleBuckets=$unvisitedScaleBuckets pending=$pending timeExpired=$timeExpired durationMs=${SystemClock.uptimeMillis() - tierStartMs} cacheBeforeKb=$tierCacheBeforeKb cacheAfterKb=${cache.size()} cacheMaxKb=${cache.maxSize()} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
         }
         return PrefetchTierResult(
             selected = tierSelectedCount,
@@ -2921,23 +2987,14 @@ class TiledInkHistoryRenderer(
                 scaleBucket = currentScaleBucket,
             )
         }
-        val patchBudget = zoomUncoveredPatchBudget(
-            state = state,
-            uncoveredVisibleTileCount = uncoveredVisibleTiles.size,
-        )
-        val patchTiles = rankViewportCatchUpPriorityTiles(
-            visibleTiles = uncoveredVisibleTiles,
-            bounds = visibleBounds,
-        ).take(patchBudget)
         debugHistoryTileLog {
             val reusableCountByScale = reusableSnapshots.groupingBy { it.scaleBucket }.eachCount()
-            "historyTileZoomReusePass: frame=${state.historyFrameId} mode=${presentationMode.logName} sourceScaleBucket<=$stableScaleBucket currentScaleBucket=$currentScaleBucket reused=${reusableSnapshots.size} reusedByScale=$reusableCountByScale higherQualityCoverage=${higherQualityCoverageSnapshots.size} visibleCurrent=${currentVisibleTiles.size} visibleCurrentRange=${currentVisibleTiles.tileRangeSummary()} coveredByZoomReuse=${coveredByZoomReuseTileCoordinates.size} skippedByHigherQualityOverlap=${skippedByHigherQualityOverlapTileCoordinates.size} uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredVisibleRange=${uncoveredVisibleTiles.tileRangeSummary()} patchBudget=$patchBudget patchSelected=${patchTiles.size} patchRange=${patchTiles.tileRangeSummary()} viewportRect=$visibleDocumentRect"
+            "historyTileZoomReusePass: frame=${state.historyFrameId} mode=${presentationMode.logName} sourceScaleBucket<=$stableScaleBucket currentScaleBucket=$currentScaleBucket reused=${reusableSnapshots.size} reusedByScale=$reusableCountByScale higherQualityCoverage=${higherQualityCoverageSnapshots.size} visibleCurrent=${currentVisibleTiles.size} visibleCurrentRange=${currentVisibleTiles.tileRangeSummary()} coveredByZoomReuse=${coveredByZoomReuseTileCoordinates.size} skippedByHigherQualityOverlap=${skippedByHigherQualityOverlapTileCoordinates.size} uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredVisibleRange=${uncoveredVisibleTiles.tileRangeSummary()} newTileRendersSuppressed=true viewportRect=$visibleDocumentRect"
         }
         historyTileExperimentLog {
             val uncoveredSamples = uncoveredVisibleTiles.take(8).joinToString(prefix = "[", postfix = "]") { "${it.tileX},${it.tileY}" }
-            val patchSamples = patchTiles.take(8).joinToString(prefix = "[", postfix = "]") { "${it.tileX},${it.tileY}" }
             val skippedByHigherQualityOverlapSamples = skippedByHigherQualityOverlapTileCoordinates.take(8).joinToString(prefix = "[", postfix = "]") { "${it.first}:${it.second},${it.third}" }
-            "historyTileZoomOutPatchDecision: frame=${state.historyFrameId} coverage=visibleUnion higherQualityCoverage=${higherQualityCoverageSnapshots.size} coveredByZoomReuse=${coveredByZoomReuseTileCoordinates.size} skippedByHigherQualityOverlap=${skippedByHigherQualityOverlapTileCoordinates.size} skippedByHigherQualityOverlapSamples=$skippedByHigherQualityOverlapSamples uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredSamples=$uncoveredSamples fallbackHits=${reusableSnapshots.size} patchBudget=$patchBudget selected=${patchTiles.size} selectedSamples=$patchSamples downgradedBy=${zoomPatchDowngradeReason(state)} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
+            "historyTileZoomOutCoverage: frame=${state.historyFrameId} coverage=visibleUnion higherQualityCoverage=${higherQualityCoverageSnapshots.size} coveredByZoomReuse=${coveredByZoomReuseTileCoordinates.size} skippedByHigherQualityOverlap=${skippedByHigherQualityOverlapTileCoordinates.size} skippedByHigherQualityOverlapSamples=$skippedByHigherQualityOverlapSamples uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredSamples=$uncoveredSamples fallbackHits=${reusableSnapshots.size} newTileRendersSuppressed=true cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
         }
 
         if (reusableSnapshots.isNotEmpty()) {
@@ -2981,15 +3038,9 @@ class TiledInkHistoryRenderer(
             }
         }
 
-        if (patchTiles.isNotEmpty()) {
-            debugHistoryTileLog {
-                "historyTileZoomUncoveredPatch: frame=${state.historyFrameId} mode=${presentationMode.logName} budget=$patchBudget selected=${patchTiles.size} selectedRange=${patchTiles.tileRangeSummary()} uncoveredBefore=${uncoveredVisibleTiles.size} currentScaleBucket=$currentScaleBucket stableScaleBucket=$stableScaleBucket"
-            }
-        }
-
         return ViewportCatchUpPriorityPlan(
-            tileCoordinates = patchTiles.mapTo(linkedSetOf()) { it.coordinate() },
-            synchronousTileBudget = patchTiles.size,
+            tileCoordinates = emptySet(),
+            synchronousTileBudget = 0,
             coveredByZoomReuseTileCoordinates = coveredByZoomReuseTileCoordinates,
             skippedByHigherQualityOverlapTileCoordinates = skippedByHigherQualityOverlapTileCoordinates,
         )
@@ -3109,30 +3160,6 @@ class TiledInkHistoryRenderer(
                         .thenBy { distanceSquaredBetweenCenters(it.coreDocumentRect, tile.documentRect) }
                 )
                 .firstOrNull()
-        }
-    }
-
-    private fun zoomUncoveredPatchBudget(
-        state: InkHistoryRenderState,
-        uncoveredVisibleTileCount: Int,
-    ): Int {
-        if (uncoveredVisibleTileCount <= 0 || state.isFastScrolling) {
-            return 0
-        }
-        if (!state.pdfZoomingOutActive && !state.viewportScaleUnsettled) {
-            return BASE_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES.coerceAtMost(uncoveredVisibleTileCount)
-        }
-        val expandedBudget = when {
-            uncoveredVisibleTileCount > 8 -> MAX_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES
-            else -> BASE_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES
-        }
-        return expandedBudget.coerceIn(0, MAX_ZOOM_UNCOVERED_PATCH_SYNCHRONOUS_TILES).coerceAtMost(uncoveredVisibleTileCount)
-    }
-
-    private fun zoomPatchDowngradeReason(state: InkHistoryRenderState): String {
-        return when {
-            state.isFastScrolling -> "fastScroll"
-            else -> "none"
         }
     }
 
@@ -3387,7 +3414,7 @@ class TiledInkHistoryRenderer(
         diagnostics: RenderPassDiagnostics,
     ) {
         logHistoryTile(
-            "historyFrameSummary: frame=${state.historyFrameId} mode=${presentationMode.logName} visible=${visibleTiles.size} range=${visibleTiles.tileRangeSummary()} renderedCurrent=${diagnostics.renderedCurrentCount} exactHit=${diagnostics.exactHitCount} fallback075=${diagnostics.fallback075Count} fallback05=${diagnostics.fallback05Count} cacheMissSkip=${diagnostics.cacheMissSkipCount} staleResults=${diagnostics.staleResultCount} uncovered=${diagnostics.visibleUncoveredTileCount} fallbackVisible=${diagnostics.visibleFallbackTileCount} exactMiss=${diagnostics.visibleExactMissTileCount} skipped=${skippedTiles.size} stale=${staleTiles.size} interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} historyRenderScaleBucket=${state.historyRenderScaleBucket ?: state.renderScaleBucket ?: state.viewportTransform.safeScale} stableRenderScaleBucket=${state.renderScaleBucket} viewportRect=${state.viewportRect}"
+            "historyFrameSummary: frame=${state.historyFrameId} mode=${presentationMode.logName} visible=${visibleTiles.size} range=${visibleTiles.tileRangeSummary()} ink=${diagnostics.visibleInkTileCount} empty=${diagnostics.visibleEmptyTileCount} renderedCurrent=${diagnostics.renderedCurrentCount} exactHit=${diagnostics.exactHitCount} fallback075=${diagnostics.fallback075Count} fallback05=${diagnostics.fallback05Count} cacheMissSkip=${diagnostics.cacheMissSkipCount} staleResults=${diagnostics.staleResultCount} uncovered=${diagnostics.visibleUncoveredTileCount} fallbackVisible=${diagnostics.visibleFallbackTileCount} exactMiss=${diagnostics.visibleExactMissTileCount} skipped=${skippedTiles.size} stale=${staleTiles.size} interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} newTileRendersSuppressed=${state.shouldSuppressNewHistoryTileRenders()} historyRenderScaleBucket=${state.historyRenderScaleBucket ?: state.renderScaleBucket ?: state.viewportTransform.safeScale} stableRenderScaleBucket=${state.renderScaleBucket} viewportRect=${state.viewportRect}"
         )
         historyTileExperimentLog {
             "historyTileCacheByTier: frame=${state.historyFrameId} cacheByTier=${cacheTierSummary()} cacheByScale=${cacheScaleSummary()} cacheBytesByTier=${cacheTierBytesSummary()} bytes=${cache.size() * 1024L}/${cache.maxSize() * 1024L}"

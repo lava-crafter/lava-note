@@ -122,16 +122,23 @@ data class HistoryTileFrameDiagnostics(
     val viewportRect: RectF?,
     val fallback075Count: Int = 0,
     val fallback05Count: Int = 0,
+    /** Legacy diagnostic retained for log compatibility; zoom-time tile patching is disabled. */
     val zoomPatchBudgetUsed: Int = 0,
     val visiblePageIds: Set<Long> = emptySet(),
     /** Visible tiles currently drawn from a stale or lower-scale fallback rather than exact high quality. */
     val nonExactTileCount: Int = 0,
+    /** Visible planned tiles whose current padded ink region contains renderable strokes. */
+    val visibleInkTileCount: Int = 0,
+    /** Visible planned tiles that are current and contain no renderable ink. */
+    val visibleEmptyTileCount: Int = 0,
     /** Visible ink tiles with no exact or fallback bitmap available in this frame. */
     val visibleUncoveredTileCount: Int = 0,
     /** Visible ink tiles drawn from a fallback bitmap. */
     val visibleFallbackTileCount: Int = 0,
     /** Visible ink tiles still missing an exact bitmap for the requested scale. */
     val visibleExactMissTileCount: Int = 0,
+    /** True when the current render state forbids producing any new history tile bitmap. */
+    val newTileRendersSuppressed: Boolean = false,
 )
 
 data class HistoryTileAppendMutation(

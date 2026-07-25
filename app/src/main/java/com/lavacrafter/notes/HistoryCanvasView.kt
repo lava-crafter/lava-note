@@ -1098,7 +1098,7 @@ class HistoryCanvasView : View {
             }
         }
         val line2 = if (diagnostics != null) {
-            "tiles ${diagnostics.visibleTileRange} hi=${diagnostics.renderedCurrentCount + diagnostics.exactHitCount} fb=${diagnostics.fallback075Count + diagnostics.fallback05Count} miss=${diagnostics.cacheMissSkipCount} p=${diagnostics.zoomPatchBudgetUsed} stale=${diagnostics.staleResultCount}"
+            "tiles ${diagnostics.visibleTileRange} ink=${diagnostics.visibleInkTileCount} empty=${diagnostics.visibleEmptyTileCount} hi=${diagnostics.renderedCurrentCount + diagnostics.exactHitCount} fb=${diagnostics.fallback075Count + diagnostics.fallback05Count} miss=${diagnostics.cacheMissSkipCount} block=${diagnostics.newTileRendersSuppressed} stale=${diagnostics.staleResultCount}"
         } else {
             "tiles pending"
         }

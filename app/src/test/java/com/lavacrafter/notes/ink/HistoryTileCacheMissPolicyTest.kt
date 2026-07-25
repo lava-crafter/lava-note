@@ -42,6 +42,25 @@ class HistoryTileCacheMissPolicyTest {
     }
 
     @Test
+    fun zoomSuppressionOverridesInteractiveMissRenderPermission() {
+        val scaleUnsettledState = renderState(
+            isInteracting = true,
+            allowInteractiveTileMissRenders = true,
+            viewportScaleUnsettled = true,
+        )
+        val zoomOutState = renderState(
+            isInteracting = true,
+            allowInteractiveTileMissRenders = true,
+            pdfZoomingOutActive = true,
+        )
+
+        assertTrue(scaleUnsettledState.shouldSuppressNewHistoryTileRenders())
+        assertTrue(scaleUnsettledState.shouldUseCachedHistoryTilesOnly())
+        assertTrue(zoomOutState.shouldSuppressNewHistoryTileRenders())
+        assertTrue(zoomOutState.shouldUseCachedHistoryTilesOnly())
+    }
+
+    @Test
     fun visibleHistoryContentRectsUseVisiblePageBoundsWhenAvailable() {
         val state = renderState(
             viewportRect = RectF(0f, 5f, 4f, 9f),
