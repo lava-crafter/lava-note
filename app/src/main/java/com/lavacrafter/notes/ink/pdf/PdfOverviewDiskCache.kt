@@ -22,7 +22,9 @@ import kotlin.math.min
 /** Reconstructible, source-revision keyed low-resolution safety net. */
 internal class PdfOverviewDiskCache private constructor(context: Context) {
     private val applicationContext = context.applicationContext
-    private val root = File(applicationContext.cacheDir, "pdf-overview-v1")
+    // Reconstructible cache only: changing the namespace invalidates old raster
+    // output without migrating or touching source PDFs/workspace data.
+    private val root = File(applicationContext.cacheDir, "pdf-overview-v$PDF_BITMAP_CACHE_VERSION")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val warmingSources = ConcurrentHashMap.newKeySet<PdfSourceRevision>()
     private val completedSources = ConcurrentHashMap.newKeySet<PdfSourceRevision>()

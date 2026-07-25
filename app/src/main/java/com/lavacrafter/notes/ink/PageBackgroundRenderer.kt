@@ -303,8 +303,13 @@ class PageBackgroundRenderer(context: Context) {
         val noteId = state.noteId ?: return
         val scale = PdfQualityScalePolicy.scaleFor(quality, state.viewportTransform.safeScale)
         var submitted = 0
+        val totalSubmissionLimit = if (quality == PdfRenderQuality.HIGH) {
+            limit * pageIndices.size.coerceAtLeast(1)
+        } else {
+            limit
+        }
         pageIndices.forEach { pageIndex ->
-            if (submitted >= limit) return
+            if (submitted >= totalSubmissionLimit) return
             val data = resolvePageRequestData(state, pageIndex) ?: return@forEach
             val visibleDocument = RectF(data.pageRectDocument)
             if (!visibleDocument.intersect(viewport)) return@forEach
@@ -333,8 +338,10 @@ class PageBackgroundRenderer(context: Context) {
             } else {
                 null
             }
-            val renderScale = workingSet?.let { bucketRenderScaleDown(it.renderScale) } ?: scale
-            val targetScale = workingSet?.targetScale
+            val pageSubmissionLimit = minOf(limit, workingSet?.maxTileSubmissionsPerPass ?: limit)
+            var pageSubmitted = 0
+            val renderScale = workingSet?.actualScale ?: scale
+            val targetScale = workingSet?.requiredScale
                 ?: if (quality == PdfRenderQuality.HIGH) scale else PdfRenderScalePolicy.targetScale(state.viewportTransform.safeScale)
             val tileSize = workingSet?.tileSizePx ?: 512
             visibleRectTiles(data.pageRectLocal, visibleLocal, renderScale, tileSize)
@@ -344,7 +351,7 @@ class PageBackgroundRenderer(context: Context) {
                     dx * dx + dy * dy
                 }
                 .forEach tileLoop@ { tile ->
-                    if (submitted >= limit) return@tileLoop
+                    if (submitted >= totalSubmissionLimit || pageSubmitted >= pageSubmissionLimit) return@tileLoop
                     val request = buildRenderRequest(
                         canvasPageIndex = pageIndex,
                         noteId = noteId,
@@ -364,7 +371,10 @@ class PageBackgroundRenderer(context: Context) {
                     if (quality == PdfRenderQuality.NEAR_HIGH &&
                         !coordinator.shouldAdmitMotionRefinement(request, state.pdfMotion.pagesPerSecond)
                     ) return@tileLoop
-                    if (coordinator.requestSnapshot(request).status == PdfSnapshotRequestStatus.ENQUEUED) submitted++
+                    if (coordinator.requestSnapshot(request).status == PdfSnapshotRequestStatus.ENQUEUED) {
+                        submitted++
+                        pageSubmitted++
+                    }
                 }
         }
     }
@@ -540,7 +550,7 @@ class PageBackgroundRenderer(context: Context) {
             pageRect = pageRect,
             visibleRect = visibleRect,
         )
-        val resolvedHighQualityScale = bucketRenderScaleDown(workingSet.renderScale)
+        val resolvedHighQualityScale = workingSet.actualScale
 
         val renderRequest = buildRenderRequest(
             canvasPageIndex = pageIndex,
@@ -552,7 +562,7 @@ class PageBackgroundRenderer(context: Context) {
             pageRect = pageRect,
             visibleRect = visibleRect,
             renderScale = resolvedHighQualityScale,
-            targetScale = workingSet.targetScale,
+            targetScale = workingSet.requiredScale,
         ) ?: return
         if (!renderRequest.visible && !renderRequest.nearVisible) {
             return
@@ -601,8 +611,8 @@ class PageBackgroundRenderer(context: Context) {
             sourcePageIndex = pageContent.sourcePageIndex,
             canvasPageIndex = pageIndex,
             visibleRect = visibleRect,
-            scaleBucket = renderRequest.scaleBucket,
-            targetScaleBucket = renderRequest.targetScaleBucket,
+            actualScaleBucket = renderRequest.actualScaleBucket,
+            requiredScaleBucket = renderRequest.requiredScaleBucket,
             tileSizePx = workingSet.tileSizePx,
             viewportId = state.pdfViewportId,
             viewportGeneration = state.viewportGeneration,
@@ -628,8 +638,8 @@ class PageBackgroundRenderer(context: Context) {
         sourcePageIndex: Int,
         canvasPageIndex: Int,
         visibleRect: RectF,
-        scaleBucket: Float,
-        targetScaleBucket: Float,
+        actualScaleBucket: Float,
+        requiredScaleBucket: Float,
         tileSizePx: Int,
         viewportId: Long,
         viewportGeneration: Long,
@@ -640,7 +650,10 @@ class PageBackgroundRenderer(context: Context) {
         onCacheMissDeferred: (() -> Unit)?,
         onPdfHighQualityCatchUpNeeded: ((Long) -> Unit)?,
     ) {
-        val tileRects = prioritizeHighQualityTiles(visibleRectTiles(pageRect, visibleRect, scaleBucket, tileSizePx), visibleRect)
+        val tileRects = prioritizeHighQualityTiles(
+            visibleRectTiles(pageRect, visibleRect, actualScaleBucket, tileSizePx),
+            visibleRect,
+        )
         val highQualityRequests = tileRects.mapNotNull { tileRect ->
             buildRenderRequest(
                 noteId = noteId,
@@ -651,8 +664,8 @@ class PageBackgroundRenderer(context: Context) {
                 canvasPageIndex = canvasPageIndex,
                 pageRect = pageRect,
                 visibleRect = tileRect,
-                renderScale = scaleBucket,
-                targetScale = targetScaleBucket,
+                renderScale = actualScaleBucket,
+                targetScale = requiredScaleBucket,
             )
         }
         val visiblePageLocal = PdfPageTileRect(
@@ -714,7 +727,7 @@ class PageBackgroundRenderer(context: Context) {
                     viewportId = viewportId,
                     policy = policy,
                     isFastScrolling = isFastScrolling,
-                    displayScale = targetScaleBucket,
+                    displayScale = requiredScaleBucket,
                 )
             }
             if (fallbackResolution.snapshot != null) {
@@ -734,7 +747,7 @@ class PageBackgroundRenderer(context: Context) {
             }
             drawNearHighQualityCoverage(
                 canvas, pageRect, visibleRect, coordinator, noteId, sourcePath, sourceFile,
-                sourcePageIndex, canvasPageIndex, viewportId, targetScaleBucket,
+                sourcePageIndex, canvasPageIndex, viewportId, requiredScaleBucket,
             )
             val presentedHighKeys = drawHighQualityCoverage(
                 initialPresentationCoverage.coveredRegions,
@@ -761,7 +774,7 @@ class PageBackgroundRenderer(context: Context) {
                 sourcePageIndex = sourcePageIndex,
                 sourceFile = sourceFile,
                 sceneGeneration = sceneGeneration,
-                scaleBucket = scaleBucket,
+                scaleBucket = actualScaleBucket,
                 visiblePageLocal = visiblePageLocal,
                 coverage = listOf(initialPresentationCoverage),
                 fallbackResolution = fallbackResolution,
@@ -793,8 +806,8 @@ class PageBackgroundRenderer(context: Context) {
                 cacheMissDeferred = deferredCacheMissTriggered,
                 viewportGeneration = viewportGeneration,
                 historyFrameId = historyFrameId,
-                targetScale = targetScaleBucket,
-                effectiveScale = scaleBucket,
+                targetScale = requiredScaleBucket,
+                effectiveScale = actualScaleBucket,
             )
             return
         }
@@ -813,7 +826,7 @@ class PageBackgroundRenderer(context: Context) {
                 viewportId = viewportId,
                 policy = policy,
                 isFastScrolling = isFastScrolling,
-                displayScale = targetScaleBucket,
+                displayScale = requiredScaleBucket,
             )
         }
         if (fallbackResolution.snapshot != null) {
@@ -851,7 +864,7 @@ class PageBackgroundRenderer(context: Context) {
         val finalPresentationCoverage = presentationCoverage()
         drawNearHighQualityCoverage(
             canvas, pageRect, visibleRect, coordinator, noteId, sourcePath, sourceFile,
-            sourcePageIndex, canvasPageIndex, viewportId, targetScaleBucket,
+            sourcePageIndex, canvasPageIndex, viewportId, requiredScaleBucket,
         )
         val presentedHighKeys = drawHighQualityCoverage(
             finalPresentationCoverage.coveredRegions,
@@ -875,7 +888,7 @@ class PageBackgroundRenderer(context: Context) {
             sourcePageIndex = sourcePageIndex,
             sourceFile = sourceFile,
             sceneGeneration = sceneGeneration,
-            scaleBucket = scaleBucket,
+            scaleBucket = actualScaleBucket,
             visiblePageLocal = visiblePageLocal,
             coverage = listOf(finalPresentationCoverage),
             fallbackResolution = fallbackResolution,
@@ -903,8 +916,8 @@ class PageBackgroundRenderer(context: Context) {
             cacheMissDeferred = deferredCacheMissTriggered,
             viewportGeneration = viewportGeneration,
             historyFrameId = historyFrameId,
-            targetScale = targetScaleBucket,
-            effectiveScale = scaleBucket,
+            targetScale = requiredScaleBucket,
+            effectiveScale = actualScaleBucket,
         )
     }
 
@@ -1527,7 +1540,7 @@ class PageBackgroundRenderer(context: Context) {
             heightPx = heightPx,
             quality = quality,
             scaleBucket = renderScale,
-            targetScaleBucket = targetScale,
+            requiredScaleBucket = targetScale,
             visible = visible,
             nearVisible = true,
             requestClass = requestClass,
@@ -1728,11 +1741,6 @@ class PageBackgroundRenderer(context: Context) {
             canvas.drawLine(pageRect.left, y, pageRect.right, y, templatePaint)
             y += spacing
         }
-    }
-
-    private fun bucketRenderScaleDown(scale: Float): Float {
-        return (floor(scale.coerceAtLeast(0.001f) / RENDER_SCALE_STEP) * RENDER_SCALE_STEP)
-            .coerceAtLeast(0.5f)
     }
 
     private fun prioritizeHighQualityTiles(tileRects: List<RectF>, visibleRect: RectF): List<RectF> {

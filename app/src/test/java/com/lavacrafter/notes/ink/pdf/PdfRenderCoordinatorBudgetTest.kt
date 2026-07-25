@@ -26,7 +26,7 @@ class PdfRenderCoordinatorBudgetTest {
 
 
     @Test
-    fun highZoomWorkingSetReducesEffectiveScaleToFitBudgetShare() {
+    fun highZoomWorkingSetUsesSmallerTilesWithoutReducingRequiredScale() {
         val result = PdfViewportWorkingSetPolicy.resolve(
             visiblePageLocal = PdfPageTileRect(0f, 0f, 1600f, 2560f),
             pageWidthPoints = 1600f,
@@ -37,11 +37,12 @@ class PdfRenderCoordinatorBudgetTest {
             activeViewportCount = 1,
         )
 
-        assertTrue(result.tileSizePx in setOf(1024, 768, 512, 256))
-        assertEquals(4f, result.targetScale, 0f)
-        assertTrue(result.renderScale < result.targetScale)
-        assertTrue(result.estimatedBytes <= (40L * 1024L * 1024L / 2L * 0.95f).toLong() + 256L * 256L * 4L)
-        assertTrue(!result.exceedsBudgetShare)
+        assertTrue(result.tileSizePx in setOf(1024, 768, 512, 384, 256, 192, 128))
+        assertEquals(4f, result.requiredScale, 0f)
+        assertEquals(4f, result.actualScale, 0f)
+        assertTrue(result.tileSizePx < PdfPageTilePlanner.DEFAULT_TILE_SIZE_PX)
+        assertTrue(result.maxTileSubmissionsPerPass < 6)
+        assertTrue(result.exceedsBudgetShare)
     }
 
     @Test
@@ -56,13 +57,13 @@ class PdfRenderCoordinatorBudgetTest {
             activeViewportCount = 1,
         )
 
-        assertEquals(2f, result.targetScale, 0f)
-        assertEquals(2f, result.renderScale, 0f)
+        assertEquals(2f, result.requiredScale, 0f)
+        assertEquals(2f, result.actualScale, 0f)
         assertTrue(!result.exceedsBudgetShare)
     }
 
     @Test
-    fun extremeBudgetCanReduceEffectiveScaleToHalf() {
+    fun extremeBudgetKeepsRequiredAndActualScale() {
         val result = PdfViewportWorkingSetPolicy.resolve(
             visiblePageLocal = PdfPageTileRect(0f, 0f, 350f, 350f),
             pageWidthPoints = 350f,
@@ -73,8 +74,33 @@ class PdfRenderCoordinatorBudgetTest {
             activeViewportCount = 1,
         )
 
-        assertEquals(0.5f, result.renderScale, 0f)
-        assertTrue(!result.exceedsBudgetShare)
+        assertEquals(0.75f, result.requiredScale, 0f)
+        assertEquals(0.75f, result.actualScale, 0f)
+        assertTrue(result.maxTileSubmissionsPerPass < 6)
+        assertTrue(result.exceedsBudgetShare)
+    }
+
+    @Test
+    fun fourGbDeviceBudgetNeverLowersRequiredScale() {
+        val processBudget = com.lavacrafter.notes.ink.RenderMemoryCoordinator.resolveBudget(memoryClassMb = 4096)
+        val pdfBudget = PdfRenderQueuePolicy.resolveCacheBudgetConfig(
+            memoryClassMb = 4096,
+            totalBudgetOverrideBytes = processBudget.pdfCacheBytes,
+        )
+
+        val result = PdfViewportWorkingSetPolicy.resolve(
+            visiblePageLocal = PdfPageTileRect(0f, 0f, 500f, 800f),
+            pageWidthPoints = 600f,
+            pageHeightPoints = 900f,
+            requestedRenderScale = 10f,
+            highQualityBudgetBytes = pdfBudget.highQualityBudgetBytes,
+            visiblePageCount = 2,
+            activeViewportCount = 2,
+        )
+
+        assertEquals(10f, result.requiredScale, 0f)
+        assertEquals(10f, result.actualScale, 0f)
+        assertTrue(result.tileSizePx in setOf(1024, 768, 512, 384, 256, 192, 128))
     }
 
     @Test

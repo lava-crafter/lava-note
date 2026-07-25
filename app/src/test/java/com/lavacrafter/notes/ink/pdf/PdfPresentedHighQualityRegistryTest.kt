@@ -85,8 +85,26 @@ class PdfPresentedHighQualityRegistryTest {
         assertEquals(setOf(oldRequest, retained), handoff.retainedPresentedKeys)
         assertEquals(setOf(oldRequest, retained), handoff.keys)
         assertEquals(setOf(current), converged.currentRequestKeys)
-        assertEquals(setOf(retained), converged.retainedPresentedKeys)
-        assertEquals(setOf(current, retained), converged.keys)
+        assertEquals(setOf(oldRequest, retained), converged.retainedPresentedKeys)
+        assertEquals(setOf(oldRequest, current, retained), converged.keys)
+
+        val nextFrame = PdfHighQualityProtectionPolicy.protect(
+            previous = converged,
+            noteId = 7L,
+            generation = 11L,
+            frameId = 42L,
+            requestKeys = setOf(current),
+            retainedPresentedKeys = setOf(retained),
+        )
+        val afterGrace = PdfHighQualityProtectionPolicy.protect(
+            previous = nextFrame,
+            noteId = 7L,
+            generation = 11L,
+            frameId = 43L,
+            requestKeys = setOf(current),
+            retainedPresentedKeys = setOf(retained),
+        )
+        assertEquals(setOf(current, retained), afterGrace.keys)
     }
 
     @Test

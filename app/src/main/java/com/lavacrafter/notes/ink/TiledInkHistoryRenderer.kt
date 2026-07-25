@@ -36,6 +36,7 @@ import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -270,6 +271,7 @@ class TiledInkHistoryRenderer(
     private val retiredDisplayBitmaps = RetiredDisplayBitmapQueue()
     private var activeProtectedDisplayBitmapRefs: IdentityHashMap<Bitmap, Int>? = null
     private var deferredProtectedDisplayBitmapReleases: IdentityHashMap<Bitmap, DeferredDisplayBitmapRelease>? = null
+    private val deferredProtectedDisplayBitmapBytes = AtomicLong(0L)
     private var presentationRenderFrameId = 0L
     private val latestTileKeyByFallbackKey = LinkedHashMap<TileFallbackKey, TileKey>()
     private val cache = PriorityTileSnapshotCache(
@@ -1175,6 +1177,16 @@ class TiledInkHistoryRenderer(
     }
 
     override fun cacheRevision(): Long = cacheMutationRevision
+
+    override fun residentBitmapBytes(): Long {
+        val cacheBytes = synchronized(cache) {
+            cache.snapshot().values.sumOf { snapshot ->
+                if (snapshot.bitmap.isRecycled) 0L else snapshot.bitmap.allocationByteCount.toLong()
+            }
+        }
+        return cacheBytes + scratchBitmapPool.currentSizeBytes() + retiredDisplayBitmaps.residentBytes() +
+            deferredProtectedDisplayBitmapBytes.get()
+    }
 
     override fun clearCache() {
         pendingPrefetchWork = false
@@ -2707,10 +2719,13 @@ class TiledInkHistoryRenderer(
     private fun recycleDisplayBitmap(bitmap: Bitmap, reason: String) {
         val activeRefs = activeProtectedDisplayBitmapRefs
         if (activeRefs != null && activeRefs.containsKey(bitmap)) {
-            deferredProtectedDisplayBitmapReleases?.put(
+            val previous = deferredProtectedDisplayBitmapReleases?.put(
                 bitmap,
                 DeferredDisplayBitmapRelease(bitmap = bitmap, reason = reason),
             )
+            if (previous == null) {
+                deferredProtectedDisplayBitmapBytes.addAndGet(bitmap.allocationByteCount.toLong())
+            }
             historyTileExperimentLog {
                 "historyTileRenderPassProtection: action=deferRelease mode=${presentationMode.logName} reason=$reason bitmap=${bitmapSummary(bitmap)} bitmapFp=${bitmapFingerprint(bitmap)} protectedRefs=${activeRefs[bitmap]}"
             }
@@ -2753,6 +2768,7 @@ class TiledInkHistoryRenderer(
         val protectedBitmapCount = activeProtectedDisplayBitmapRefs?.size ?: 0
         activeProtectedDisplayBitmapRefs = null
         deferredProtectedDisplayBitmapReleases = null
+        deferredProtectedDisplayBitmapBytes.set(0L)
         deferredReleases.forEach { release ->
             if (!release.bitmap.isRecycled) {
                 recycleDisplayBitmapNow(

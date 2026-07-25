@@ -673,11 +673,7 @@ class HistoryCanvasView : View {
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
         )
-        val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
-            effectiveInteracting = effectiveInteracting,
-            pdfZoomingOutActive = pdfZoomingOutActive,
-            viewportScaleUnsettled = viewportScaleUnsettled,
-        )
+        val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages()
         val pdfMotion = pdfViewportMotionTracker.resolve(
             viewportRect = viewportRect,
             pageLayout = pageLayout,
@@ -908,11 +904,7 @@ class HistoryCanvasView : View {
         val effectiveInteracting = isEffectivelyInteracting()
         val pdfZoomingOutActive = isPdfZoomingOutActive()
         val viewportScaleUnsettled = isViewportScaleUnsettled()
-        val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
-            effectiveInteracting = effectiveInteracting,
-            pdfZoomingOutActive = pdfZoomingOutActive,
-            viewportScaleUnsettled = viewportScaleUnsettled,
-        )
+        val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages()
         val pdfMotion = pdfViewportMotionTracker.resolve(
             viewportRect = viewportRect,
             pageLayout = pageLayout,
@@ -1398,14 +1390,7 @@ class HistoryCanvasView : View {
         }
     }
 
-    private fun resolvePdfHighQualityAllowedPages(
-        effectiveInteracting: Boolean,
-        pdfZoomingOutActive: Boolean,
-        viewportScaleUnsettled: Boolean,
-    ): List<Int> {
-        if (pdfZoomingOutActive || viewportScaleUnsettled) {
-            return emptyList()
-        }
+    private fun resolvePdfHighQualityAllowedPages(): List<Int> {
         val layout = pageLayout ?: return emptyList()
         val currentViewportRect = viewportRect ?: return emptyList()
         val viewportCenterY = currentViewportRect.centerY()
@@ -1432,11 +1417,9 @@ class HistoryCanvasView : View {
                     .thenBy { it.centerOffset }
             )
             .map { it.pageIndex }
-        return if (effectiveInteracting || isFastScrolling) {
-            sortedVisiblePages.take(1)
-        } else {
-            sortedVisiblePages
-        }
+        // Motion policy controls when refinement is submitted, not whether a
+        // currently visible PDF page retains final required-scale demand.
+        return sortedVisiblePages
     }
 
     private fun logPdfRenderStateIfNeeded(

@@ -321,7 +321,7 @@ class HistoryCanvasViewTest {
     fun snapshotRenderStateAllowsAllVisiblePagesWhenStable() {
         val view = testHistoryCanvasView()
         val layout = PageLayout.build(
-            pageContents = emptyList(),
+            pageContents = pdfPageContents(5),
             defaultPageWidthPx = 100f,
             defaultPageHeightPx = 100f,
             pageGapPx = 10f,
@@ -337,10 +337,10 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun snapshotRenderStateLimitsHighQualityToCenterPageWhileInteracting() {
+    fun snapshotRenderStateKeepsFinalDemandForAllVisiblePagesWhileInteracting() {
         val view = testHistoryCanvasView()
         val layout = PageLayout.build(
-            pageContents = emptyList(),
+            pageContents = pdfPageContents(3),
             defaultPageWidthPx = 100f,
             defaultPageHeightPx = 100f,
             pageGapPx = 10f,
@@ -352,14 +352,14 @@ class HistoryCanvasViewTest {
         view.viewportRect = RectF(0f, 0f, 100f, 220f)
         view.setInteracting(true)
 
-        assertEquals(listOf(1), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
+        assertEquals(listOf(1, 0), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
     }
 
     @Test
-    fun snapshotRenderStateDisablesHighQualityPagesWhenScaleUnsettled() {
+    fun snapshotRenderStateKeepsFinalDemandForAllVisiblePagesWhenScaleUnsettled() {
         val view = testHistoryCanvasView()
         val layout = PageLayout.build(
-            pageContents = emptyList(),
+            pageContents = pdfPageContents(3),
             defaultPageWidthPx = 100f,
             defaultPageHeightPx = 100f,
             pageGapPx = 10f,
@@ -372,7 +372,7 @@ class HistoryCanvasViewTest {
         view.setViewportTransform(CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f))
         setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
 
-        assertEquals(emptyList<Int>(), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
+        assertEquals(listOf(1, 0), view.snapshotRenderState()?.pdfHighQualityAllowedPages)
     }
 
 
@@ -728,6 +728,17 @@ class HistoryCanvasViewTest {
         val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
         unsafeField.isAccessible = true
         return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
+    }
+
+    private fun pdfPageContents(count: Int): List<PageContentData> = (0 until count).map { pageIndex ->
+        PageContentData(
+            pageIndex = pageIndex,
+            type = PageContentType.PDF,
+            sourcePath = "doc.pdf",
+            sourcePageIndex = pageIndex,
+            sourcePageWidth = 100f,
+            sourcePageHeight = 100f,
+        )
     }
 
     private class RecordingCanvas(

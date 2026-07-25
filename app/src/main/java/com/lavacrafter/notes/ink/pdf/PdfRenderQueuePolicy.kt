@@ -25,6 +25,71 @@ internal data class PdfCacheBudgetConfig(
     val isHighMemoryDevice: Boolean,
 )
 
+internal data class PdfCachedSnapshotMetadata(
+    val requestClass: PdfRenderRequestClass,
+    val visible: Boolean,
+    val nearVisible: Boolean,
+    val viewportId: Long = 0L,
+    val generation: Long = 0L,
+) {
+    val speculative: Boolean
+        get() = requestClass == PdfRenderRequestClass.NEARBY_PREFETCH
+}
+
+internal data class PdfProcessMemoryUsage(
+    val pdfResidentBytes: Long,
+    val inFlightBytes: Long,
+    val retiredPdfBytes: Long,
+    val historyBytes: Long,
+) {
+    val totalBytes: Long
+        get() = listOf(pdfResidentBytes, inFlightBytes, retiredPdfBytes, historyBytes)
+            .fold(0L) { total, bytes ->
+                if (bytes < 0L || total > Long.MAX_VALUE - bytes) Long.MAX_VALUE else total + bytes
+            }
+}
+
+/** Pure retention, hard-ceiling, and pressure-concurrency decisions. */
+internal object PdfRenderMemoryPolicy {
+    private const val PRESSURE_CONCURRENCY_RATIO = 0.75
+
+    fun retentionRank(metadata: PdfCachedSnapshotMetadata?, visibleLease: Boolean): Int = when {
+        visibleLease -> 4
+        metadata?.visible == true -> 3
+        metadata?.requestClass == PdfRenderRequestClass.IDLE_GUARD_BAND -> 1
+        metadata?.speculative == true -> 0
+        else -> 2
+    }
+
+    fun canReserve(
+        usage: PdfProcessMemoryUsage,
+        incomingBytes: Long,
+        hardCeilingBytes: Long,
+    ): Boolean {
+        if (incomingBytes < 0L || hardCeilingBytes < 0L) return false
+        val current = usage.totalBytes
+        return current <= hardCeilingBytes && incomingBytes <= hardCeilingBytes - current
+    }
+
+    fun canAdmitVisibleHighOverSoftBudget(
+        currentHighBytes: Long,
+        incomingBytes: Long,
+        highSoftBudgetBytes: Long,
+        usageBeforeIncoming: PdfProcessMemoryUsage,
+        hardCeilingBytes: Long,
+    ): Boolean {
+        if (currentHighBytes < 0L || incomingBytes < 0L || highSoftBudgetBytes < 0L) return false
+        val exceedsSoftBudget = currentHighBytes > highSoftBudgetBytes ||
+            incomingBytes > highSoftBudgetBytes - currentHighBytes.coerceAtMost(highSoftBudgetBytes)
+        return exceedsSoftBudget && canReserve(usageBeforeIncoming, incomingBytes, hardCeilingBytes)
+    }
+
+    fun maxActiveRenders(usage: PdfProcessMemoryUsage, hardCeilingBytes: Long): Int {
+        if (hardCeilingBytes <= 0L) return 1
+        return if (usage.totalBytes.toDouble() / hardCeilingBytes >= PRESSURE_CONCURRENCY_RATIO) 1 else 2
+    }
+}
+
 /** Pure cache-budget and queue decisions; Pdfium execution remains in the coordinator. */
 internal object PdfRenderQueuePolicy {
     private const val DEFAULT_CACHE_BUDGET_DIVISOR = 4

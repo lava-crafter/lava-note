@@ -75,6 +75,8 @@ internal data class PdfProtectedHighQualityViewport(
     val frameId: Long,
     val currentRequestKeys: Set<PdfBitmapCacheKey>,
     val retainedPresentedKeys: Set<PdfBitmapCacheKey>,
+    val lastSeenFrameByKey: Map<PdfBitmapCacheKey, Long> =
+        (currentRequestKeys + retainedPresentedKeys).associateWith { frameId },
 ) {
     /** All keys protected from ordinary eviction; the categories remain distinct for replacement. */
     val keys: Set<PdfBitmapCacheKey>
@@ -102,6 +104,9 @@ internal object PdfHighQualityProtectionPolicy {
                 ?.keys
                 ?.let { filterKeys(it, noteId) }
                 .orEmpty(),
+            // Frame IDs may reset when a viewport is recreated. The retained keys
+            // receive one explicit handoff frame below; do not carry old IDs.
+            lastSeenFrameByKey = emptyMap(),
         )
     }
 
@@ -115,17 +120,50 @@ internal object PdfHighQualityProtectionPolicy {
     ): PdfProtectedHighQualityViewport {
         val current = filterKeys(requestKeys, noteId)
         val retained = filterKeys(retainedPresentedKeys, noteId) - current
-        if (previous == null || previous.noteId != noteId || previous.generation != generation ||
-            previous.frameId != frameId
-        ) {
-            // A new frame replaces generation-handoff grace keys. Calls for
-            // additional pages in this frame are unioned below by category.
+        if (previous == null || previous.noteId != noteId || previous.generation != generation) {
             return PdfProtectedHighQualityViewport(noteId, generation, frameId, current, retained)
         }
+        if (previous.frameId == Long.MIN_VALUE) {
+            return PdfProtectedHighQualityViewport(
+                noteId = noteId,
+                generation = generation,
+                frameId = frameId,
+                currentRequestKeys = current,
+                retainedPresentedKeys = (previous.keys + retained) - current,
+                lastSeenFrameByKey = (current + retained).associateWith { frameId },
+            )
+        }
+        if (previous.frameId != frameId) {
+            // Keep keys seen in the immediately preceding frame until every visible
+            // page has had a chance to renew its lease in this frame.
+            val graceKeys = previous.keys.filterTo(linkedSetOf()) { key ->
+                (previous.lastSeenFrameByKey[key] ?: Long.MIN_VALUE) >= frameId - 1L
+            }
+            val seen = previous.lastSeenFrameByKey
+                .filterKeys { it in graceKeys }
+                .toMutableMap()
+                .apply {
+                    current.forEach { this[it] = frameId }
+                    retained.forEach { this[it] = frameId }
+                }
+            return PdfProtectedHighQualityViewport(
+                noteId = noteId,
+                generation = generation,
+                frameId = frameId,
+                currentRequestKeys = current,
+                retainedPresentedKeys = (graceKeys + retained) - current,
+                lastSeenFrameByKey = seen,
+            )
+        }
         val mergedCurrent = previous.currentRequestKeys + current
+        val seen = previous.lastSeenFrameByKey.toMutableMap().apply {
+            current.forEach { this[it] = frameId }
+            retained.forEach { this[it] = frameId }
+        }
         return previous.copy(
             currentRequestKeys = mergedCurrent,
             retainedPresentedKeys = (previous.retainedPresentedKeys + retained) - mergedCurrent,
+            lastSeenFrameByKey = seen,
         )
     }
 

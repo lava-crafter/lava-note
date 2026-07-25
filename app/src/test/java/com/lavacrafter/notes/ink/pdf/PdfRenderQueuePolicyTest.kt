@@ -203,6 +203,69 @@ class PdfRenderQueuePolicyTest {
         assertTrue(PdfRenderQueuePolicy.matchesViewportCancellation(prefetch, 1L, 11L, includeForeground = false))
     }
 
+    @Test
+    fun visibleLeaseOutranksGuardBandAndDirectionalPrefetchRetention() {
+        val visible = PdfCachedSnapshotMetadata(
+            requestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+            visible = true,
+            nearVisible = true,
+        )
+        val guardBand = visible.copy(
+            requestClass = PdfRenderRequestClass.IDLE_GUARD_BAND,
+            visible = false,
+        )
+        val directionalPrefetch = visible.copy(
+            requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
+            visible = false,
+        )
+
+        assertTrue(PdfRenderMemoryPolicy.retentionRank(visible, visibleLease = true) > PdfRenderMemoryPolicy.retentionRank(guardBand, false))
+        assertTrue(PdfRenderMemoryPolicy.retentionRank(guardBand, false) > PdfRenderMemoryPolicy.retentionRank(directionalPrefetch, false))
+    }
+
+    @Test
+    fun protectedOldTileDoesNotBlockSmallerVisibleReplacementWithinHardCeiling() {
+        val usage = PdfProcessMemoryUsage(
+            pdfResidentBytes = 80L,
+            inFlightBytes = 0L,
+            retiredPdfBytes = 0L,
+            historyBytes = 10L,
+        )
+
+        assertTrue(
+            PdfRenderMemoryPolicy.canAdmitVisibleHighOverSoftBudget(
+                currentHighBytes = 80L,
+                incomingBytes = 10L,
+                highSoftBudgetBytes = 80L,
+                usageBeforeIncoming = usage,
+                hardCeilingBytes = 120L,
+            ),
+        )
+        assertFalse(
+            PdfRenderMemoryPolicy.canAdmitVisibleHighOverSoftBudget(
+                currentHighBytes = 80L,
+                incomingBytes = 31L,
+                highSoftBudgetBytes = 80L,
+                usageBeforeIncoming = usage,
+                hardCeilingBytes = 120L,
+            ),
+        )
+    }
+
+    @Test
+    fun hardCeilingIncludesInFlightRetiredAndHistoryBytes() {
+        val usage = PdfProcessMemoryUsage(
+            pdfResidentBytes = 40L,
+            inFlightBytes = 20L,
+            retiredPdfBytes = 10L,
+            historyBytes = 25L,
+        )
+
+        assertTrue(PdfRenderMemoryPolicy.canReserve(usage, incomingBytes = 5L, hardCeilingBytes = 100L))
+        assertFalse(PdfRenderMemoryPolicy.canReserve(usage, incomingBytes = 6L, hardCeilingBytes = 100L))
+        assertEquals(1, PdfRenderMemoryPolicy.maxActiveRenders(usage, hardCeilingBytes = 100L))
+    }
+
     private fun job(quality: PdfRenderQuality = PdfRenderQuality.LOW, priority: Int = 1, generation: Long = 0, distance: Float = 0f, directionBias: Int = 0, isWholePage: Boolean = false, visible: Boolean = true, viewportId: Long = 0L, requestClass: PdfRenderRequestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND) = PdfRenderJob(
         PdfRenderRequest(PdfPageIdentity(1L, "doc.pdf", 0), File("/tmp/doc.pdf"), canvasPageIndex = 0, widthPx = 1, heightPx = 1, quality = quality, scaleBucket = 1f, visible = visible, nearVisible = true, isWholePage = isWholePage, viewportId = viewportId, requestClass = requestClass),
         priority, generation, distance, directionBias, 0L,

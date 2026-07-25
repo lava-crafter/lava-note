@@ -8,12 +8,14 @@ internal class RetiredDisplayBitmapQueue {
     private data class Entry(val bitmap: Bitmap, val enqueuedRenderFrameId: Long)
     private val entries = ArrayDeque<Entry>()
 
-    val size: Int get() = entries.size
+    val size: Int @Synchronized get() = entries.size
 
+    @Synchronized
     fun enqueue(bitmap: Bitmap, enqueuedRenderFrameId: Long) {
         entries.addLast(Entry(bitmap, enqueuedRenderFrameId))
     }
 
+    @Synchronized
     fun drain(renderFrameId: Long, force: Boolean, minRenderFrameAge: Long): Int {
         var drainedCount = 0
         while (entries.isNotEmpty()) {
@@ -26,5 +28,10 @@ internal class RetiredDisplayBitmapQueue {
             }
         }
         return drainedCount
+    }
+
+    @Synchronized
+    fun residentBytes(): Long = entries.sumOf { entry ->
+        if (entry.bitmap.isRecycled) 0L else entry.bitmap.allocationByteCount.toLong()
     }
 }
