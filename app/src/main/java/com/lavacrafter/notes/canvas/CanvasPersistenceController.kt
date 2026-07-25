@@ -271,6 +271,13 @@ internal class CanvasPersistenceController(
     }
 
     private fun compactInternal(forceFinishActiveStroke: Boolean): Job? {
+        if (forceFinishActiveStroke && currentActiveStrokeId() != null) {
+            android.util.Log.w(
+                "CanvasScreen",
+                "compactInternal: deferring forced compaction while AndroidX owns an active stroke",
+            )
+            return null
+        }
         compactJobRef.get()?.takeIf { it.isActive }?.let { return it }
         if (!compactInFlight.compareAndSet(false, true)) {
             return compactJobRef.get()?.takeIf { it.isActive }

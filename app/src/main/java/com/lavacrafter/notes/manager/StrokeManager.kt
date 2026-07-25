@@ -360,13 +360,32 @@ class StrokeManager {
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = box?.let { RectF(it.xMin, it.yMin, it.xMax, it.yMax) }
         ensureNextIdAtLeast(strokeId + 1)
+        val resolvedPoints = if (points.isNotEmpty()) {
+            points
+        } else {
+            buildList(inkStroke.inputs.size) {
+                for (index in 0 until inkStroke.inputs.size) {
+                    val input = inkStroke.inputs[index]
+                    add(
+                        StrokePoint(
+                            x = input.x,
+                            y = input.y,
+                            pressure = input.pressure,
+                            elapsedTimeMillis = input.elapsedTimeMillis,
+                            tiltRadians = input.tiltRadians,
+                            orientationRadians = input.orientationRadians,
+                        )
+                    )
+                }
+            }
+        }
         return Stroke(
             id = strokeId,
             brush = brush,
             inkStroke = inkStroke,
             geomData = null,
             bounds = bounds,
-            points = points,
+            points = resolvedPoints,
             pageIndex = pageIndex,
             strokeUnitLengthCm = strokeUnitLengthCm,
             coordinateSpace = coordinateSpace,

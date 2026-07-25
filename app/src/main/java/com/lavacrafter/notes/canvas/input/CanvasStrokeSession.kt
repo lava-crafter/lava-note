@@ -30,6 +30,7 @@ internal class CanvasStrokeSession(
     val inProgressInkBrushes: MutableMap<InProgressStrokeId, Brush>,
     val committedInkIds: MutableMap<InProgressStrokeId, Boolean>,
     val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
+    val pendingInkStrokeMetadataByInkId: MutableMap<InProgressStrokeId, PendingInkStrokeMetadata>,
     val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
     val pendingShapeStrokes: MutableList<Stroke>,
     val shapeRecognitionScope: CoroutineScope,
@@ -81,6 +82,7 @@ internal class CanvasStrokeSession(
         inProgressInkBrushes = inProgressInkBrushes,
         committedInkIds = committedInkIds,
         pendingStrokesByInkId = pendingStrokesByInkId,
+        pendingInkStrokeMetadataByInkId = pendingInkStrokeMetadataByInkId,
         pendingFinishedInkIds = pendingFinishedInkIds,
         onCommitFinishedStroke = { stroke -> commitOrQueueFinishedStroke(stroke) },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
@@ -110,19 +112,10 @@ internal class CanvasStrokeSession(
         isSamsungSpenLike = isSamsungSpenLike,
         displayRefreshRate = displayRefreshRateProvider,
         currentBrush = currentBrushProvider,
-        postStrokeCorrectionEnabled = postStrokeCorrectionEnabledProvider,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
-        commitPendingStrokeOnce = { inkId, source -> commitPendingStrokeOnce(inkId, source) },
-        queueCommittedPendingStrokeHandoff = { inkView, inkId, cleanupEvent ->
-            queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent)
-        },
-        commitPendingStrokeAfterSdkUnavailable = { inkView, inkId, cleanupEvent ->
-            commitPendingStrokeAfterSdkUnavailable(inkView, inkId, cleanupEvent)
-        },
         commitAndDrainFinishedSdkStrokes = { inkView, finishedStrokes ->
             commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
         },
-        commitOrQueueFinishedStroke = { stroke -> commitOrQueueFinishedStroke(stroke) },
         onUpdateTouchNavigationTracking = touchNavigationController::updateTouchNavigationTracking,
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
@@ -131,8 +124,7 @@ internal class CanvasStrokeSession(
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,
         inProgressInkBrushes = inProgressInkBrushes,
-        committedInkIds = committedInkIds,
-        pendingStrokesByInkId = pendingStrokesByInkId,
+        pendingInkStrokeMetadataByInkId = pendingInkStrokeMetadataByInkId,
         pendingFinishedInkIds = pendingFinishedInkIds,
     )
 

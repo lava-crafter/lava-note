@@ -90,6 +90,34 @@ class CanvasPersistenceControllerTest {
         assertTrue(repository.appendMutationCalls.single().single().stroke?.id == 7)
     }
 
+    @Test
+    fun compactNowDefersWhileAndroidxStrokeIsActive() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        var finishCalls = 0
+        val controller = CanvasPersistenceController(
+            noteId = 1L,
+            persistenceScope = CoroutineScope(Dispatchers.Unconfined + Job()),
+            contentRepository = repository,
+            onPreviewPathUpdated = {},
+            currentBranchId = { "main" },
+            currentActiveStrokeId = { 42 },
+            finishActiveStrokeForCompaction = {
+                finishCalls += 1
+                null
+            },
+            snapshotCurrentStrokes = { emptyList() },
+            callbackDispatcher = dispatcher,
+            clock = dispatcher::currentTimeMillis,
+        )
+
+        val job = controller.compactNow()
+
+        assertEquals(null, job)
+        assertEquals(0, finishCalls)
+        assertTrue(repository.compactCalls.isEmpty())
+    }
+
     private fun controller(
         contentRepository: DocumentSource,
         callbackDispatcher: FakePersistenceCallbackDispatcher,

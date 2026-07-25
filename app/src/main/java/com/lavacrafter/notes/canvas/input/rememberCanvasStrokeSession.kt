@@ -71,6 +71,7 @@ internal fun rememberCanvasStrokeSession(
             inProgressInkBrushes = mutableStateMapOf(),
             committedInkIds = mutableStateMapOf(),
             pendingStrokesByInkId = mutableStateMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableStateMapOf(),
             pendingFinishedInkIds = mutableStateMapOf(),
             pendingShapeStrokes = mutableStateListOf(),
             shapeRecognitionScope = shapeRecognitionScope,
