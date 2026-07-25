@@ -363,20 +363,17 @@ class StrokeManager {
         val resolvedPoints = if (points.isNotEmpty()) {
             points
         } else {
-            buildList(inkStroke.inputs.size) {
-                for (index in 0 until inkStroke.inputs.size) {
-                    val input = inkStroke.inputs[index]
-                    add(
-                        StrokePoint(
-                            x = input.x,
-                            y = input.y,
-                            pressure = input.pressure,
-                            elapsedTimeMillis = input.elapsedTimeMillis,
-                            tiltRadians = input.tiltRadians,
-                            orientationRadians = input.orientationRadians,
-                        )
-                    )
-                }
+            val inputs = inkStroke.inputs
+            buildCompatibilityStrokePoints(inputs.size) { index ->
+                val input = inputs[index]
+                InputSample(
+                    x = input.x,
+                    y = input.y,
+                    pressure = input.pressure,
+                    elapsedTimeMillis = input.elapsedTimeMillis,
+                    tiltRadians = input.tiltRadians,
+                    orientationRadians = input.orientationRadians,
+                )
             }
         }
         return Stroke(
@@ -794,6 +791,23 @@ class StrokeManager {
             androidType == MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
             else -> InputToolType.UNKNOWN
         }
+    }
+}
+
+internal fun buildCompatibilityStrokePoints(
+    inputCount: Int,
+    inputAt: (Int) -> InputSample,
+): List<StrokePoint> {
+    return List(inputCount) { index ->
+        val input = inputAt(index)
+        StrokePoint(
+            x = input.x,
+            y = input.y,
+            pressure = input.pressure,
+            elapsedTimeMillis = input.elapsedTimeMillis,
+            tiltRadians = input.tiltRadians,
+            orientationRadians = input.orientationRadians,
+        )
     }
 }
 

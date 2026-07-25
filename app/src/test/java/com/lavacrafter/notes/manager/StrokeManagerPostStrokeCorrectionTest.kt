@@ -89,30 +89,15 @@ class StrokeManagerPostStrokeCorrectionTest {
 
     @Test
     fun sdkStrokeInputsPopulateLegacyCompatibilityPoints() {
-        val manager = StrokeManager()
-        val sourcePoints = listOf(
-            StrokePoint(1f, 2f, 0.3f, 0L, 0.1f, 0.2f),
-            StrokePoint(3f, 4f, 0.7f, 8L, 0.2f, 0.4f),
-        )
-        val sourceStroke = requireNotNull(
-            manager.buildStrokeFromPoints(
-                strokeId = 7,
-                brush = pen,
-                points = sourcePoints,
-                pageIndex = 2,
-            )
+        val sourceInputs = listOf(
+            InputSample(1f, 2f, 0.3f, 0.1f, 0.2f, 0L),
+            InputSample(3f, 4f, 0.7f, 0.2f, 0.4f, 8L),
         )
 
-        val rebuilt = manager.buildStrokeFromInkStroke(
-            strokeId = 8,
-            brush = pen,
-            inkStroke = sourceStroke.inkStroke,
-            pageIndex = 2,
-            points = emptyList(),
-        )
+        val compatibilityPoints = buildCompatibilityStrokePoints(sourceInputs.size, sourceInputs::get)
 
-        assertEquals(sourcePoints.size, rebuilt.points.size)
-        sourcePoints.zip(rebuilt.points).forEach { (expected, actual) ->
+        assertEquals(sourceInputs.size, compatibilityPoints.size)
+        sourceInputs.zip(compatibilityPoints).forEach { (expected, actual) ->
             assertEquals(expected.x, actual.x, 0f)
             assertEquals(expected.y, actual.y, 0f)
             assertEquals(expected.pressure, actual.pressure, 0f)

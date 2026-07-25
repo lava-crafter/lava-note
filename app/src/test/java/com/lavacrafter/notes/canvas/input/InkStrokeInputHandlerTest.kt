@@ -341,7 +341,7 @@ class InkStrokeInputHandlerTest {
         }
     }
 
-    private class RecordingInkBackend(
+    private inner class RecordingInkBackend(
         val inkId: InProgressStrokeId = InProgressStrokeId(),
         val finishedStrokes: LinkedHashMap<InProgressStrokeId, InkStroke> = linkedMapOf(),
     ) : InkInputBackend {

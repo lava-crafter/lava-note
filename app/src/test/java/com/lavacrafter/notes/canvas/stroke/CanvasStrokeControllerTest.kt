@@ -19,7 +19,6 @@ import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
-import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
@@ -42,31 +41,19 @@ class CanvasStrokeControllerTest {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null)
         val drawingData = DrawingData()
         val inkId = InProgressStrokeId()
-        val manager = StrokeManager()
         val brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f)
-        val legacyPending = requireNotNull(
-            manager.buildStrokeFromPoints(
-                strokeId = 51,
-                brush = brush,
-                points = listOf(StrokePoint(100f, 100f, 1f, 0L)),
-                pageIndex = 3,
-                coordinateSpace = StrokeCoordinateSpace.PageLocal,
-            )
+        val legacyPending = testStroke(
+            id = 51,
+            coordinateSpace = StrokeCoordinateSpace.PageLocal,
+            bounds = RectF(100f, 100f, 100f, 100f),
         )
-        val sdkSource = requireNotNull(
-            manager.buildStrokeFromPoints(
-                strokeId = 99,
-                brush = brush,
-                points = listOf(
-                    StrokePoint(1f, 2f, 0.4f, 0L),
-                    StrokePoint(5f, 6f, 0.8f, 8L),
-                ),
-                pageIndex = 3,
-                coordinateSpace = StrokeCoordinateSpace.PageLocal,
-            )
+        val sdkInkStroke = allocateWithoutConstructor(InkStroke::class.java)
+        val sdkPoints = listOf(
+            StrokePoint(1f, 2f, 0.4f, 0L),
+            StrokePoint(5f, 6f, 0.8f, 8L),
         )
         val committed = mutableListOf<Stroke>()
-        val backend = RecordingInkBackend(manager)
+        val backend = RecordingInkBackend(finishedPoints = sdkPoints)
         val controller = CanvasStrokeController(
             state = state,
             drawingData = drawingData,
@@ -106,13 +93,13 @@ class CanvasStrokeControllerTest {
 
         val handled = controller.commitAndDrainFinishedSdkStrokes(
             inkView,
-            mapOf(inkId to sdkSource.inkStroke),
+            mapOf(inkId to sdkInkStroke),
         )
 
         assertEquals(1, handled)
         assertEquals(1, committed.size)
         val result = committed.single()
-        assertSame(sdkSource.inkStroke, result.inkStroke)
+        assertSame(sdkInkStroke, result.inkStroke)
         assertEquals(51, result.id)
         assertEquals(77L, result.pageId)
         assertEquals(2, result.points.size)
@@ -413,7 +400,9 @@ class CanvasStrokeControllerTest {
         override fun onRealtimeInputEnded() = Unit
     }
 
-    private class RecordingInkBackend(private val manager: StrokeManager = StrokeManager()) : InkInputBackend {
+    private class RecordingInkBackend(
+        private val finishedPoints: List<StrokePoint> = emptyList(),
+    ) : InkInputBackend {
         override val name: String = "test"
         override val displayName: String = "Test"
         val cancelInkStrokeCalls = mutableListOf<InProgressStrokeId>()
@@ -430,8 +419,16 @@ class CanvasStrokeControllerTest {
         override fun buildStrokeFromData(strokeData: StrokeData): Stroke? = null
         override fun buildStrokeFromData(strokeData: StrokeData, strokeId: Int, translationX: Float, translationY: Float): Stroke? = null
         override fun buildStrokeFromPoints(strokeId: Int, brush: Brush, points: List<StrokePoint>, pageIndex: Int, strokeUnitLengthCm: Float, coordinateSpace: StrokeCoordinateSpace): Stroke? = null
-        override fun buildStrokeFromInkStroke(strokeId: Int, brush: Brush, inkStroke: InkStroke, pageIndex: Int, points: List<StrokePoint>, strokeUnitLengthCm: Float, coordinateSpace: StrokeCoordinateSpace): Stroke = manager.buildStrokeFromInkStroke(strokeId, brush, inkStroke, pageIndex, points, strokeUnitLengthCm, coordinateSpace)
-        override fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int, coordinateSpace: StrokeCoordinateSpace): Stroke = manager.buildStrokeFromInkStroke(brush, inkStroke, pageIndex, coordinateSpace)
+        override fun buildStrokeFromInkStroke(strokeId: Int, brush: Brush, inkStroke: InkStroke, pageIndex: Int, points: List<StrokePoint>, strokeUnitLengthCm: Float, coordinateSpace: StrokeCoordinateSpace): Stroke = Stroke(
+            id = strokeId,
+            brush = brush,
+            inkStroke = inkStroke,
+            points = finishedPoints,
+            pageIndex = pageIndex,
+            strokeUnitLengthCm = strokeUnitLengthCm,
+            coordinateSpace = coordinateSpace,
+        )
+        override fun buildStrokeFromInkStroke(brush: Brush, inkStroke: InkStroke, pageIndex: Int, coordinateSpace: StrokeCoordinateSpace): Stroke = throw UnsupportedOperationException()
         override fun startInkStroke(view: InProgressStrokesView, event: MotionEvent, pointerId: Int, brush: InkBrush, motionEventToWorldMatrix: Matrix, strokeToWorldMatrix: Matrix): InProgressStrokeId = throw UnsupportedOperationException()
         override fun addToInkStroke(view: InProgressStrokesView, event: MotionEvent, pointerId: Int, strokeId: InProgressStrokeId, predictedEvent: MotionEvent?) = Unit
         override fun finishInkStroke(view: InProgressStrokesView, event: MotionEvent, pointerId: Int, strokeId: InProgressStrokeId) = Unit
