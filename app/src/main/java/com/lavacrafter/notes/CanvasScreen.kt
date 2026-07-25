@@ -70,6 +70,7 @@ import com.lavacrafter.notes.canvas.input.handleViewportGestures
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
+import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
@@ -188,6 +189,7 @@ internal fun CanvasScreen(
     val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
     val strokeSessionRef = remember { AtomicReference<CanvasStrokeSession?>(null) }
+    val androidxInkCompletionTracker = remember(noteId) { AndroidxInkCompletionTracker() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -222,7 +224,7 @@ internal fun CanvasScreen(
         canvasPageGapPx = canvasPageGapPx,
         noteContentFileStore = noteContentFileStore,
         historyCanvasViewProvider = { historyCanvasViewRef.value },
-        finishActiveStrokeForCompaction = { strokeSessionRef.get()?.finishActiveStrokeForCompaction() },
+        completionTracker = androidxInkCompletionTracker,
         onPreviewPathUpdated = onPreviewPathUpdated,
         scope = scope,
         retainedDocumentState = retainedDocumentState,
@@ -566,10 +568,12 @@ internal fun CanvasScreen(
         inkBackend = inkBackend,
         touchNavigationController = touchNavigationController,
         shapeRecognitionScope = scope,
+        completionTracker = androidxInkCompletionTracker,
     )
     CanvasStrokeSessionReferenceEffect(
         strokeSessionRef = strokeSessionRef,
         strokeSession = strokeSession,
+        inProgressInkViewProvider = { inProgressViewRef.value },
     )
 
     val mathController = session.mathController

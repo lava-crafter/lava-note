@@ -23,11 +23,15 @@ import com.lavacrafter.notes.data.BranchNoteMutation
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal interface PersistenceCallbackDispatcher {
     fun postDelayed(runnable: Runnable, delayMs: Long)
@@ -54,8 +58,8 @@ internal class CanvasPersistenceController(
     private val onPreviewPathUpdated: (String?) -> Unit,
     private val currentBranchId: () -> String,
     private val currentActiveStrokeId: () -> Int?,
-    private val finishActiveStrokeForCompaction: () -> Stroke?,
     private val snapshotCurrentStrokes: () -> List<Stroke>,
+    private val completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
     private val callbackDispatcher: PersistenceCallbackDispatcher = MainThreadPersistenceCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
 ) {
@@ -65,6 +69,8 @@ internal class CanvasPersistenceController(
     private val persistenceQueue = PersistenceQueue(persistenceScope)
     private val compactInFlight = AtomicBoolean(false)
     private val compactJobRef = AtomicReference<Job?>(null)
+    private val requestedCompactJobRef = AtomicReference<Job?>(null)
+    private val documentMutationMutex = Mutex()
     private val schedulingLock = Any()
     private val pendingAppendMutations = ArrayList<BranchNoteMutation>()
     private val flushPendingAppendsRunnable = Runnable { flushPendingAppendMutations() }
@@ -84,6 +90,17 @@ internal class CanvasPersistenceController(
                     throw t
                 }
                 android.util.Log.e("CanvasScreen", "$label failed", t)
+            }
+        }
+    }
+
+    fun persistChangesAfterAndroidxInkCompletion(label: String, block: suspend () -> Unit): Job {
+        return persistenceScope.launch {
+            documentMutationMutex.withLock {
+                completionTracker.awaitMutationSafe()
+                flushPendingAppendMutations()
+                persistenceQueue.flush().join()
+                persistChanges(label, block).join()
             }
         }
     }
@@ -153,8 +170,13 @@ internal class CanvasPersistenceController(
     }
 
     suspend fun flushForBranchMutation() {
-        compactNow()?.join()
-        flush().join()
+        documentMutationMutex.withLock {
+            completionTracker.awaitMutationSafe()
+            flushPendingAppendMutations()
+            persistenceQueue.flush().join()
+            compactInternal()?.join()
+            persistenceQueue.flush().join()
+        }
     }
 
     fun compactNow(): Job? {
@@ -162,8 +184,20 @@ internal class CanvasPersistenceController(
         synchronized(schedulingLock) {
             autoCompactScheduled = false
         }
-        flushPendingAppendMutations()
-        return compactInternal(forceFinishActiveStroke = true)
+        requestedCompactJobRef.get()?.takeIf { it.isActive }?.let { return it }
+        val job = persistenceScope.launch {
+            documentMutationMutex.withLock {
+                completionTracker.awaitMutationSafe()
+                flushPendingAppendMutations()
+                persistenceQueue.flush().join()
+                compactInternal()?.join()
+            }
+        }
+        requestedCompactJobRef.set(job)
+        job.invokeOnCompletion {
+            requestedCompactJobRef.compareAndSet(job, null)
+        }
+        return job
     }
 
     private fun enqueueAppendMutations(mutations: List<BranchNoteMutation>) {
@@ -216,7 +250,11 @@ internal class CanvasPersistenceController(
             if (pendingOperationCount.get() < AUTO_COMPACT_THRESHOLD) {
                 autoCompactScheduled = false
                 AutoCompactResolution.NoOp
-            } else if (realtimeInputActive || currentActiveStrokeId() != null) {
+            } else if (
+                realtimeInputActive ||
+                currentActiveStrokeId() != null ||
+                completionTracker.hasBlockingAndroidxInkCompletion
+            ) {
                 autoCompactScheduled = true
                 markInputActivityLocked()
                 AutoCompactResolution.Reschedule(AUTO_COMPACT_IDLE_DELAY_MS)
@@ -236,7 +274,7 @@ internal class CanvasPersistenceController(
             is AutoCompactResolution.Reschedule -> callbackDispatcher.postDelayed(autoCompactRunnable, resolution.delayMs)
             AutoCompactResolution.Run -> {
                 flushPendingAppendMutations()
-                compactInternal(forceFinishActiveStroke = false)
+                compactInternal()
             }
         }
     }
@@ -270,11 +308,11 @@ internal class CanvasPersistenceController(
         lastInputActivityUptimeMs = clock()
     }
 
-    private fun compactInternal(forceFinishActiveStroke: Boolean): Job? {
-        if (forceFinishActiveStroke && currentActiveStrokeId() != null) {
+    private fun compactInternal(): Job? {
+        if (currentActiveStrokeId() != null || completionTracker.hasBlockingAndroidxInkCompletion) {
             android.util.Log.w(
                 "CanvasScreen",
-                "compactInternal: deferring forced compaction while AndroidX owns an active stroke",
+                "compactInternal: deferring compaction while AndroidX owns realtime stroke state",
             )
             return null
         }
@@ -288,15 +326,10 @@ internal class CanvasPersistenceController(
         }
 
         val branchId = currentBranchId()
-        val unfinishedStroke = if (forceFinishActiveStroke) finishActiveStrokeForCompaction() else null
         val currentStrokes = snapshotCurrentStrokes()
         val job = persistChanges("compact noteId=$noteId") {
             var compactSucceeded = false
             try {
-                unfinishedStroke?.let { stroke ->
-                    contentRepository.appendAdd(noteId, branchId, stroke)
-                    recordPendingOperation()
-                }
                 val previewPath = contentRepository.compact(noteId, branchId, currentStrokes)
                 compactSucceeded = true
                 onPreviewPathUpdated(previewPath)

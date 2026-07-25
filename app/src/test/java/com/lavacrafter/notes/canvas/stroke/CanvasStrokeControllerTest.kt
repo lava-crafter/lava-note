@@ -12,6 +12,7 @@ import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.input.PendingInkStrokeMetadata
+import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
@@ -23,6 +24,7 @@ import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,8 +55,10 @@ class CanvasStrokeControllerTest {
             StrokePoint(5f, 6f, 0.8f, 8L),
         )
         val committed = mutableListOf<Stroke>()
+        val persistedBranches = mutableListOf<String>()
         val backend = RecordingInkBackend(finishedPoints = sdkPoints)
-        val controller = CanvasStrokeController(
+        lateinit var controller: CanvasStrokeController
+        controller = CanvasStrokeController(
             state = state,
             drawingData = drawingData,
             historyController = CanvasHistoryController(drawingData, mutableListOf()),
@@ -66,12 +70,14 @@ class CanvasStrokeControllerTest {
             currentSceneGenerationProvider = { 1L },
             currentViewportGenerationProvider = { 1L },
             onCommittedContentChanged = {},
-            persistStrokeAdded = { _, _ -> },
+            persistStrokeAdded = { branchId, _ -> persistedBranches += branchId },
             inProgressInkBrushes = mutableMapOf(inkId to brush),
             committedInkIds = mutableMapOf(),
             pendingStrokesByInkId = mutableMapOf(inkId to legacyPending),
             pendingInkStrokeMetadataByInkId = mutableMapOf(
                 inkId to PendingInkStrokeMetadata(
+                    noteId = 1L,
+                    branchId = "test",
                     strokeId = 51,
                     brush = brush,
                     pageIndex = 3,
@@ -81,7 +87,10 @@ class CanvasStrokeControllerTest {
                 )
             ),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
-            onCommitFinishedStroke = { committed += it },
+            onCommitFinishedStroke = { stroke, metadata ->
+                controller.commitFinishedStroke(stroke, metadata.branchId)
+                committed += stroke
+            },
             onRefreshInProgressOverlayVisibility = {},
             onLowLatencyHostRender = {},
             onHandoffStrokeAdded = { false },
@@ -95,9 +104,16 @@ class CanvasStrokeControllerTest {
             inkView,
             mapOf(inkId to sdkInkStroke),
         )
+        val duplicateHandled = controller.commitAndDrainFinishedSdkStrokes(
+            inkView,
+            mapOf(inkId to sdkInkStroke),
+        )
 
         assertEquals(1, handled)
+        assertEquals(1, duplicateHandled)
         assertEquals(1, committed.size)
+        assertEquals(listOf("test"), persistedBranches)
+        assertEquals(listOf(51), drawingData.strokes.map { it.id })
         val result = committed.single()
         assertSame(sdkInkStroke, result.inkStroke)
         assertEquals(51, result.id)
@@ -105,6 +121,155 @@ class CanvasStrokeControllerTest {
         assertEquals(2, result.points.size)
         assertEquals(1f, result.points.first().x, 0f)
         assertEquals(5f, result.points.last().x, 0f)
+    }
+
+    @Test
+    fun branchChangeBeforeFinishedCallbackDoesNotCommitToNewBranch() {
+        var branchId = "other"
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val drawingData = DrawingData()
+        val inkId = InProgressStrokeId()
+        val stroke = testStroke(61, StrokeCoordinateSpace.PageLocal, RectF(0f, 0f, 10f, 10f))
+        val tracker = AndroidxInkCompletionTracker()
+        val committed = mutableListOf<Stroke>()
+        val controller = CanvasStrokeController(
+            state = state,
+            drawingData = drawingData,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+            historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+            currentBrushProvider = { stroke.brush },
+            currentStrokeUnitLengthCmProvider = { stroke.strokeUnitLengthCm },
+            currentBranchIdProvider = { branchId },
+            noteId = 1L,
+            currentSceneGenerationProvider = { 1L },
+            currentViewportGenerationProvider = { 1L },
+            onCommittedContentChanged = {},
+            persistStrokeAdded = { _, _ -> },
+            inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
+            committedInkIds = mutableMapOf(),
+            pendingStrokesByInkId = mutableMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke, branchId = "main")),
+            pendingFinishedInkIds = mutableMapOf(inkId to true),
+            onCommitFinishedStroke = { committedStroke, _ -> committed += committedStroke },
+            onRefreshInProgressOverlayVisibility = {},
+            onLowLatencyHostRender = {},
+            onHandoffStrokeAdded = { false },
+            onHandoffStrokeRemoveRequested = {},
+            scheduleAfterNextFrame = { it() },
+            inkBackend = RecordingInkBackend(finishedPoints = stroke.points),
+            completionTracker = tracker,
+        )
+
+        val handled = controller.commitAndDrainFinishedSdkStrokes(
+            allocateWithoutConstructor(InProgressStrokesView::class.java),
+            mapOf(inkId to stroke.inkStroke),
+        )
+
+        assertEquals(0, handled)
+        assertTrue(committed.isEmpty())
+        assertTrue(drawingData.strokes.isEmpty())
+        assertEquals("captured-stroke-owner-is-not-active", tracker.currentFailure?.reason)
+        assertFalse(tracker.hasBlockingAndroidxInkCompletion)
+    }
+
+    @Test
+    fun failedCommitCanRetryWithoutDuplicateCommit() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val drawingData = DrawingData()
+        val inkId = InProgressStrokeId()
+        val stroke = testStroke(62, StrokeCoordinateSpace.PageLocal, RectF(0f, 0f, 10f, 10f))
+        val tracker = AndroidxInkCompletionTracker()
+        var attempts = 0
+        val committed = mutableListOf<Stroke>()
+        val controller = CanvasStrokeController(
+            state = state,
+            drawingData = drawingData,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+            historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+            currentBrushProvider = { stroke.brush },
+            currentStrokeUnitLengthCmProvider = { stroke.strokeUnitLengthCm },
+            currentBranchIdProvider = { "main" },
+            noteId = 1L,
+            currentSceneGenerationProvider = { 1L },
+            currentViewportGenerationProvider = { 1L },
+            onCommittedContentChanged = {},
+            persistStrokeAdded = { _, _ -> },
+            inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
+            committedInkIds = mutableMapOf(),
+            pendingStrokesByInkId = mutableMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke, branchId = "main")),
+            pendingFinishedInkIds = mutableMapOf(inkId to true),
+            onCommitFinishedStroke = { committedStroke, _ ->
+                attempts += 1
+                if (attempts == 1) error("injected commit failure")
+                committed += committedStroke
+            },
+            onRefreshInProgressOverlayVisibility = {},
+            onLowLatencyHostRender = {},
+            onHandoffStrokeAdded = { false },
+            onHandoffStrokeRemoveRequested = {},
+            scheduleAfterNextFrame = { it() },
+            inkBackend = RecordingInkBackend(finishedPoints = stroke.points),
+            completionTracker = tracker,
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val finished = mapOf(inkId to stroke.inkStroke)
+
+        assertEquals(0, controller.commitAndDrainFinishedSdkStrokes(inkView, finished))
+        assertEquals("finished-stroke-commit-failed", tracker.currentFailure?.reason)
+        assertEquals(1, controller.commitAndDrainFinishedSdkStrokes(inkView, finished))
+
+        assertEquals(2, attempts)
+        assertEquals(1, committed.size)
+        assertEquals(null, tracker.currentFailure)
+    }
+
+    @Test
+    fun missingMetadataNeverFallsBackToAppOwnedGeometry() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val drawingData = DrawingData()
+        val inkId = InProgressStrokeId()
+        val legacyStroke = testStroke(63, StrokeCoordinateSpace.PageLocal, RectF(0f, 0f, 10f, 10f))
+        val tracker = AndroidxInkCompletionTracker()
+        var commitCount = 0
+        val backend = RecordingInkBackend(finishedPoints = legacyStroke.points)
+        val controller = CanvasStrokeController(
+            state = state,
+            drawingData = drawingData,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+            historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+            currentBrushProvider = { legacyStroke.brush },
+            currentStrokeUnitLengthCmProvider = { legacyStroke.strokeUnitLengthCm },
+            currentBranchIdProvider = { "main" },
+            noteId = 1L,
+            currentSceneGenerationProvider = { 1L },
+            currentViewportGenerationProvider = { 1L },
+            onCommittedContentChanged = {},
+            persistStrokeAdded = { _, _ -> },
+            inProgressInkBrushes = mutableMapOf(inkId to legacyStroke.brush),
+            committedInkIds = mutableMapOf(),
+            pendingStrokesByInkId = mutableMapOf(inkId to legacyStroke),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(),
+            pendingFinishedInkIds = mutableMapOf(inkId to true),
+            onCommitFinishedStroke = { _, _ -> commitCount += 1 },
+            onRefreshInProgressOverlayVisibility = {},
+            onLowLatencyHostRender = {},
+            onHandoffStrokeAdded = { false },
+            onHandoffStrokeRemoveRequested = {},
+            scheduleAfterNextFrame = { it() },
+            inkBackend = backend,
+            completionTracker = tracker,
+        )
+
+        val handled = controller.commitAndDrainFinishedSdkStrokes(
+            allocateWithoutConstructor(InProgressStrokesView::class.java),
+            mapOf(inkId to legacyStroke.inkStroke),
+        )
+
+        assertEquals(0, handled)
+        assertEquals(0, commitCount)
+        assertTrue(drawingData.strokes.isEmpty())
+        assertEquals("missing-pending-ink-metadata", tracker.currentFailure?.reason)
     }
 
     @Test
@@ -138,9 +303,9 @@ class CanvasStrokeControllerTest {
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
             pendingStrokesByInkId = mutableMapOf(inkId to stroke),
-            pendingInkStrokeMetadataByInkId = mutableMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke)),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
-            onCommitFinishedStroke = {},
+            onCommitFinishedStroke = { _, _ -> },
             onRefreshInProgressOverlayVisibility = {},
             onLowLatencyHostRender = {},
             onHandoffStrokeAdded = {
@@ -204,9 +369,9 @@ class CanvasStrokeControllerTest {
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
             pendingStrokesByInkId = mutableMapOf(inkId to stroke),
-            pendingInkStrokeMetadataByInkId = mutableMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke)),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
-            onCommitFinishedStroke = { drawingData.strokes.add(it) },
+            onCommitFinishedStroke = { committedStroke, _ -> drawingData.strokes.add(committedStroke) },
             onRefreshInProgressOverlayVisibility = {},
             onLowLatencyHostRender = {},
             onHandoffStrokeAdded = { false },
@@ -250,9 +415,9 @@ class CanvasStrokeControllerTest {
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
             pendingStrokesByInkId = mutableMapOf(inkId to stroke),
-            pendingInkStrokeMetadataByInkId = mutableMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke, branchId = "main")),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
-            onCommitFinishedStroke = { drawingData.strokes.add(it) },
+            onCommitFinishedStroke = { committedStroke, _ -> drawingData.strokes.add(committedStroke) },
             onRefreshInProgressOverlayVisibility = {},
             onLowLatencyHostRender = {},
             onHandoffStrokeAdded = { false },
@@ -304,9 +469,9 @@ class CanvasStrokeControllerTest {
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
             pendingStrokesByInkId = mutableMapOf(inkId to stroke),
-            pendingInkStrokeMetadataByInkId = mutableMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke)),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
-            onCommitFinishedStroke = { drawingData.strokes.add(it) },
+            onCommitFinishedStroke = { committedStroke, _ -> drawingData.strokes.add(committedStroke) },
             onRefreshInProgressOverlayVisibility = {},
             onLowLatencyHostRender = {},
             onHandoffStrokeAdded = { true },
@@ -370,6 +535,24 @@ class CanvasStrokeControllerTest {
             points = listOf(StrokePoint(bounds.left, bounds.top, 1f, 0L)),
             pageIndex = 2,
             coordinateSpace = coordinateSpace,
+        )
+    }
+
+    private fun metadataFor(
+        stroke: Stroke,
+        branchId: String = "test",
+        sceneGeneration: Long = 1L,
+    ): PendingInkStrokeMetadata {
+        return PendingInkStrokeMetadata(
+            noteId = 1L,
+            branchId = branchId,
+            strokeId = stroke.id,
+            brush = stroke.brush,
+            pageIndex = stroke.pageIndex,
+            pageId = stroke.pageId,
+            strokeUnitLengthCm = stroke.strokeUnitLengthCm,
+            coordinateSpace = stroke.coordinateSpace,
+            startSceneGeneration = sceneGeneration,
         )
     }
 

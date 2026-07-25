@@ -52,6 +52,7 @@ internal fun rememberCanvasStrokeSession(
     inkBackend: InkInputBackend,
     touchNavigationController: TouchNavigationController,
     shapeRecognitionScope: CoroutineScope,
+    completionTracker: AndroidxInkCompletionTracker,
 ): CanvasStrokeSession {
     val strokeSession = remember(
         noteId,
@@ -65,6 +66,7 @@ internal fun rememberCanvasStrokeSession(
         historyRedrawScheduler,
         inkBackend,
         touchNavigationController,
+        completionTracker,
     ) {
         CanvasStrokeSession(
             strokeInputState = strokeInputState,
@@ -112,6 +114,7 @@ internal fun rememberCanvasStrokeSession(
             onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
             scheduleAfterNextFrame = scheduleAfterNextFrame,
             inkBackend = inkBackend,
+            completionTracker = completionTracker,
         )
     }
 

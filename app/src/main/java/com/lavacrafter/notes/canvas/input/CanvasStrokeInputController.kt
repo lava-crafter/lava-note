@@ -28,6 +28,9 @@ import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
 internal class CanvasStrokeInputController(
+    private val noteId: Long,
+    private val currentBranchId: () -> String,
+    private val currentSceneGeneration: () -> Long,
     private val state: CanvasUiState,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
     private val displayRefreshRate: () -> Float,
@@ -44,8 +47,12 @@ internal class CanvasStrokeInputController(
     private val inProgressInkBrushes: MutableMap<InProgressStrokeId, Brush>,
     private val pendingInkStrokeMetadataByInkId: MutableMap<InProgressStrokeId, PendingInkStrokeMetadata>,
     private val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
+    private val completionTracker: AndroidxInkCompletionTracker,
 ) {
     private val handler = InkStrokeInputHandler(
+        noteId = noteId,
+        currentBranchId = currentBranchId,
+        currentSceneGeneration = currentSceneGeneration,
         state = state,
         currentBrush = currentBrush,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCm,
@@ -71,6 +78,7 @@ internal class CanvasStrokeInputController(
         inProgressInkBrushes = inProgressInkBrushes,
         pendingInkStrokeMetadataByInkId = pendingInkStrokeMetadataByInkId,
         pendingFinishedInkIds = pendingFinishedInkIds,
+        completionTracker = completionTracker,
     )
 
     fun handleTouchEvent(
@@ -97,5 +105,9 @@ internal class CanvasStrokeInputController(
             eventToDocumentMatrix = eventToDocumentMatrix,
             isStylusLikeTool = isStylusLikeTool,
         )
+    }
+
+    fun discardPendingAndroidxInkCompletion(inkView: InProgressStrokesView?) {
+        handler.discardPendingAndroidxInkCompletion(inkView)
     }
 }

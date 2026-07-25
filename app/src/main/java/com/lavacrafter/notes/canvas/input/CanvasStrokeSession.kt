@@ -44,7 +44,7 @@ internal class CanvasStrokeSession(
     postStrokeCorrectionEnabledProvider: () -> Boolean,
     eraserSizeProvider: () -> Float,
     currentStrokeUnitLengthCmProvider: () -> Float,
-    currentBranchIdProvider: () -> String,
+    private val currentBranchIdProvider: () -> String,
     currentSceneGenerationProvider: () -> Long,
     currentViewportGenerationProvider: () -> Long,
     onCommittedContentChanged: () -> Unit,
@@ -65,7 +65,10 @@ internal class CanvasStrokeSession(
     onHandoffStrokeRemoveRequested: (Set<Int>) -> Unit,
     scheduleAfterNextFrame: (() -> Unit) -> Unit,
     inkBackend: InkInputBackend,
+    private val completionTracker: AndroidxInkCompletionTracker,
 ) {
+    private val pendingShapeBranchIds = mutableMapOf<Int, String>()
+
     val strokeController: CanvasStrokeController = CanvasStrokeController(
         state = state,
         drawingData = drawingData,
@@ -84,19 +87,21 @@ internal class CanvasStrokeSession(
         pendingStrokesByInkId = pendingStrokesByInkId,
         pendingInkStrokeMetadataByInkId = pendingInkStrokeMetadataByInkId,
         pendingFinishedInkIds = pendingFinishedInkIds,
-        onCommitFinishedStroke = { stroke -> commitOrQueueFinishedStroke(stroke) },
+        onCommitFinishedStroke = { stroke, metadata -> commitOrQueueFinishedStroke(stroke, metadata) },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
         onHandoffStrokeAdded = onHandoffStrokeAdded,
         onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
         scheduleAfterNextFrame = scheduleAfterNextFrame,
         inkBackend = inkBackend,
+        completionTracker = completionTracker,
     )
 
     val shapeStrokeController: ShapeStrokeController = ShapeStrokeController(
         noteId = noteId,
         state = state,
         pendingShapeStrokes = pendingShapeStrokes,
+        pendingShapeBranchIds = pendingShapeBranchIds,
         drawingData = drawingData,
         strokeManager = strokeManager,
         historyController = historyController,
@@ -104,10 +109,13 @@ internal class CanvasStrokeSession(
         shapeRecognitionScope = shapeRecognitionScope,
         selectedShapeModeProvider = selectedShapeModeProvider,
         noteContentFileStoreProvider = noteContentFileStoreProvider,
-        commitFinishedStroke = { stroke -> commitFinishedStroke(stroke) },
+        commitFinishedStroke = { stroke, branchId -> commitFinishedStroke(stroke, branchId) },
     )
 
     val strokeInputController: CanvasStrokeInputController = CanvasStrokeInputController(
+        noteId = noteId,
+        currentBranchId = currentBranchIdProvider,
+        currentSceneGeneration = currentSceneGenerationProvider,
         state = state,
         isSamsungSpenLike = isSamsungSpenLike,
         displayRefreshRate = displayRefreshRateProvider,
@@ -126,6 +134,7 @@ internal class CanvasStrokeSession(
         inProgressInkBrushes = inProgressInkBrushes,
         pendingInkStrokeMetadataByInkId = pendingInkStrokeMetadataByInkId,
         pendingFinishedInkIds = pendingFinishedInkIds,
+        completionTracker = completionTracker,
     )
 
     val eraserController: CanvasEraserController = CanvasEraserController(
@@ -160,19 +169,25 @@ internal class CanvasStrokeSession(
         touchNavigationController.updateTouchNavigationTracking(emptyList())
     }
 
-    fun commitFinishedStroke(stroke: Stroke) {
-        strokeController.commitFinishedStroke(stroke)
+    val hasPendingAndroidxInkCompletion: Boolean
+        get() = completionTracker.hasPendingAndroidxInkCompletion
+
+    val androidxInkCompletionFailure: AndroidxInkCompletionFailure?
+        get() = completionTracker.currentFailure
+
+    fun commitFinishedStroke(stroke: Stroke, branchId: String = currentBranchIdProvider()) {
+        strokeController.commitFinishedStroke(stroke, branchId)
     }
 
     fun flushPendingShapeStrokes(reason: String) {
         shapeStrokeController.flush(reason)
     }
 
-    fun commitOrQueueFinishedStroke(stroke: Stroke) {
+    fun commitOrQueueFinishedStroke(stroke: Stroke, metadata: PendingInkStrokeMetadata) {
         if (stroke.brush.type == com.lavacrafter.notes.model.ToolType.SHAPES) {
-            shapeStrokeController.queueStroke(stroke)
+            shapeStrokeController.queueStroke(stroke, metadata.branchId)
         } else {
-            commitFinishedStroke(stroke)
+            commitFinishedStroke(stroke, metadata.branchId)
         }
     }
 
@@ -199,6 +214,12 @@ internal class CanvasStrokeSession(
 
     fun clearHandoffState() {
         strokeController.clearHandoffState()
+    }
+
+    fun discardPendingAndroidxInkCompletion(inkView: InProgressStrokesView?) {
+        strokeInputController.discardPendingAndroidxInkCompletion(inkView)
+        strokeController.discardPendingAndroidxInkCompletion(inkView)
+        completionTracker.clearAll()
     }
 
     fun commitPendingStrokeOnce(

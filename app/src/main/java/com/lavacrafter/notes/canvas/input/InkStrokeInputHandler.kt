@@ -61,6 +61,9 @@ private class MainThreadInkStrokeInputCallbackDispatcher : InkStrokeInputCallbac
 }
 
 internal class InkStrokeInputHandler(
+    private val noteId: Long,
+    private val currentBranchId: () -> String,
+    private val currentSceneGeneration: () -> Long,
     private val state: CanvasUiState,
     private val currentBrush: () -> Brush,
     private val currentStrokeUnitLengthCm: () -> Float,
@@ -86,6 +89,7 @@ internal class InkStrokeInputHandler(
     private val inProgressInkBrushes: MutableMap<InProgressStrokeId, Brush>,
     private val pendingInkStrokeMetadataByInkId: MutableMap<InProgressStrokeId, PendingInkStrokeMetadata>,
     private val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
+    private val completionTracker: AndroidxInkCompletionTracker,
     private val callbackDispatcher: InkStrokeInputCallbackDispatcher = MainThreadInkStrokeInputCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
 ) {
@@ -230,6 +234,11 @@ internal class InkStrokeInputHandler(
                         !pending.unavailableWarningLogged
                     if (shouldWarn) {
                         val metadata = pendingInkStrokeMetadataByInkId[inkId]
+                        completionTracker.markFailed(
+                            inkId = inkId,
+                            strokeId = metadata?.strokeId,
+                            reason = "androidx-finished-stroke-unavailable",
+                        )
                         Log.w(
                             "CanvasScreen",
                             "scheduleSdkFinishedDrain: AndroidX finished stroke still unavailable; retaining realtime stroke and retrying inkId=$inkId strokeId=${metadata?.strokeId} pageIndex=${metadata?.pageIndex} coordinateSpace=${metadata?.coordinateSpace}"
@@ -334,13 +343,17 @@ internal class InkStrokeInputHandler(
                     onInProgressInkIdChanged(inkId)
                     inProgressInkBrushes[inkId] = activeBrush
                     pendingInkStrokeMetadataByInkId[inkId] = PendingInkStrokeMetadata(
+                        noteId = noteId,
+                        branchId = currentBranchId(),
                         strokeId = appStrokeId,
                         brush = activeBrush,
                         pageIndex = resolvedPageGeometry.pageIndex,
                         pageId = resolvedPageGeometry.pageId,
                         strokeUnitLengthCm = strokeUnitLengthCm,
                         coordinateSpace = strokeCoordinateSpace,
+                        startSceneGeneration = currentSceneGeneration(),
                     )
+                    completionTracker.markActive(inkId, appStrokeId)
                     logPageLocalStrokeStart(
                         pageGeometry = resolvedPageGeometry,
                         coordinateSpace = strokeCoordinateSpace,
@@ -385,6 +398,7 @@ internal class InkStrokeInputHandler(
                         val inkId = state.inProgressInkId
                         if (inkId != null) {
                             pendingFinishedInkIds[inkId] = true
+                            completionTracker.markAwaitingFinishedStroke(inkId, state.inProgressStrokeId)
                             try {
                                 inkBackend.finishInkStroke(inkView, event, activePointerId, inkId)
                                 onLowLatencyHostRender()
@@ -396,6 +410,13 @@ internal class InkStrokeInputHandler(
                                 inProgressInkBrushes.remove(inkId)
                                 pendingInkStrokeMetadataByInkId.remove(inkId)
                                 pendingFinishedInkIds.remove(inkId)
+                                completionTracker.markFailed(
+                                    inkId = inkId,
+                                    strokeId = state.inProgressStrokeId,
+                                    reason = "finish-stroke-failed",
+                                    cause = error,
+                                )
+                                completionTracker.complete(inkId, clearFailure = false)
                             }
                         }
                         clearActiveStrokeState(clearClip = false)
@@ -418,6 +439,7 @@ internal class InkStrokeInputHandler(
                         inProgressInkBrushes.remove(inkId)
                         pendingInkStrokeMetadataByInkId.remove(inkId)
                         pendingFinishedInkIds.remove(inkId)
+                        completionTracker.complete(inkId)
                     }
                     onLowLatencyHostRender()
                     clearActiveStrokeState(clearClip = true)
@@ -437,6 +459,41 @@ internal class InkStrokeInputHandler(
     private fun clearPendingSdkFinishedDrain(inkId: InProgressStrokeId) {
         pendingSdkFinishedDrains.remove(inkId)?.cleanupEvent?.let(::recycleCleanupEvent)
         reschedulePendingSdkFinishedDrain()
+    }
+
+    fun discardPendingAndroidxInkCompletion(inkView: InProgressStrokesView?) {
+        callbackDispatcher.removeCallbacks(sdkFinishedDrainRunnable)
+        val activeInkId = state.inProgressInkId
+        val allInkIds = linkedSetOf<InProgressStrokeId>().apply {
+            activeInkId?.let(::add)
+            addAll(pendingFinishedInkIds.keys)
+            addAll(pendingSdkFinishedDrains.keys)
+        }
+        allInkIds.forEach { inkId ->
+            val pending = pendingSdkFinishedDrains.remove(inkId)
+            val cleanupEvent = pending?.cleanupEvent ?: MotionEvent.obtain(
+                0L,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_CANCEL,
+                0f,
+                0f,
+                0,
+            )
+            if (inkView != null) {
+                cleanupRealtimeInkStroke(inkView, inkId, cleanupEvent, "session-detached")
+            }
+            recycleCleanupEvent(cleanupEvent)
+            inProgressInkBrushes.remove(inkId)
+            pendingInkStrokeMetadataByInkId.remove(inkId)
+            pendingFinishedInkIds.remove(inkId)
+            completionTracker.complete(inkId)
+        }
+        pendingSdkFinishedDrains.values.forEach { it.cleanupEvent?.let(::recycleCleanupEvent) }
+        pendingSdkFinishedDrains.clear()
+        clearActiveStrokeState(clearClip = true)
+        onInProgressOverlayVisibleChanged(false)
+        onRefreshInProgressOverlayVisibility()
+        notifyPotentialRealtimeInputEnded()
     }
 
     private fun clearActiveStrokeState(clearClip: Boolean) {

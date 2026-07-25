@@ -73,9 +73,12 @@ class InkStrokeInputHandlerTest {
         assertEquals(backend.inkId, state.inProgressInkId)
         val stored = requireNotNull(metadata[backend.inkId])
         assertEquals(42, stored.strokeId)
+        assertEquals(1L, stored.noteId)
+        assertEquals("main", stored.branchId)
         assertEquals(18119, stored.pageIndex)
         assertEquals(77L, stored.pageId)
         assertEquals(StrokeCoordinateSpace.PageLocal, stored.coordinateSpace)
+        assertEquals(9L, stored.startSceneGeneration)
         assertEquals(listOf(5L), backend.preparedHandoffDebounceMs)
     }
 
@@ -85,12 +88,14 @@ class InkStrokeInputHandlerTest {
         val dispatcher = TestInkStrokeInputCallbackDispatcher()
         val backend = RecordingInkBackend()
         val pendingFinished = mutableMapOf<InProgressStrokeId, Boolean>()
+        val completionTracker = AndroidxInkCompletionTracker()
         val handler = testHandler(
             state = state,
             backend = backend,
             pendingFinished = pendingFinished,
             callbackDispatcher = dispatcher,
             clock = { dispatcher.currentTimeMs },
+            completionTracker = completionTracker,
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
         prepareActiveStroke(state, backend.inkId, 42)
@@ -120,6 +125,7 @@ class InkStrokeInputHandlerTest {
         assertNull(state.inProgressInkId)
         assertNull(state.inProgressStrokeId)
         assertEquals(-1, state.activePointerId)
+        assertTrue(completionTracker.hasPendingAndroidxInkCompletion)
     }
 
     @Test
@@ -130,6 +136,8 @@ class InkStrokeInputHandlerTest {
         }
         val metadata = mutableMapOf(
             backend.inkId to PendingInkStrokeMetadata(
+                noteId = 1L,
+                branchId = "main",
                 strokeId = 42,
                 brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f),
                 pageIndex = 0,
@@ -139,11 +147,13 @@ class InkStrokeInputHandlerTest {
             )
         )
         val pendingFinished = mutableMapOf<InProgressStrokeId, Boolean>()
+        val completionTracker = AndroidxInkCompletionTracker()
         val handler = testHandler(
             state = state,
             backend = backend,
             metadata = metadata,
             pendingFinished = pendingFinished,
+            completionTracker = completionTracker,
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
         prepareActiveStroke(state, backend.inkId, 42)
@@ -172,6 +182,8 @@ class InkStrokeInputHandlerTest {
         assertFalse(pendingFinished.containsKey(backend.inkId))
         assertNull(state.inProgressInkId)
         assertNull(state.inProgressStrokeId)
+        assertFalse(completionTracker.hasPendingAndroidxInkCompletion)
+        assertEquals("finish-stroke-failed", completionTracker.currentFailure?.reason)
     }
 
     @Test
@@ -180,6 +192,8 @@ class InkStrokeInputHandlerTest {
         val backend = RecordingInkBackend()
         val metadata = mutableMapOf(
             backend.inkId to PendingInkStrokeMetadata(
+                noteId = 1L,
+                branchId = "main",
                 strokeId = 42,
                 brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f),
                 pageIndex = 0,
@@ -267,6 +281,77 @@ class InkStrokeInputHandlerTest {
         assertEquals(0, dispatcher.scheduledTaskCount())
     }
 
+    @Test
+    fun unavailableFinishedStrokeRemainsRealtimeButBecomesObservableFailure() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val dispatcher = TestInkStrokeInputCallbackDispatcher()
+        val backend = RecordingInkBackend()
+        val pendingFinished = mutableMapOf<InProgressStrokeId, Boolean>()
+        val completionTracker = AndroidxInkCompletionTracker()
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            pendingFinished = pendingFinished,
+            callbackDispatcher = dispatcher,
+            clock = { dispatcher.currentTimeMs },
+            completionTracker = completionTracker,
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+
+        finishStroke(handler, state, inkView, backend.inkId)
+        listOf(64L, 128L, 256L, 512L, 1_024L).forEach(dispatcher::advanceTimeBy)
+
+        assertEquals(true, pendingFinished[backend.inkId])
+        assertTrue(completionTracker.hasPendingAndroidxInkCompletion)
+        assertFalse(completionTracker.hasBlockingAndroidxInkCompletion)
+        assertEquals("androidx-finished-stroke-unavailable", completionTracker.currentFailure?.reason)
+        assertTrue(backend.cancelInkStrokeCalls.isEmpty())
+    }
+
+    @Test
+    fun detachDiscardsPendingAndroidxStrokeAndClearsBarrier() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val backend = RecordingInkBackend()
+        val pendingFinished = mutableMapOf<InProgressStrokeId, Boolean>()
+        val completionTracker = AndroidxInkCompletionTracker()
+        val handler = testHandler(
+            state = state,
+            backend = backend,
+            pendingFinished = pendingFinished,
+            completionTracker = completionTracker,
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        val down = motionEvent(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 20f)
+        try {
+            handler.handleTouchEvent(
+                inkView = inkView,
+                event = down,
+                rawEvent = down,
+                activePointerId = -1,
+                actionIndex = 0,
+                pointerId = 0,
+                documentEvent = down,
+                pageGeometry = PageGeometry(
+                    pageIndex = 0,
+                    pageId = 1L,
+                    visualPageRect = RectF(0f, 0f, 100f, 100f),
+                    inputAcceptRect = RectF(0f, 0f, 100f, 100f),
+                ),
+                eventToDocumentMatrix = Matrix(),
+                isStylusLikeTool = true,
+            )
+        } finally {
+            down.recycle()
+        }
+
+        assertTrue(completionTracker.hasPendingAndroidxInkCompletion)
+        handler.discardPendingAndroidxInkCompletion(inkView)
+
+        assertEquals(listOf(backend.inkId), backend.cancelInkStrokeCalls)
+        assertFalse(completionTracker.hasPendingAndroidxInkCompletion)
+        assertNull(state.inProgressInkId)
+    }
+
     private fun testHandler(
         state: CanvasUiState,
         backend: InkInputBackend,
@@ -275,8 +360,12 @@ class InkStrokeInputHandlerTest {
         callbackDispatcher: InkStrokeInputCallbackDispatcher = TestInkStrokeInputCallbackDispatcher(),
         clock: () -> Long = { 0L },
         commitAndDrain: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int = { _, _ -> 0 },
+        completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
     ): InkStrokeInputHandler {
         return InkStrokeInputHandler(
+            noteId = 1L,
+            currentBranchId = { "main" },
+            currentSceneGeneration = { 9L },
             state = state,
             currentBrush = { Brush(type = ToolType.SHAPES, color = Color.BLACK, size = 8f) },
             currentStrokeUnitLengthCm = { 0.01f },
@@ -302,6 +391,7 @@ class InkStrokeInputHandlerTest {
             inProgressInkBrushes = mutableMapOf(),
             pendingInkStrokeMetadataByInkId = metadata,
             pendingFinishedInkIds = pendingFinished,
+            completionTracker = completionTracker,
             callbackDispatcher = callbackDispatcher,
             clock = clock,
         )
