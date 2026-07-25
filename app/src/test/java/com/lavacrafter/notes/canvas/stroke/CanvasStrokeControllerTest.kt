@@ -328,7 +328,7 @@ class CanvasStrokeControllerTest {
         )
         assertEquals(0, handoffStrokeAddCount)
 
-        val confirmation = renderedConfirmation(stroke.id, generation = 3L)
+        val confirmation = renderedConfirmation(stroke.id, sceneGeneration = 3L)
         controller.onHistoryStrokeIdsRendered(inkView, confirmation)
         controller.onHistoryStrokeIdsRendered(inkView, confirmation)
 
@@ -430,11 +430,11 @@ class CanvasStrokeControllerTest {
         assertTrue(controller.queueCommittedPendingStrokeHandoff(inkView, inkId, null))
 
         currentGeneration = 9L
-        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, generation = 8L, branchId = "main"))
+        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, sceneGeneration = 8L, branchId = "main"))
 
         assertTrue(scheduledFrames.isEmpty())
 
-        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, generation = 9L, branchId = "main"))
+        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, sceneGeneration = 9L, branchId = "main"))
         assertEquals(1, scheduledFrames.size)
         scheduledFrames.removeFirst().invoke()
         branchId = "other"
@@ -442,6 +442,87 @@ class CanvasStrokeControllerTest {
 
         assertTrue(scheduledFrames.isEmpty())
         assertTrue(backend.cancelInkStrokeCalls.isEmpty())
+    }
+
+    @Test
+    fun confirmationMustMatchCommittedOwnerRevisionAndCurrentGenerationsBeforeCleanup() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val drawingData = DrawingData()
+        val inkId = allocateWithoutConstructor(InProgressStrokeId::class.java)
+        val stroke = testStroke(32, StrokeCoordinateSpace.PageLocal, RectF(0f, 0f, 20f, 20f))
+        val backend = RecordingInkBackend()
+        val scheduledFrames = ArrayDeque<() -> Unit>()
+        val controller = CanvasStrokeController(
+            state = state,
+            drawingData = drawingData,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+            historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+            currentBrushProvider = { stroke.brush },
+            currentStrokeUnitLengthCmProvider = { 0.01f },
+            currentBranchIdProvider = { "main" },
+            noteId = 1L,
+            currentSceneGenerationProvider = { 5L },
+            currentViewportGenerationProvider = { 6L },
+            onCommittedContentChanged = {},
+            persistStrokeAdded = { _, _ -> },
+            inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
+            committedInkIds = mutableMapOf(),
+            pendingStrokesByInkId = mutableMapOf(inkId to stroke),
+            pendingInkStrokeMetadataByInkId = mutableMapOf(
+                inkId to metadataFor(stroke, branchId = "main", sceneGeneration = 5L),
+            ),
+            pendingFinishedInkIds = mutableMapOf(inkId to true),
+            onCommitFinishedStroke = { committedStroke, _ -> drawingData.strokes.add(committedStroke) },
+            onRefreshInProgressOverlayVisibility = {},
+            onLowLatencyHostRender = {},
+            onHandoffStrokeAdded = { false },
+            onHandoffStrokeRemoveRequested = {},
+            scheduleAfterNextFrame = { scheduledFrames.addLast(it) },
+            inkBackend = backend,
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        assertTrue(controller.commitPendingStrokeOnce(inkId))
+        val cleanupEvent = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        assertTrue(controller.queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent))
+
+        controller.onHistoryStrokeIdsRendered(
+            inkView,
+            renderedConfirmation(stroke.id, sceneGeneration = 5L, viewportGeneration = 6L, noteId = 2L, branchId = "main", contentRevision = 1L),
+        )
+        controller.onHistoryStrokeIdsRendered(
+            inkView,
+            renderedConfirmation(stroke.id, sceneGeneration = 5L, viewportGeneration = 6L, branchId = "other", contentRevision = 1L),
+        )
+        controller.onHistoryStrokeIdsRendered(
+            inkView,
+            renderedConfirmation(stroke.id, sceneGeneration = 5L, viewportGeneration = 6L, branchId = "main", contentRevision = 0L),
+        )
+        controller.onHistoryStrokeIdsRendered(
+            inkView,
+            renderedConfirmation(stroke.id, sceneGeneration = 4L, viewportGeneration = 6L, branchId = "main", contentRevision = 1L),
+        )
+        controller.onHistoryStrokeIdsRendered(
+            inkView,
+            renderedConfirmation(stroke.id, sceneGeneration = 5L, viewportGeneration = 5L, branchId = "main", contentRevision = 1L),
+        )
+
+        assertTrue(scheduledFrames.isEmpty())
+        assertTrue(backend.cancelInkStrokeCalls.isEmpty())
+
+        val validConfirmation = renderedConfirmation(
+            stroke.id,
+            sceneGeneration = 5L,
+            viewportGeneration = 6L,
+            branchId = "main",
+            contentRevision = 1L,
+        )
+        controller.onHistoryStrokeIdsRendered(inkView, validConfirmation)
+        controller.onHistoryStrokeIdsRendered(inkView, validConfirmation)
+
+        assertEquals(1, scheduledFrames.size)
+        scheduledFrames.removeFirst().invoke()
+        scheduledFrames.removeFirst().invoke()
+        assertEquals(listOf(inkId), backend.cancelInkStrokeCalls)
     }
 
     @Test
@@ -493,7 +574,7 @@ class CanvasStrokeControllerTest {
         assertEquals(listOf(inkId), backend.cancelInkStrokeCalls)
         assertTrue(removedOverlayStrokeIds.isEmpty())
 
-        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, generation = 5L))
+        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, sceneGeneration = 5L))
         scheduledFrames.removeFirst().invoke()
         scheduledFrames.removeFirst().invoke()
         assertEquals(setOf(stroke.id), removedOverlayStrokeIds)
@@ -501,15 +582,18 @@ class CanvasStrokeControllerTest {
 
     private fun renderedConfirmation(
         strokeId: Int,
-        generation: Long,
+        sceneGeneration: Long,
+        viewportGeneration: Long = sceneGeneration,
+        noteId: Long = 1L,
         branchId: String = "test",
+        contentRevision: Long = Long.MAX_VALUE,
     ): RenderedStrokeConfirmation {
         return RenderedStrokeConfirmation(
-            noteId = 1L,
+            noteId = noteId,
             branchId = branchId,
-            contentRevision = Long.MAX_VALUE,
-            viewportGeneration = generation,
-            sceneGeneration = generation,
+            contentRevision = contentRevision,
+            viewportGeneration = viewportGeneration,
+            sceneGeneration = sceneGeneration,
             strokeIds = setOf(strokeId),
         )
     }
