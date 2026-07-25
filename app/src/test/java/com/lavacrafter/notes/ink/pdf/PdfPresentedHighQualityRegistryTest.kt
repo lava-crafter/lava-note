@@ -26,6 +26,17 @@ class PdfPresentedHighQualityRegistryTest {
     }
 
     @Test
+    fun presentedNearHighKeyRemainsAvailableForMovingOverlap() {
+        val registry = PdfPresentedHighQualityRegistry()
+        val nearKey = highKey(left = 0f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+        val visible = PdfPageTileRect(0f, 0f, 100f, 100f)
+
+        registry.recordPresented(leaseKey, revision, visible, setOf(nearKey))
+
+        assertEquals(setOf(nearKey), registry.retainedKeys(leaseKey, revision, visible))
+    }
+
+    @Test
     fun keysOutsideCurrentVisibleRegionArePruned() {
         val registry = PdfPresentedHighQualityRegistry()
         val left = highKey(left = 0f)

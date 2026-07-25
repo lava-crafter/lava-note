@@ -1,7 +1,7 @@
 package com.lavacrafter.notes.ink.pdf
 
 /**
- * Viewport-local HIGH tiles that were actually composited in the last frame.
+ * Viewport-local HIGH/NEAR_HIGH tiles that were actually composited in the last frame.
  *
  * These are deliberately separate from display leases: a partial HIGH overlay is
  * still valuable while a new scale bucket is rendering, but cannot form a
@@ -30,7 +30,7 @@ internal class PdfPresentedHighQualityRegistry {
         return retained
     }
 
-    /** Replaces the entry with the HIGH keys actually used to paint this frame. */
+    /** Replaces the entry with high-quality keys actually used to paint this frame. */
     fun recordPresented(
         key: PdfDisplayLeaseKey,
         sourceRevision: PdfSourceRevision,
@@ -61,7 +61,7 @@ internal class PdfPresentedHighQualityRegistry {
         .filter { candidate ->
             candidate.identity == leaseKey.identity &&
                 candidate.sourceRevision == sourceRevision &&
-                candidate.quality == PdfRenderQuality.HIGH &&
+                (candidate.quality == PdfRenderQuality.HIGH || candidate.quality == PdfRenderQuality.NEAR_HIGH) &&
                 !candidate.isWholePage &&
                 PdfPageTileCoverageResolver.rectFor(candidate).intersection(visibleRegion) != null
         }

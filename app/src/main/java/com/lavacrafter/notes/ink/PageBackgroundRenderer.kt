@@ -183,7 +183,10 @@ class PageBackgroundRenderer(context: Context) {
             viewportId = state.pdfViewportId,
         )
         if (state.pdfMotion.state != PdfViewportMotionState.SETTLED) {
-            coordinator.cancelViewportHighQualityWork(viewportId = state.pdfViewportId, includeForeground = true)
+            // Keep already-admitted visible HIGH work alive across pan generations.
+            // It can cover the overlapping portion of the moving viewport; only
+            // speculative HIGH work is safe to discard here.
+            coordinator.cancelViewportHighQualityWork(viewportId = state.pdfViewportId, includeForeground = false)
         }
 
         val visibleSpecs = layout.visiblePageSpecs(viewport)
@@ -235,7 +238,7 @@ class PageBackgroundRenderer(context: Context) {
                 PdfViewportMotionState.REALTIME_INK,
             )
         ) {
-            coordinator.cancelNearHighWork(state.pdfViewportId)
+            coordinator.cancelNearHighWork(state.pdfViewportId, includeVisible = false)
         }
 
         when (state.pdfMotion.state) {
@@ -731,6 +734,11 @@ class PageBackgroundRenderer(context: Context) {
                 )
             }
             if (fallbackResolution.snapshot != null) {
+                coordinator.protectVisibleFallbackSnapshot(
+                    viewportId = viewportId,
+                    generation = viewportGeneration,
+                    snapshot = fallbackResolution.snapshot,
+                )
                 drawFallbackCoverage(
                     canvas = canvas,
                     snapshot = fallbackResolution.snapshot,
@@ -745,7 +753,7 @@ class PageBackgroundRenderer(context: Context) {
                     onCacheMissDeferred?.invoke()
                 }
             }
-            drawNearHighQualityCoverage(
+            val presentedNearKeys = drawNearHighQualityCoverage(
                 canvas, pageRect, visibleRect, coordinator, noteId, sourcePath, sourceFile,
                 sourcePageIndex, canvasPageIndex, viewportId, requiredScaleBucket,
             )
@@ -759,7 +767,7 @@ class PageBackgroundRenderer(context: Context) {
                 key = leaseKey,
                 sourceRevision = sourceRevision,
                 visibleRegion = visiblePageLocal,
-                keys = presentedHighKeys,
+                keys = presentedNearKeys + presentedHighKeys,
             )
             val completeTileCount = currentHighQualityCoverage.values.count { it.isComplete }
             val overlayResult = PdfHighQualityOverlayResult(
@@ -830,6 +838,11 @@ class PageBackgroundRenderer(context: Context) {
             )
         }
         if (fallbackResolution.snapshot != null) {
+            coordinator.protectVisibleFallbackSnapshot(
+                viewportId = viewportId,
+                generation = viewportGeneration,
+                snapshot = fallbackResolution.snapshot,
+            )
             drawFallbackCoverage(
                 canvas = canvas,
                 snapshot = fallbackResolution.snapshot,
@@ -862,7 +875,13 @@ class PageBackgroundRenderer(context: Context) {
             }
         }
         val finalPresentationCoverage = presentationCoverage()
-        drawNearHighQualityCoverage(
+        val retainedMotionKeys = drawHighQualityCoverage(
+            coordinator.resolvePresentedQualityCoverageFromKeys(visiblePageLocal, retainedPresentedKeys).coveredRegions,
+            canvas,
+            pageRect,
+            visibleRect,
+        )
+        val presentedNearKeys = drawNearHighQualityCoverage(
             canvas, pageRect, visibleRect, coordinator, noteId, sourcePath, sourceFile,
             sourcePageIndex, canvasPageIndex, viewportId, requiredScaleBucket,
         )
@@ -876,7 +895,7 @@ class PageBackgroundRenderer(context: Context) {
             key = leaseKey,
             sourceRevision = sourceRevision,
             visibleRegion = visiblePageLocal,
-            keys = presentedHighKeys,
+            keys = retainedMotionKeys + presentedNearKeys + presentedHighKeys,
         )
         val finalHighQualityComplete = currentHighQualityCoverage.isNotEmpty() &&
             currentHighQualityCoverage.values.all { it.isComplete }
@@ -1081,7 +1100,7 @@ class PageBackgroundRenderer(context: Context) {
         canvasPageIndex: Int,
         viewportId: Long,
         displayScale: Float,
-    ) {
+    ): Set<com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey> {
         val scale = PdfQualityScalePolicy.scaleFor(PdfRenderQuality.NEAR_HIGH, displayScale)
         val visibleTiles = visibleRectTiles(pageRect, visibleRect, scale, 512)
         val coverageByTile = visibleTiles.mapNotNull { tile ->
@@ -1101,10 +1120,9 @@ class PageBackgroundRenderer(context: Context) {
             ) ?: return@mapNotNull null
             coordinator.resolveNearHighQualityCoverage(request)
         }
-        if (shouldPresentNearHighCoverage(coverageByTile.sumOf { it.coveredRegions.size })) {
-            coverageByTile.forEach { coverage ->
-                drawHighQualityCoverage(coverage.coveredRegions, canvas, pageRect, visibleRect)
-            }
+        if (!shouldPresentNearHighCoverage(coverageByTile.sumOf { it.coveredRegions.size })) return emptySet()
+        return coverageByTile.flatMapTo(linkedSetOf()) { coverage ->
+            drawHighQualityCoverage(coverage.coveredRegions, canvas, pageRect, visibleRect)
         }
     }
 

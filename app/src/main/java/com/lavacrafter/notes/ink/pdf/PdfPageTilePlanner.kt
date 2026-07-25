@@ -268,6 +268,28 @@ internal object PdfPageTileCoverageResolver {
         return PdfHighQualityCoverage(covered, uncovered)
     }
 
+    /** Display-only composition: HIGH wins over NEAR_HIGH, both win over fallback. */
+    fun resolvePresentedQuality(
+        targetRegion: PdfPageTileRect,
+        candidates: Collection<PdfBitmapCacheKey>,
+    ): PdfHighQualityCoverage {
+        var uncovered = listOf(targetRegion)
+        val covered = ArrayList<PdfSnapshotCoverage>()
+        candidates.asSequence()
+            .filter { it.quality == PdfRenderQuality.HIGH || it.quality == PdfRenderQuality.NEAR_HIGH }
+            .filterNot { it.isWholePage }
+            .sortedWith(compareByDescending<PdfBitmapCacheKey> { it.quality.rank }.thenByDescending { it.actualScaleBucket })
+            .forEach { key ->
+                val newlyCovered = uncovered.mapNotNull { region ->
+                    region.intersection(rectFor(key))?.let { PdfSnapshotCoverage(key, it) }
+                }
+                if (newlyCovered.isEmpty()) return@forEach
+                covered += newlyCovered
+                uncovered = uncovered.flatMap { subtract(it, rectFor(key)) }
+            }
+        return PdfHighQualityCoverage(covered, uncovered)
+    }
+
     fun rectFor(key: PdfBitmapCacheKey): PdfPageTileRect {
         val scale = key.scaleBucket.coerceAtLeast(0.001f)
         return PdfPageTileRect(

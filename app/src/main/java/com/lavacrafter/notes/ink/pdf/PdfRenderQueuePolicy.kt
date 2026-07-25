@@ -218,7 +218,9 @@ internal object PdfRenderQueuePolicy {
         context ?: return null
         if (job.request.quality == PdfRenderQuality.HIGH && !job.request.isWholePage) {
             return when {
-                job.generation < context.generation -> "stale_generation"
+                job.generation < context.generation &&
+                    PdfHighQualityMotionCancellationPolicy.shouldCancelForNewViewportGeneration(job) ->
+                    "stale_generation"
                 job.request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH && job.distanceToViewport > 1f ->
                     "high_prefetch_too_far(distance=${job.distanceToViewport},max=1.0)"
                 else -> null
@@ -252,5 +254,18 @@ internal object PdfRenderQueuePolicy {
     fun jobsToDrop(jobs: Collection<PdfRenderJob>, maximumRetained: Int): List<PdfRenderJob> {
         if (jobs.size <= maximumRetained) return emptyList()
         return jobs.sortedWith(comparator).drop(maximumRetained.coerceAtLeast(0))
+    }
+}
+
+/**
+ * A pan may invalidate the exact viewport generation several times per second.
+ * Visible HIGH work that was already admitted is still useful for the overlapping
+ * portion of the new viewport, so moving cancels speculative work only.  Zoom has
+ * separate scale-unsettled handling and is not routed through this policy.
+ */
+internal object PdfHighQualityMotionCancellationPolicy {
+    fun shouldCancelForNewViewportGeneration(job: PdfRenderJob): Boolean {
+        if (job.request.quality != PdfRenderQuality.HIGH || job.request.isWholePage) return false
+        return !job.request.visible || job.request.requestClass != PdfRenderRequestClass.VISIBLE_FOREGROUND
     }
 }

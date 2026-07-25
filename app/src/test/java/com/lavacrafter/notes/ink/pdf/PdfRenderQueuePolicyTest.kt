@@ -18,7 +18,18 @@ class PdfRenderQueuePolicyTest {
     @Test
     fun policyDropsStaleHighAndFarMediumWork() {
         val context = PdfViewportContext(1L, 2, ScrollDirection.None, false, false, 1f, 4L, 0L)
-        assertEquals("stale_generation", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.HIGH, generation = 3), context))
+        assertEquals(
+            "stale_generation",
+            PdfRenderQueuePolicy.dropReason(
+                job(
+                    PdfRenderQuality.HIGH,
+                    generation = 3,
+                    visible = false,
+                    requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
+                ),
+                context,
+            ),
+        )
         assertEquals("medium_too_far(distance=5.0,max=4.0)", PdfRenderQueuePolicy.dropReason(job(PdfRenderQuality.MEDIUM, distance = 5f), context))
     }
 
@@ -201,6 +212,27 @@ class PdfRenderQueuePolicyTest {
 
         assertFalse(PdfRenderQueuePolicy.matchesViewportCancellation(foreground, 1L, 11L, includeForeground = false))
         assertTrue(PdfRenderQueuePolicy.matchesViewportCancellation(prefetch, 1L, 11L, includeForeground = false))
+    }
+
+    @Test
+    fun panGenerationKeepsAdmittedVisibleHighButCancelsSpeculativeHigh() {
+        val visible = job(
+            quality = PdfRenderQuality.HIGH,
+            viewportId = 11L,
+            requestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+        )
+        val speculative = job(
+            quality = PdfRenderQuality.HIGH,
+            viewportId = 11L,
+            visible = false,
+            requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
+        )
+
+        assertFalse(PdfHighQualityMotionCancellationPolicy.shouldCancelForNewViewportGeneration(visible))
+        assertTrue(PdfHighQualityMotionCancellationPolicy.shouldCancelForNewViewportGeneration(speculative))
+        val newerViewport = PdfViewportContext(1L, 2, ScrollDirection.Down, false, true, 1f, 1L, 0L)
+        assertNull(PdfRenderQueuePolicy.dropReason(visible, newerViewport))
+        assertEquals("stale_generation", PdfRenderQueuePolicy.dropReason(speculative, newerViewport))
     }
 
     @Test

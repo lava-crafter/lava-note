@@ -108,3 +108,61 @@ internal class PdfDisplayLeaseManager {
             PdfRenderQuality.HIGH -> 3
         }
 }
+
+/**
+ * Keeps the fallback actually painted by each visible viewport out of ordinary LRU
+ * eviction. This is deliberately separate from [PdfDisplayLease]: a complete HIGH
+ * lease must not discard the lower-quality safety net until the viewport moves or
+ * a memory-critical path explicitly needs to reclaim it.
+ */
+internal class PdfVisibleFallbackLeaseRegistry {
+    private data class Entry(
+        val generation: Long,
+        val lastSeenGenerationByKey: Map<PdfBitmapCacheKey, Long>,
+    )
+
+    private val entries = LinkedHashMap<Long, Entry>()
+
+    fun handoff(viewportId: Long, generation: Long) {
+        val previous = entries[viewportId]
+        if (previous == null || previous.generation != generation) {
+            entries[viewportId] = Entry(
+                generation = generation,
+                // Keep the preceding viewport generation until its replacement has
+                // been drawn. The current page reaffirms its fallback every frame.
+                lastSeenGenerationByKey = previous
+                    ?.lastSeenGenerationByKey
+                    ?.filterValues { it >= generation - 1L }
+                    .orEmpty(),
+            )
+        }
+    }
+
+    fun protect(viewportId: Long, generation: Long, key: PdfBitmapCacheKey) {
+        val previous = entries[viewportId]
+        val existing = if (previous?.generation == generation) {
+            previous.lastSeenGenerationByKey.filterValues { it >= generation - 1L }
+        } else {
+            emptyMap()
+        }
+        entries[viewportId] = Entry(generation, existing + (key to generation))
+    }
+
+    fun contains(key: PdfBitmapCacheKey): Boolean = entries.values.any { entry ->
+        (entry.lastSeenGenerationByKey[key] ?: Long.MIN_VALUE) >= entry.generation - 1L
+    }
+
+    fun clear(viewportId: Long) {
+        entries.remove(viewportId)
+    }
+
+    fun clearNote(noteId: Long) {
+        entries.entries.removeIf { (_, entry) ->
+            entry.lastSeenGenerationByKey.keys.any { it.identity.noteId == noteId }
+        }
+    }
+
+    fun clear() {
+        entries.clear()
+    }
+}
