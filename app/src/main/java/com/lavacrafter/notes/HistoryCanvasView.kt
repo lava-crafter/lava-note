@@ -32,6 +32,7 @@ import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.HistoryDirtyRegionTracker
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
@@ -1410,6 +1411,7 @@ class HistoryCanvasView : View {
         val viewportCenterY = currentViewportRect.centerY()
         val sortedVisiblePages = layout.visiblePageSpecs(currentViewportRect)
             .mapNotNull { pageSpec ->
+                if (pageSpec.content.type != PageContentType.PDF) return@mapNotNull null
                 val pageRect = layout.pageRect(pageSpec)
                 val overlapHeight = (kotlin.math.min(pageRect.bottom, currentViewportRect.bottom) - kotlin.math.max(pageRect.top, currentViewportRect.top)).coerceAtLeast(0f)
                 val centerDistance = when {

@@ -1254,7 +1254,7 @@ internal class PdfRenderCoordinator private constructor(
                 pageIndex = request.identity.pageIndex,
                 widthPx = request.widthPx,
                 heightPx = request.heightPx,
-                highQuality = request.quality == PdfRenderQuality.HIGH,
+                highQuality = request.quality.usesHighQualityRaster,
                 renderScale = request.scaleBucket,
                 offsetX = request.offsetX,
                 offsetY = request.offsetY,

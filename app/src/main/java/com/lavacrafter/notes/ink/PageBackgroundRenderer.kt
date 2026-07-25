@@ -28,7 +28,6 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
-import com.lavacrafter.notes.data.PdfSourcePageSize
 import com.lavacrafter.notes.data.hasVerifiedPdfSourceMetrics
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfDisplayLeaseCandidate
@@ -48,7 +47,6 @@ import com.lavacrafter.notes.ink.pdf.PdfQualityScalePolicy
 import com.lavacrafter.notes.ink.pdf.PdfIdleGuardBandPolicy
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionQualityPolicy
-import com.lavacrafter.notes.ink.pdf.PdfNearbyWholePagePlanPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotRequestStatus
 import com.lavacrafter.notes.ink.pdf.PdfSourceValidationStatus
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
@@ -59,16 +57,8 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** NEAR_HIGH may replace the whole-page fallback only after its complete visible grid is ready. */
-internal fun shouldPresentNearHighCoverage(
-    expectedTileCount: Int,
-    resolvedTileCount: Int,
-    completeTileCount: Int,
-): Boolean {
-    return expectedTileCount > 0 &&
-        resolvedTileCount == expectedTileCount &&
-        completeTileCount == expectedTileCount
-}
+/** Present completed NEAR_HIGH coverage immediately instead of waiting for the full visible grid. */
+internal fun shouldPresentNearHighCoverage(coveredRegionCount: Int): Boolean = coveredRegionCount > 0
 
 class PageBackgroundRenderer(context: Context) {
     companion object {
@@ -206,6 +196,7 @@ class PageBackgroundRenderer(context: Context) {
             )
         }
         val motionPlan = PdfViewportMotionQualityPolicy.planFor(state.pdfMotion.state)
+        val refinementPages = state.pdfHighQualityAllowedPages
         // A visible fallback is always admitted before refinement. This makes a
         // cold-cache frame converge to content instead of blank paper.
         visibleSpecs.forEach { spec ->
@@ -249,34 +240,21 @@ class PageBackgroundRenderer(context: Context) {
 
         when (state.pdfMotion.state) {
             PdfViewportMotionState.SETTLED -> {
-                scheduleOverviewWarmup(state)
                 scheduleVisibleTiles(
-                    state, coordinator, visibleSpecs.map { it.index },
+                    state, coordinator, refinementPages,
                     motionPlan.refinementQuality ?: return, motionPlan.visibleRefinementLimit,
                 )
                 scheduleIdleGuardBand(state, coordinator)
                 scheduleNearbyNearHighBands(state, coordinator, centerPageIndex)
-                scheduleNearbyWholePages(
-                    state, coordinator, centerPageIndex,
-                    mediumRadius = motionPlan.mediumNearbyRadius, lowRadius = motionPlan.lowNearbyRadius,
-                )
             }
             PdfViewportMotionState.SMALL_MOVE,
             PdfViewportMotionState.MEDIUM_MOVE -> {
                 scheduleVisibleTiles(
-                    state, coordinator, visibleSpecs.map { it.index },
+                    state, coordinator, refinementPages,
                     motionPlan.refinementQuality ?: return, motionPlan.visibleRefinementLimit,
                 )
-                scheduleNearbyWholePages(
-                    state, coordinator, centerPageIndex,
-                    mediumRadius = motionPlan.mediumNearbyRadius, lowRadius = motionPlan.lowNearbyRadius,
-                )
             }
-            PdfViewportMotionState.FAR_OR_FAST_MOVE ->
-                scheduleNearbyWholePages(
-                    state, coordinator, centerPageIndex,
-                    mediumRadius = motionPlan.mediumNearbyRadius, lowRadius = motionPlan.lowNearbyRadius,
-                )
+            PdfViewportMotionState.FAR_OR_FAST_MOVE -> Unit
             PdfViewportMotionState.ZOOM_UNSETTLED,
             PdfViewportMotionState.REALTIME_INK -> Unit
         }
@@ -289,30 +267,6 @@ class PageBackgroundRenderer(context: Context) {
         val pageRectDocument: RectF,
         val pageRectLocal: RectF,
     )
-
-    private fun scheduleOverviewWarmup(state: InkHistoryRenderState) {
-        val noteId = state.noteId ?: return
-        val layout = state.pageLayout ?: return
-        layout.pageSpecs
-            .map { it.content }
-            .filter { it.type == PageContentType.PDF && !it.sourcePath.isNullOrBlank() }
-            .groupBy { it.sourcePath!! }
-            .forEach { (sourcePath, pages) ->
-                val ordered = pages.sortedBy { it.sourcePageIndex }
-                if (ordered.indices.any { ordered[it].sourcePageIndex != it }) return@forEach
-                val sourceFile = resolveSourceFile(state.noteContentFileStore, noteId, sourcePath)
-                    ?.takeIf(File::isFile) ?: return@forEach
-                val sizes = ordered.mapNotNull { page ->
-                    val width = page.background.pdfSourceWidth ?: return@mapNotNull null
-                    val height = page.background.pdfSourceHeight ?: return@mapNotNull null
-                    PdfSourcePageSize(width, height)
-                }
-                if (sizes.size == ordered.size) {
-                    com.lavacrafter.notes.ink.pdf.PdfOverviewDiskCache.shared(applicationContext)
-                        .warmSource(noteId, sourceFile, sizes)
-                }
-            }
-    }
 
     private fun resolvePageRequestData(state: InkHistoryRenderState, pageIndex: Int): PdfPageRequestData? {
         val noteId = state.noteId ?: return null
@@ -440,42 +394,6 @@ class PageBackgroundRenderer(context: Context) {
             PdfRenderRequestClass.IDLE_GUARD_BAND,
             highQualityWorkingSetViewport = if (guardPlan.quality == PdfRenderQuality.HIGH) viewport else null,
         )
-    }
-
-    private fun scheduleNearbyWholePages(
-        state: InkHistoryRenderState,
-        coordinator: PdfRenderCoordinator,
-        centerPageIndex: Int,
-        mediumRadius: Int,
-        lowRadius: Int,
-    ) {
-        val layout = state.pageLayout ?: return
-        val noteId = state.noteId ?: return
-        PdfNearbyWholePagePlanPolicy.plan(
-            pageCount = layout.pageCount,
-            centerPageIndex = centerPageIndex,
-            scrollDirection = state.scrollDirection,
-            mediumRadius = mediumRadius,
-            lowRadius = lowRadius,
-        ).forEach { plannedRequest ->
-            val pageIndex = plannedRequest.canvasPageIndex
-            val data = resolvePageRequestData(state, pageIndex) ?: return@forEach
-            val quality = plannedRequest.quality
-            val useMedium = quality == PdfRenderQuality.MEDIUM
-            val scale = PdfQualityScalePolicy.scaleFor(quality, state.viewportTransform.safeScale)
-            val request = if (useMedium) {
-                buildMediumQualityWholePageRequest(
-                    noteId, pageIndex, data.sourcePath, data.sourceFile, data.sourcePageIndex,
-                    data.pageRectLocal, state.pdfViewportId, false, true, scale,
-                )
-            } else {
-                buildLowQualityWholePageRequest(
-                    noteId, pageIndex, data.sourcePath, data.sourceFile, data.sourcePageIndex,
-                    data.pageRectLocal, state.pdfViewportId, false, true, scale,
-                )
-            }
-            coordinator.prefetch(request)
-        }
     }
 
     private fun scheduleNearbyNearHighBands(
@@ -1170,12 +1088,7 @@ class PageBackgroundRenderer(context: Context) {
             ) ?: return@mapNotNull null
             coordinator.resolveNearHighQualityCoverage(request)
         }
-        if (shouldPresentNearHighCoverage(
-                expectedTileCount = visibleTiles.size,
-                resolvedTileCount = coverageByTile.size,
-                completeTileCount = coverageByTile.count { it.isComplete },
-            )
-        ) {
+        if (shouldPresentNearHighCoverage(coverageByTile.sumOf { it.coveredRegions.size })) {
             coverageByTile.forEach { coverage ->
                 drawHighQualityCoverage(coverage.coveredRegions, canvas, pageRect, visibleRect)
             }

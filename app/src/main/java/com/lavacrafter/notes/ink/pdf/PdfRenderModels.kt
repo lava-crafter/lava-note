@@ -24,6 +24,10 @@ internal enum class PdfRenderQuality {
     MEDIUM,
     NEAR_HIGH,
     HIGH,
+    ;
+
+    val usesHighQualityRaster: Boolean
+        get() = this == NEAR_HIGH || this == HIGH
 }
 
 internal enum class PdfRenderRequestClass {

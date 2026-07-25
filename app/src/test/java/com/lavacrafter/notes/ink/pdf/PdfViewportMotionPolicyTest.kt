@@ -15,6 +15,14 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class PdfViewportMotionPolicyTest {
+    @Test
+    fun nearHighAndHighUseHighQualityRasterSettings() {
+        assertFalse(PdfRenderQuality.LOW.usesHighQualityRaster)
+        assertFalse(PdfRenderQuality.MEDIUM.usesHighQualityRaster)
+        assertTrue(PdfRenderQuality.NEAR_HIGH.usesHighQualityRaster)
+        assertTrue(PdfRenderQuality.HIGH.usesHighQualityRaster)
+    }
+
     private val layout = PageLayout(
         pageSpecs = (0..5).map { index ->
             PageSpec(
