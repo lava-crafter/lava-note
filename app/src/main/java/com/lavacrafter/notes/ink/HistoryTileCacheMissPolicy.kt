@@ -20,7 +20,7 @@ limitations under the License.
 import android.graphics.RectF
 
 internal fun InkHistoryRenderState.shouldUseCachedHistoryTilesOnly(): Boolean {
-    if (deferCacheMisses || isFastScrolling) {
+    if (cacheOnlyComposition || deferCacheMisses || isFastScrolling) {
         return true
     }
     if (shouldSuppressNewHistoryTileRenders()) {
@@ -33,7 +33,7 @@ internal fun InkHistoryRenderState.shouldUseCachedHistoryTilesOnly(): Boolean {
 }
 
 internal fun InkHistoryRenderState.shouldSuppressNewHistoryTileRenders(): Boolean {
-    return pdfZoomingOutActive || viewportScaleUnsettled
+    return cacheOnlyComposition || pdfZoomingOutActive || viewportScaleUnsettled
 }
 
 internal fun InkHistoryRenderState.maySkipCacheMissHistoryTiles(): Boolean {

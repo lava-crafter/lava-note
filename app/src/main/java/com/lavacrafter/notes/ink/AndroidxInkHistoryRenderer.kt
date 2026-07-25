@@ -39,6 +39,8 @@ data class InkHistoryRenderState(
     val drawingData: DrawingData?,
     val hiddenStrokeIds: Set<Int>,
     val allowInteractiveTileMissRenders: Boolean = false,
+    /** Draw existing snapshots only; no cache miss may rasterize a new history tile. */
+    val cacheOnlyComposition: Boolean = false,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size? = null,
     val pageLayout: PageLayout?,

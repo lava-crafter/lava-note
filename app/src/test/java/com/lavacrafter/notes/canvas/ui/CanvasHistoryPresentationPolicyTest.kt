@@ -63,7 +63,7 @@ class CanvasHistoryPresentationPolicyTest {
         val surfaceWidthPx = 2_560
         val surfaceHeightPx = 1_600
 
-        val result = CanvasHistoryPresentationPolicy.resolveBackgroundViewport(
+        val result = CanvasHistoryPresentationPolicy.resolveLiveViewport(
             isTransforming = true,
             settledTransform = settled,
             settledViewport = RectF(0f, 0f, 200f, 100f),
@@ -93,7 +93,7 @@ class CanvasHistoryPresentationPolicyTest {
             screenOriginDocumentY = 30.0,
         )
 
-        val live = CanvasHistoryPresentationPolicy.resolveBackgroundViewport(
+        val live = CanvasHistoryPresentationPolicy.resolveLiveViewport(
             isTransforming = true,
             settledTransform = settled,
             settledViewport = RectF(5f, 10f, 205f, 110f),
@@ -107,7 +107,7 @@ class CanvasHistoryPresentationPolicyTest {
         assertEquals(120f, live.documentRect.right, 0.001f)
         assertEquals(30f, live.documentRect.bottom, 0.001f)
 
-        val settledResult = CanvasHistoryPresentationPolicy.resolveBackgroundViewport(
+        val settledResult = CanvasHistoryPresentationPolicy.resolveLiveViewport(
             isTransforming = false,
             settledTransform = settled,
             settledViewport = RectF(5f, 10f, 205f, 110f),

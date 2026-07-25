@@ -604,6 +604,184 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun liveViewportCacheOnlyCompositionDrawsCachedEnteringTileWithoutRasterizing() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val warmCanvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        val enteringViewport = RectF(100f, 0f, 200f, 100f)
+        val enteringTransform = CanvasViewportTransform(scale = 1f, offsetX = -100f, offsetY = 0f)
+
+        renderer.render(
+            canvas = warmCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(300, 100),
+                viewportTransform = enteringTransform,
+                viewportRect = enteringViewport,
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        val liveCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = liveCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                allowInteractiveTileMissRenders = true,
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                canvasDimensions = Size(300, 100),
+                viewportTransform = enteringTransform,
+                viewportRect = enteringViewport,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(liveCanvas.drawBitmapCalls.isNotEmpty())
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertEquals(0, diagnostics?.renderedCurrentCount)
+        assertTrue(diagnostics?.newTileRendersSuppressed == true)
+    }
+
+    @Test
+    fun liveViewportCacheOnlyCompositionDoesNotRasterizeMissingTile() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                allowInteractiveTileMissRenders = true,
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                canvasDimensions = Size(100, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertEquals(0, diagnostics?.renderedCurrentCount)
+        assertEquals(diagnostics?.visibleTileCount, diagnostics?.cacheMissSkipCount)
+        assertTrue(diagnostics?.newTileRendersSuppressed == true)
+    }
+
+    @Test
+    fun liveZoomCacheOnlyCompositionUsesSettledExactTilesWithoutOverlap() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(20, 10),
+                viewportTransform = CanvasViewportTransform(scale = 10f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 10f,
+                historyRenderScaleBucket = 10f,
+                viewportRect = RectF(0f, 0f, 20f, 10f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        val liveCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = liveCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                canvasDimensions = Size(20, 10),
+                viewportTransform = CanvasViewportTransform(scale = 9f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 10f,
+                historyRenderScaleBucket = 10f,
+                viewportRect = RectF(0f, 0f, 20f, 10f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertEquals(0, diagnostics?.visibleFallbackTileCount)
+        assertEquals(2, liveCanvas.drawBitmapCalls.size)
+        val first = liveCanvas.drawBitmapCalls[0].dst
+        val second = liveCanvas.drawBitmapCalls[1].dst
+        assertFalse(RectF.intersects(first, second))
+    }
+
+    @Test
+    fun cacheOnlyPanComposesAdjacentLowerScaleSnapshotsAcrossTileBoundary() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(400, 100),
+                viewportTransform = CanvasViewportTransform(scale = 0.75f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.75f,
+                historyRenderScaleBucket = 0.75f,
+                viewportRect = RectF(0f, 0f, 266f, 100f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        val liveCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = liveCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                canvasDimensions = Size(400, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -100f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(100f, 0f, 200f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertTrue(diagnostics?.newTileRendersSuppressed == true)
+        assertTrue(liveCanvas.drawBitmapCalls.size >= 2)
+        liveCanvas.drawBitmapCalls.forEachIndexed { index, left ->
+            liveCanvas.drawBitmapCalls.drop(index + 1).forEach { right ->
+                assertFalse(RectF.intersects(left.dst, right.dst))
+            }
+        }
+    }
+
+    @Test
     fun zoomingOutReusesStableScaleCachedTilesWithoutPatchingCoveredCurrentTiles() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
@@ -1213,6 +1391,7 @@ class TiledInkHistoryRendererTest {
         drawingData: DrawingData? = null,
         appendMutation: HistoryTileAppendMutation? = null,
         allowInteractiveTileMissRenders: Boolean = false,
+        cacheOnlyComposition: Boolean = false,
         isInteracting: Boolean = false,
         isFastScrolling: Boolean = false,
         deferCacheMisses: Boolean = false,
@@ -1232,6 +1411,7 @@ class TiledInkHistoryRendererTest {
             drawingData = drawingData,
             hiddenStrokeIds = emptySet(),
             allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
+            cacheOnlyComposition = cacheOnlyComposition,
             canvasConfig = CanvasConfig(),
             canvasDimensions = canvasDimensions,
             pageLayout = null,

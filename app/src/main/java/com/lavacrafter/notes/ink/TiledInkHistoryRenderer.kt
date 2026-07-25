@@ -376,11 +376,13 @@ class TiledInkHistoryRenderer(
     ) {
         val visibleDocumentRect = state.viewportRect
         if (visibleDocumentRect == null) {
+            if (state.cacheOnlyComposition) return
             delegate.render(canvas, state, strokeDrawer)
             return
         }
 
         val documentBounds = state.resolveHistoryDocumentBounds() ?: run {
+            if (state.cacheOnlyComposition) return
             delegate.render(canvas, state, strokeDrawer)
             return
         }
@@ -459,7 +461,8 @@ class TiledInkHistoryRenderer(
             frameId = renderState.historyFrameId,
             advancesRetireAging = true,
         )
-        val zoomReuseActive = useCachedTilesOnly && suppressNewTileRenders && stableScaleBucket > scaleBucket + 0.0001f
+        val zoomReuseActive = state.cacheOnlyComposition ||
+            (useCachedTilesOnly && suppressNewTileRenders && stableScaleBucket > scaleBucket + 0.0001f)
         val zoomReusePlan = if (zoomReuseActive) {
             drawZoomOutReusedCachedTiles(
                 canvas = canvas,
@@ -2955,8 +2958,12 @@ class TiledInkHistoryRenderer(
                 )
                 .toList()
         }
-        val higherQualityCoverageSnapshots = reusableSnapshots.filter { snapshot ->
-            snapshot.scaleBucket > currentScaleBucket + 0.0001f
+        val higherQualityCoverageSnapshots = if (state.cacheOnlyComposition) {
+            reusableSnapshots
+        } else {
+            reusableSnapshots.filter { snapshot ->
+                snapshot.scaleBucket > currentScaleBucket + 0.0001f
+            }
         }
         val coveredByZoomReuseTileCoordinates = linkedSetOf<Triple<Long, Int, Int>>()
         val skippedByHigherQualityOverlapTileCoordinates = linkedSetOf<Triple<Long, Int, Int>>()
@@ -2997,20 +3004,36 @@ class TiledInkHistoryRenderer(
             "historyTileZoomOutCoverage: frame=${state.historyFrameId} coverage=visibleUnion higherQualityCoverage=${higherQualityCoverageSnapshots.size} coveredByZoomReuse=${coveredByZoomReuseTileCoordinates.size} skippedByHigherQualityOverlap=${skippedByHigherQualityOverlapTileCoordinates.size} skippedByHigherQualityOverlapSamples=$skippedByHigherQualityOverlapSamples uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredSamples=$uncoveredSamples fallbackHits=${reusableSnapshots.size} newTileRendersSuppressed=true cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
         }
 
-        if (reusableSnapshots.isNotEmpty()) {
+        val nonOverlappingDrawFragments = ArrayList<Pair<TileSnapshot, RectF>>()
+        val coveredDocumentRectsByPage = linkedMapOf<Long, MutableList<RectF>>()
+        reusableSnapshots.forEach { snapshot ->
+            val visibleSnapshotRect = documentRectIntersection(snapshot.coreDocumentRect, visibleDocumentRect)
+                ?: return@forEach
+            val coveredRects = coveredDocumentRectsByPage.getOrPut(snapshot.pageId) { ArrayList() }
+            subtractCoveredDocumentRects(
+                sourceRect = visibleSnapshotRect,
+                coveredRects = coveredRects,
+            ).forEach { fragment ->
+                nonOverlappingDrawFragments += snapshot to fragment
+                coveredRects += RectF(fragment)
+            }
+        }
+
+        if (nonOverlappingDrawFragments.isNotEmpty()) {
             val saveCount = canvas.save()
             try {
                 canvas.clipRect(visibleBounds)
-                // Draw lower-quality zoom reuse first so higher-quality snapshots repaint the
-                // same document area instead of being visually downgraded by later fallback tiles.
-                reusableSnapshots.asReversed().forEach { snapshot ->
+                // Candidates are ordered from highest to lowest density. Lower-density snapshots
+                // only fill document fragments not already covered, so translucent ink is never
+                // accumulated by overlapping scale buckets.
+                nonOverlappingDrawFragments.forEach { (snapshot, fragment) ->
                     val destinationRect = documentRectToScreenRect(
-                        documentRect = snapshot.coreDocumentRect,
+                        documentRect = fragment,
                         viewportTransform = state.viewportTransform,
                         snapToPixels = snapToPixels,
                     )
                     val sourceRect = coreSourceRect(
-                        coreDocumentRect = snapshot.coreDocumentRect,
+                        coreDocumentRect = fragment,
                         renderDocumentRect = snapshot.renderDocumentRect,
                         bitmap = snapshot.bitmap,
                     )
@@ -3030,7 +3053,7 @@ class TiledInkHistoryRenderer(
                         destinationRect = drawParams.destinationRect,
                     )
                     debugHistoryTileLog {
-                        "historyTileZoomReuseDraw: frame=${state.historyFrameId} mode=${presentationMode.logName} tile=(${snapshot.tileX},${snapshot.tileY}) sourceScaleBucket=${snapshot.scaleBucket} coreDocRect=${snapshot.coreDocumentRect} sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect}"
+                        "historyTileZoomReuseDraw: frame=${state.historyFrameId} mode=${presentationMode.logName} tile=(${snapshot.tileX},${snapshot.tileY}) sourceScaleBucket=${snapshot.scaleBucket} coreDocRect=${snapshot.coreDocumentRect} fragmentDocRect=$fragment sourceRect=${drawParams.sourceRect} destinationRect=${drawParams.destinationRect}"
                     }
                 }
             } finally {
@@ -3044,6 +3067,44 @@ class TiledInkHistoryRenderer(
             coveredByZoomReuseTileCoordinates = coveredByZoomReuseTileCoordinates,
             skippedByHigherQualityOverlapTileCoordinates = skippedByHigherQualityOverlapTileCoordinates,
         )
+    }
+
+    private fun subtractCoveredDocumentRects(
+        sourceRect: RectF,
+        coveredRects: List<RectF>,
+    ): List<RectF> {
+        var remaining = listOf(RectF(sourceRect))
+        coveredRects.forEach { coveredRect ->
+            if (remaining.isEmpty()) return emptyList()
+            remaining = remaining.flatMap { fragment ->
+                subtractDocumentRect(fragment, coveredRect)
+            }
+        }
+        return remaining
+    }
+
+    private fun subtractDocumentRect(sourceRect: RectF, coveredRect: RectF): List<RectF> {
+        val overlap = documentRectIntersection(sourceRect, coveredRect) ?: return listOf(RectF(sourceRect))
+        if (overlap.width() <= 0.001f || overlap.height() <= 0.001f) {
+            return listOf(RectF(sourceRect))
+        }
+        return buildList(4) {
+            addNonEmptyDocumentRect(sourceRect.left, sourceRect.top, sourceRect.right, overlap.top)
+            addNonEmptyDocumentRect(sourceRect.left, overlap.bottom, sourceRect.right, sourceRect.bottom)
+            addNonEmptyDocumentRect(sourceRect.left, overlap.top, overlap.left, overlap.bottom)
+            addNonEmptyDocumentRect(overlap.right, overlap.top, sourceRect.right, overlap.bottom)
+        }
+    }
+
+    private fun MutableList<RectF>.addNonEmptyDocumentRect(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+    ) {
+        if (right - left > 0.001f && bottom - top > 0.001f) {
+            add(RectF(left, top, right, bottom))
+        }
     }
 
     private fun isDocumentRectCoveredByReusableSnapshots(

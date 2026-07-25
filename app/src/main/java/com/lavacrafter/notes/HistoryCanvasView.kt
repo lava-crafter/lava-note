@@ -59,6 +59,7 @@ data class HistoryCanvasRenderInputs(
     val drawingData: DrawingData,
     val activeBranchId: String,
     val allowInteractiveTileMissRenders: Boolean,
+    val cacheOnlyComposition: Boolean = false,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size?,
     val viewportTransform: CanvasViewportTransform,
@@ -174,6 +175,7 @@ class HistoryCanvasView : View {
     private var idleHistoryPrefetchBaseState: InkHistoryRenderState? = null
     private var applyingRenderInputs: Boolean = false
     private var allowInteractiveTileMissRenders: Boolean = false
+    private var cacheOnlyComposition: Boolean = false
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
     private var renderingActive: Boolean = true
     private var pdfSnapshotListenerRegistered: Boolean = false
@@ -471,6 +473,10 @@ class HistoryCanvasView : View {
                 allowInteractiveTileMissRenders = inputs.allowInteractiveTileMissRenders
                 changed = true
             }
+            if (cacheOnlyComposition != inputs.cacheOnlyComposition) {
+                cacheOnlyComposition = inputs.cacheOnlyComposition
+                changed = true
+            }
             if (viewportTransform != inputs.viewportTransform) {
                 setViewportTransform(inputs.viewportTransform)
                 changed = true
@@ -582,6 +588,8 @@ class HistoryCanvasView : View {
         return presentedViewportTransformBase != null
     }
 
+    internal fun isCacheOnlyCompositionActive(): Boolean = cacheOnlyComposition
+
     fun setRenderScaleBucket(scaleBucket: Float) {
         applyRenderScaleBucket(scaleBucket, requestInvalidate = !externalInvalidationDisabled && !applyingRenderInputs)
     }
@@ -666,12 +674,17 @@ class HistoryCanvasView : View {
         val effectiveInteracting = isEffectivelyInteracting()
         val pdfZoomingOutActive = isPdfZoomingOutActive()
         val viewportScaleUnsettled = isViewportScaleUnsettled()
+        val effectiveCacheOnlyComposition = cacheOnlyComposition
         val renderStateScaleBucket = renderScaleBucket ?: this.renderScaleBucket
-        val effectiveRenderScaleBucket = renderScaleBucket ?: resolveHistoryRenderScaleBucket(
-            effectiveInteracting = effectiveInteracting,
-            pdfZoomingOutActive = pdfZoomingOutActive,
-            viewportScaleUnsettled = viewportScaleUnsettled,
-        )
+        val effectiveRenderScaleBucket = renderScaleBucket ?: if (effectiveCacheOnlyComposition) {
+            this.renderScaleBucket
+        } else {
+            resolveHistoryRenderScaleBucket(
+                effectiveInteracting = effectiveInteracting,
+                pdfZoomingOutActive = pdfZoomingOutActive,
+                viewportScaleUnsettled = viewportScaleUnsettled,
+            )
+        }
         val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
             effectiveInteracting = effectiveInteracting,
             pdfZoomingOutActive = pdfZoomingOutActive,
@@ -690,6 +703,7 @@ class HistoryCanvasView : View {
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
             allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
+            cacheOnlyComposition = cacheOnlyComposition,
             canvasConfig = canvasConfig,
             canvasDimensions = canvasDimensions,
             pageLayout = pageLayout,
@@ -907,6 +921,7 @@ class HistoryCanvasView : View {
         val effectiveInteracting = isEffectivelyInteracting()
         val pdfZoomingOutActive = isPdfZoomingOutActive()
         val viewportScaleUnsettled = isViewportScaleUnsettled()
+        val effectiveCacheOnlyComposition = cacheOnlyComposition
         val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
             effectiveInteracting = effectiveInteracting,
             pdfZoomingOutActive = pdfZoomingOutActive,
@@ -921,11 +936,18 @@ class HistoryCanvasView : View {
             realtimeInk = isRealtimeInputActive(),
             velocityDocumentUnitsPerSecond = scrollVelocityY,
         )
-        val effectiveHistoryRenderScaleBucket = resolveHistoryRenderScaleBucket(
-            effectiveInteracting = effectiveInteracting,
-            pdfZoomingOutActive = pdfZoomingOutActive,
-            viewportScaleUnsettled = viewportScaleUnsettled,
-        )
+        val effectiveHistoryRenderScaleBucket = if (effectiveCacheOnlyComposition) {
+            // Live interaction only reprojects snapshots from the last settled bucket. Selecting a
+            // transient live/medium bucket here can both expose misses on release and composite
+            // multiple translucent fallback buckets over the same document region.
+            renderScaleBucket
+        } else {
+            resolveHistoryRenderScaleBucket(
+                effectiveInteracting = effectiveInteracting,
+                pdfZoomingOutActive = pdfZoomingOutActive,
+                viewportScaleUnsettled = viewportScaleUnsettled,
+            )
+        }
         logPdfRenderStateIfNeeded(
             liveViewportScale = viewportTransform.safeScale,
             renderScaleBucket = renderScaleBucket,
@@ -943,6 +965,7 @@ class HistoryCanvasView : View {
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds,
             allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
+            cacheOnlyComposition = effectiveCacheOnlyComposition,
             canvasConfig = canvasConfig,
             canvasDimensions = canvasDimensions,
             pageLayout = pageLayout,
@@ -983,7 +1006,7 @@ class HistoryCanvasView : View {
         )
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
-            "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
+            "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
         )
         historyRenderer.render(canvas, historyRenderState)
         val diagnostics = latestHistoryTileDiagnostics

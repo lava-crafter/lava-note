@@ -12,6 +12,7 @@ import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
+import com.lavacrafter.notes.ink.shouldSuppressNewHistoryTileRenders
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.CanvasConfig
@@ -521,6 +522,80 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun cacheOnlyCompositionUsesLiveViewportAndSettledRenderScale() {
+        val view = testHistoryCanvasView()
+        val settledTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f)
+        val liveTransform = CanvasViewportTransform(scale = 3f, offsetX = -120f, offsetY = -60f)
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                viewportTransform = settledTransform,
+                renderScaleBucket = settledTransform.safeScale,
+            )
+        )
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+        runPrivateRunnable(view, "stableRenderScaleApplyRunnable")
+        view.setInteracting(true)
+
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                allowInteractiveTileMissRenders = true,
+                cacheOnlyComposition = true,
+                viewportTransform = liveTransform,
+                viewportRect = RectF(40f, 20f, 140f, 120f),
+                renderScaleBucket = settledTransform.safeScale,
+            )
+        )
+
+        val state = view.snapshotRenderState()!!
+        assertEquals(liveTransform, state.viewportTransform)
+        assertEquals(settledTransform.safeScale, state.renderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(settledTransform.safeScale, state.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertTrue(state.cacheOnlyComposition)
+        assertTrue(state.shouldSuppressNewHistoryTileRenders())
+    }
+
+    @Test
+    fun onDrawKeepsLiveZoomOnSettledBucketAndSuppressesRasterization() {
+        val renderer = StateRecordingHistoryRenderer()
+        val view = testHistoryCanvasView(renderer)
+        val settledTransform = CanvasViewportTransform(scale = 10f, offsetX = 0f, offsetY = 0f)
+        val liveZoomOutTransform = CanvasViewportTransform(scale = 9f, offsetX = -20f, offsetY = -10f)
+        view.layout(0, 0, 200, 100)
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                viewportTransform = settledTransform,
+                renderScaleBucket = settledTransform.safeScale,
+                viewportRect = RectF(0f, 0f, 20f, 10f),
+            )
+        )
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+        runPrivateRunnable(view, "stableRenderScaleApplyRunnable")
+        view.setInteracting(true)
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                allowInteractiveTileMissRenders = true,
+                cacheOnlyComposition = true,
+                viewportTransform = liveZoomOutTransform,
+                renderScaleBucket = settledTransform.safeScale,
+                viewportRect = RectF(2f, 1f, 24f, 12f),
+            )
+        )
+
+        invokePrivate(
+            view,
+            "onDraw",
+            Canvas::class.java,
+            Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)),
+        )
+
+        val state = renderer.states.single()
+        assertEquals(liveZoomOutTransform, state.viewportTransform)
+        assertEquals(settledTransform.safeScale, state.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertTrue(state.cacheOnlyComposition)
+        assertTrue(state.shouldSuppressNewHistoryTileRenders())
+    }
+
+    @Test
     fun immediateViewportCatchUpBypassesPanSettleWindow() {
         val view = testHistoryCanvasView()
         view.applyRenderInputs(renderInputs(DrawingData()))
@@ -776,6 +851,18 @@ class HistoryCanvasViewTest {
 
         override fun prefetch(state: InkHistoryRenderState) {
             prefetchStates += state
+        }
+    }
+
+    private class StateRecordingHistoryRenderer : InkHistoryRenderer {
+        val states = mutableListOf<InkHistoryRenderState>()
+
+        override fun render(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ) {
+            states += state
         }
     }
 

@@ -120,6 +120,7 @@ internal data class CanvasSurfaceRenderState(
     val sceneSnapshot: CanvasSceneSnapshot,
     val viewportTransform: CanvasViewportTransform,
     val viewportRect: android.graphics.RectF,
+    val settledRenderScaleBucket: Float,
     val isTransforming: Boolean,
     val historyPresentationTransform: CanvasViewportTransform?,
     val loadVersion: Int,
@@ -144,6 +145,7 @@ internal data class CanvasSurfaceRenderState(
                 sceneSnapshot = sceneSnapshot,
                 viewportTransform = sceneSnapshot.viewport.transform,
                 viewportRect = android.graphics.RectF(sceneSnapshot.viewport.documentRect),
+                settledRenderScaleBucket = sceneSnapshot.viewport.transform.safeScale,
                 isTransforming = sceneSnapshot.isInteracting,
                 historyPresentationTransform = sceneSnapshot.viewport.presentationTransform,
                 loadVersion = loadVersion,
@@ -193,14 +195,14 @@ internal fun BoxScope.CanvasSurfaceLayer(
     // This is the physical Compose surface occupied by the background AndroidView, not the
     // document canvas dimensions (which can span many pages).
     val backgroundSurfaceSize = remember { mutableStateOf(IntSize.Zero) }
-    // Zoom retains already-rendered content through a View transform.  Pan uses live inputs so the
-    // history renderer can fill newly visible tiles with its bounded interactive budget.
+    // Content keeps the retained presentation transform. Background and history consume one live
+    // viewport; history composes cached tiles only and keeps the last settled render-scale bucket.
     val sharedPresentationTransform = CanvasHistoryPresentationPolicy.resolve(
         isTransforming = renderState.isTransforming,
         viewportTransform = renderState.viewportTransform,
         historyPresentationTransform = renderState.historyPresentationTransform,
     )
-    val backgroundViewport = CanvasHistoryPresentationPolicy.resolveBackgroundViewport(
+    val liveViewport = CanvasHistoryPresentationPolicy.resolveLiveViewport(
         isTransforming = renderState.isTransforming,
         settledTransform = renderState.viewportTransform,
         settledViewport = renderState.viewportRect,
@@ -222,13 +224,15 @@ internal fun BoxScope.CanvasSurfaceLayer(
                         contentState,
                         renderState,
                         backgroundDrawingData,
-                        backgroundViewport,
+                        liveViewport,
                     )
                 )
                 contentView.applyScene(renderState.sceneSnapshot)
                 historyView.setRenderingActive(renderState.runtimeActive)
                 historyView.externalInvalidationDisabled = true
-                historyView.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
+                historyView.applyRenderInputs(
+                    historyCanvasRenderInputs(contentState, renderState, liveViewport),
+                )
                 callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
                 callbacks.onHistoryCanvasViewCreated(historyView)
             }
@@ -244,7 +248,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             // Do not leave this layer frozen behind a View-only presentation transform.
             backgroundView.setViewportTransformPresentation(null)
             val backgroundChanged = backgroundView.applyRenderInputs(
-                backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData, backgroundViewport),
+                backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData, liveViewport),
             )
             if (renderState.runtimeActive && (
                     renderState.appliedLoadVersion != renderState.loadVersion ||
@@ -277,26 +281,26 @@ internal fun BoxScope.CanvasSurfaceLayer(
             historyView.externalInvalidationDisabled = true
             historyView.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
             historyView.setInteracting(renderState.isTransforming)
-            if (sharedPresentationTransform != null) {
-                historyView.setViewportTransformPresentation(sharedPresentationTransform)
-            } else {
-                val presentationWasActive = historyView.isViewportTransformPresentationActive()
-                historyView.setViewportTransformPresentation(null)
-                val historyChanged = historyView.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
-                if (!renderState.runtimeActive) {
-                    // Keep retained inputs current without scheduling work for a hidden tab.
-                } else if (renderState.appliedLoadVersion != renderState.loadVersion) {
-                    callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
-                    historyView.postInvalidateOnAnimation()
-                    callbacks.onRequestHistoryRedraw("surface-load-version", true)
-                } else if (presentationWasActive) {
-                    historyView.postInvalidateOnAnimation()
-                    callbacks.onRequestHistoryRedraw("surface-presentation-settle", true)
-                } else if (historyChanged) {
-                    // Viewport input changes are already reflected in this retained view. Avoid a
-                    // full history invalidation for every pan frame, which would discard tile reuse.
-                    historyView.postInvalidateOnAnimation()
-                }
+            val cacheOnlyCompositionWasActive = historyView.isCacheOnlyCompositionActive()
+            // Unlike content, history must let cached neighboring tiles enter the live viewport.
+            // Clearing the View transform also prevents the retained whole-layer image from hiding
+            // newly composed tiles. Missing cache regions remain transparent rather than drawing a
+            // tile for the wrong document coordinates.
+            historyView.setViewportTransformPresentation(null)
+            val historyChanged = historyView.applyRenderInputs(
+                historyCanvasRenderInputs(contentState, renderState, liveViewport),
+            )
+            if (!renderState.runtimeActive) {
+                // Keep retained inputs current without scheduling work for a hidden tab.
+            } else if (renderState.appliedLoadVersion != renderState.loadVersion) {
+                callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
+                historyView.postInvalidateOnAnimation()
+                callbacks.onRequestHistoryRedraw("surface-load-version", true)
+            } else if (cacheOnlyCompositionWasActive && !renderState.isTransforming) {
+                historyView.postInvalidateOnAnimation()
+                callbacks.onRequestHistoryRedraw("surface-presentation-settle", true)
+            } else if (historyChanged) {
+                historyView.postInvalidateOnAnimation()
             }
             CanvasSceneDiagnostics.record("history", renderState.sceneSnapshot)
             callbacks.onHistoryCanvasViewCreated(historyView)
@@ -506,17 +510,20 @@ private fun sameRect(left: AndroidRect?, right: AndroidRect?): Boolean {
 private fun historyCanvasRenderInputs(
     contentState: CanvasSurfaceContentState,
     renderState: CanvasSurfaceRenderState,
+    liveViewport: CanvasLiveViewport,
 ): HistoryCanvasRenderInputs {
     return HistoryCanvasRenderInputs(
         drawingData = contentState.drawingData,
         activeBranchId = contentState.activeBranchId,
         allowInteractiveTileMissRenders = renderState.selectedToolType.allowsInteractiveTileMissRenders(),
+        cacheOnlyComposition = renderState.isTransforming,
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
-        viewportTransform = renderState.viewportTransform,
-        renderScaleBucket = renderState.viewportTransform.safeScale,
+        viewportTransform = liveViewport.transform,
+        // This is deliberately the last settled scale, not the live pinch scale.
+        renderScaleBucket = renderState.settledRenderScaleBucket,
         renderPageBackgrounds = false,
-        viewportRect = renderState.viewportRect,
+        viewportRect = liveViewport.documentRect,
         pageLayout = contentState.pageLayout,
         pageGapPx = contentState.canvasPageGapPx,
         noteId = contentState.noteId,
@@ -530,7 +537,7 @@ private fun backgroundHistoryCanvasRenderInputs(
     contentState: CanvasSurfaceContentState,
     renderState: CanvasSurfaceRenderState,
     backgroundDrawingData: DrawingData,
-    backgroundViewport: CanvasBackgroundViewport,
+    liveViewport: CanvasLiveViewport,
 ): HistoryCanvasRenderInputs {
     return HistoryCanvasRenderInputs(
         drawingData = backgroundDrawingData,
@@ -538,10 +545,10 @@ private fun backgroundHistoryCanvasRenderInputs(
         allowInteractiveTileMissRenders = false,
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
-        viewportTransform = backgroundViewport.transform,
-        renderScaleBucket = backgroundViewport.transform.safeScale,
+        viewportTransform = liveViewport.transform,
+        renderScaleBucket = liveViewport.transform.safeScale,
         renderPageBackgrounds = true,
-        viewportRect = backgroundViewport.documentRect,
+        viewportRect = liveViewport.documentRect,
         pageLayout = contentState.pageLayout,
         pageGapPx = contentState.canvasPageGapPx,
         noteId = contentState.noteId,

@@ -39,6 +39,7 @@ class HistoryTileCacheMissPolicyTest {
         )
         assertTrue(renderState(viewportScaleUnsettled = true).shouldUseCachedHistoryTilesOnly())
         assertTrue(renderState(pdfZoomingOutActive = true).shouldUseCachedHistoryTilesOnly())
+        assertTrue(renderState(cacheOnlyComposition = true).shouldUseCachedHistoryTilesOnly())
     }
 
     @Test
@@ -58,6 +59,18 @@ class HistoryTileCacheMissPolicyTest {
         assertTrue(scaleUnsettledState.shouldUseCachedHistoryTilesOnly())
         assertTrue(zoomOutState.shouldSuppressNewHistoryTileRenders())
         assertTrue(zoomOutState.shouldUseCachedHistoryTilesOnly())
+    }
+
+    @Test
+    fun liveViewportCacheCompositionSuppressesEveryNewTileRender() {
+        val state = renderState(
+            isInteracting = true,
+            allowInteractiveTileMissRenders = true,
+            cacheOnlyComposition = true,
+        )
+
+        assertTrue(state.shouldUseCachedHistoryTilesOnly())
+        assertTrue(state.shouldSuppressNewHistoryTileRenders())
     }
 
     @Test
@@ -90,6 +103,7 @@ class HistoryTileCacheMissPolicyTest {
 
     private fun renderState(
         allowInteractiveTileMissRenders: Boolean = false,
+        cacheOnlyComposition: Boolean = false,
         isInteracting: Boolean = false,
         deferCacheMisses: Boolean = false,
         pdfZoomingOutActive: Boolean = false,
@@ -101,6 +115,7 @@ class HistoryTileCacheMissPolicyTest {
             drawingData = null,
             hiddenStrokeIds = emptySet(),
             allowInteractiveTileMissRenders = allowInteractiveTileMissRenders,
+            cacheOnlyComposition = cacheOnlyComposition,
             canvasConfig = CanvasConfig(),
             canvasDimensions = Size(200, 100),
             pageLayout = pageLayout,
