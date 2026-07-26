@@ -369,6 +369,7 @@ class TiledInkHistoryRendererTest {
             delegate = delegate,
             tileSizePx = 100,
             maxCacheSizeKb = 1024,
+            nanoTime = { 0L },
         )
         val canvas = Canvas(Bitmap.createBitmap(600, 100, Bitmap.Config.ARGB_8888))
         var diagnostics: HistoryTileFrameDiagnostics? = null
@@ -386,9 +387,77 @@ class TiledInkHistoryRendererTest {
             ),
         )
 
-        assertEquals(4, delegate.renderedViewportRects.size)
-        assertEquals(2, diagnostics?.visibleUncoveredTileCount)
-        assertEquals(2, diagnostics?.visibleExactMissTileCount)
+        assertEquals(2, delegate.renderedViewportRects.size)
+        assertEquals(4, diagnostics?.visibleUncoveredTileCount)
+        assertEquals(4, diagnostics?.visibleExactMissTileCount)
+    }
+
+    @Test
+    fun panBudgetDoesNotStartSecondTileAfterFirstTileExceedsTimeBudget() {
+        val delegate = CountingHistoryRenderer()
+        val times = java.util.ArrayDeque(listOf(0L, 0L, 0L, 3_000_000L, 3_000_000L))
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+            nanoTime = { if (times.isEmpty()) 3_000_000L else times.removeFirst() },
+        )
+
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(400, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                isInteracting = true,
+                allowInteractiveTileMissRenders = true,
+                canvasDimensions = Size(400, 100),
+                viewportRect = RectF(0f, 0f, 400f, 100f),
+            ),
+        )
+
+        assertEquals(1, delegate.renderedViewportRects.size)
+    }
+
+    @Test
+    fun fastPanSkipsFirstTileWhenRecentTileCostExceedsBudget() {
+        val delegate = CountingHistoryRenderer()
+        val times = java.util.ArrayDeque(listOf(0L, 0L, 0L, 3_000_000L, 4_000_000L, 4_000_000L))
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+            nanoTime = { if (times.isEmpty()) 4_000_000L else times.removeFirst() },
+        )
+
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                isInteracting = true,
+                allowInteractiveTileMissRenders = true,
+                canvasDimensions = Size(200, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            ),
+        )
+        assertEquals(1, delegate.renderedViewportRects.size)
+        delegate.renderedViewportRects.clear()
+
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                isInteracting = true,
+                isFastScrolling = true,
+                allowInteractiveTileMissRenders = true,
+                canvasDimensions = Size(200, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -100f, offsetY = 0f),
+                viewportRect = RectF(100f, 0f, 200f, 100f),
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
     }
 
     @Test
@@ -422,6 +491,7 @@ class TiledInkHistoryRendererTest {
             delegate = delegate,
             tileSizePx = 100,
             maxCacheSizeKb = 1024,
+            nanoTime = { 0L },
         )
         val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
 
@@ -436,7 +506,7 @@ class TiledInkHistoryRendererTest {
             ),
         )
 
-        assertEquals(2, delegate.renderedViewportRects.size)
+        assertEquals(1, delegate.renderedViewportRects.size)
     }
 
     @Test
@@ -590,6 +660,33 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun explicitZoomInteractionSkipsSynchronousVisibleMissTileRenders() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)),
+            state = renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                isInteracting = true,
+                allowInteractiveTileMissRenders = true,
+                cacheOnlyComposition = true,
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertTrue(diagnostics?.newTileRendersSuppressed == true)
+    }
+
+    @Test
     fun zoomingOutSkipsSynchronousVisibleMissTileRenders() {
         assertZoomStateSkipsVisibleMissTileRenders(
             pdfZoomingOutActive = true,
@@ -648,11 +745,11 @@ class TiledInkHistoryRendererTest {
         assertTrue(liveCanvas.drawBitmapCalls.isNotEmpty())
         assertTrue(delegate.renderedViewportRects.isEmpty())
         assertEquals(0, diagnostics?.renderedCurrentCount)
-        assertTrue(diagnostics?.newTileRendersSuppressed == true)
+        assertTrue(diagnostics?.newTileRendersSuppressed == false)
     }
 
     @Test
-    fun liveViewportCacheOnlyCompositionDoesNotRasterizeMissingTile() {
+    fun liveViewportCacheOnlyCompositionRasterizesOneMissingPanTile() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -675,10 +772,10 @@ class TiledInkHistoryRendererTest {
             ),
         )
 
-        assertTrue(delegate.renderedViewportRects.isEmpty())
-        assertEquals(0, diagnostics?.renderedCurrentCount)
-        assertEquals(diagnostics?.visibleTileCount, diagnostics?.cacheMissSkipCount)
-        assertTrue(diagnostics?.newTileRendersSuppressed == true)
+        assertEquals(1, delegate.renderedViewportRects.size)
+        assertEquals(1, diagnostics?.renderedCurrentCount)
+        assertEquals(0, diagnostics?.cacheMissSkipCount)
+        assertTrue(diagnostics?.newTileRendersSuppressed == false)
     }
 
     @Test
@@ -713,6 +810,7 @@ class TiledInkHistoryRendererTest {
                 tracker = tracker,
                 cacheOnlyComposition = true,
                 isInteracting = true,
+                viewportInteraction = HistoryViewportInteraction.Zoom,
                 canvasDimensions = Size(20, 10),
                 viewportTransform = CanvasViewportTransform(scale = 9f, offsetX = 0f, offsetY = 0f),
                 renderScaleBucket = 10f,
@@ -772,7 +870,7 @@ class TiledInkHistoryRendererTest {
         )
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
-        assertTrue(diagnostics?.newTileRendersSuppressed == true)
+        assertTrue(diagnostics?.newTileRendersSuppressed == false)
         assertTrue(liveCanvas.drawBitmapCalls.size >= 2)
         liveCanvas.drawBitmapCalls.forEachIndexed { index, left ->
             liveCanvas.drawBitmapCalls.drop(index + 1).forEach { right ->
@@ -1394,6 +1492,11 @@ class TiledInkHistoryRendererTest {
         cacheOnlyComposition: Boolean = false,
         isInteracting: Boolean = false,
         isFastScrolling: Boolean = false,
+        viewportInteraction: HistoryViewportInteraction = when {
+            isFastScrolling -> HistoryViewportInteraction.FastPanOrFling
+            isInteracting -> HistoryViewportInteraction.Pan
+            else -> HistoryViewportInteraction.Settled
+        },
         deferCacheMisses: Boolean = false,
         pdfZoomingOutActive: Boolean = false,
         viewportScaleUnsettled: Boolean = false,
@@ -1422,6 +1525,7 @@ class TiledInkHistoryRendererTest {
             viewportRect = RectF(viewportRect),
             isInteracting = isInteracting,
             isFastScrolling = isFastScrolling,
+            viewportInteraction = viewportInteraction,
             contentRevision = contentRevision,
             pageContents = pageContents,
             pageBackgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication()),

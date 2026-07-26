@@ -84,6 +84,7 @@ internal object CanvasRouteLayerStateFactory {
         inputRouteState: CanvasInputRouteState,
         selectedToolType: ToolType,
         runtimeActive: Boolean,
+        historyZoomGestureActive: Boolean = false,
     ): CanvasRouteSurfaceLayerState {
         return CanvasRouteSurfaceLayerState(
             content = CanvasSurfaceContentState.from(
@@ -101,6 +102,7 @@ internal object CanvasRouteLayerStateFactory {
                 inputRouteState = inputRouteState,
                 selectedToolType = selectedToolType,
                 runtimeActive = runtimeActive,
+                historyZoomGestureActive = historyZoomGestureActive,
             ),
         )
     }

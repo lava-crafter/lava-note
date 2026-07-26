@@ -39,7 +39,7 @@ data class InkHistoryRenderState(
     val drawingData: DrawingData?,
     val hiddenStrokeIds: Set<Int>,
     val allowInteractiveTileMissRenders: Boolean = false,
-    /** Draw existing snapshots only; no cache miss may rasterize a new history tile. */
+    /** Compose from cached snapshots; raster permission is decided independently. */
     val cacheOnlyComposition: Boolean = false,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size? = null,
@@ -54,6 +54,11 @@ data class InkHistoryRenderState(
     val scrollVelocityY: Float = 0f,
     val scrollDirection: ScrollDirection = ScrollDirection.None,
     val isFastScrolling: Boolean = false,
+    val viewportInteraction: HistoryViewportInteraction = when {
+        isFastScrolling -> HistoryViewportInteraction.FastPanOrFling
+        isInteracting -> HistoryViewportInteraction.Pan
+        else -> HistoryViewportInteraction.Settled
+    },
     val stableRenderScale: Float = viewportTransform.safeScale,
     val viewportGeneration: Long = 0L,
     val sceneGeneration: Long = 0L,

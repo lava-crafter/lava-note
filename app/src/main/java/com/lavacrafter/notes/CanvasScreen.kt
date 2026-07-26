@@ -384,6 +384,7 @@ internal fun CanvasScreen(
 
     fun markHistoryZoomObserved() {
         historyZoomPresentationActive = true
+        historyCanvasViewRef.value?.setViewportInteraction(HistoryViewportInteraction.Zoom)
         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             Log.d(
                 "CanvasScreen",
@@ -1459,6 +1460,7 @@ internal fun CanvasScreen(
                 inputRouteState = inputRouteState,
                 selectedToolType = selectedToolTypeState.value,
                 runtimeActive = runtimeActive,
+                historyZoomGestureActive = historyZoomPresentationActive,
             )
             CanvasSurfaceLayer(
                 modifier = drawingSurfaceModifier,

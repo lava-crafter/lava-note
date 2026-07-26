@@ -62,15 +62,52 @@ class HistoryTileCacheMissPolicyTest {
     }
 
     @Test
-    fun liveViewportCacheCompositionSuppressesEveryNewTileRender() {
+    fun liveViewportCacheCompositionKeepsCachedFirstPresentationButAllowsPanRasterization() {
         val state = renderState(
             isInteracting = true,
             allowInteractiveTileMissRenders = true,
             cacheOnlyComposition = true,
+            viewportInteraction = HistoryViewportInteraction.Pan,
+        )
+
+        assertTrue(state.shouldUseCachedHistoryTilesOnly())
+        assertFalse(state.shouldSuppressNewHistoryTileRenders())
+        val budget = HistoryTileRasterPolicy.resolve(state)
+        assertEquals(2, budget.maxTiles)
+        assertEquals(2_500_000L, budget.timeBudgetNanos)
+    }
+
+    @Test
+    fun zoomInteractionSuppressesRasterizationEvenForSmallScaleDeltas() {
+        val state = renderState(
+            isInteracting = true,
+            allowInteractiveTileMissRenders = true,
+            cacheOnlyComposition = true,
+            viewportInteraction = HistoryViewportInteraction.Zoom,
         )
 
         assertTrue(state.shouldUseCachedHistoryTilesOnly())
         assertTrue(state.shouldSuppressNewHistoryTileRenders())
+        assertFalse(HistoryTileRasterPolicy.resolve(state).allowsRasterization)
+    }
+
+    @Test
+    fun fastPanAndSettledBudgetsAreBounded() {
+        val fastPan = renderState(
+            isInteracting = true,
+            isFastScrolling = true,
+            allowInteractiveTileMissRenders = true,
+            viewportInteraction = HistoryViewportInteraction.FastPanOrFling,
+        )
+        val settled = renderState()
+        val immediate = renderState(immediateViewportCatchUp = true)
+
+        assertEquals(1, HistoryTileRasterPolicy.resolve(fastPan).maxTiles)
+        assertEquals(1_000_000L, HistoryTileRasterPolicy.resolve(fastPan).timeBudgetNanos)
+        assertEquals(4, HistoryTileRasterPolicy.resolve(settled).maxTiles)
+        assertEquals(4_000_000L, HistoryTileRasterPolicy.resolve(settled).timeBudgetNanos)
+        assertEquals(6, HistoryTileRasterPolicy.resolve(immediate).maxTiles)
+        assertEquals(5_000_000L, HistoryTileRasterPolicy.resolve(immediate).timeBudgetNanos)
     }
 
     @Test
@@ -108,6 +145,13 @@ class HistoryTileCacheMissPolicyTest {
         deferCacheMisses: Boolean = false,
         pdfZoomingOutActive: Boolean = false,
         viewportScaleUnsettled: Boolean = false,
+        isFastScrolling: Boolean = false,
+        viewportInteraction: HistoryViewportInteraction = when {
+            isFastScrolling -> HistoryViewportInteraction.FastPanOrFling
+            isInteracting -> HistoryViewportInteraction.Pan
+            else -> HistoryViewportInteraction.Settled
+        },
+        immediateViewportCatchUp: Boolean = false,
         viewportRect: RectF? = RectF(0f, 0f, 200f, 100f),
         pageLayout: PageLayout? = null,
     ): InkHistoryRenderState {
@@ -124,11 +168,14 @@ class HistoryTileCacheMissPolicyTest {
             renderScaleBucket = 1f,
             viewportRect = viewportRect?.let(::RectF),
             isInteracting = isInteracting,
+            isFastScrolling = isFastScrolling,
+            viewportInteraction = viewportInteraction,
             contentRevision = 0L,
             pageBackgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication()),
             deferCacheMisses = deferCacheMisses,
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
+            immediateViewportCatchUp = immediateViewportCatchUp,
         )
     }
 }

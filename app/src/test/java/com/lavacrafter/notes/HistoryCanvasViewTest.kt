@@ -9,6 +9,7 @@ import android.view.View
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
@@ -522,7 +523,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun cacheOnlyCompositionUsesLiveViewportAndSettledRenderScale() {
+    fun cacheOnlyPanUsesLiveViewportAndBoundedMediumRenderScale() {
         val view = testHistoryCanvasView()
         val settledTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f)
         val liveTransform = CanvasViewportTransform(scale = 3f, offsetX = -120f, offsetY = -60f)
@@ -540,6 +541,7 @@ class HistoryCanvasViewTest {
             renderInputs(DrawingData()).copy(
                 allowInteractiveTileMissRenders = true,
                 cacheOnlyComposition = true,
+                viewportInteraction = HistoryViewportInteraction.Pan,
                 viewportTransform = liveTransform,
                 viewportRect = RectF(40f, 20f, 140f, 120f),
                 renderScaleBucket = settledTransform.safeScale,
@@ -549,8 +551,28 @@ class HistoryCanvasViewTest {
         val state = view.snapshotRenderState()!!
         assertEquals(liveTransform, state.viewportTransform)
         assertEquals(settledTransform.safeScale, state.renderScaleBucket ?: 0f, 0.0001f)
-        assertEquals(settledTransform.safeScale, state.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(settledTransform.safeScale * 0.75f, state.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(HistoryViewportInteraction.Pan, state.viewportInteraction)
         assertTrue(state.cacheOnlyComposition)
+        assertFalse(state.shouldSuppressNewHistoryTileRenders())
+    }
+
+    @Test
+    fun directZoomObservationSuppressesRasterBeforeRenderInputsRecompose() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                allowInteractiveTileMissRenders = true,
+                cacheOnlyComposition = true,
+                viewportInteraction = HistoryViewportInteraction.Pan,
+            )
+        )
+        view.setInteracting(true)
+
+        view.setViewportInteraction(HistoryViewportInteraction.Zoom)
+
+        val state = view.snapshotRenderState()!!
+        assertEquals(HistoryViewportInteraction.Zoom, state.viewportInteraction)
         assertTrue(state.shouldSuppressNewHistoryTileRenders())
     }
 
@@ -575,6 +597,7 @@ class HistoryCanvasViewTest {
             renderInputs(DrawingData()).copy(
                 allowInteractiveTileMissRenders = true,
                 cacheOnlyComposition = true,
+                viewportInteraction = HistoryViewportInteraction.Zoom,
                 viewportTransform = liveZoomOutTransform,
                 renderScaleBucket = settledTransform.safeScale,
                 viewportRect = RectF(2f, 1f, 24f, 12f),
@@ -591,6 +614,7 @@ class HistoryCanvasViewTest {
         val state = renderer.states.single()
         assertEquals(liveZoomOutTransform, state.viewportTransform)
         assertEquals(settledTransform.safeScale, state.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(HistoryViewportInteraction.Zoom, state.viewportInteraction)
         assertTrue(state.cacheOnlyComposition)
         assertTrue(state.shouldSuppressNewHistoryTileRenders())
     }

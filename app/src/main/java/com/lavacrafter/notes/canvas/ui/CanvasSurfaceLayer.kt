@@ -46,6 +46,7 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathOverlayView
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
+import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -122,6 +123,7 @@ internal data class CanvasSurfaceRenderState(
     val viewportRect: android.graphics.RectF,
     val settledRenderScaleBucket: Float,
     val isTransforming: Boolean,
+    val historyZoomGestureActive: Boolean,
     val historyPresentationTransform: CanvasViewportTransform?,
     val loadVersion: Int,
     val appliedLoadVersion: Int,
@@ -140,6 +142,7 @@ internal data class CanvasSurfaceRenderState(
             inputRouteState: CanvasInputRouteState,
             selectedToolType: ToolType,
             runtimeActive: Boolean,
+            historyZoomGestureActive: Boolean = false,
         ): CanvasSurfaceRenderState {
             return CanvasSurfaceRenderState(
                 sceneSnapshot = sceneSnapshot,
@@ -147,6 +150,7 @@ internal data class CanvasSurfaceRenderState(
                 viewportRect = android.graphics.RectF(sceneSnapshot.viewport.documentRect),
                 settledRenderScaleBucket = sceneSnapshot.viewport.transform.safeScale,
                 isTransforming = sceneSnapshot.isInteracting,
+                historyZoomGestureActive = historyZoomGestureActive,
                 historyPresentationTransform = sceneSnapshot.viewport.presentationTransform,
                 loadVersion = loadVersion,
                 appliedLoadVersion = appliedLoadVersion,
@@ -196,7 +200,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
     // document canvas dimensions (which can span many pages).
     val backgroundSurfaceSize = remember { mutableStateOf(IntSize.Zero) }
     // Content keeps the retained presentation transform. Background and history consume one live
-    // viewport; history composes cached tiles only and keeps the last settled render-scale bucket.
+    // viewport; history composes cached tiles first and may fill bounded pan misses while keeping
+    // the last settled render-scale bucket as its quality reference.
     val sharedPresentationTransform = CanvasHistoryPresentationPolicy.resolve(
         isTransforming = renderState.isTransforming,
         viewportTransform = renderState.viewportTransform,
@@ -517,6 +522,11 @@ private fun historyCanvasRenderInputs(
         activeBranchId = contentState.activeBranchId,
         allowInteractiveTileMissRenders = renderState.selectedToolType.allowsInteractiveTileMissRenders(),
         cacheOnlyComposition = renderState.isTransforming,
+        viewportInteraction = when {
+            !renderState.isTransforming -> HistoryViewportInteraction.Settled
+            renderState.historyZoomGestureActive -> HistoryViewportInteraction.Zoom
+            else -> HistoryViewportInteraction.Pan
+        },
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
         viewportTransform = liveViewport.transform,

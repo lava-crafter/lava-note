@@ -39,6 +39,7 @@ import com.lavacrafter.notes.ink.InkHistoryRenderState
 import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.HistoryTileAppendMutation
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
+import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.ink.ScrollDirection
@@ -60,6 +61,7 @@ data class HistoryCanvasRenderInputs(
     val activeBranchId: String,
     val allowInteractiveTileMissRenders: Boolean,
     val cacheOnlyComposition: Boolean = false,
+    val viewportInteraction: HistoryViewportInteraction = HistoryViewportInteraction.Settled,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size?,
     val viewportTransform: CanvasViewportTransform,
@@ -119,7 +121,7 @@ class HistoryCanvasView : View {
         private const val PDF_ZOOM_SCALE_EPSILON: Float = 0.001f
         private const val VIEWPORT_SCALE_UNSETTLED_EPSILON: Float = 0.05f
         private const val INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER: Float = 0.75f
-        private const val FAST_INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER: Float = 0.5f
+        private const val FAST_INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER: Float = 0.75f
         private const val REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS: Long = 120L
         private const val IDLE_HISTORY_PREFETCH_BATCH_DELAY_MS: Long = 16L
         private const val FAST_SCROLL_IDLE_SETTLE_MS: Long = 96L
@@ -176,6 +178,7 @@ class HistoryCanvasView : View {
     private var applyingRenderInputs: Boolean = false
     private var allowInteractiveTileMissRenders: Boolean = false
     private var cacheOnlyComposition: Boolean = false
+    private var requestedViewportInteraction: HistoryViewportInteraction = HistoryViewportInteraction.Settled
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
     private var renderingActive: Boolean = true
     private var pdfSnapshotListenerRegistered: Boolean = false
@@ -477,6 +480,10 @@ class HistoryCanvasView : View {
                 cacheOnlyComposition = inputs.cacheOnlyComposition
                 changed = true
             }
+            if (requestedViewportInteraction != inputs.viewportInteraction) {
+                requestedViewportInteraction = inputs.viewportInteraction
+                changed = true
+            }
             if (viewportTransform != inputs.viewportTransform) {
                 setViewportTransform(inputs.viewportTransform)
                 changed = true
@@ -590,6 +597,10 @@ class HistoryCanvasView : View {
 
     internal fun isCacheOnlyCompositionActive(): Boolean = cacheOnlyComposition
 
+    internal fun setViewportInteraction(interaction: HistoryViewportInteraction) {
+        requestedViewportInteraction = interaction
+    }
+
     fun setRenderScaleBucket(scaleBucket: Float) {
         applyRenderScaleBucket(scaleBucket, requestInvalidate = !externalInvalidationDisabled && !applyingRenderInputs)
     }
@@ -674,12 +685,17 @@ class HistoryCanvasView : View {
         val effectiveInteracting = isEffectivelyInteracting()
         val pdfZoomingOutActive = isPdfZoomingOutActive()
         val viewportScaleUnsettled = isViewportScaleUnsettled()
-        val effectiveCacheOnlyComposition = cacheOnlyComposition
+        val viewportInteraction = resolveHistoryViewportInteraction(
+            effectiveInteracting = effectiveInteracting,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+        )
         val renderStateScaleBucket = renderScaleBucket ?: this.renderScaleBucket
-        val effectiveRenderScaleBucket = renderScaleBucket ?: if (effectiveCacheOnlyComposition) {
+        val effectiveRenderScaleBucket = renderScaleBucket ?: if (viewportInteraction == HistoryViewportInteraction.Zoom) {
             this.renderScaleBucket
         } else {
             resolveHistoryRenderScaleBucket(
+                viewportInteraction = viewportInteraction,
                 effectiveInteracting = effectiveInteracting,
                 pdfZoomingOutActive = pdfZoomingOutActive,
                 viewportScaleUnsettled = viewportScaleUnsettled,
@@ -714,6 +730,7 @@ class HistoryCanvasView : View {
             viewportRect = viewportRect?.let { RectF(it) },
             isInteracting = effectiveInteracting,
             rawInteracting = isInteracting,
+            viewportInteraction = viewportInteraction,
             scrollVelocityY = scrollVelocityY,
             scrollDirection = scrollDirection,
             isFastScrolling = isFastScrolling,
@@ -922,6 +939,11 @@ class HistoryCanvasView : View {
         val pdfZoomingOutActive = isPdfZoomingOutActive()
         val viewportScaleUnsettled = isViewportScaleUnsettled()
         val effectiveCacheOnlyComposition = cacheOnlyComposition
+        val viewportInteraction = resolveHistoryViewportInteraction(
+            effectiveInteracting = effectiveInteracting,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+        )
         val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages(
             effectiveInteracting = effectiveInteracting,
             pdfZoomingOutActive = pdfZoomingOutActive,
@@ -936,13 +958,13 @@ class HistoryCanvasView : View {
             realtimeInk = isRealtimeInputActive(),
             velocityDocumentUnitsPerSecond = scrollVelocityY,
         )
-        val effectiveHistoryRenderScaleBucket = if (effectiveCacheOnlyComposition) {
-            // Live interaction only reprojects snapshots from the last settled bucket. Selecting a
-            // transient live/medium bucket here can both expose misses on release and composite
-            // multiple translucent fallback buckets over the same document region.
+        val effectiveHistoryRenderScaleBucket = if (viewportInteraction == HistoryViewportInteraction.Zoom) {
+            // Pinch zoom only reprojects snapshots from the last settled bucket. Pan may use its
+            // independently bounded raster budget to fill newly visible tiles.
             renderScaleBucket
         } else {
             resolveHistoryRenderScaleBucket(
+                viewportInteraction = viewportInteraction,
                 effectiveInteracting = effectiveInteracting,
                 pdfZoomingOutActive = pdfZoomingOutActive,
                 viewportScaleUnsettled = viewportScaleUnsettled,
@@ -976,6 +998,7 @@ class HistoryCanvasView : View {
             viewportRect = this.viewportRect,
             isInteracting = effectiveInteracting,
             rawInteracting = isInteracting,
+            viewportInteraction = viewportInteraction,
             scrollVelocityY = scrollVelocityY,
             scrollDirection = scrollDirection,
             isFastScrolling = isFastScrolling,
@@ -1006,11 +1029,13 @@ class HistoryCanvasView : View {
         )
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
-            "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
+            "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting interaction=$viewportInteraction cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
         )
         historyRenderer.render(canvas, historyRenderState)
         val diagnostics = latestHistoryTileDiagnostics
-        val movingCoverageIncomplete = effectiveInteracting &&
+        val movingCoverageIncomplete =
+            viewportInteraction != HistoryViewportInteraction.Settled &&
+            viewportInteraction != HistoryViewportInteraction.Zoom &&
             !isRealtimeInputActive() &&
             diagnostics?.visibleUncoveredTileCount?.let { it > 0 } == true
         val settledHighQualityIncomplete = !effectiveInteracting &&
@@ -1391,7 +1416,29 @@ class HistoryCanvasView : View {
         return currentScale + PDF_ZOOM_SCALE_EPSILON < renderScaleBucket
     }
 
+    private fun resolveHistoryViewportInteraction(
+        effectiveInteracting: Boolean,
+        pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
+    ): HistoryViewportInteraction {
+        if (pdfZoomingOutActive || viewportScaleUnsettled) {
+            return HistoryViewportInteraction.Zoom
+        }
+        if (effectiveInteracting && requestedViewportInteraction == HistoryViewportInteraction.Zoom) {
+            return HistoryViewportInteraction.Zoom
+        }
+        if (isFastScrolling) {
+            return HistoryViewportInteraction.FastPanOrFling
+        }
+        return if (effectiveInteracting) {
+            HistoryViewportInteraction.Pan
+        } else {
+            HistoryViewportInteraction.Settled
+        }
+    }
+
     private fun resolveHistoryRenderScaleBucket(
+        viewportInteraction: HistoryViewportInteraction,
         effectiveInteracting: Boolean,
         pdfZoomingOutActive: Boolean,
         viewportScaleUnsettled: Boolean,
@@ -1404,7 +1451,9 @@ class HistoryCanvasView : View {
         if (shouldUseLiveZoomOutScale) {
             return liveScale
         }
-        val canRenderInteractiveMediumTiles = effectiveInteracting &&
+        val canRenderInteractiveMediumTiles =
+            (viewportInteraction == HistoryViewportInteraction.Pan ||
+                viewportInteraction == HistoryViewportInteraction.FastPanOrFling) &&
             allowInteractiveTileMissRenders &&
             !pdfZoomingOutActive &&
             !viewportScaleUnsettled
