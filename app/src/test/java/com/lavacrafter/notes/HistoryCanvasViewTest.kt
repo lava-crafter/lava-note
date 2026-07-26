@@ -547,6 +547,7 @@ class HistoryCanvasViewTest {
                 renderScaleBucket = settledTransform.safeScale,
             )
         )
+        setPrivateField(view, "isFastScrolling", false)
 
         val state = view.snapshotRenderState()!!
         assertEquals(liveTransform, state.viewportTransform)

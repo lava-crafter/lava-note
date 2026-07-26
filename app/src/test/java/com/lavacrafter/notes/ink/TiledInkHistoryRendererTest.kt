@@ -21,6 +21,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,7 +35,7 @@ import org.robolectric.shadows.ShadowLog
 @Config(sdk = [35])
 class TiledInkHistoryRendererTest {
     @Test
-    fun oversizedTileDrawsUseClippedSourceAndDestinationRects() {
+    fun oversizedTileBelowDensityFloorIsNotDrawn() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -55,19 +56,8 @@ class TiledInkHistoryRendererTest {
             ),
         )
 
-        assertEquals(
-            listOf(
-                DrawBitmapCall(
-                    src = Rect(75, 0, 100, 40),
-                    dst = RectF(0f, 0f, 250f, 400f),
-                ),
-                DrawBitmapCall(
-                    src = Rect(32, 0, 47, 40),
-                    dst = RectF(250f, 0f, 400f, 400f),
-                ),
-            ),
-            canvas.drawBitmapCalls,
-        )
+        // A 1x snapshot at 10x live scale is below the 75% density floor.
+        assertTrue(canvas.drawBitmapCalls.isEmpty())
         assertEquals(emptyList<TransformedDrawBitmapCall>(), canvas.transformedDrawBitmapCalls)
     }
 
@@ -276,7 +266,8 @@ class TiledInkHistoryRendererTest {
                 tracker = tracker,
                 appendMutation = HistoryTileAppendMutation(
                     addedStrokes = listOf(appendedStroke),
-                    contentRevision = 1L,
+                    baseContentRevision = 0L,
+                    targetContentRevision = 1L,
                 ),
             ),
         )
@@ -297,7 +288,8 @@ class TiledInkHistoryRendererTest {
                 tracker = tracker,
                 appendMutation = HistoryTileAppendMutation(
                     addedStrokes = listOf(appendedStroke),
-                    contentRevision = 1L,
+                    baseContentRevision = 0L,
+                    targetContentRevision = 1L,
                 ),
             ),
         )
@@ -606,6 +598,7 @@ class TiledInkHistoryRendererTest {
         assertEquals(1, diagnostics?.exactHitCount)
         assertEquals(2, diagnostics?.visibleEmptyTileCount)
         assertEquals(0, diagnostics?.visibleExactMissTileCount)
+        assertEquals(0, diagnostics?.visibleQualityMissTileCount)
     }
 
     @Test
@@ -871,6 +864,8 @@ class TiledInkHistoryRendererTest {
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
         assertTrue(diagnostics?.newTileRendersSuppressed == false)
+        assertEquals(0.75f, diagnostics?.minimumVisibleEffectiveDensity ?: 0f, 0.0001f)
+        assertEquals(0, diagnostics?.visibleQualityMissTileCount)
         assertTrue(liveCanvas.drawBitmapCalls.size >= 2)
         liveCanvas.drawBitmapCalls.forEachIndexed { index, left ->
             liveCanvas.drawBitmapCalls.drop(index + 1).forEach { right ->
@@ -917,7 +912,7 @@ class TiledInkHistoryRendererTest {
                 canvasDimensions = Size(400, 100),
                 viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
                 renderScaleBucket = 1f,
-                historyRenderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 1f,
                 viewportRect = RectF(0f, 0f, 400f, 100f),
                 onHistoryTileFrameDiagnostics = { diagnostics = it },
             ),
@@ -969,7 +964,7 @@ class TiledInkHistoryRendererTest {
                 canvasDimensions = Size(100, 100),
                 viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
                 renderScaleBucket = 1f,
-                historyRenderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 1f,
                 viewportRect = RectF(0f, 0f, 200f, 200f),
                 onHistoryTileFrameDiagnostics = { diagnostics = it },
             ),
@@ -1025,7 +1020,7 @@ class TiledInkHistoryRendererTest {
                 canvasDimensions = Size(200, 100),
                 viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
                 renderScaleBucket = 1f,
-                historyRenderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 1f,
                 viewportRect = RectF(0f, 0f, 400f, 100f),
                 onHistoryTileFrameDiagnostics = { diagnostics = it },
             ),
@@ -1087,14 +1082,14 @@ class TiledInkHistoryRendererTest {
                 canvasDimensions = Size(800, 100),
                 viewportTransform = CanvasViewportTransform(scale = 0.625f, offsetX = 0f, offsetY = 0f),
                 renderScaleBucket = 1f,
-                historyRenderScaleBucket = 0.625f,
+                historyRenderScaleBucket = 1f,
                 viewportRect = RectF(0f, 0f, 640f, 100f),
                 onHistoryTileFrameDiagnostics = { diagnostics = it },
             ),
         )
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
-        assertEquals(0, diagnostics?.fallback075Count)
+        assertTrue((diagnostics?.fallback075Count ?: 0) > 0)
         assertEquals(0, diagnostics?.fallback05Count)
         assertTrue(diagnostics?.newTileRendersSuppressed == true)
         assertTrue(zoomCanvas.drawBitmapCalls.any { it.dst.left >= 249f && it.dst.right > 300f })
@@ -1481,6 +1476,181 @@ class TiledInkHistoryRendererTest {
         renderer.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
 
         assertEquals(0, renderer.retiredDisplayBitmapCountForTest())
+    }
+
+    @Test
+    fun zoomRejectsCurrentSnapshotBelowDensityFloorAndLeavesTileTransparent() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
+        val tracker = HistoryDirtyRegionTracker()
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(100, 100),
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 0.5f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        val zoomCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            zoomCanvas,
+            renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                viewportScaleUnsettled = true,
+                canvasDimensions = Size(100, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertTrue(zoomCanvas.drawBitmapCalls.isEmpty())
+        assertEquals(1, diagnostics?.visibleBelowDensityTileCount)
+        assertEquals(1, diagnostics?.visibleQualityMissTileCount)
+        assertEquals(1, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertNull(diagnostics?.minimumVisibleEffectiveDensity)
+    }
+
+    @Test
+    fun panReplacesBelowDensityFallbackWithinInteractiveBudget() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+            nanoTime = { 0L },
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(100, 100),
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.5f,
+                historyRenderScaleBucket = 0.5f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        val panCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            panCanvas,
+            renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                allowInteractiveTileMissRenders = true,
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                canvasDimensions = Size(100, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertEquals(1, delegate.renderedViewportRects.size)
+        assertEquals(1, diagnostics?.renderedCurrentCount)
+        assertEquals(0, diagnostics?.visibleFallbackTileCount)
+        assertEquals(0, diagnostics?.visibleQualityMissTileCount)
+        assertEquals(1f, diagnostics?.minimumVisibleEffectiveDensity ?: 0f, 0.0001f)
+        assertEquals(1, panCanvas.drawBitmapCalls.size)
+    }
+
+    @Test
+    fun destructiveMutationRejectsStaleSnapshotInsteadOfDrawingIt() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
+        val tracker = HistoryDirtyRegionTracker()
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(100, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            ),
+        )
+        tracker.recordDirtyRects(listOf(RectF(0f, 0f, 100f, 100f)), contentRevision = 1L)
+        delegate.renderedViewportRects.clear()
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas,
+            renderState(
+                contentRevision = 1L,
+                tracker = tracker,
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                viewportScaleUnsettled = true,
+                canvasDimensions = Size(100, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(canvas.drawBitmapCalls.isEmpty())
+        assertEquals(1, diagnostics?.visibleStaleRejectedTileCount)
+        assertEquals(0, diagnostics?.visibleFallbackTileCount)
+        assertEquals(1, diagnostics?.visibleQualityMissTileCount)
+        assertEquals(1, diagnostics?.visibleUncoveredTileCount)
+    }
+
+    @Test
+    fun appendOptimizationRequiresSnapshotAtProvenBaseRevision() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
+        val tracker = HistoryDirtyRegionTracker()
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(100, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            ),
+        )
+        tracker.recordDirtyRects(listOf(RectF(0f, 0f, 100f, 100f)), contentRevision = 2L)
+        delegate.renderedViewportRects.clear()
+
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = 2L,
+                tracker = tracker,
+                appendMutation = HistoryTileAppendMutation(
+                    addedStrokes = listOf(testStroke(99, RectF(10f, 10f, 20f, 20f))),
+                    baseContentRevision = 1L,
+                    targetContentRevision = 2L,
+                ),
+                canvasDimensions = Size(100, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+            ),
+        )
+
+        assertEquals(0, delegate.appendCallCount)
+        assertEquals(1, delegate.renderedViewportRects.size)
     }
 
     private fun renderState(

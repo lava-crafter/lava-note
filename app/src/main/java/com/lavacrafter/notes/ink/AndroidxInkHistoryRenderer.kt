@@ -144,13 +144,26 @@ data class HistoryTileFrameDiagnostics(
     val visibleFallbackTileCount: Int = 0,
     /** Visible ink tiles still missing an exact bitmap for the requested scale. */
     val visibleExactMissTileCount: Int = 0,
+    /** Visible tiles for which a content-current cached candidate was rejected below the density floor. */
+    val visibleBelowDensityTileCount: Int = 0,
+    /** Visible tiles for which a destructive-stale cached candidate was rejected. */
+    val visibleStaleRejectedTileCount: Int = 0,
+    /** Visible ink tiles intentionally left transparent because no content-safe candidate existed. */
+    val visibleTransparentForCorrectnessTileCount: Int = 0,
+    /** Visible ink tiles with no content-safe bitmap meeting the minimum effective density. */
+    val visibleQualityMissTileCount: Int = 0,
+    /** Lowest effective density among bitmap snapshots actually drawn, or null when none were drawn. */
+    val minimumVisibleEffectiveDensity: Float? = null,
+    /** Visible tiles using an explicitly proven append-safe composite base. */
+    val appendSafeCompositeTileCount: Int = 0,
     /** True when the current render state forbids producing any new history tile bitmap. */
     val newTileRendersSuppressed: Boolean = false,
 )
 
 data class HistoryTileAppendMutation(
     val addedStrokes: List<Stroke>,
-    val contentRevision: Long,
+    val baseContentRevision: Long,
+    val targetContentRevision: Long,
 )
 
 enum class ScrollDirection {

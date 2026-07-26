@@ -180,6 +180,8 @@ class HistoryCanvasView : View {
     private var cacheOnlyComposition: Boolean = false
     private var requestedViewportInteraction: HistoryViewportInteraction = HistoryViewportInteraction.Settled
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
+    private var pendingHistoryInvalidationBaseContentRevision: Long? = null
+    private var lastCommittedHistoryContentRevision: Long? = null
     private var renderingActive: Boolean = true
     private var pdfSnapshotListenerRegistered: Boolean = false
     private var sourceValidationListenerRegistered: Boolean = false
@@ -448,6 +450,8 @@ class HistoryCanvasView : View {
 
     fun initData(data: DrawingData) {
         drawingData = data
+        lastCommittedHistoryContentRevision = data.contentRevision
+        pendingHistoryInvalidationBaseContentRevision = null
         historyDirtyRegionTracker.clear()
         pendingHistoryInvalidationScope = HistoryInvalidationScope.None
         requestLegacyInvalidate("init-data")
@@ -541,6 +545,7 @@ class HistoryCanvasView : View {
         pdfViewportMotionTracker.reset()
         historyDirtyRegionTracker.clear()
         pendingHistoryInvalidationScope = HistoryInvalidationScope.Full
+        pendingHistoryInvalidationBaseContentRevision = null
         viewportGeneration += 1L
         cancelIdleHistoryPrefetch("branch-change")
     }
@@ -1064,6 +1069,8 @@ class HistoryCanvasView : View {
             )
         ) {
             pendingHistoryInvalidationScope = HistoryInvalidationScope.None
+            pendingHistoryInvalidationBaseContentRevision = null
+            lastCommittedHistoryContentRevision = currentRevision
         }
         if (!isInteracting && effectiveInteracting) {
             scheduleSettleInvalidateIfNeeded()
@@ -1146,7 +1153,7 @@ class HistoryCanvasView : View {
             }
         }
         val line2 = if (diagnostics != null) {
-            "tiles ${diagnostics.visibleTileRange} ink=${diagnostics.visibleInkTileCount} empty=${diagnostics.visibleEmptyTileCount} hi=${diagnostics.renderedCurrentCount + diagnostics.exactHitCount} fb=${diagnostics.fallback075Count + diagnostics.fallback05Count} miss=${diagnostics.cacheMissSkipCount} block=${diagnostics.newTileRendersSuppressed} stale=${diagnostics.staleResultCount}"
+            "tiles ${diagnostics.visibleTileRange} ink=${diagnostics.visibleInkTileCount} empty=${diagnostics.visibleEmptyTileCount} hi=${diagnostics.renderedCurrentCount + diagnostics.exactHitCount} fb=${diagnostics.visibleFallbackTileCount} exactMiss=${diagnostics.visibleExactMissTileCount} qualityMiss=${diagnostics.visibleQualityMissTileCount} densityMin=${diagnostics.minimumVisibleEffectiveDensity ?: "-"} below=${diagnostics.visibleBelowDensityTileCount} staleRejected=${diagnostics.visibleStaleRejectedTileCount} transparent=${diagnostics.visibleTransparentForCorrectnessTileCount} block=${diagnostics.newTileRendersSuppressed}"
         } else {
             "tiles pending"
         }
@@ -1290,6 +1297,9 @@ class HistoryCanvasView : View {
 
     private fun recordHistoryInvalidation(invalidationScope: HistoryInvalidationScope) {
         val currentRevision = drawingData?.contentRevision ?: 0L
+        if (pendingHistoryInvalidationScope is HistoryInvalidationScope.None) {
+            pendingHistoryInvalidationBaseContentRevision = lastCommittedHistoryContentRevision
+        }
         pendingHistoryInvalidationScope = pendingHistoryInvalidationScope.merge(invalidationScope)
         historyDirtyRegionTracker.recordInvalidation(
             scope = invalidationScope,
@@ -1308,9 +1318,14 @@ class HistoryCanvasView : View {
         if (scope.addedStrokes.isEmpty() || scope.removedStrokes.isNotEmpty()) {
             return null
         }
+        val baseContentRevision = pendingHistoryInvalidationBaseContentRevision ?: return null
+        if (baseContentRevision >= contentRevision) {
+            return null
+        }
         return HistoryTileAppendMutation(
             addedStrokes = scope.addedStrokes,
-            contentRevision = contentRevision,
+            baseContentRevision = baseContentRevision,
+            targetContentRevision = contentRevision,
         )
     }
 

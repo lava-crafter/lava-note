@@ -1,0 +1,100 @@
+package com.lavacrafter.notes.ink
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HistoryTileDisplayQualityPolicyTest {
+    private val policy = HistoryTileDisplayQualityPolicy()
+
+    @Test
+    fun densityImmediatelyBelowFloorIsRejected() {
+        assertNull(policy.selectCandidate(listOf(current("low", 0.749f)), 1f, 1f))
+    }
+
+    @Test
+    fun densityAtFloorIsAccepted() {
+        assertEquals("floor", policy.selectCandidate(listOf(current("floor", 0.75f)), 1f, 1f)?.value)
+    }
+
+    @Test
+    fun exactCurrentWinsOverHigherScaleCurrent() {
+        val selected = policy.selectCandidate(
+            candidates = listOf(current("higher", 2f), current("exact", 1f)),
+            targetScaleBucket = 1f,
+            liveViewportScale = 1f,
+        )
+
+        assertEquals("exact", selected?.value)
+    }
+
+    @Test
+    fun currentQualifiedCandidateWinsOverAppendSafeCandidate() {
+        val selected = policy.selectCandidate(
+            candidates = listOf(
+                HistoryTileDisplayQualityPolicy.Candidate(
+                    value = "append",
+                    scaleBucket = 1f,
+                    currentForTile = false,
+                    appendSafeForComposite = true,
+                ),
+                current("current", 1.25f),
+            ),
+            targetScaleBucket = 1f,
+            liveViewportScale = 1f,
+        )
+
+        assertEquals("current", selected?.value)
+    }
+
+    @Test
+    fun destructiveStaleCandidateIsNeverSelected() {
+        assertNull(
+            policy.selectCandidate(
+                candidates = listOf(
+                    HistoryTileDisplayQualityPolicy.Candidate(
+                        value = "stale",
+                        scaleBucket = 4f,
+                        currentForTile = false,
+                    )
+                ),
+                targetScaleBucket = 1f,
+                liveViewportScale = 1f,
+            )
+        )
+    }
+
+    @Test
+    fun explicitlyProvenAppendSafeCandidateCanBeSelected() {
+        val selected = policy.selectCandidate(
+            candidates = listOf(
+                HistoryTileDisplayQualityPolicy.Candidate(
+                    value = "append-safe",
+                    scaleBucket = 0.75f,
+                    currentForTile = false,
+                    appendSafeForComposite = true,
+                )
+            ),
+            targetScaleBucket = 1f,
+            liveViewportScale = 1f,
+        )
+
+        assertEquals("append-safe", selected?.value)
+    }
+
+    @Test
+    fun tinyLiveScaleDoesNotDivideByZero() {
+        val density = policy.effectiveDensity(snapshotScaleBucket = 1f, liveViewportScale = 0f)
+
+        assertTrue(density.isFinite())
+        assertEquals(1_000f, density, 0.001f)
+    }
+
+    private fun current(value: String, scaleBucket: Float) =
+        HistoryTileDisplayQualityPolicy.Candidate(
+            value = value,
+            scaleBucket = scaleBucket,
+            currentForTile = true,
+        )
+}
