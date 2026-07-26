@@ -709,6 +709,38 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun interactionStartCancelsIdlePrefetchSession() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        val state = renderInputs(DrawingData()).let {
+            view.applyRenderInputs(it)
+            view.snapshotRenderState()!!.copy(drawingData = null)
+        }
+        view.prefetchHistoryCache(state, listOf(1f))
+
+        view.setInteracting(true)
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertTrue(historyRenderer.cancelReasons.any { it == "interacting" })
+        assertTrue(historyRenderer.prefetchStates.isEmpty())
+    }
+
+    @Test
+    fun viewportMotionSnapshotCarriesTwoDimensionalVelocity() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        setPrivateField(view, "smoothedViewportVelocityX", 120f)
+        setPrivateField(view, "smoothedViewportVelocityY", -80f)
+        setPrivateLong(view, "lastViewportMotionSampleUptimeMs", SystemClock.uptimeMillis().coerceAtLeast(1L))
+
+        val motion = view.snapshotRenderState()!!.viewportMotion
+
+        assertEquals(120f, motion.velocityX, 0.0001f)
+        assertEquals(-80f, motion.velocityY, 0.0001f)
+        assertTrue(motion.isReliable)
+    }
+
+    @Test
     fun appendTileMutationDisabledByDefaultBuildFlag() {
         val view = testHistoryCanvasView()
         setPrivateField(
@@ -867,6 +899,7 @@ class HistoryCanvasViewTest {
 
     private class RecordingPrefetchHistoryRenderer : InkHistoryRenderer {
         val prefetchStates = mutableListOf<InkHistoryRenderState>()
+        val cancelReasons = mutableListOf<String>()
 
         override fun render(
             canvas: Canvas,
@@ -876,6 +909,10 @@ class HistoryCanvasViewTest {
 
         override fun prefetch(state: InkHistoryRenderState) {
             prefetchStates += state
+        }
+
+        override fun cancelPrefetch(reason: String) {
+            cancelReasons += reason
         }
     }
 

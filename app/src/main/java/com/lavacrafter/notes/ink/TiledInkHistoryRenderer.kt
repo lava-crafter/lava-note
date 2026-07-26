@@ -114,6 +114,15 @@ class TiledInkHistoryRenderer(
         private const val NEARBY_HIGH_PREFETCH_SLICE_TILES = 4
         private const val ADJACENT_MEDIUM_PREFETCH_SLICE_TILES = 2
         private const val IDLE_PREFETCH_SLICE_TARGET_MS = 12L
+        private const val VISIBLE_EXACT_PREFETCH_BUDGET_NANOS = 4_000_000L
+        private const val NON_VISIBLE_PREFETCH_BUDGET_NANOS = 2_000_000L
+        private const val CURRENT_PAGE_PREFETCH_IDLE_DELAY_MS = 400L
+        private const val MAX_PREFETCH_SESSION_CANDIDATES_PER_TIER = 128
+        private const val MAX_DIRECTIONAL_PREFETCH_TARGET_TILES = 56
+        private const val MAX_PREFETCH_SESSION_WORK = 160
+        private const val P1_PREFETCH_DELAY_MS = 16L
+        private const val P2_PREFETCH_DELAY_MS = 48L
+        private const val LOW_PRIORITY_PREFETCH_DELAY_MS = 96L
         private const val SAME_PAGE_FALLBACK_SOFT_FLOOR_KB = 24 * 1024
         private const val SAME_PAGE_FALLBACK_SOFT_FLOOR_TILES = 20
         private const val VERBOSE_STROKE_QUERY_LOG_SAMPLE_RATE = 16
@@ -252,6 +261,20 @@ class TiledInkHistoryRenderer(
         val timeExpired: Boolean,
     )
 
+    private data class HistoryPrefetchWorkItem(
+        val tile: HistoryRenderTile,
+        val scaleBucket: Float,
+        val priority: HistoryPrefetchPriority,
+        val cacheTier: HistoryPrefetchTier,
+    ) {
+        val id = HistoryPrefetchTileId(
+            pageId = tile.pageId,
+            scaleBucketBits = scaleBucket.toBits(),
+            tileX = tile.tileX,
+            tileY = tile.tileY,
+        )
+    }
+
     private data class DeferredDisplayBitmapRelease(
         val bitmap: Bitmap,
         val reason: String,
@@ -310,7 +333,13 @@ class TiledInkHistoryRenderer(
     private var cacheOverflowActive = false
     private var nonVisiblePrefetchSuppressedByOverflow = false
     private var pendingPrefetchWork = false
+    private var prefetchSession: HistoryTilePrefetchSession<HistoryPrefetchWorkItem>? = null
+    private val prefetchSessionsByKey = LinkedHashMap<HistoryPrefetchSessionKey, HistoryTilePrefetchSession<HistoryPrefetchWorkItem>>()
+    private var lastPrefetchPriority: HistoryPrefetchPriority? = null
+    private var lastPrefetchSliceResult: HistoryPrefetchSliceResult? = null
+    private var nextPrefetchDelayMs = P1_PREFETCH_DELAY_MS
     private var cacheMutationRevision = 0L
+    private val cacheEvictionCountByTier = HistoryPrefetchTier.entries.associateWith { 0L }.toMutableMap()
     private var strokeQueryLogCounter = 0
     private var tileDrawTraceLogCounter = 0
     private var averageTileRenderDurationNanos = 0L
@@ -336,6 +365,7 @@ class TiledInkHistoryRenderer(
             "historyTileCacheEntryRemoved: evicted=$evicted reason=$reason mode=${presentationMode.logName} tier=${oldEntry.tier.label} key=${tileKeySummary(key)} old=${bitmapSummary(oldEntry.snapshot.bitmap)} oldRevision=${oldEntry.snapshot.contentRevision} new=${newEntry?.snapshot?.bitmap?.let(::bitmapSummary) ?: "none"} newTier=${newEntry?.tier?.label ?: "none"} releaseDisplayBitmap=${oldEntry.snapshot.bitmap !== newEntry?.snapshot?.bitmap && !oldEntry.snapshot.bitmap.isRecycled} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
         }
         if (evicted) {
+            cacheEvictionCountByTier[oldEntry.tier] = cacheEvictionCountByTier.getValue(oldEntry.tier) + 1L
             historyTileExperimentLog {
                 "historyTileCacheEvict: tier=${oldEntry.tier.label} reason=$reason key=${tileKeySummary(key)} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()} cacheSizeKb=${cache.size()}/${cache.maxSize()}"
             }
@@ -1259,27 +1289,33 @@ class TiledInkHistoryRenderer(
 
     override fun prefetch(state: InkHistoryRenderState) {
         if (state.drawingData?.strokes?.isEmpty() == true) {
-            pendingPrefetchWork = false
+            cancelPrefetch("empty-strokes")
             return
         }
         if (state.viewportInteraction != HistoryViewportInteraction.Settled ||
-            state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive || state.viewportScaleUnsettled
+            state.isInteracting || state.isFastScrolling || state.pdfZoomingOutActive ||
+            state.viewportScaleUnsettled || state.deferCacheMisses
         ) {
-            pendingPrefetchWork = false
+            cancelPrefetch("unstable")
+            return
+        }
+        val allowedPriorities = HistoryPrefetchExecutionPolicy.allowedPriorities(state.prefetchEnvironment)
+        if (allowedPriorities.isEmpty()) {
+            cancelPrefetch("runtime-inactive")
             return
         }
         val visibleDocumentRect = state.viewportRect ?: run {
-            pendingPrefetchWork = false
+            cancelPrefetch("missing-viewport")
             return
         }
         val documentBounds = state.resolveHistoryDocumentBounds() ?: run {
-            pendingPrefetchWork = false
+            cancelPrefetch("missing-document-bounds")
             return
         }
 
         val clippedVisibleDocumentRect = RectF(visibleDocumentRect)
         if (!clippedVisibleDocumentRect.intersect(documentBounds)) {
-            pendingPrefetchWork = false
+            cancelPrefetch("viewport-outside-document")
             return
         }
 
@@ -1306,97 +1342,456 @@ class TiledInkHistoryRenderer(
             documentBounds = documentBounds,
             scaleBucket = scaleBucket,
         )
-        debugHistoryTileLog {
-            "historyTilePrefetchPass: frame=${state.historyFrameId} mode=${presentationMode.logName} visible=${visibleTiles.size} range=${visibleTiles.tileRangeSummary()} renderScaleBucket=$scaleBucket viewportRect=$clippedVisibleDocumentRect"
+        val currentPageId = selectPrefetchCurrentPage(prefetchState, clippedVisibleDocumentRect, documentBounds)
+        val sessionKey = HistoryPrefetchSessionKey(
+            viewportGeneration = prefetchState.viewportGeneration,
+            contentRevision = prefetchState.contentRevision,
+            settledScaleBucketBits = stableScaleBucket.toBits(),
+            currentPageId = currentPageId,
+            directionBucket = prefetchState.viewportMotion.directionBucket,
+        )
+        val staleSessionKeys = prefetchSessionsByKey.keys.filter { existingKey ->
+            existingKey.viewportGeneration != sessionKey.viewportGeneration ||
+                existingKey.contentRevision != sessionKey.contentRevision ||
+                existingKey.currentPageId != sessionKey.currentPageId ||
+                existingKey.directionBucket != sessionKey.directionBucket
         }
+        staleSessionKeys.forEach(prefetchSessionsByKey::remove)
+        if (prefetchSession?.key in staleSessionKeys) prefetchSession = null
+        val existingSession = prefetchSessionsByKey[sessionKey]
+        if (existingSession?.stopped == true) {
+            prefetchSession = existingSession
+            pendingPrefetchWork = false
+            return
+        }
+        val session = existingSession ?: buildPrefetchSession(
+                state = prefetchState,
+                key = sessionKey,
+                visibleDocumentRect = clippedVisibleDocumentRect,
+                documentBounds = documentBounds,
+                visibleTiles = visibleTiles,
+                scaleBucket = scaleBucket,
+                stableScaleBucket = stableScaleBucket,
+                currentPageId = currentPageId,
+            ).also { newSession ->
+                prefetchSessionsByKey[sessionKey] = newSession
+                while (prefetchSessionsByKey.size > 4) {
+                    prefetchSessionsByKey.remove(prefetchSessionsByKey.keys.first())
+                }
+            }
+        prefetchSession = session
         beginPresentationPass(
             phase = "prefetch",
             frameId = state.historyFrameId,
             advancesRetireAging = false,
         )
-
-        val sliceStartMs = SystemClock.uptimeMillis()
-        val sliceDeadlineMs = sliceStartMs + IDLE_PREFETCH_SLICE_TARGET_MS
-        val visiblePrefetchResult = prefetchVisibleHighTiles(
+        lastPrefetchPriority = null
+        val result = runPrefetchSessionSlice(
             state = prefetchState,
-            visibleTiles = visibleTiles,
-            visibleBounds = RectF(
-                0f,
-                0f,
-                clippedVisibleDocumentRect.width() * prefetchState.viewportTransform.safeScale,
-                clippedVisibleDocumentRect.height() * prefetchState.viewportTransform.safeScale,
-            ),
             documentBounds = documentBounds,
-            scaleBucket = scaleBucket,
-            sliceDeadlineMs = sliceDeadlineMs,
+            session = session,
+            allowedPriorities = allowedPriorities,
         )
-        val baseVisibleBounds = RectF(
-            0f,
-            0f,
-            clippedVisibleDocumentRect.width() * prefetchState.viewportTransform.safeScale,
-            clippedVisibleDocumentRect.height() * prefetchState.viewportTransform.safeScale,
-        )
-        val prefetchedTileCoordinates = visibleTiles.mapTo(linkedSetOf()) {
-                PrefetchedTileId(
-                pageId = it.pageId,
-                scaleBucketBits = scaleBucket.toBits(),
-                tileX = it.tileX,
-                tileY = it.tileY,
-            )
+        lastPrefetchSliceResult = result
+        val visibleExactPhaseCompleted = lastPrefetchPriority == HistoryPrefetchPriority.VisibleExact &&
+            !session.hasRemaining(HistoryPrefetchPriority.VisibleExact) &&
+            !session.stopped &&
+            !result.blockedByCacheProtection
+        if (visibleExactPhaseCompleted) {
+            prefetchSessionsByKey.remove(sessionKey)
+            prefetchSession = null
         }
-        val suppressNonVisiblePrefetch = cache.size() > cache.maxSize()
-        val coverageTiers = if (suppressNonVisiblePrefetch) {
-            nonVisiblePrefetchSuppressedByOverflow = true
-            historyTileExperimentLog {
-                "historyTilePrefetchSuppressed: reason=cacheOverflow cacheSizeKb=${cache.size()} softBudgetKb=${cache.maxSize()} overBudgetKb=${(cache.size() - cache.maxSize()).coerceAtLeast(0)}"
-            }
-            emptyList()
-        } else {
-            prefetchCoverageTiers(
-                scaleBucket = scaleBucket,
-                stableScaleBucket = stableScaleBucket,
-                viewportScale = prefetchState.viewportTransform.safeScale,
-            )
-        }
-        debugHistoryTileLog {
-            "historyTileVisualPrefetchPlan: frame=${prefetchState.historyFrameId} scaleBucket=$scaleBucket stableScaleBucket=$stableScaleBucket viewportScale=${prefetchState.viewportTransform.safeScale} tiers=${(listOf(HistoryPrefetchTier.VisibleHigh) + coverageTiers.map { it.tier }).joinToString(prefix = "[", postfix = "]") { it.label }} visibleCandidates=${visibleTiles.size} visibleBudget=$MAX_VISIBLE_HIGH_PREFETCH_TARGET_TILES visibleSliceBudget=$MAX_VISIBLE_HIGH_PREFETCH_SLICE_TILES coverage=${coverageTiers.joinToString(prefix = "[", postfix = "]") { "${it.tier.label}@overscan=${it.overscanMultiplier},budget=${it.synchronousTileBudget},slice=${prefetchSliceTileBudget(it.tier)},scales=${it.scaleBuckets}" }} cacheSizeKb=${cache.size()}/${cache.maxSize()} cacheByScale=${cacheScaleSummary()} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
-        }
-        var hasPendingWork = visiblePrefetchResult.pending
-        var sliceTimeExpired = visiblePrefetchResult.timeExpired
-        coverageTiers.forEach { tier ->
-            if (sliceTimeExpired) {
-                return@forEach
-            }
-            val result = prefetchExpandedViewportTiles(
-                state = prefetchState,
-                visibleDocumentRect = clippedVisibleDocumentRect,
-                visibleBounds = baseVisibleBounds,
-                documentBounds = documentBounds,
-                scaleBucket = scaleBucket,
-                prefetchedTileCoordinates = prefetchedTileCoordinates,
-                tier = tier,
-                sliceDeadlineMs = sliceDeadlineMs,
-            )
-            hasPendingWork = hasPendingWork || result.pending
-            sliceTimeExpired = result.timeExpired
-            if (result.pending && tier.tier == HistoryPrefetchTier.SamePageFallback) {
-                sliceTimeExpired = true
-            }
-        }
-        pendingPrefetchWork = hasPendingWork
+        pendingPrefetchWork = (result.hasMoreCandidates || visibleExactPhaseCompleted) &&
+            !result.blockedByCacheProtection && !session.stopped
         historyTileExperimentLog {
-            "historyTilePrefetchSummary: frame=${prefetchState.historyFrameId} scaleBucket=$scaleBucket stableScaleBucket=$stableScaleBucket sliceDurationMs=${SystemClock.uptimeMillis() - sliceStartMs} sliceTargetMs=$IDLE_PREFETCH_SLICE_TARGET_MS pending=$pendingPrefetchWork cacheSizeKb=${cache.size()}/${cache.maxSize()} cacheByScale=${cacheScaleSummary()} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()} prefetchedCoordinates=${prefetchedTileCoordinates.size}"
+            "historyTilePrefetchSession: frame=${prefetchState.historyFrameId} key=$sessionKey priority=$lastPrefetchPriority environment=${prefetchState.prefetchEnvironment} allowedPriorities=$allowedPriorities cursorVisited=${session.visitedCount()} selected=${result.selectedCount} rendered=${result.renderedCount} coverageAdded=${result.exactCoverageAdded} sameOrHigherEvicted=${result.sameOrHigherTierEvictedCount} netProgress=${result.netProgress} noProgress=${session.consecutiveNoProgressBatchCount} missing=${result.missingBefore}->${result.missingAfter} timeExpired=${result.timeExpired} cacheBlocked=${result.blockedByCacheProtection} pending=$pendingPrefetchWork stopped=${session.stopped} totalRendered=${session.totalRenderedTileCount} cacheSizeKb=${cache.size()}/${cache.maxSize()}"
         }
     }
+
+    private fun buildPrefetchSession(
+        state: InkHistoryRenderState,
+        key: HistoryPrefetchSessionKey,
+        visibleDocumentRect: RectF,
+        documentBounds: RectF,
+        visibleTiles: List<HistoryRenderTile>,
+        scaleBucket: Float,
+        stableScaleBucket: Float,
+        currentPageId: Long?,
+    ): HistoryTilePrefetchSession<HistoryPrefetchWorkItem> {
+        val viewport = visibleDocumentRect.toPrefetchRect()
+        val bounds = documentBounds.toPrefetchRect()
+        val visibleIds = visibleTiles.mapTo(hashSetOf()) {
+            HistoryPrefetchTileId(it.pageId, scaleBucket.toBits(), it.tileX, it.tileY)
+        }
+        val visibleMissing = rankViewportCatchUpPriorityTiles(
+            visibleTiles = visibleTiles
+                .filter { shouldPrefetchHistoryTile(state, it) }
+                .filterNot { hasExactCurrentTileSnapshot(state, it, documentBounds, scaleBucket) },
+            bounds = RectF(
+                0f,
+                0f,
+                visibleDocumentRect.width() * state.viewportTransform.safeScale,
+                visibleDocumentRect.height() * state.viewportTransform.safeScale,
+            ),
+        ).take(MAX_VISIBLE_HIGH_PREFETCH_TARGET_TILES).map {
+            HistoryPrefetchWorkItem(it, scaleBucket, HistoryPrefetchPriority.VisibleExact, HistoryPrefetchTier.VisibleHigh)
+        }
+        if (visibleMissing.isNotEmpty()) {
+            return HistoryTilePrefetchSession(
+                key = key,
+                candidatesByPriority = mapOf(HistoryPrefetchPriority.VisibleExact to visibleMissing),
+                idOf = HistoryPrefetchWorkItem::id,
+                startedUptimeMs = SystemClock.uptimeMillis(),
+                totalWorkLimit = MAX_PREFETCH_SESSION_WORK,
+            )
+        }
+
+        val directionalRect = HistoryTilePrefetchPlanner.directionalPrefetchRect(viewport, bounds, state.viewportMotion).toRectF()
+        val directionalTiles = planTiles(
+            state = state,
+            visibleDocumentRect = directionalRect,
+            documentBounds = documentBounds,
+            viewportTransform = state.viewportTransform,
+            scaleBucket = scaleBucket,
+            tileSizePx = tileSizePx,
+            snapToPixels = false,
+        )
+        val directionalCandidates = directionalTiles.map { tile ->
+            val item = HistoryPrefetchWorkItem(tile, scaleBucket, HistoryPrefetchPriority.DirectionalHigh, HistoryPrefetchTier.NearbyHigh)
+            HistoryPrefetchCandidate(
+                value = item,
+                id = item.id,
+                centerX = tile.documentRect.centerX(),
+                centerY = tile.documentRect.centerY(),
+                hasInk = shouldPrefetchHistoryTile(state, tile) && item.id !in visibleIds,
+                exactCurrent = hasExactCurrentTileSnapshot(state, tile, documentBounds, scaleBucket),
+            )
+        }
+        val directional = HistoryTilePrefetchPlanner.filterAndRankDirectional(
+            candidates = directionalCandidates,
+            viewport = viewport,
+            motion = state.viewportMotion,
+            targetLimit = MAX_DIRECTIONAL_PREFETCH_TARGET_TILES,
+        ).map { it.value }
+
+        val currentPageRect = currentPageDocumentRect(state, currentPageId, documentBounds)
+        val currentPageHigh = currentPageRect?.let { pageRect ->
+            val pageTiles = planTiles(state, pageRect, documentBounds, state.viewportTransform, scaleBucket, tileSizePx, false)
+            rankPrefetchItemsByViewportDistance(
+                state = state,
+                tiles = pageTiles,
+                scaleBucket = scaleBucket,
+                priority = HistoryPrefetchPriority.CurrentPageHigh,
+                cacheTier = HistoryPrefetchTier.NearbyHigh,
+                viewport = viewport,
+                documentBounds = documentBounds,
+                limit = MAX_PREFETCH_SESSION_CANDIDATES_PER_TIER,
+            )
+        }.orEmpty()
+
+        val fallbackItems = currentPageRect?.let { pageRect ->
+            zoomOutFallbackPrefetchScaleBuckets(stableScaleBucket).take(2).flatMap { fallbackScale ->
+                val tiles = planTiles(state, pageRect, documentBounds, state.viewportTransform, fallbackScale, tileSizePx, false)
+                rankPrefetchItemsByViewportDistance(
+                    state = state,
+                    tiles = tiles,
+                    scaleBucket = fallbackScale,
+                    priority = HistoryPrefetchPriority.SamePageFallback,
+                    cacheTier = HistoryPrefetchTier.SamePageFallback,
+                    viewport = viewport,
+                    documentBounds = documentBounds,
+                    limit = MAX_PREFETCH_SESSION_CANDIDATES_PER_TIER,
+                )
+            }.distinctBy(HistoryPrefetchWorkItem::id).take(MAX_PREFETCH_SESSION_CANDIDATES_PER_TIER)
+        }.orEmpty()
+
+        val farScale = lowerFallbackScaleBuckets(scaleBucket).lastOrNull() ?: scaleBucket
+        val farRect = HistoryPrefetchRect(
+            left = (viewport.left - viewport.width * 3f).coerceAtLeast(bounds.left),
+            top = (viewport.top - viewport.height * 3f).coerceAtLeast(bounds.top),
+            right = (viewport.right + viewport.width * 3f).coerceAtMost(bounds.right),
+            bottom = (viewport.bottom + viewport.height * 3f).coerceAtMost(bounds.bottom),
+        ).toRectF()
+        val farItems = rankPrefetchItemsByViewportDistance(
+            state = state,
+            tiles = planTiles(state, farRect, documentBounds, state.viewportTransform, farScale, tileSizePx, false),
+            scaleBucket = farScale,
+            priority = HistoryPrefetchPriority.FarLow,
+            cacheTier = HistoryPrefetchTier.FarLow,
+            viewport = viewport,
+            documentBounds = documentBounds,
+            limit = MAX_PREFETCH_SESSION_CANDIDATES_PER_TIER,
+        )
+
+        return HistoryTilePrefetchSession(
+            key = key,
+            candidatesByPriority = mapOf(
+                HistoryPrefetchPriority.VisibleExact to visibleMissing,
+                HistoryPrefetchPriority.DirectionalHigh to directional,
+                HistoryPrefetchPriority.CurrentPageHigh to currentPageHigh,
+                HistoryPrefetchPriority.SamePageFallback to fallbackItems,
+                HistoryPrefetchPriority.FarLow to farItems,
+            ),
+            idOf = HistoryPrefetchWorkItem::id,
+            startedUptimeMs = SystemClock.uptimeMillis(),
+            totalWorkLimit = MAX_PREFETCH_SESSION_WORK,
+        )
+    }
+
+    private fun rankPrefetchItemsByViewportDistance(
+        state: InkHistoryRenderState,
+        tiles: List<HistoryRenderTile>,
+        scaleBucket: Float,
+        priority: HistoryPrefetchPriority,
+        cacheTier: HistoryPrefetchTier,
+        viewport: HistoryPrefetchRect,
+        documentBounds: RectF,
+        limit: Int,
+    ): List<HistoryPrefetchWorkItem> {
+        val candidates = tiles.map { tile ->
+            val item = HistoryPrefetchWorkItem(tile, scaleBucket, priority, cacheTier)
+            HistoryPrefetchCandidate(
+                value = item,
+                id = item.id,
+                centerX = tile.documentRect.centerX(),
+                centerY = tile.documentRect.centerY(),
+                hasInk = shouldPrefetchHistoryTile(state, tile),
+                exactCurrent = hasExactCurrentTileSnapshot(state, tile, documentBounds, scaleBucket),
+            )
+        }.sortedBy { candidate ->
+            val dx = candidate.centerX - viewport.centerX
+            val dy = candidate.centerY - viewport.centerY
+            dx * dx + dy * dy
+        }
+        return HistoryTilePrefetchPlanner.filterMissingBeforeLimit(candidates, limit).map { it.value }
+    }
+
+    private fun runPrefetchSessionSlice(
+        state: InkHistoryRenderState,
+        documentBounds: RectF,
+        session: HistoryTilePrefetchSession<HistoryPrefetchWorkItem>,
+        allowedPriorities: Set<HistoryPrefetchPriority>,
+    ): HistoryPrefetchSliceResult {
+        val p0Result = runPriorityIfAvailable(
+            state,
+            documentBounds,
+            session,
+            HistoryPrefetchPriority.VisibleExact,
+            allowedPriorities,
+        )
+        if (p0Result != null) return p0Result
+
+        val priorities = listOf(
+            HistoryPrefetchPriority.DirectionalHigh,
+            HistoryPrefetchPriority.CurrentPageHigh,
+            HistoryPrefetchPriority.SamePageFallback,
+            HistoryPrefetchPriority.FarLow,
+        )
+        for (priority in priorities) {
+            if (priority !in allowedPriorities) continue
+            if (priority != HistoryPrefetchPriority.DirectionalHigh &&
+                state.settledIdleDurationMs < CURRENT_PAGE_PREFETCH_IDLE_DELAY_MS
+            ) {
+                if (session.hasRemaining(priority)) {
+                    lastPrefetchPriority = priority
+                    nextPrefetchDelayMs = (CURRENT_PAGE_PREFETCH_IDLE_DELAY_MS - state.settledIdleDurationMs)
+                        .coerceAtLeast(P2_PREFETCH_DELAY_MS)
+                    return emptyPrefetchSliceResult(hasMoreCandidates = true)
+                }
+                continue
+            }
+            val result = runPriorityIfAvailable(state, documentBounds, session, priority, allowedPriorities)
+            if (result != null) return result
+        }
+        return emptyPrefetchSliceResult(hasMoreCandidates = false)
+    }
+
+    private fun runPriorityIfAvailable(
+        state: InkHistoryRenderState,
+        documentBounds: RectF,
+        session: HistoryTilePrefetchSession<HistoryPrefetchWorkItem>,
+        priority: HistoryPrefetchPriority,
+        allowedPriorities: Set<HistoryPrefetchPriority>,
+    ): HistoryPrefetchSliceResult? {
+        if (priority !in allowedPriorities || !session.hasRemaining(priority)) return null
+        if (priority != HistoryPrefetchPriority.VisibleExact && cache.size() > cache.maxSize()) {
+            nonVisiblePrefetchSuppressedByOverflow = true
+            nextPrefetchDelayMs = LOW_PRIORITY_PREFETCH_DELAY_MS
+            return emptyPrefetchSliceResult(blockedByCacheProtection = true, hasMoreCandidates = false)
+        }
+        lastPrefetchPriority = priority
+        nextPrefetchDelayMs = when (priority) {
+            HistoryPrefetchPriority.VisibleExact,
+            HistoryPrefetchPriority.DirectionalHigh -> P1_PREFETCH_DELAY_MS
+            HistoryPrefetchPriority.CurrentPageHigh -> P2_PREFETCH_DELAY_MS
+            HistoryPrefetchPriority.SamePageFallback,
+            HistoryPrefetchPriority.FarLow -> LOW_PRIORITY_PREFETCH_DELAY_MS
+        }
+        val maxTiles = if (priority == HistoryPrefetchPriority.VisibleExact) {
+            MAX_VISIBLE_HIGH_PREFETCH_SLICE_TILES
+        } else {
+            1
+        }
+        val timeBudgetNanos = if (priority == HistoryPrefetchPriority.VisibleExact) {
+            VISIBLE_EXACT_PREFETCH_BUDGET_NANOS
+        } else {
+            NON_VISIBLE_PREFETCH_BUDGET_NANOS
+        }
+        val startNanos = nanoTime()
+        val sameOrHigherEvictionsBefore = cacheEvictionCountAtOrAbove(
+            if (priority == HistoryPrefetchPriority.VisibleExact) HistoryPrefetchTier.VisibleHigh else priority.cacheTier()
+        )
+        val missingBefore = session.remainingCount(priority)
+        var selected = 0
+        var rendered = 0
+        var coverageAdded = 0
+        var timeExpired = false
+        while (selected < maxTiles) {
+            val item = session.nextCandidate(priority) { candidate ->
+                !hasExactCurrentTileSnapshot(
+                    state = state,
+                    tile = candidate.tile,
+                    documentBounds = documentBounds,
+                    scaleBucket = candidate.scaleBucket,
+                )
+            } ?: break
+            selected += 1
+            val elapsedNanos = nanoTime() - startNanos
+            val remainingNanos = timeBudgetNanos - elapsedNanos
+            if (remainingNanos <= 0L ||
+                (averageTileRenderDurationNanos > 0L && averageTileRenderDurationNanos > remainingNanos)
+            ) {
+                timeExpired = true
+                break
+            }
+            val renderStartNanos = nanoTime()
+            val obtained = obtainTileBitmap(
+                state = state,
+                tile = item.tile,
+                documentBounds = documentBounds,
+                scaleBucket = item.scaleBucket,
+                strokeDrawer = null,
+                allowSynchronousRender = true,
+                diagnostics = RenderPassDiagnostics(),
+                cacheTier = item.cacheTier,
+                requireDisplayQuality = false,
+            )
+            if (obtained?.displayPath == HistoryTileDisplayPath.RenderedCurrent) {
+                rendered += 1
+                recordTileRenderDuration(nanoTime() - renderStartNanos)
+            }
+            if (hasExactCurrentTileSnapshot(state, item.tile, documentBounds, item.scaleBucket)) {
+                coverageAdded += 1
+            }
+        }
+        val missingAfter = session.remainingCount(priority)
+        val sameOrHigherTierEvictedCount = (
+            cacheEvictionCountAtOrAbove(
+                if (priority == HistoryPrefetchPriority.VisibleExact) HistoryPrefetchTier.VisibleHigh else priority.cacheTier()
+            ) - sameOrHigherEvictionsBefore
+            ).coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val hasMore = session.hasRemaining(priority) || hasPendingAllowedSessionWork(session, allowedPriorities)
+        val result = HistoryPrefetchSliceResult(
+            selectedCount = selected,
+            renderedCount = rendered,
+            exactCoverageAdded = coverageAdded,
+            sameOrHigherTierEvictedCount = sameOrHigherTierEvictedCount,
+            missingBefore = missingBefore,
+            missingAfter = missingAfter,
+            timeExpired = timeExpired,
+            blockedByCacheProtection = false,
+            hasMoreCandidates = hasMore,
+        )
+        session.recordSlice(priority, result)
+        return result.copy(hasMoreCandidates = hasMore && !session.stopped)
+    }
+
+    private fun hasPendingAllowedSessionWork(
+        session: HistoryTilePrefetchSession<HistoryPrefetchWorkItem>,
+        allowedPriorities: Set<HistoryPrefetchPriority>,
+    ): Boolean {
+        return HistoryPrefetchPriority.entries.any { priority ->
+            priority in allowedPriorities && session.hasRemaining(priority)
+        }
+    }
+
+    private fun emptyPrefetchSliceResult(
+        blockedByCacheProtection: Boolean = false,
+        hasMoreCandidates: Boolean,
+    ) = HistoryPrefetchSliceResult(
+        selectedCount = 0,
+        renderedCount = 0,
+        exactCoverageAdded = 0,
+        sameOrHigherTierEvictedCount = 0,
+        missingBefore = 0,
+        missingAfter = 0,
+        timeExpired = false,
+        blockedByCacheProtection = blockedByCacheProtection,
+        hasMoreCandidates = hasMoreCandidates,
+    )
+
+    private fun HistoryPrefetchPriority.cacheTier(): HistoryPrefetchTier = when (this) {
+        HistoryPrefetchPriority.VisibleExact -> HistoryPrefetchTier.VisibleHigh
+        HistoryPrefetchPriority.DirectionalHigh,
+        HistoryPrefetchPriority.CurrentPageHigh -> HistoryPrefetchTier.NearbyHigh
+        HistoryPrefetchPriority.SamePageFallback -> HistoryPrefetchTier.SamePageFallback
+        HistoryPrefetchPriority.FarLow -> HistoryPrefetchTier.FarLow
+    }
+
+    private fun cacheEvictionCountAtOrAbove(tier: HistoryPrefetchTier): Long {
+        return cacheEvictionCountByTier.entries.sumOf { (candidateTier, count) ->
+            if (candidateTier.evictionRank >= tier.evictionRank) count else 0L
+        }
+    }
+
+    private fun selectPrefetchCurrentPage(
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+        documentBounds: RectF,
+    ): Long? {
+        val pages = state.pageLayout?.pageSpecs?.map { pageSpec ->
+            HistoryPrefetchPage(pageSpec.pageId, state.pageLayout.pageRect(pageSpec).toPrefetchRect())
+        } ?: listOf(HistoryPrefetchPage(0L, documentBounds.toPrefetchRect()))
+        return HistoryTilePrefetchPlanner.selectCurrentPage(pages, visibleDocumentRect.toPrefetchRect())
+    }
+
+    private fun currentPageDocumentRect(
+        state: InkHistoryRenderState,
+        currentPageId: Long?,
+        documentBounds: RectF,
+    ): RectF? {
+        if (currentPageId == null) return null
+        val layout = state.pageLayout ?: return RectF(documentBounds)
+        return layout.pageSpecById(currentPageId)?.let(layout::pageRect)
+    }
+
+    private fun RectF.toPrefetchRect() = HistoryPrefetchRect(left, top, right, bottom)
+    private fun HistoryPrefetchRect.toRectF() = RectF(left, top, right, bottom)
 
     override fun hasPendingPrefetchWork(): Boolean {
         return pendingPrefetchWork
     }
 
+    override fun cancelPrefetch(reason: String) {
+        if (prefetchSession != null || pendingPrefetchWork) {
+            historyTileExperimentLog {
+                "historyTilePrefetchSession: action=cancel reason=$reason key=${prefetchSession?.key} visited=${prefetchSession?.visitedCount() ?: 0}"
+            }
+        }
+        prefetchSession = null
+        prefetchSessionsByKey.clear()
+        pendingPrefetchWork = false
+        lastPrefetchPriority = null
+        lastPrefetchSliceResult = null
+        nextPrefetchDelayMs = P1_PREFETCH_DELAY_MS
+    }
+
+    override fun nextPrefetchDelayMs(): Long = nextPrefetchDelayMs
+
     override fun cacheRevision(): Long = cacheMutationRevision
 
     override fun clearCache() {
-        pendingPrefetchWork = false
+        cancelPrefetch("clearCache")
         currentVisibleProtectionSet = null
         previousVisibleProtectionSet = null
         activeProtectionContentRevision = Long.MIN_VALUE
@@ -1412,6 +1807,7 @@ class TiledInkHistoryRenderer(
 
     @Suppress("DEPRECATION")
     override fun trimMemory(level: Int) {
+        cancelPrefetch("trimMemory:$level")
         historyTileExperimentLog {
             "historyTileTrimMemory: phase=before level=$level cacheSizeKb=${cache.size()}/${cache.maxSize()} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()} scratchPoolBytes=${scratchBitmapPool.currentSizeBytes()} retiredDisplayBitmaps=${retiredDisplayBitmaps.size}"
         }
@@ -3535,6 +3931,14 @@ class TiledInkHistoryRenderer(
     internal fun cacheTierSummaryForTest(): Map<String, Int> {
         return cacheTierSummary()
     }
+
+    internal fun lastPrefetchPriorityForTest(): HistoryPrefetchPriority? = lastPrefetchPriority
+
+    internal fun lastPrefetchSliceResultForTest(): HistoryPrefetchSliceResult? = lastPrefetchSliceResult
+
+    internal fun prefetchSessionKeyForTest(): HistoryPrefetchSessionKey? = prefetchSession?.key
+
+    internal fun prefetchSessionVisitedCountForTest(): Int = prefetchSession?.visitedCount() ?: 0
 
     private fun cacheTierBytesSummary(): Map<String, Long> {
         return synchronized(cache) {

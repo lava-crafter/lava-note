@@ -53,6 +53,7 @@ data class InkHistoryRenderState(
     val rawInteracting: Boolean = isInteracting,
     val scrollVelocityY: Float = 0f,
     val scrollDirection: ScrollDirection = ScrollDirection.None,
+    val viewportMotion: HistoryViewportMotion = HistoryViewportMotion.Unreliable,
     val isFastScrolling: Boolean = false,
     val viewportInteraction: HistoryViewportInteraction = when {
         isFastScrolling -> HistoryViewportInteraction.FastPanOrFling
@@ -84,6 +85,8 @@ data class InkHistoryRenderState(
     val historyTileInvalidation: HistoryTileInvalidation? = null,
     val historyTileAppendMutation: HistoryTileAppendMutation? = null,
     val immediateViewportCatchUp: Boolean = false,
+    val settledIdleDurationMs: Long = Long.MAX_VALUE,
+    val prefetchEnvironment: HistoryPrefetchEnvironment = HistoryPrefetchEnvironment(),
 ) {
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
@@ -195,6 +198,13 @@ interface InkHistoryRenderer {
 
     fun cacheRevision(): Long {
         return 0L
+    }
+
+    fun cancelPrefetch(reason: String) {
+    }
+
+    fun nextPrefetchDelayMs(): Long {
+        return 16L
     }
 
     fun clearCache() {

@@ -21,6 +21,8 @@ import android.content.ComponentCallbacks2
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.graphics.RectF
 import android.util.Log
@@ -40,6 +42,9 @@ import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.HistoryTileAppendMutation
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
+import com.lavacrafter.notes.ink.HistoryPrefetchEnvironment
+import com.lavacrafter.notes.ink.HistoryPrefetchThermalLevel
+import com.lavacrafter.notes.ink.HistoryViewportMotion
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.ink.ScrollDirection
@@ -124,6 +129,8 @@ class HistoryCanvasView : View {
         private const val FAST_INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER: Float = 0.75f
         private const val REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS: Long = 120L
         private const val IDLE_HISTORY_PREFETCH_BATCH_DELAY_MS: Long = 16L
+        private const val VIEWPORT_MOTION_MIN_SAMPLE_MS: Long = 4L
+        private const val VIEWPORT_MOTION_MAX_JUMP_MULTIPLIER: Float = 4f
         private const val FAST_SCROLL_IDLE_SETTLE_MS: Long = 96L
         private val NEXT_PDF_VIEWPORT_ID = AtomicLong(1L)
     }
@@ -142,6 +149,8 @@ class HistoryCanvasView : View {
     private var forceViewportCatchUpAfterInteraction: Boolean = false
     @Volatile
     private var lastViewportTransformUpdateUptimeMs: Long = 0L
+    @Volatile
+    private var lastViewportSettledUptimeMs: Long = 0L
     @Volatile
     private var lastSnapshotInvalidateUptimeMs: Long = 0L
     @Volatile
@@ -170,6 +179,10 @@ class HistoryCanvasView : View {
     private var pendingFastScrollSettle: Boolean = false
     private var lastViewportRectSample: RectF? = null
     private var lastViewportRectSampleUptimeMs: Long = 0L
+    private var lastViewportMotionRectSample: RectF? = null
+    private var lastViewportMotionSampleUptimeMs: Long = 0L
+    private var smoothedViewportVelocityX: Float = 0f
+    private var smoothedViewportVelocityY: Float = 0f
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
@@ -248,6 +261,7 @@ class HistoryCanvasView : View {
             return@Runnable
         }
         isFastScrolling = false
+        lastViewportSettledUptimeMs = SystemClock.uptimeMillis()
         scrollVelocityY = 0f
         scrollDirection = ScrollDirection.None
         logDebug("historyScrollState: fastScrollSettled frame=$historyFrameId elapsedMs=$elapsedMs")
@@ -327,6 +341,7 @@ class HistoryCanvasView : View {
             val copiedValue = value?.let { RectF(it) }
             field = copiedValue
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
+            updateViewportMotion(copiedValue)
             updateScrollState(copiedValue)
             viewportGeneration += 1L
             requestLegacyInvalidate("viewport-rect")
@@ -654,6 +669,7 @@ class HistoryCanvasView : View {
             cancelSettleInvalidate()
             cancelStableRenderScaleApply()
         } else {
+            lastViewportSettledUptimeMs = SystemClock.uptimeMillis()
             scheduleSettleInvalidateIfNeeded()
             scheduleStableRenderScaleApplyIfNeeded()
         }
@@ -671,6 +687,7 @@ class HistoryCanvasView : View {
 
     fun markRealtimeInputActive() {
         realtimeInputActiveUntilUptimeMs = SystemClock.uptimeMillis() + REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS
+        cancelIdleHistoryPrefetch("realtime-input")
         schedulePdfViewportPlan()
     }
 
@@ -738,6 +755,7 @@ class HistoryCanvasView : View {
             viewportInteraction = viewportInteraction,
             scrollVelocityY = scrollVelocityY,
             scrollDirection = scrollDirection,
+            viewportMotion = resolveHistoryViewportMotion(),
             isFastScrolling = isFastScrolling,
             stableRenderScale = this.renderScaleBucket,
             viewportGeneration = viewportGeneration,
@@ -761,6 +779,7 @@ class HistoryCanvasView : View {
             historyTileInvalidation = historyDirtyRegionTracker,
             historyTileAppendMutation = resolveHistoryTileAppendMutation(currentDrawingData.contentRevision),
             immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
+            settledIdleDurationMs = settledIdleDurationMs(),
         )
     }
 
@@ -797,6 +816,7 @@ class HistoryCanvasView : View {
         logDebug(
             "historyPrefetch: dispatchProgressive requestedScales=$renderScaleBuckets expandedScales=$normalizedBuckets viewportScale=${state.viewportTransform.safeScale} renderScaleBucket=${state.renderScaleBucket} historyRenderScaleBucket=${state.historyRenderScaleBucket} viewportRect=${state.viewportRect} interacting=${state.isInteracting} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} viewportGeneration=${state.viewportGeneration}"
         )
+        historyRenderer.cancelPrefetch("new-request")
         synchronized(idleHistoryPrefetchScaleQueue) {
             idleHistoryPrefetchScaleQueue.clear()
             normalizedBuckets.forEach { idleHistoryPrefetchScaleQueue.addLast(it) }
@@ -874,6 +894,9 @@ class HistoryCanvasView : View {
             state.copy(
                 renderScaleBucket = scaleBucket,
                 historyRenderScaleBucket = scaleBucket,
+                viewportMotion = resolveHistoryViewportMotion(),
+                settledIdleDurationMs = settledIdleDurationMs(),
+                prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
             )
         )
         if (historyRenderer.cacheRevision() != cacheRevisionBefore) {
@@ -882,13 +905,16 @@ class HistoryCanvasView : View {
         val rendererHasMoreForScale = historyRenderer.hasPendingPrefetchWork()
         if (rendererHasMoreForScale) {
             synchronized(idleHistoryPrefetchScaleQueue) {
-                idleHistoryPrefetchScaleQueue.addFirst(scaleBucket)
+                idleHistoryPrefetchScaleQueue.addLast(scaleBucket)
             }
         }
         val hasMore = synchronized(idleHistoryPrefetchScaleQueue) { idleHistoryPrefetchScaleQueue.isNotEmpty() }
         if (hasMore) {
             pendingIdleHistoryPrefetch = true
-            postDelayed(idleHistoryPrefetchRunnable, IDLE_HISTORY_PREFETCH_BATCH_DELAY_MS)
+            postDelayed(
+                idleHistoryPrefetchRunnable,
+                historyRenderer.nextPrefetchDelayMs().coerceAtLeast(IDLE_HISTORY_PREFETCH_BATCH_DELAY_MS),
+            )
         }
     }
 
@@ -907,6 +933,7 @@ class HistoryCanvasView : View {
         if (hadPending || clearedCount > 0) {
             logDebug("historyPrefetch: cancelProgressive reason=$reason cleared=$clearedCount hadPending=$hadPending")
         }
+        historyRenderer.cancelPrefetch(reason)
     }
 
     fun addStroke(stroke: com.lavacrafter.notes.manager.Stroke) {
@@ -1191,6 +1218,7 @@ class HistoryCanvasView : View {
         cancelSettleInvalidate()
         cancelStableRenderScaleApply()
         cancelDeferredHistoryCatchUp()
+        cancelIdleHistoryPrefetch("detached")
         cancelPdfRetry()
         cancelPdfViewportPlan()
         pdfViewportMotionTracker.reset()
@@ -1572,6 +1600,83 @@ class HistoryCanvasView : View {
 
     private fun isViewportScaleUnsettled(): Boolean {
         return kotlin.math.abs(viewportTransform.safeScale - renderScaleBucket) > VIEWPORT_SCALE_UNSETTLED_EPSILON
+    }
+
+    private fun updateViewportMotion(nextViewportRect: RectF?) {
+        val now = SystemClock.uptimeMillis()
+        val previousRect = lastViewportMotionRectSample
+        val previousUptimeMs = lastViewportMotionSampleUptimeMs
+        lastViewportMotionRectSample = nextViewportRect?.let(::RectF)
+        lastViewportMotionSampleUptimeMs = now
+        if (nextViewportRect == null || previousRect == null || previousUptimeMs <= 0L ||
+            requestedViewportInteraction == HistoryViewportInteraction.Zoom || isViewportScaleUnsettled()
+        ) {
+            smoothedViewportVelocityX = 0f
+            smoothedViewportVelocityY = 0f
+            return
+        }
+        val deltaMs = now - previousUptimeMs
+        val deltaX = nextViewportRect.centerX() - previousRect.centerX()
+        val deltaY = nextViewportRect.centerY() - previousRect.centerY()
+        val abnormalJump = kotlin.math.abs(deltaX) > nextViewportRect.width() * VIEWPORT_MOTION_MAX_JUMP_MULTIPLIER ||
+            kotlin.math.abs(deltaY) > nextViewportRect.height() * VIEWPORT_MOTION_MAX_JUMP_MULTIPLIER
+        if (deltaMs < VIEWPORT_MOTION_MIN_SAMPLE_MS || abnormalJump) {
+            smoothedViewportVelocityX = 0f
+            smoothedViewportVelocityY = 0f
+            return
+        }
+        val rawVelocityX = deltaX * 1000f / deltaMs.toFloat()
+        val rawVelocityY = deltaY * 1000f / deltaMs.toFloat()
+        smoothedViewportVelocityX = smoothedViewportVelocityX * 0.65f + rawVelocityX * 0.35f
+        smoothedViewportVelocityY = smoothedViewportVelocityY * 0.65f + rawVelocityY * 0.35f
+    }
+
+    private fun resolveHistoryViewportMotion(): HistoryViewportMotion {
+        val now = SystemClock.uptimeMillis()
+        val sampleAgeMs = if (lastViewportMotionSampleUptimeMs <= 0L) {
+            Long.MAX_VALUE
+        } else {
+            (now - lastViewportMotionSampleUptimeMs).coerceAtLeast(0L)
+        }
+        if (requestedViewportInteraction == HistoryViewportInteraction.Zoom || isViewportScaleUnsettled()) {
+            return HistoryViewportMotion.Unreliable
+        }
+        val velocityY = if (isFastScrolling && kotlin.math.abs(scrollVelocityY) > kotlin.math.abs(smoothedViewportVelocityY)) {
+            scrollVelocityY
+        } else {
+            smoothedViewportVelocityY
+        }
+        return HistoryViewportMotion(
+            velocityX = smoothedViewportVelocityX,
+            velocityY = velocityY,
+            sampleAgeMs = sampleAgeMs,
+        )
+    }
+
+    private fun settledIdleDurationMs(): Long {
+        if (isInteracting || isEffectivelyInteracting() || isFastScrolling || isViewportScaleUnsettled()) return 0L
+        val stableSince = maxOf(lastViewportTransformUpdateUptimeMs, lastViewportSettledUptimeMs)
+        return (SystemClock.uptimeMillis() - stableSince).coerceAtLeast(0L)
+    }
+
+    private fun resolveHistoryPrefetchEnvironment(): HistoryPrefetchEnvironment {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val thermalLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when {
+                (powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >= PowerManager.THERMAL_STATUS_SEVERE ->
+                    HistoryPrefetchThermalLevel.Severe
+                (powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >= PowerManager.THERMAL_STATUS_MODERATE ->
+                    HistoryPrefetchThermalLevel.Moderate
+                else -> HistoryPrefetchThermalLevel.Normal
+            }
+        } else {
+            HistoryPrefetchThermalLevel.Normal
+        }
+        return HistoryPrefetchEnvironment(
+            runtimeActive = renderingActive,
+            powerSaveMode = powerManager?.isPowerSaveMode == true,
+            thermalLevel = thermalLevel,
+        )
     }
 
     private fun updateScrollState(nextViewportRect: RectF?) {
