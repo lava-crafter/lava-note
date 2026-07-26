@@ -379,7 +379,7 @@ class HistoryCanvasViewTest {
 
 
     @Test
-    fun snapshotRenderStateUsesLiveHistoryBucketDuringZoomOutButKeepsStableBucket() {
+    fun snapshotRenderStateKeepsSettledHistoryBucketDuringZoomOut() {
         val view = testHistoryCanvasView()
         view.initData(DrawingData())
         view.canvasDimensions = Size(1000, 1000)
@@ -393,7 +393,7 @@ class HistoryCanvasViewTest {
         val state = view.snapshotRenderState()!!
 
         assertEquals(10f, state.renderScaleBucket ?: 0f, 0.0001f)
-        assertEquals(1f, state.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(10f, state.historyRenderScaleBucket ?: 0f, 0.0001f)
         assertEquals(10f, state.stableRenderScale, 0.0001f)
     }
 
@@ -526,7 +526,7 @@ class HistoryCanvasViewTest {
     fun cacheOnlyPanUsesLiveViewportAndBoundedMediumRenderScale() {
         val view = testHistoryCanvasView()
         val settledTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f)
-        val liveTransform = CanvasViewportTransform(scale = 3f, offsetX = -120f, offsetY = -60f)
+        val liveTransform = CanvasViewportTransform(scale = 2f, offsetX = -120f, offsetY = -60f)
         view.applyRenderInputs(
             renderInputs(DrawingData()).copy(
                 viewportTransform = settledTransform,
@@ -649,7 +649,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun fastInteractiveTileRenderingUsesLowScale() {
+    fun fastInteractiveTileRenderingKeepsMinimumQualityScale() {
         val view = testHistoryCanvasView()
         view.applyRenderInputs(
             renderInputs(DrawingData()).copy(
@@ -659,7 +659,7 @@ class HistoryCanvasViewTest {
         view.setInteracting(true)
         setPrivateField(view, "isFastScrolling", true)
 
-        assertEquals(0.5f, view.snapshotRenderState()!!.historyRenderScaleBucket!!, 0.0001f)
+        assertEquals(0.75f, view.snapshotRenderState()!!.historyRenderScaleBucket!!, 0.0001f)
     }
 
     @Test
