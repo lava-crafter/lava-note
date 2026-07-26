@@ -23,6 +23,7 @@ import android.graphics.Matrix
 import android.graphics.RectF
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
 import com.lavacrafter.notes.ink.pdf.PdfRenderScalePolicy
 import java.io.File
 import java.lang.reflect.InvocationTargetException
@@ -123,7 +124,12 @@ internal class PdfiumBackend(
         pageLocalTop: Float = 0f,
         nativeWidthPoints: Int = 0,
         nativeHeightPoints: Int = 0,
-    ): Bitmap? {
+        isCanceled: () -> Boolean = { false },
+    ): PdfBackendRenderResult {
+        if (isCanceled()) return PdfBackendRenderResult.StaleOrCanceled
+        if (handle.pageCount > 0 && pageIndex !in 0 until handle.pageCount) {
+            return PdfBackendRenderResult.InvalidSourceOrPage
+        }
         val targetWidth: Int = clampDimension(widthPx)
         val targetHeight: Int = clampDimension(heightPx)
         val config: Bitmap.Config = Bitmap.Config.ARGB_8888
@@ -132,18 +138,23 @@ internal class PdfiumBackend(
             Bitmap.createBitmap(targetWidth, targetHeight, config)
         } catch (oom: OutOfMemoryError) {
             Log.w(TAG, "Bitmap allocation failed for page=$pageIndex highQuality=$highQuality", oom)
-            if (highQuality) {
-                // return renderPage(handle, pageIndex, widthPx, heightPx, false, renderScale, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
-                return null
-            }
-            return null
+            return PdfBackendRenderResult.OutOfMemory
         }
 
-        // Clear with transparent to support PDF transparency
-        bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+        try {
+            // Clear with transparent to support PDF transparency.
+            bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+        } catch (oom: OutOfMemoryError) {
+            bitmap.recycleIfNeeded()
+            return PdfBackendRenderResult.OutOfMemory
+        } catch (throwable: Throwable) {
+            bitmap.recycleIfNeeded()
+            return PdfBackendRenderResult.RenderError(throwable)
+        }
 
-        val rendered: Boolean = try {
+        val failure: PdfBackendRenderResult? = try {
             handle.withLockedDocument {
+                if (isCanceled()) return@withLockedDocument false
                 val page = openPageObject(handle.document, pageIndex)
                 if (page == null) {
                     throw IllegalStateException("Unable to open PDF page $pageIndex")
@@ -196,13 +207,13 @@ internal class PdfiumBackend(
                         Log.w(TAG, "closePage failed for page=$pageIndex")
                     }
                 }
-            }
+            }.let { rendered -> if (rendered) null else PdfBackendRenderResult.StaleOrCanceled }
         } catch (oom: OutOfMemoryError) {
             Log.w(TAG, "Rendering OOM for page=$pageIndex highQuality=$highQuality", oom)
-            false
+            PdfBackendRenderResult.OutOfMemory
         } catch (throwable: Throwable) {
             Log.w(TAG, "Rendering failed for page=$pageIndex highQuality=$highQuality", throwable)
-            false
+            PdfBackendRenderResult.RenderError(throwable)
         }
 
         // if (!rendered && highQuality) {
@@ -215,7 +226,19 @@ internal class PdfiumBackend(
         //     return renderPage(handle, pageIndex, widthPx / 2, heightPx / 2, false, renderScale, offsetX, offsetY, nativeWidthPoints, nativeHeightPoints)
         // }
 
-        return if (rendered) bitmap else null
+        if (failure != null) {
+            bitmap.recycleIfNeeded()
+            return failure
+        }
+        if (isCanceled()) {
+            bitmap.recycleIfNeeded()
+            return PdfBackendRenderResult.StaleOrCanceled
+        }
+        return PdfBackendRenderResult.Success(bitmap)
+    }
+
+    private fun Bitmap.recycleIfNeeded() {
+        if (!isRecycled) recycle()
     }
 
     private fun renderBitmapWithMatrix(
@@ -582,6 +605,11 @@ internal class PdfiumBackend(
             if (cachedArguments != null) {
                 try {
                     return cached.method.invoke(receiver, *cachedArguments.toTypedArray())
+                } catch (target: InvocationTargetException) {
+                    target.targetException.rethrowIfOutOfMemory()
+                    methodCache.remove(cacheKey)
+                } catch (oom: OutOfMemoryError) {
+                    throw oom
                 } catch (_: Throwable) {
                     methodCache.remove(cacheKey)
                 }
@@ -602,10 +630,13 @@ internal class PdfiumBackend(
                     val result = method.invoke(receiver, *arguments.toTypedArray())
                     methodCache[cacheKey] = CachedInvocation(method = method, variantIndex = variantIndex)
                     return result
-                } catch (_: InvocationTargetException) {
+                } catch (target: InvocationTargetException) {
+                    target.targetException.rethrowIfOutOfMemory()
                     continue
                 } catch (_: IllegalAccessException) {
                     continue
+                } catch (oom: OutOfMemoryError) {
+                    throw oom
                 } catch (_: Throwable) {
                     continue
                 }
@@ -631,6 +662,11 @@ internal class PdfiumBackend(
                 try {
                     cached.method.invoke(receiver, *cachedArguments.toTypedArray())
                     return true
+                } catch (target: InvocationTargetException) {
+                    target.targetException.rethrowIfOutOfMemory()
+                    methodCache.remove(cacheKey)
+                } catch (oom: OutOfMemoryError) {
+                    throw oom
                 } catch (_: Throwable) {
                     methodCache.remove(cacheKey)
                 }
@@ -651,10 +687,13 @@ internal class PdfiumBackend(
                     method.invoke(receiver, *arguments.toTypedArray())
                     methodCache[cacheKey] = CachedInvocation(method = method, variantIndex = variantIndex)
                     return true
-                } catch (_: InvocationTargetException) {
+                } catch (target: InvocationTargetException) {
+                    target.targetException.rethrowIfOutOfMemory()
                     continue
                 } catch (_: IllegalAccessException) {
                     continue
+                } catch (oom: OutOfMemoryError) {
+                    throw oom
                 } catch (_: Throwable) {
                     continue
                 }
@@ -662,6 +701,10 @@ internal class PdfiumBackend(
         }
         Log.w(TAG, "invokeVoidBestEffort failed for methods $methodNames with ${argumentVariants.size} variants")
         return false
+    }
+
+    private fun Throwable?.rethrowIfOutOfMemory() {
+        if (this is OutOfMemoryError) throw this
     }
 
     private fun isCompatible(parameterTypes: Array<Class<*>>, arguments: List<Any?>): Boolean {

@@ -465,20 +465,29 @@ class PageBackgroundRenderer(context: Context) {
         noteId: Long,
         pageRect: RectF,
         visibleRect: RectF,
-    ) = PdfViewportWorkingSetPolicy.resolve(
-        visiblePageLocal = PdfPageTileRect(
-            visibleRect.left - pageRect.left,
-            visibleRect.top - pageRect.top,
-            visibleRect.right - pageRect.left,
-            visibleRect.bottom - pageRect.top,
-        ),
-        pageWidthPoints = pageRect.width(),
-        pageHeightPoints = pageRect.height(),
-        requestedRenderScale = PdfRenderScalePolicy.targetScale(state.renderScaleBucket ?: 1f),
-        highQualityBudgetBytes = coordinator.highQualityCacheBudgetBytes(),
-        visiblePageCount = state.pdfHighQualityAllowedPages.size.coerceAtLeast(1),
-        activeViewportCount = coordinator.activeViewportCount(noteId),
-    )
+    ): com.lavacrafter.notes.ink.pdf.PdfViewportWorkingSet {
+        val planned = PdfViewportWorkingSetPolicy.resolve(
+            visiblePageLocal = PdfPageTileRect(
+                visibleRect.left - pageRect.left,
+                visibleRect.top - pageRect.top,
+                visibleRect.right - pageRect.left,
+                visibleRect.bottom - pageRect.top,
+            ),
+            pageWidthPoints = pageRect.width(),
+            pageHeightPoints = pageRect.height(),
+            requestedRenderScale = PdfRenderScalePolicy.targetScale(state.renderScaleBucket ?: 1f),
+            highQualityBudgetBytes = coordinator.highQualityCacheBudgetBytes(),
+            visiblePageCount = state.pdfHighQualityAllowedPages.size.coerceAtLeast(1),
+            activeViewportCount = coordinator.activeViewportCount(noteId),
+        )
+        return planned.copy(
+            tileSizePx = coordinator.constrainHighQualityTileSize(
+                state.pdfViewportId,
+                state.viewportGeneration,
+                planned.tileSizePx,
+            ),
+        )
+    }
 
     fun renderPage(
         canvas: Canvas,

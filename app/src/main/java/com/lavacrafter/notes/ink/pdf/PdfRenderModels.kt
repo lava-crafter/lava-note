@@ -75,6 +75,45 @@ internal data class PdfSnapshotRequestResult(
     val retryAtUptimeMs: Long? = null,
 )
 
+/** Result of one native raster attempt. Failures remain classifiable across the backend boundary. */
+internal sealed interface PdfBackendRenderResult {
+    data class Success(val bitmap: Bitmap) : PdfBackendRenderResult
+    data object OutOfMemory : PdfBackendRenderResult
+    data class RenderError(val cause: Throwable? = null) : PdfBackendRenderResult
+    data object InvalidSourceOrPage : PdfBackendRenderResult
+    data object StaleOrCanceled : PdfBackendRenderResult
+}
+
+internal enum class PdfCacheAdmissionResult {
+    ADMITTED,
+    TOO_LARGE,
+    PROTECTED_BUDGET,
+    SPECULATIVE_NO_SPACE,
+    HARD_CEILING,
+    NO_SPACE,
+    STALE_OR_CANCELED,
+}
+
+internal enum class PdfRenderFailureReason {
+    OUT_OF_MEMORY,
+    RENDER_ERROR,
+    INVALID_SOURCE_OR_PAGE,
+    STALE_OR_CANCELED,
+    CACHE_TOO_LARGE,
+    CACHE_PROTECTED_BUDGET,
+    CACHE_SPECULATIVE_NO_SPACE,
+    CACHE_HARD_CEILING,
+    CACHE_NO_SPACE,
+}
+
+internal data class PdfRenderRetryEvent(
+    val identity: PdfPageIdentity,
+    val viewportId: Long,
+    val generation: Long,
+    val delayMs: Long,
+    val reason: PdfRenderFailureReason,
+)
+
 internal enum class PdfSourceValidationStatus {
     PENDING,
     VALID,

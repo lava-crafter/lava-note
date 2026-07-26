@@ -75,7 +75,7 @@ internal class PdfOverviewDiskCache private constructor(context: Context) {
                         if (entryFile(noteId, revision, pageIndex).isFile) return@forEachIndexed
                         val scale = min(OVERVIEW_SCALE, MAX_LONG_EDGE_PX / maxOf(size.width, size.height).coerceAtLeast(1f))
                             .coerceAtLeast(0.1f)
-                        val bitmap = backend.renderPage(
+                        val renderResult = backend.renderPage(
                             handle = handle,
                             pageIndex = pageIndex,
                             widthPx = ceil(size.width * scale).toInt().coerceAtLeast(1),
@@ -84,7 +84,8 @@ internal class PdfOverviewDiskCache private constructor(context: Context) {
                             renderScale = scale,
                             nativeWidthPoints = size.width.toInt(),
                             nativeHeightPoints = size.height.toInt(),
-                        ) ?: return@forEachIndexed
+                        )
+                        val bitmap = (renderResult as? PdfBackendRenderResult.Success)?.bitmap ?: return@forEachIndexed
                         try {
                             writeBitmap(noteId, revision, pageIndex, bitmap)
                         } finally {
