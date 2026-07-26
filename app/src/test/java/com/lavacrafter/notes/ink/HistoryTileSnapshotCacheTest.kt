@@ -3,6 +3,8 @@ package com.lavacrafter.notes.ink
 import android.graphics.Bitmap
 import android.graphics.RectF
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +37,7 @@ class HistoryTileSnapshotCacheTest {
             maxSizeKb = 16,
             onEntryRemoved = { _, _, _, old, new -> events += old to new },
             isProtected = { _, _ -> false },
+            isStale = { _, _ -> false },
             protectsSamePageFallbackFloor = { _, _ -> false },
         )
         val first = snapshot(1)
@@ -50,18 +53,105 @@ class HistoryTileSnapshotCacheTest {
         assertSame(replacement, events.single().second!!.snapshot)
     }
 
+    @Test
+    fun visibleHighEntriesFromTwoPagesCanRemainProtectedOverSoftBudget() {
+        val protectedKeys = mutableSetOf(key(1, pageId = 11L), key(2, pageId = 22L))
+        val cache = cache(maxSizeKb = 5, protectedKeys = protectedKeys)
+
+        cache.put(key(1, 11L), snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+        val result = cache.put(
+            key(2, 22L),
+            snapshot(2, pageId = 22L),
+            TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh,
+        ).trimResult
+
+        assertTrue(cache.get(key(1, 11L)) != null)
+        assertTrue(cache.get(key(2, 22L)) != null)
+        assertEquals(3, result.remainingOverBudgetKb)
+        assertTrue(result.blockedByProtectedEntries)
+    }
+
+    @Test
+    fun staleVisibleHighIsNotProtectedAndIsEvictedBeforeLowerTierCurrentEntry() {
+        val staleKeys = setOf(key(1, pageId = 11L))
+        val protectedKeys = setOf(key(1, pageId = 11L))
+        val cache = cache(
+            maxSizeKb = 5,
+            protectedKeys = protectedKeys,
+            staleKeys = staleKeys,
+        )
+
+        cache.put(key(1, 11L), snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+        cache.put(key(2, 22L), snapshot(2, pageId = 22L), TiledInkHistoryRenderer.HistoryPrefetchTier.FarLow)
+
+        assertNull(cache.get(key(1, 11L)))
+        assertTrue(cache.get(key(2, 22L)) != null)
+    }
+
+    @Test
+    fun protectionShrinkAllowsTrimBackToSoftBudget() {
+        val firstKey = key(1, pageId = 11L)
+        val secondKey = key(2, pageId = 22L)
+        val protectedKeys = mutableSetOf(firstKey, secondKey)
+        val cache = cache(maxSizeKb = 5, protectedKeys = protectedKeys)
+        cache.put(firstKey, snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+        cache.put(secondKey, snapshot(2, pageId = 22L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+
+        protectedKeys.remove(firstKey)
+        val trimResult = cache.trimToSize(cache.maxSize(), reason = "protectionShrink")
+
+        assertEquals(1, trimResult.evictedCount)
+        assertEquals(0, trimResult.remainingOverBudgetKb)
+        assertFalse(trimResult.blockedByProtectedEntries)
+        assertNull(cache.get(firstKey))
+        assertTrue(cache.get(secondKey) != null)
+    }
+
+    @Test
+    fun ordinaryPrefetchEntryCannotCauseOverflowByItself() {
+        val visibleKey = key(1, pageId = 11L)
+        val prefetchKey = key(2, pageId = 22L)
+        val cache = cache(maxSizeKb = 5, protectedKeys = setOf(visibleKey))
+        cache.put(visibleKey, snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+
+        val result = cache.put(
+            prefetchKey,
+            snapshot(2, pageId = 22L),
+            TiledInkHistoryRenderer.HistoryPrefetchTier.NearbyHigh,
+        ).trimResult
+
+        assertNull(cache.get(prefetchKey))
+        assertTrue(cache.get(visibleKey) != null)
+        assertEquals(0, result.remainingOverBudgetKb)
+        assertFalse(result.blockedByProtectedEntries)
+    }
+
     private fun cache(removed: MutableList<CacheEntry>) = PriorityTileSnapshotCache(
         maxSizeKb = 5,
         onEntryRemoved = { _, _, _, old, _ -> removed += old },
         isProtected = { _, entry -> entry.tier == TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh },
+        isStale = { _, _ -> false },
         protectsSamePageFallbackFloor = { _, _ -> false },
     )
 
-    private fun key(id: Int) = TileKey(TileFallbackKey(TileReuseContextKey(id, id), 0L, 1, id, 0, 1, 1))
+    private fun cache(
+        maxSizeKb: Int,
+        protectedKeys: Set<TileKey>,
+        staleKeys: Set<TileKey> = emptySet(),
+    ) = PriorityTileSnapshotCache(
+        maxSizeKb = maxSizeKb,
+        onEntryRemoved = { _, _, _, _, _ -> },
+        isProtected = { key, _ -> key in protectedKeys && key !in staleKeys },
+        isStale = { key, _ -> key in staleKeys },
+        protectsSamePageFallbackFloor = { _, _ -> false },
+    )
 
-    private fun snapshot(id: Int) = TileSnapshot(
+    private fun key(id: Int, pageId: Long = 0L) =
+        TileKey(TileFallbackKey(TileReuseContextKey(id, id), pageId, 1, id, 0, 1, 1))
+
+    private fun snapshot(id: Int, pageId: Long = 0L) = TileSnapshot(
         bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888),
         renderedStrokeIds = emptySet(), contentRevision = id.toLong(), coreDocumentRect = RectF(), renderDocumentRect = RectF(),
-        scaleBucket = 1f, pageId = 0L, tileX = id, tileY = 0, reuseContextKey = TileReuseContextKey(id, id),
+        scaleBucket = 1f, pageId = pageId, tileX = id, tileY = 0, reuseContextKey = TileReuseContextKey(id, id),
     )
 }

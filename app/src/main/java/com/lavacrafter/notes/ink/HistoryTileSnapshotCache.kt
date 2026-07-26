@@ -38,6 +38,19 @@ internal data class CacheEntry(
     val tier: TiledInkHistoryRenderer.HistoryPrefetchTier,
 )
 
+internal data class CacheTrimResult(
+    val evictedCount: Int,
+    val sizeKbAfter: Int,
+    val targetSizeKb: Int,
+    val remainingOverBudgetKb: Int,
+    val blockedByProtectedEntries: Boolean,
+)
+
+internal data class CachePutResult(
+    val replacedSnapshot: TileSnapshot?,
+    val trimResult: CacheTrimResult,
+)
+
 /**
  * Access-order cache whose owner supplies rendering-specific protection and release callbacks.
  * Keeping those callbacks outside this class preserves the renderer's synchronization and bitmap
@@ -47,6 +60,7 @@ internal class PriorityTileSnapshotCache(
     private val maxSizeKb: Int,
     private val onEntryRemoved: (Boolean, String, TileKey, CacheEntry, CacheEntry?) -> Unit,
     private val isProtected: (TileKey, CacheEntry) -> Boolean,
+    private val isStale: (TileKey, CacheEntry) -> Boolean,
     private val protectsSamePageFallbackFloor: (CacheEntry, Pair<Int, Int>) -> Boolean,
 ) {
     private val entries = LinkedHashMap<TileKey, CacheEntry>(0, 0.75f, true)
@@ -63,7 +77,7 @@ internal class PriorityTileSnapshotCache(
         return entry.snapshot
     }
 
-    fun put(key: TileKey, snapshot: TileSnapshot, tier: TiledInkHistoryRenderer.HistoryPrefetchTier): TileSnapshot? {
+    fun put(key: TileKey, snapshot: TileSnapshot, tier: TiledInkHistoryRenderer.HistoryPrefetchTier): CachePutResult {
         val newEntry = CacheEntry(snapshot, tier)
         val oldEntry = entries.put(key, newEntry)
         if (oldEntry != null) {
@@ -71,12 +85,21 @@ internal class PriorityTileSnapshotCache(
             onEntryRemoved(false, "replace", key, oldEntry, newEntry)
         }
         currentSizeKb += snapshotSizeKb(snapshot)
-        trimToSize(maxSizeKb, "put")
-        return oldEntry?.snapshot
+        return CachePutResult(
+            replacedSnapshot = oldEntry?.snapshot,
+            trimResult = trimToSize(maxSizeKb, "put"),
+        )
     }
 
     fun snapshot(): Map<TileKey, TileSnapshot> = entries.mapValues { it.value.snapshot }
     fun tierSnapshot(): Map<TileKey, TiledInkHistoryRenderer.HistoryPrefetchTier> = entries.mapValues { it.value.tier }
+
+    fun promoteTier(key: TileKey, tier: TiledInkHistoryRenderer.HistoryPrefetchTier): Boolean {
+        val entry = entries[key] ?: return false
+        if (entry.tier.evictionRank >= tier.evictionRank) return false
+        entries[key] = entry.copy(tier = tier)
+        return true
+    }
 
     fun demoteStaleVisibleHigh(isCurrentVisible: (TileKey, CacheEntry) -> Boolean): Int {
         var demotedCount = 0
@@ -88,29 +111,46 @@ internal class PriorityTileSnapshotCache(
         return demotedCount
     }
 
-    fun evictAll() {
+    fun evictAll(reason: String = "evictAll") {
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val (key, entry) = iterator.next()
             iterator.remove()
             currentSizeKb -= snapshotSizeKb(entry.snapshot)
-            onEntryRemoved(true, "evictAll", key, entry, null)
+            onEntryRemoved(true, reason, key, entry, null)
         }
         currentSizeKb = 0
     }
 
-    fun trimToSize(targetSizeKb: Int, reason: String = "trimToSize") {
+    fun trimToSize(targetSizeKb: Int, reason: String = "trimToSize"): CacheTrimResult {
         val safeTarget = targetSizeKb.coerceAtLeast(0)
+        var evictedCount = 0
         while (currentSizeKb > safeTarget && entries.isNotEmpty()) {
             val victim = selectEvictionVictim() ?: break
             val entry = entries.remove(victim) ?: break
             currentSizeKb -= snapshotSizeKb(entry.snapshot)
             onEntryRemoved(true, reason, victim, entry, null)
+            evictedCount += 1
         }
+        val remainingOverBudgetKb = (currentSizeKb - safeTarget).coerceAtLeast(0)
+        return CacheTrimResult(
+            evictedCount = evictedCount,
+            sizeKbAfter = currentSizeKb,
+            targetSizeKb = safeTarget,
+            remainingOverBudgetKb = remainingOverBudgetKb,
+            blockedByProtectedEntries = remainingOverBudgetKb > 0 && selectEvictionVictim() == null,
+        )
     }
 
     private fun selectEvictionVictim(): TileKey? =
-        selectEvictionVictim(true) ?: selectEvictionVictim(false)
+        selectStaleEvictionVictim() ?: selectEvictionVictim(true) ?: selectEvictionVictim(false)
+
+    private fun selectStaleEvictionVictim(): TileKey? {
+        for ((key, entry) in entries) {
+            if (!isProtected(key, entry) && isStale(key, entry)) return key
+        }
+        return null
+    }
 
     private fun selectEvictionVictim(protectSamePageFallbackFloor: Boolean): TileKey? {
         var victimKey: TileKey? = null

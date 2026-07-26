@@ -1153,7 +1153,7 @@ class HistoryCanvasView : View {
             }
         }
         val line2 = if (diagnostics != null) {
-            "tiles ${diagnostics.visibleTileRange} ink=${diagnostics.visibleInkTileCount} empty=${diagnostics.visibleEmptyTileCount} hi=${diagnostics.renderedCurrentCount + diagnostics.exactHitCount} fb=${diagnostics.visibleFallbackTileCount} exactMiss=${diagnostics.visibleExactMissTileCount} qualityMiss=${diagnostics.visibleQualityMissTileCount} densityMin=${diagnostics.minimumVisibleEffectiveDensity ?: "-"} below=${diagnostics.visibleBelowDensityTileCount} staleRejected=${diagnostics.visibleStaleRejectedTileCount} transparent=${diagnostics.visibleTransparentForCorrectnessTileCount} block=${diagnostics.newTileRendersSuppressed}"
+            "tiles ${diagnostics.visibleTileRange} ink=${diagnostics.visibleInkTileCount} empty=${diagnostics.visibleEmptyTileCount} hi=${diagnostics.renderedCurrentCount + diagnostics.exactHitCount} fb=${diagnostics.visibleFallbackTileCount} exactMiss=${diagnostics.visibleExactMissTileCount} qualityMiss=${diagnostics.visibleQualityMissTileCount} densityMin=${diagnostics.minimumVisibleEffectiveDensity ?: "-"} below=${diagnostics.visibleBelowDensityTileCount} staleRejected=${diagnostics.visibleStaleRejectedTileCount} transparent=${diagnostics.visibleTransparentForCorrectnessTileCount} protected=${diagnostics.protectedVisibleTileCount}/${diagnostics.protectedVisibleBytesKb}KB overflow=${diagnostics.cacheOverBudgetKb}KB trimBlocked=${diagnostics.cacheTrimBlockedByProtection} prefetchBlocked=${diagnostics.nonVisiblePrefetchSuppressedByOverflow} block=${diagnostics.newTileRendersSuppressed}"
         } else {
             "tiles pending"
         }

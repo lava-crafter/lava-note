@@ -10,11 +10,13 @@ import android.util.Size
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.data.PageSizeData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertFalse
@@ -1479,6 +1481,34 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun runningLowTrimDropsNonVisiblePrefetchButKeepsCurrentVisibleExact() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
+        val tracker = HistoryDirtyRegionTracker()
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(400, 100),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -100f, offsetY = 0f),
+            viewportRect = RectF(100f, 0f, 200f, 100f),
+        )
+        val canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(canvas, state)
+        renderer.prefetch(state)
+        assertTrue(renderer.cacheTierSummaryForTest().values.sum() > 1)
+        delegate.renderedViewportRects.clear()
+
+        renderer.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        renderer.render(canvas, state)
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertEquals(
+            setOf(TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh.label),
+            renderer.cacheTierSummaryForTest().filterValues { it > 0 }.keys,
+        )
+    }
+
+    @Test
     fun zoomRejectsCurrentSnapshotBelowDensityFloorAndLeavesTileTransparent() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
@@ -1613,6 +1643,7 @@ class TiledInkHistoryRendererTest {
         assertTrue(canvas.drawBitmapCalls.isEmpty())
         assertEquals(1, diagnostics?.visibleStaleRejectedTileCount)
         assertEquals(0, diagnostics?.visibleFallbackTileCount)
+        assertEquals(0, diagnostics?.protectedVisibleTileCount)
         assertEquals(1, diagnostics?.visibleQualityMissTileCount)
         assertEquals(1, diagnostics?.visibleUncoveredTileCount)
     }
@@ -1653,6 +1684,181 @@ class TiledInkHistoryRendererTest {
         assertEquals(1, delegate.renderedViewportRects.size)
     }
 
+    @Test
+    fun twoVisiblePagesRemainProtectedAndOverflowRecoversAfterViewportMoves() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 60)
+        val tracker = HistoryDirtyRegionTracker()
+        val (pageContents, pageLayout) = twoPageLayout()
+        val canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val boundaryState = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(100, 200),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = -50f),
+            viewportRect = RectF(0f, 50f, 100f, 150f),
+            pageContents = pageContents,
+            pageLayout = pageLayout,
+            onHistoryTileFrameDiagnostics = { diagnostics = it },
+        )
+
+        renderer.render(canvas, boundaryState)
+
+        assertEquals(setOf(11L, 22L), diagnostics?.visiblePageIds)
+        assertEquals(2, diagnostics?.protectedVisibleTileCount)
+        assertTrue((diagnostics?.cacheOverBudgetKb ?: 0) > 0)
+        assertEquals(
+            (diagnostics?.protectedVisibleBytesKb ?: 0) - 60,
+            diagnostics?.cacheOverBudgetKb,
+        )
+        assertTrue(diagnostics?.cacheTrimBlockedByProtection == true)
+
+        renderer.prefetch(boundaryState)
+        renderer.render(canvas, boundaryState)
+        assertTrue(diagnostics?.nonVisiblePrefetchSuppressedByOverflow == true)
+        assertEquals(0, diagnostics?.visibleExactMissTileCount)
+
+        renderer.render(
+            canvas,
+            boundaryState.copy(
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = -100f),
+                viewportRect = RectF(0f, 100f, 100f, 200f),
+            ),
+        )
+
+        assertEquals(setOf(22L), diagnostics?.visiblePageIds)
+        assertEquals(1, diagnostics?.protectedVisibleTileCount)
+        assertEquals(0, diagnostics?.cacheOverBudgetKb)
+        assertFalse(diagnostics?.cacheTrimBlockedByProtection == true)
+        assertEquals(0, diagnostics?.visibleExactMissTileCount)
+    }
+
+    @Test
+    fun twoPageVisibleExactTilesSurviveSubsequentNonVisiblePrefetch() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 90)
+        val tracker = HistoryDirtyRegionTracker()
+        val (pageContents, pageLayout) = twoPageLayout()
+        val canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(100, 200),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = -50f),
+            viewportRect = RectF(0f, 50f, 100f, 150f),
+            pageContents = pageContents,
+            pageLayout = pageLayout,
+            onHistoryTileFrameDiagnostics = { diagnostics = it },
+        )
+        renderer.render(canvas, state)
+        delegate.renderedViewportRects.clear()
+
+        renderer.prefetch(state)
+        delegate.renderedViewportRects.clear()
+        renderer.render(canvas, state)
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertEquals(2, diagnostics?.exactHitCount)
+        assertEquals(2, diagnostics?.protectedVisibleTileCount)
+        assertEquals(0, diagnostics?.visibleExactMissTileCount)
+    }
+
+    @Test
+    fun movingProtectionRetainsOnlyCurrentAndOnePreviousGeneration() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 120,
+            nanoTime = { 0L },
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val baseState = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            allowInteractiveTileMissRenders = true,
+            canvasDimensions = Size(300, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+            onHistoryTileFrameDiagnostics = { diagnostics = it },
+        )
+        renderer.render(canvas, baseState)
+
+        renderer.render(
+            canvas,
+            baseState.copy(
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -100f, offsetY = 0f),
+                viewportRect = RectF(100f, 0f, 200f, 100f),
+            ),
+        )
+        renderer.render(
+            canvas,
+            baseState.copy(
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -200f, offsetY = 0f),
+                viewportRect = RectF(200f, 0f, 300f, 100f),
+            ),
+        )
+
+        assertEquals(2, diagnostics?.protectedVisibleTileCount)
+        assertEquals(0, diagnostics?.cacheOverBudgetKb)
+    }
+
+    @Test
+    fun samsungSafeOverflowRecoveryRetiresRatherThanRecyclesEvictedVisibleBitmap() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 60,
+            presentationMode = TiledInkHistoryRenderer.PresentationMode.SAMSUNG_SAFE,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val (pageContents, pageLayout) = twoPageLayout()
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        val boundaryState = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(100, 200),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = -50f),
+            viewportRect = RectF(0f, 50f, 100f, 150f),
+            pageContents = pageContents,
+            pageLayout = pageLayout,
+        )
+        renderer.render(canvas, boundaryState)
+        val firstFrameBitmaps = canvas.drawnBitmaps.toList()
+
+        renderer.render(
+            canvas,
+            boundaryState.copy(
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = -100f),
+                viewportRect = RectF(0f, 100f, 100f, 200f),
+            ),
+        )
+
+        assertTrue(renderer.retiredDisplayBitmapCountForTest() > 0)
+        assertTrue(firstFrameBitmaps.all { !it.isRecycled })
+    }
+
+    private fun twoPageLayout(): Pair<List<PageContentData>, PageLayout> {
+        val pageContents = listOf(
+            PageContentData(pageId = 11L, pageIndex = 0, pageSize = PageSizeData(100f, 100f)),
+            PageContentData(pageId = 22L, pageIndex = 1, pageSize = PageSizeData(100f, 100f)),
+        )
+        return pageContents to PageLayout.build(
+            pageContents = pageContents,
+            defaultPageWidthPx = 100f,
+            defaultPageHeightPx = 100f,
+            pageGapPx = 0f,
+        )
+    }
+
     private fun renderState(
         contentRevision: Long,
         tracker: HistoryDirtyRegionTracker,
@@ -1676,6 +1882,7 @@ class TiledInkHistoryRendererTest {
         historyRenderScaleBucket: Float = renderScaleBucket,
         viewportRect: RectF = RectF(0f, 0f, 200f, 100f),
         pageContents: List<PageContentData> = emptyList(),
+        pageLayout: PageLayout? = null,
         historyFrameId: Long = 0L,
         immediateViewportCatchUp: Boolean = false,
         onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
@@ -1687,7 +1894,7 @@ class TiledInkHistoryRendererTest {
             cacheOnlyComposition = cacheOnlyComposition,
             canvasConfig = CanvasConfig(),
             canvasDimensions = canvasDimensions,
-            pageLayout = null,
+            pageLayout = pageLayout,
             pageGapPx = 0f,
             viewportTransform = viewportTransform,
             renderScaleBucket = renderScaleBucket,

@@ -156,6 +156,13 @@ data class HistoryTileFrameDiagnostics(
     val minimumVisibleEffectiveDensity: Float? = null,
     /** Visible tiles using an explicitly proven append-safe composite base. */
     val appendSafeCompositeTileCount: Int = 0,
+    /** Exact-current visible-high entries protected across all currently visible pages. */
+    val protectedVisibleTileCount: Int = 0,
+    val protectedVisibleBytesKb: Int = 0,
+    /** Cache bytes above the history cache soft budget. */
+    val cacheOverBudgetKb: Int = 0,
+    val cacheTrimBlockedByProtection: Boolean = false,
+    val nonVisiblePrefetchSuppressedByOverflow: Boolean = false,
     /** True when the current render state forbids producing any new history tile bitmap. */
     val newTileRendersSuppressed: Boolean = false,
 )
