@@ -67,7 +67,6 @@ class InkStrokeInputHandlerTest {
             event.recycle()
         }
 
-        assertEquals(0, backend.appStartStrokeCalls)
         assertEquals(1, backend.startInkStrokeCalls)
         assertEquals(42, state.inProgressStrokeId)
         assertEquals(backend.inkId, state.inProgressInkId)
@@ -119,7 +118,6 @@ class InkStrokeInputHandlerTest {
         }
 
         assertEquals(listOf(backend.inkId), backend.finishInkStrokeCalls)
-        assertEquals(0, backend.appFinishStrokeCalls)
         assertEquals(true, pendingFinished[backend.inkId])
         assertEquals(1, dispatcher.scheduledTaskCount())
         assertNull(state.inProgressInkId)
@@ -232,7 +230,6 @@ class InkStrokeInputHandlerTest {
 
         assertEquals(listOf(backend.inkId), backend.cancelInkStrokeCalls)
         assertTrue(backend.finishInkStrokeCalls.isEmpty())
-        assertEquals(0, backend.appFinishStrokeCalls)
         assertFalse(metadata.containsKey(backend.inkId))
         assertFalse(pendingFinished.containsKey(backend.inkId))
         assertNull(state.inProgressInkId)
@@ -437,8 +434,6 @@ class InkStrokeInputHandlerTest {
     ) : InkInputBackend {
         override val name: String = "test"
         override val displayName: String = "Test"
-        var appStartStrokeCalls = 0
-        var appFinishStrokeCalls = 0
         var startInkStrokeCalls = 0
         val preparedHandoffDebounceMs = mutableListOf<Long>()
         val finishInkStrokeCalls = mutableListOf<InProgressStrokeId>()
@@ -450,25 +445,6 @@ class InkStrokeInputHandlerTest {
         }
 
         override fun createInkBrush(brush: Brush): InkBrush = allocateWithoutConstructor(InkBrush::class.java)
-        override fun startStroke(
-            event: MotionEvent,
-            brush: Brush,
-            pageIndex: Int,
-            pageBounds: RectF,
-            strokeUnitLengthCm: Float,
-            coordinateSpace: StrokeCoordinateSpace,
-            postStrokeCorrectionEnabled: Boolean,
-        ): Int {
-            appStartStrokeCalls += 1
-            return 42
-        }
-
-        override fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int) = Unit
-        override fun finishStroke(id: Int, event: MotionEvent?): Stroke? {
-            appFinishStrokeCalls += 1
-            return null
-        }
-        override fun cancelStroke(id: Int) = Unit
         override fun allocateStrokeId(): Int = 42
         override fun ensureNextIdAtLeast(nextValue: Int) = Unit
         override fun toStrokeData(stroke: Stroke): StrokeData = throw UnsupportedOperationException()

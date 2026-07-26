@@ -73,7 +73,6 @@ class CanvasStrokeControllerTest {
             persistStrokeAdded = { branchId, _ -> persistedBranches += branchId },
             inProgressInkBrushes = mutableMapOf(inkId to brush),
             committedInkIds = mutableMapOf(),
-            pendingStrokesByInkId = mutableMapOf(inkId to legacyPending),
             pendingInkStrokeMetadataByInkId = mutableMapOf(
                 inkId to PendingInkStrokeMetadata(
                     noteId = 1L,
@@ -147,7 +146,6 @@ class CanvasStrokeControllerTest {
             persistStrokeAdded = { _, _ -> },
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
-            pendingStrokesByInkId = mutableMapOf(),
             pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke, branchId = "main")),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
             onCommitFinishedStroke = { committedStroke, _ -> committed += committedStroke },
@@ -196,7 +194,6 @@ class CanvasStrokeControllerTest {
             persistStrokeAdded = { _, _ -> },
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
-            pendingStrokesByInkId = mutableMapOf(),
             pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke, branchId = "main")),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
             onCommitFinishedStroke = { committedStroke, _ ->
@@ -248,7 +245,6 @@ class CanvasStrokeControllerTest {
             persistStrokeAdded = { _, _ -> },
             inProgressInkBrushes = mutableMapOf(inkId to legacyStroke.brush),
             committedInkIds = mutableMapOf(),
-            pendingStrokesByInkId = mutableMapOf(inkId to legacyStroke),
             pendingInkStrokeMetadataByInkId = mutableMapOf(),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
             onCommitFinishedStroke = { _, _ -> commitCount += 1 },
@@ -302,7 +298,6 @@ class CanvasStrokeControllerTest {
             persistStrokeAdded = { _, _ -> },
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
-            pendingStrokesByInkId = mutableMapOf(inkId to stroke),
             pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke)),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
             onCommitFinishedStroke = { _, _ -> },
@@ -318,13 +313,12 @@ class CanvasStrokeControllerTest {
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
 
-        assertTrue(controller.commitPendingStrokeOnce(inkId))
-        assertTrue(
-            controller.queueCommittedPendingStrokeHandoff(
-                inkView = inkView,
-                inkId = inkId,
-                cleanupEvent = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, 0f, 0f, 0),
-            )
+        assertEquals(
+            1,
+            controller.commitAndDrainFinishedSdkStrokes(
+                inkView,
+                mapOf(inkId to stroke.inkStroke),
+            ),
         )
         assertEquals(0, handoffStrokeAddCount)
 
@@ -340,7 +334,7 @@ class CanvasStrokeControllerTest {
         assertEquals(1, scheduledFrames.size)
 
         scheduledFrames.removeFirst().invoke()
-        assertEquals(listOf(inkId), backend.cancelInkStrokeCalls)
+        assertEquals(listOf(inkId), backend.removeFinishedInkStrokeCalls)
     }
 
     @Test
@@ -368,7 +362,6 @@ class CanvasStrokeControllerTest {
             persistStrokeAdded = { _, _ -> },
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
-            pendingStrokesByInkId = mutableMapOf(inkId to stroke),
             pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke)),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
             onCommitFinishedStroke = { committedStroke, _ -> drawingData.strokes.add(committedStroke) },
@@ -381,8 +374,7 @@ class CanvasStrokeControllerTest {
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
 
-        assertTrue(controller.commitPendingStrokeOnce(inkId))
-        assertTrue(controller.queueCommittedPendingStrokeHandoff(inkView, inkId, null))
+        assertEquals(1, controller.commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to stroke.inkStroke)))
         shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(1_501L))
 
         assertTrue(backend.cancelInkStrokeCalls.isEmpty())
@@ -414,7 +406,6 @@ class CanvasStrokeControllerTest {
             persistStrokeAdded = { _, _ -> },
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
-            pendingStrokesByInkId = mutableMapOf(inkId to stroke),
             pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke, branchId = "main")),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
             onCommitFinishedStroke = { committedStroke, _ -> drawingData.strokes.add(committedStroke) },
@@ -426,8 +417,7 @@ class CanvasStrokeControllerTest {
             inkBackend = backend,
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
-        assertTrue(controller.commitPendingStrokeOnce(inkId))
-        assertTrue(controller.queueCommittedPendingStrokeHandoff(inkView, inkId, null))
+        assertEquals(1, controller.commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to stroke.inkStroke)))
 
         currentGeneration = 9L
         controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, sceneGeneration = 8L, branchId = "main"))
@@ -467,7 +457,6 @@ class CanvasStrokeControllerTest {
             persistStrokeAdded = { _, _ -> },
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
-            pendingStrokesByInkId = mutableMapOf(inkId to stroke),
             pendingInkStrokeMetadataByInkId = mutableMapOf(
                 inkId to metadataFor(stroke, branchId = "main", sceneGeneration = 5L),
             ),
@@ -481,9 +470,7 @@ class CanvasStrokeControllerTest {
             inkBackend = backend,
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
-        assertTrue(controller.commitPendingStrokeOnce(inkId))
-        val cleanupEvent = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
-        assertTrue(controller.queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent))
+        assertEquals(1, controller.commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to stroke.inkStroke)))
 
         controller.onHistoryStrokeIdsRendered(
             inkView,
@@ -522,7 +509,7 @@ class CanvasStrokeControllerTest {
         assertEquals(1, scheduledFrames.size)
         scheduledFrames.removeFirst().invoke()
         scheduledFrames.removeFirst().invoke()
-        assertEquals(listOf(inkId), backend.cancelInkStrokeCalls)
+        assertEquals(listOf(inkId), backend.removeFinishedInkStrokeCalls)
     }
 
     @Test
@@ -549,7 +536,6 @@ class CanvasStrokeControllerTest {
             persistStrokeAdded = { _, _ -> },
             inProgressInkBrushes = mutableMapOf(inkId to stroke.brush),
             committedInkIds = mutableMapOf(),
-            pendingStrokesByInkId = mutableMapOf(inkId to stroke),
             pendingInkStrokeMetadataByInkId = mutableMapOf(inkId to metadataFor(stroke)),
             pendingFinishedInkIds = mutableMapOf(inkId to true),
             onCommitFinishedStroke = { committedStroke, _ -> drawingData.strokes.add(committedStroke) },
@@ -562,16 +548,14 @@ class CanvasStrokeControllerTest {
             handoffOverlayEnabled = true,
         )
         val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
-        val cleanupEvent = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
-        assertTrue(controller.commitPendingStrokeOnce(inkId))
-        assertTrue(controller.queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent))
+        assertEquals(1, controller.commitAndDrainFinishedSdkStrokes(inkView, mapOf(inkId to stroke.inkStroke)))
 
         assertTrue(backend.cancelInkStrokeCalls.isEmpty())
         assertTrue(removedOverlayStrokeIds.isEmpty())
 
         controller.onHandoffOverlayStrokeIdsRendered(inkView, setOf(stroke.id))
         scheduledFrames.removeFirst().invoke()
-        assertEquals(listOf(inkId), backend.cancelInkStrokeCalls)
+        assertEquals(listOf(inkId), backend.removeFinishedInkStrokeCalls)
         assertTrue(removedOverlayStrokeIds.isEmpty())
 
         controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, sceneGeneration = 5L))
@@ -673,13 +657,10 @@ class CanvasStrokeControllerTest {
         override val name: String = "test"
         override val displayName: String = "Test"
         val cancelInkStrokeCalls = mutableListOf<InProgressStrokeId>()
+        val removeFinishedInkStrokeCalls = mutableListOf<InProgressStrokeId>()
 
         override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) = Unit
         override fun createInkBrush(brush: Brush): InkBrush = throw UnsupportedOperationException()
-        override fun startStroke(event: MotionEvent, brush: Brush, pageIndex: Int, pageBounds: RectF, strokeUnitLengthCm: Float, coordinateSpace: StrokeCoordinateSpace, postStrokeCorrectionEnabled: Boolean): Int = throw UnsupportedOperationException()
-        override fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int) = Unit
-        override fun finishStroke(id: Int, event: MotionEvent?): Stroke? = null
-        override fun cancelStroke(id: Int) = Unit
         override fun allocateStrokeId(): Int = 0
         override fun ensureNextIdAtLeast(nextValue: Int) = Unit
         override fun toStrokeData(stroke: Stroke): StrokeData = throw UnsupportedOperationException()
@@ -703,6 +684,8 @@ class CanvasStrokeControllerTest {
             cancelInkStrokeCalls += strokeId
         }
         override fun getFinishedInkStrokes(view: InProgressStrokesView): Map<InProgressStrokeId, InkStroke> = emptyMap()
-        override fun removeFinishedInkStrokes(view: InProgressStrokesView, ids: Set<InProgressStrokeId>) = Unit
+        override fun removeFinishedInkStrokes(view: InProgressStrokesView, ids: Set<InProgressStrokeId>) {
+            removeFinishedInkStrokeCalls += ids
+        }
     }
 }

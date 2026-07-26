@@ -198,8 +198,6 @@ internal fun CanvasScreen(
     )
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
-    val postStrokeCorrectionEnabled by appPreferences.postStrokeCorrectionEnabled.collectAsState(initial = false)
-    val currentPostStrokeCorrectionEnabled = rememberUpdatedState(postStrokeCorrectionEnabled)
     val rememberedCanvasUiState = rememberCanvasUiState(
         noteId = noteId,
         initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
@@ -527,7 +525,6 @@ internal fun CanvasScreen(
         drawingData = drawingData,
         historyRedrawScheduler = session.historyRedrawScheduler,
         currentBrushProvider = { brushController.currentBrush(selectedToolType) },
-        postStrokeCorrectionEnabledProvider = { currentPostStrokeCorrectionEnabled.value },
         eraserSizeProvider = { brushState.eraserSize },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
         currentBranchIdProvider = { documentState.activeNoteBranchId },

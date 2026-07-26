@@ -44,19 +44,6 @@ interface InkInputBackend {
     fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long)
     fun createInkBrush(brush: Brush): InkBrush
 
-    fun startStroke(
-        event: MotionEvent,
-        brush: Brush,
-        pageIndex: Int,
-        pageBounds: RectF,
-        strokeUnitLengthCm: Float = androidx.ink.strokes.StrokeInput.NO_STROKE_UNIT_LENGTH,
-        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
-        postStrokeCorrectionEnabled: Boolean = false,
-    ): Int
-    fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int)
-    fun finishStroke(id: Int, event: MotionEvent?): Stroke?
-    fun cancelStroke(id: Int)
-
     fun allocateStrokeId(): Int
     fun ensureNextIdAtLeast(nextValue: Int)
 
@@ -128,38 +115,6 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
 
     override fun createInkBrush(brush: Brush): InkBrush {
         return strokeManager.createInkBrush(brush)
-    }
-
-    override fun startStroke(
-        event: MotionEvent,
-        brush: Brush,
-        pageIndex: Int,
-        pageBounds: RectF,
-        strokeUnitLengthCm: Float,
-        coordinateSpace: StrokeCoordinateSpace,
-        postStrokeCorrectionEnabled: Boolean,
-    ): Int {
-        return strokeManager.startStroke(
-            event,
-            brush,
-            pageIndex,
-            pageBounds,
-            strokeUnitLengthCm,
-            coordinateSpace,
-            postStrokeCorrectionEnabled,
-        )
-    }
-
-    override fun addToStroke(id: Int, event: MotionEvent, pointerIndex: Int) {
-        strokeManager.addToStroke(id, event, pointerIndex)
-    }
-
-    override fun finishStroke(id: Int, event: MotionEvent?): Stroke? {
-        return strokeManager.finishStroke(id, event)
-    }
-
-    override fun cancelStroke(id: Int) {
-        strokeManager.cancelStroke(id)
     }
 
     override fun allocateStrokeId(): Int {

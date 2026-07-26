@@ -11,7 +11,6 @@ import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
-import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
@@ -29,7 +28,6 @@ internal class CanvasStrokeSession(
     val strokeInputState: StrokeInputState,
     val inProgressInkBrushes: MutableMap<InProgressStrokeId, Brush>,
     val committedInkIds: MutableMap<InProgressStrokeId, Boolean>,
-    val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
     val pendingInkStrokeMetadataByInkId: MutableMap<InProgressStrokeId, PendingInkStrokeMetadata>,
     val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
     val pendingShapeStrokes: MutableList<Stroke>,
@@ -41,7 +39,6 @@ internal class CanvasStrokeSession(
     historyController: CanvasHistoryController,
     val historyRedrawScheduler: HistoryRedrawScheduler,
     currentBrushProvider: () -> Brush,
-    postStrokeCorrectionEnabledProvider: () -> Boolean,
     eraserSizeProvider: () -> Float,
     currentStrokeUnitLengthCmProvider: () -> Float,
     private val currentBranchIdProvider: () -> String,
@@ -84,7 +81,6 @@ internal class CanvasStrokeSession(
         persistStrokeAdded = persistStrokeAdded,
         inProgressInkBrushes = inProgressInkBrushes,
         committedInkIds = committedInkIds,
-        pendingStrokesByInkId = pendingStrokesByInkId,
         pendingInkStrokeMetadataByInkId = pendingInkStrokeMetadataByInkId,
         pendingFinishedInkIds = pendingFinishedInkIds,
         onCommitFinishedStroke = { stroke, metadata -> commitOrQueueFinishedStroke(stroke, metadata) },
@@ -220,29 +216,6 @@ internal class CanvasStrokeSession(
         strokeInputController.discardPendingAndroidxInkCompletion(inkView)
         strokeController.discardPendingAndroidxInkCompletion(inkView)
         completionTracker.clearAll()
-    }
-
-    fun commitPendingStrokeOnce(
-        inkId: InProgressStrokeId,
-        source: StrokeCommitSource = StrokeCommitSource.PendingFallback,
-    ): Boolean {
-        return strokeController.commitPendingStrokeOnce(inkId, source)
-    }
-
-    fun queueCommittedPendingStrokeHandoff(
-        inkView: InProgressStrokesView,
-        inkId: InProgressStrokeId,
-        cleanupEvent: MotionEvent?,
-    ): Boolean {
-        return strokeController.queueCommittedPendingStrokeHandoff(inkView, inkId, cleanupEvent)
-    }
-
-    fun commitPendingStrokeAfterSdkUnavailable(
-        inkView: InProgressStrokesView,
-        inkId: InProgressStrokeId,
-        cleanupEvent: MotionEvent?,
-    ): Boolean {
-        return strokeController.commitPendingStrokeAfterSdkUnavailable(inkView, inkId, cleanupEvent)
     }
 
     fun finishActiveStrokeForCompaction(): Stroke? {
