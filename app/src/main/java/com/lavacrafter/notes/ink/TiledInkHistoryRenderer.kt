@@ -104,6 +104,8 @@ class TiledInkHistoryRenderer(
         private const val MAX_VISIBLE_HIGH_PREFETCH_TARGET_TILES = 56
         private const val MAX_VISIBLE_HIGH_PREFETCH_SLICE_TILES = 4
         private const val VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER = 0.5f
+        private const val CURRENT_SCALE_COVERAGE_OVERSCAN_MULTIPLIER = 0.5f
+        private const val MAX_CURRENT_SCALE_COVERAGE_TARGET_TILES = 128
         private const val SAME_PAGE_FALLBACK_SCREEN_OVERSCAN_MULTIPLIER = 1.5f
         private const val SAME_PAGE_FALLBACK_RING1_OVERSCAN_MULTIPLIER = 1.0f
         private const val PREFETCH_ADJACENT_MEDIUM_SCREEN_OVERSCAN_MULTIPLIER = 1.5f
@@ -339,8 +341,10 @@ class TiledInkHistoryRenderer(
     )
     private var currentVisibleProtectionSet: VisibleHighProtectionSet? = null
     private var previousVisibleProtectionSet: VisibleHighProtectionSet? = null
+    private var currentScaleCoverageProtectionSet: VisibleHighProtectionSet? = null
     private var previousVisibleProtectionEnabled = true
     private var activeProtectionContentRevision: Long = Long.MIN_VALUE
+    private var activeProtectionSceneGeneration: Long = Long.MIN_VALUE
     private var activeProtectionInvalidation: HistoryTileInvalidation? = null
     private var lastCacheTrimResult = CacheTrimResult(0, 0, maxCacheSizeKb, 0, false)
     private var cacheOverflowPeakKb = 0
@@ -474,7 +478,9 @@ class TiledInkHistoryRenderer(
         if (!isSnapshotCurrentForActiveProtection(entry.snapshot)) return false
         return isVisibleHighEntryProtectedBySet(key, currentVisibleProtectionSet) ||
             (previousVisibleProtectionEnabled &&
-                isVisibleHighEntryProtectedBySet(key, previousVisibleProtectionSet))
+                isVisibleHighEntryProtectedBySet(key, previousVisibleProtectionSet)) ||
+            (entry.tier == HistoryPrefetchTier.CurrentScaleCoverage &&
+                isVisibleHighEntryProtectedBySet(key, currentScaleCoverageProtectionSet))
     }
 
     private fun isVisibleHighEntryProtectedBySet(
@@ -499,6 +505,7 @@ class TiledInkHistoryRenderer(
     }
 
     private fun isSnapshotCurrentForActiveProtection(snapshot: TileSnapshot): Boolean {
+        if (snapshot.sceneGeneration != activeProtectionSceneGeneration) return false
         val invalidation = activeProtectionInvalidation
         return if (invalidation != null) {
             !invalidation.isTileDirty(
@@ -1203,7 +1210,14 @@ class TiledInkHistoryRenderer(
         )
         synchronized(cache) {
             activeProtectionContentRevision = state.contentRevision
+            activeProtectionSceneGeneration = state.sceneGeneration
             activeProtectionInvalidation = state.historyTileInvalidation
+            currentScaleCoverageProtectionSet = buildCurrentScaleCoverageProtectionSet(
+                state = state,
+                visibleTiles = visibleTiles,
+                documentBounds = documentBounds,
+                scaleBucket = scaleBucket,
+            )
             val priorCurrentSet = currentVisibleProtectionSet
             currentVisibleProtectionSet = protectionSet
             previousVisibleProtectionSet = if (allowDemote) {
@@ -1273,6 +1287,33 @@ class TiledInkHistoryRenderer(
             contentRevision = state.contentRevision,
             fencesByPage = fencesByPage,
         )
+    }
+
+    /**
+     * Coverage is retained for the currently visible pages at the active scale. It deliberately
+     * excludes adjacent pages: those candidates are useful speculation, not correctness debt.
+     */
+    private fun buildCurrentScaleCoverageProtectionSet(
+        state: InkHistoryRenderState,
+        visibleTiles: List<HistoryRenderTile>,
+        documentBounds: RectF,
+        scaleBucket: Float,
+    ): VisibleHighProtectionSet? {
+        val visiblePageIds = visibleTiles.mapTo(linkedSetOf()) { it.pageId }
+        if (visiblePageIds.isEmpty()) return null
+        val pageTiles = visiblePageIds.flatMap { pageId ->
+            val pageRect = currentPageDocumentRect(state, pageId, documentBounds) ?: return@flatMap emptyList()
+            planTiles(
+                state = state,
+                visibleDocumentRect = pageRect,
+                documentBounds = documentBounds,
+                viewportTransform = state.viewportTransform,
+                scaleBucket = scaleBucket,
+                tileSizePx = tileSizePx,
+                snapToPixels = false,
+            )
+        }
+        return buildVisibleHighProtectionSet(state, pageTiles, documentBounds, scaleBucket)
     }
 
     private fun mergeVisibleProtectionSets(
@@ -1406,6 +1447,7 @@ class TiledInkHistoryRenderer(
         val currentPageId = selectPrefetchCurrentPage(prefetchState, clippedVisibleDocumentRect, documentBounds)
         val sessionKey = HistoryPrefetchSessionKey(
             viewportGeneration = prefetchState.viewportGeneration,
+            sceneGeneration = prefetchState.sceneGeneration,
             contentRevision = prefetchState.contentRevision,
             settledScaleBucketBits = stableScaleBucket.toBits(),
             currentPageId = currentPageId,
@@ -1414,6 +1456,7 @@ class TiledInkHistoryRenderer(
         )
         val staleSessionKeys = prefetchSessionsByKey.keys.filter { existingKey ->
             existingKey.viewportGeneration != sessionKey.viewportGeneration ||
+                existingKey.sceneGeneration != sessionKey.sceneGeneration ||
                 existingKey.contentRevision != sessionKey.contentRevision ||
                 existingKey.settledScaleBucketBits != sessionKey.settledScaleBucketBits ||
                 existingKey.currentPageId != sessionKey.currentPageId ||
@@ -1457,17 +1500,8 @@ class TiledInkHistoryRenderer(
             allowedPriorities = allowedPriorities,
         )
         lastPrefetchSliceResult = result
-        val visibleExactPhaseCompleted = lastPrefetchPriority == HistoryPrefetchPriority.VisibleExact &&
-            !session.hasRemaining(HistoryPrefetchPriority.VisibleExact) &&
-            !session.stopped &&
-            !result.blockedByCacheProtection
-        if (visibleExactPhaseCompleted) {
-            prefetchSessionsByKey.remove(sessionKey)
-            prefetchSession = null
-        } else {
-            session.stopIfNoPendingWork(allowedPriorities)
-        }
-        pendingPrefetchWork = visibleExactPhaseCompleted || session.hasPendingWork(allowedPriorities)
+        session.stopIfNoPendingWork(allowedPriorities)
+        pendingPrefetchWork = session.hasPendingWork(allowedPriorities)
         val noProgressCount = lastPrefetchPriority
             ?.let(session::consecutiveNoProgressBatchCount)
             ?: 0
@@ -1504,15 +1538,14 @@ class TiledInkHistoryRenderer(
         ).take(MAX_VISIBLE_HIGH_PREFETCH_TARGET_TILES).map {
             HistoryPrefetchWorkItem(it, scaleBucket, HistoryPrefetchPriority.VisibleExact, HistoryPrefetchTier.VisibleExact)
         }
-        if (visibleMissing.isNotEmpty()) {
-            return HistoryTilePrefetchSession(
-                key = key,
-                candidatesByPriority = mapOf(HistoryPrefetchPriority.VisibleExact to visibleMissing),
-                idOf = HistoryPrefetchWorkItem::id,
-                startedUptimeMs = SystemClock.uptimeMillis(),
-                totalWorkLimit = MAX_PREFETCH_SESSION_WORK,
-            )
-        }
+        val coverageItems = buildCurrentScaleCoverageItems(
+            state = state,
+            visibleDocumentRect = visibleDocumentRect,
+            documentBounds = documentBounds,
+            visibleTiles = visibleTiles,
+            scaleBucket = scaleBucket,
+            currentPageId = currentPageId,
+        )
 
         val directionalRect = HistoryTilePrefetchPlanner.directionalPrefetchRect(viewport, bounds, state.viewportMotion).toRectF()
         val directionalTiles = planTiles(
@@ -1626,6 +1659,7 @@ class TiledInkHistoryRenderer(
             key = key,
             candidatesByPriority = mapOf(
                 HistoryPrefetchPriority.VisibleExact to visibleMissing,
+                HistoryPrefetchPriority.CurrentScaleCoverage to coverageItems,
                 HistoryPrefetchPriority.DirectionalHigh to directional,
                 HistoryPrefetchPriority.ZoomSafetyVisible to zoomSafetyVisible,
                 HistoryPrefetchPriority.CurrentPageHigh to currentPageHigh,
@@ -1636,6 +1670,54 @@ class TiledInkHistoryRenderer(
             startedUptimeMs = SystemClock.uptimeMillis(),
             totalWorkLimit = MAX_PREFETCH_SESSION_WORK,
         )
+    }
+
+    private fun buildCurrentScaleCoverageItems(
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+        documentBounds: RectF,
+        visibleTiles: List<HistoryRenderTile>,
+        scaleBucket: Float,
+        currentPageId: Long?,
+    ): List<HistoryPrefetchWorkItem> {
+        val viewport = visibleDocumentRect.toPrefetchRect()
+        val coverageRect = HistoryPrefetchRect(
+            left = (viewport.left - viewport.width * CURRENT_SCALE_COVERAGE_OVERSCAN_MULTIPLIER).coerceAtLeast(documentBounds.left),
+            top = (viewport.top - viewport.height * CURRENT_SCALE_COVERAGE_OVERSCAN_MULTIPLIER).coerceAtLeast(documentBounds.top),
+            right = (viewport.right + viewport.width * CURRENT_SCALE_COVERAGE_OVERSCAN_MULTIPLIER).coerceAtMost(documentBounds.right),
+            bottom = (viewport.bottom + viewport.height * CURRENT_SCALE_COVERAGE_OVERSCAN_MULTIPLIER).coerceAtMost(documentBounds.bottom),
+        ).toRectF()
+        val currentPageRect = currentPageDocumentRect(state, currentPageId, documentBounds)
+        val adjacentPageRects = state.pageLayout?.pageSpecs
+            ?.filter { it.pageId != currentPageId }
+            ?.map { state.pageLayout.pageRect(it) }
+            ?.filter { RectF.intersects(it, coverageRect) }
+            .orEmpty()
+        val orderedGroups = listOf(
+            visibleTiles,
+            planTiles(state, coverageRect, documentBounds, state.viewportTransform, scaleBucket, tileSizePx, false),
+            currentPageRect?.let { planTiles(state, it, documentBounds, state.viewportTransform, scaleBucket, tileSizePx, false) }.orEmpty(),
+        ) + adjacentPageRects.map { pageRect ->
+            planTiles(state, pageRect, documentBounds, state.viewportTransform, scaleBucket, tileSizePx, false)
+                .filter { RectF.intersects(it.documentRect, coverageRect) }
+        }
+        val seen = hashSetOf<HistoryPrefetchTileId>()
+        return orderedGroups.asSequence()
+            .flatten()
+            .map { tile ->
+                HistoryPrefetchWorkItem(
+                    tile = tile,
+                    scaleBucket = scaleBucket,
+                    priority = HistoryPrefetchPriority.CurrentScaleCoverage,
+                    cacheTier = HistoryPrefetchTier.CurrentScaleCoverage,
+                )
+            }
+            .filter { item ->
+                seen.add(item.id) && shouldPrefetchHistoryTile(state, item.tile) &&
+                    !hasQualifiedCurrentScaleCoverage(state, item.tile)
+            }
+            .take(MAX_CURRENT_SCALE_COVERAGE_TARGET_TILES)
+            .toList()
     }
 
     private fun rankPrefetchItemsByViewportDistance(
@@ -1666,6 +1748,24 @@ class TiledInkHistoryRenderer(
         return HistoryTilePrefetchPlanner.filterMissingBeforeLimit(candidates, limit).map { it.value }
     }
 
+    private fun hasQualifiedCurrentScaleCoverage(
+        state: InkHistoryRenderState,
+        tile: HistoryRenderTile,
+    ): Boolean {
+        return synchronized(cache) {
+            cache.snapshot().values.any { snapshot ->
+                !snapshot.bitmap.isRecycled &&
+                    snapshot.pageId == tile.pageId &&
+                    containsDocumentRect(snapshot.coreDocumentRect, tile.documentRect) &&
+                    isSnapshotCurrentForReuse(state, snapshot) &&
+                    displayQualityPolicy.isVisibleDensityQualified(
+                        snapshot.scaleBucket,
+                        state.viewportTransform.safeScale,
+                    )
+            }
+        }
+    }
+
     private fun runPrefetchSessionSlice(
         state: InkHistoryRenderState,
         documentBounds: RectF,
@@ -1680,6 +1780,19 @@ class TiledInkHistoryRenderer(
             allowedPriorities,
         )
         if (p0Result != null) return p0Result
+
+        val coverageResult = runPriorityIfAvailable(
+            state,
+            documentBounds,
+            session,
+            HistoryPrefetchPriority.CurrentScaleCoverage,
+            allowedPriorities,
+        )
+        if (coverageResult != null &&
+            (coverageResult.selectedCount > 0 || session.hasRemaining(HistoryPrefetchPriority.CurrentScaleCoverage))
+        ) {
+            return coverageResult
+        }
 
         val preferredP1Priority = when (state.prefetchInteractionHint) {
             HistoryPrefetchInteractionHint.PostPanOrFling -> HistoryPrefetchPriority.DirectionalHigh
@@ -1741,6 +1854,7 @@ class TiledInkHistoryRenderer(
         }
         nextPrefetchDelayMs = when (priority) {
             HistoryPrefetchPriority.VisibleExact,
+            HistoryPrefetchPriority.CurrentScaleCoverage,
             HistoryPrefetchPriority.DirectionalHigh -> P1_PREFETCH_DELAY_MS
             HistoryPrefetchPriority.ZoomSafetyVisible -> P2_PREFETCH_DELAY_MS
             HistoryPrefetchPriority.CurrentPageHigh -> P2_PREFETCH_DELAY_MS
@@ -1870,6 +1984,7 @@ class TiledInkHistoryRenderer(
 
     private fun HistoryPrefetchPriority.cacheTier(): HistoryPrefetchTier = when (this) {
         HistoryPrefetchPriority.VisibleExact -> HistoryPrefetchTier.VisibleExact
+        HistoryPrefetchPriority.CurrentScaleCoverage -> HistoryPrefetchTier.CurrentScaleCoverage
         HistoryPrefetchPriority.DirectionalHigh -> HistoryPrefetchTier.DirectionalHigh
         HistoryPrefetchPriority.ZoomSafetyVisible -> HistoryPrefetchTier.ZoomSafetyHigh
         HistoryPrefetchPriority.CurrentPageHigh -> HistoryPrefetchTier.CurrentPageHigh
@@ -1938,7 +2053,9 @@ class TiledInkHistoryRenderer(
         cancelPrefetch("clearCache")
         currentVisibleProtectionSet = null
         previousVisibleProtectionSet = null
+        currentScaleCoverageProtectionSet = null
         activeProtectionContentRevision = Long.MIN_VALUE
+        activeProtectionSceneGeneration = Long.MIN_VALUE
         activeProtectionInvalidation = null
         cache.evictAll(reason = "clearCache")
         recordCacheTrimResult(
@@ -1963,7 +2080,9 @@ class TiledInkHistoryRenderer(
                 cache.evictAll(reason = "trimMemoryProcessSurvival")
                 currentVisibleProtectionSet = null
                 previousVisibleProtectionSet = null
+                currentScaleCoverageProtectionSet = null
                 activeProtectionContentRevision = Long.MIN_VALUE
+                activeProtectionSceneGeneration = Long.MIN_VALUE
                 activeProtectionInvalidation = null
                 recordCacheTrimResult(
                     CacheTrimResult(0, 0, cache.maxSize(), 0, false),
@@ -2456,6 +2575,7 @@ class TiledInkHistoryRenderer(
                     bitmap = publishedBitmap,
                     renderedStrokeIds = snapshot.renderedStrokeIds + renderedStrokeIds,
                     contentRevision = state.contentRevision,
+                    sceneGeneration = state.sceneGeneration,
                 ),
                 mode = mode,
             )
@@ -2470,6 +2590,7 @@ class TiledInkHistoryRenderer(
         scaleBucket: Float,
         snapshot: TileSnapshot,
     ): Boolean {
+        if (snapshot.sceneGeneration != state.sceneGeneration) return false
         val invalidation = state.historyTileInvalidation
         return if (invalidation != null) {
             !invalidation.isTileDirty(
@@ -3544,6 +3665,7 @@ class TiledInkHistoryRenderer(
                 ),
                 renderedStrokeIds = renderedStrokeIds,
                 contentRevision = state.contentRevision,
+                sceneGeneration = state.sceneGeneration,
                 coreDocumentRect = RectF(tile.documentRect),
                 renderDocumentRect = RectF(renderDocumentRect),
                 scaleBucket = scaleBucket,
@@ -3570,6 +3692,7 @@ class TiledInkHistoryRenderer(
         state: InkHistoryRenderState,
         snapshot: TileSnapshot,
     ): Boolean {
+        if (snapshot.sceneGeneration != state.sceneGeneration) return false
         val invalidation = state.historyTileInvalidation
         return if (invalidation != null) {
             !invalidation.isTileDirty(

@@ -24,6 +24,7 @@ internal data class TileSnapshot(
     val bitmap: Bitmap,
     val renderedStrokeIds: Set<Int>,
     val contentRevision: Long,
+    val sceneGeneration: Long = 0L,
     val coreDocumentRect: android.graphics.RectF,
     val renderDocumentRect: android.graphics.RectF,
     val scaleBucket: Float,

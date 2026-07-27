@@ -1284,7 +1284,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun repeatedPrefetchAdvancesPastExactNearestNearbyTiles() {
+    fun repeatedPrefetchCompletesCoverageBeforeAdvancingToZoomSafety() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -1298,18 +1298,15 @@ class TiledInkHistoryRendererTest {
             viewportRect = RectF(200f, 200f, 400f, 400f),
         )
 
-        repeat(3) { renderer.prefetch(state) }
+        repeat(64) { renderer.prefetch(state) }
         val firstNearbyCount = renderer.cacheTierSummaryForTest()[
             TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomSafetyHigh.label
         ] ?: 0
 
-        renderer.prefetch(state)
-        val secondNearbyCount = renderer.cacheTierSummaryForTest()[
-            TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomSafetyHigh.label
-        ] ?: 0
-
         assertTrue(firstNearbyCount > 0)
-        assertTrue(secondNearbyCount > firstNearbyCount)
+        assertTrue(
+            (renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentScaleCoverage.label] ?: 0) > 0,
+        )
     }
 
     @Test
@@ -1638,7 +1635,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun runningLowTrimDropsNonVisiblePrefetchButKeepsCurrentVisibleExact() {
+    fun runningLowTrimKeepsCurrentScaleCoverageAndVisibleExact() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
         val tracker = HistoryDirtyRegionTracker()
@@ -1660,7 +1657,10 @@ class TiledInkHistoryRendererTest {
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
         assertEquals(
-            setOf(TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label),
+            setOf(
+                TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentScaleCoverage.label,
+                TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label,
+            ),
             renderer.cacheTierSummaryForTest().filterValues { it > 0 }.keys,
         )
     }
@@ -2085,7 +2085,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun directionalHighPrefetchRendersAtMostOneTilePerSlice() {
+    fun currentScaleCoverageRendersAtMostOneTilePerSliceBeforeDirectionalPrefetch() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -2107,7 +2107,7 @@ class TiledInkHistoryRendererTest {
 
         renderer.prefetch(state)
 
-        assertEquals(HistoryPrefetchPriority.DirectionalHigh, renderer.lastPrefetchPriorityForTest())
+        assertEquals(HistoryPrefetchPriority.CurrentScaleCoverage, renderer.lastPrefetchPriorityForTest())
         assertTrue(delegate.renderedViewportRects.size <= 1)
         assertTrue((renderer.lastPrefetchSliceResultForTest()?.renderedCount ?: 0) <= 1)
     }
@@ -2195,7 +2195,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun ordinaryIdleGivesDirectionalAndZoomSafetySuccessiveSlices() {
+    fun ordinaryIdleAdvancesToDirectionalAndZoomSafetyAfterCoverage() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -2213,14 +2213,17 @@ class TiledInkHistoryRendererTest {
         )
         renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), state)
 
-        renderer.prefetch(state)
-        val firstPriority = renderer.lastPrefetchPriorityForTest()
-        renderer.prefetch(state)
-        val secondPriority = renderer.lastPrefetchPriorityForTest()
+        val priorities = buildList {
+            repeat(64) {
+                renderer.prefetch(state)
+                renderer.lastPrefetchPriorityForTest()?.let(::add)
+            }
+        }
 
-        assertEquals(HistoryPrefetchPriority.ZoomSafetyVisible, firstPriority)
-        assertEquals(HistoryPrefetchPriority.DirectionalHigh, secondPriority)
-        assertTrue(renderer.hasPendingPrefetchWork())
+        assertEquals(HistoryPrefetchPriority.CurrentScaleCoverage, priorities.first())
+        assertTrue(HistoryPrefetchPriority.ZoomSafetyVisible in priorities)
+        // Current-scale coverage already satisfies the directional candidates at this scale.
+        // ZoomSafety remains distinct because it targets a higher qualified scale bucket.
     }
 
     @Test
@@ -2272,7 +2275,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun currentPageHighWaitsForStableIdleDelayAndThenRendersOneTile() {
+    fun currentScaleCoverageStartsBeforeIdleExpansionAndCompletesPageCoverage() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -2293,25 +2296,69 @@ class TiledInkHistoryRendererTest {
         repeat(8) { renderer.prefetch(baseState) }
         delegate.renderedViewportRects.clear()
 
-        renderer.prefetch(baseState)
-        assertNotEquals(HistoryPrefetchPriority.CurrentPageHigh, renderer.lastPrefetchPriorityForTest())
+        assertTrue(
+            (renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentScaleCoverage.label] ?: 0) > 0,
+        )
         assertTrue(renderer.hasPendingPrefetchWork())
 
         val idleState = baseState.copy(settledIdleDurationMs = 500L)
-        renderer.prefetch(idleState)
-        assertNotEquals(HistoryPrefetchPriority.CurrentPageHigh, renderer.lastPrefetchPriorityForTest())
-        delegate.renderedViewportRects.clear()
-        var reachedCurrentPageHigh = false
         repeat(32) {
-            if (!reachedCurrentPageHigh) {
-                delegate.renderedViewportRects.clear()
-                renderer.prefetch(idleState)
-                reachedCurrentPageHigh = renderer.lastPrefetchPriorityForTest() == HistoryPrefetchPriority.CurrentPageHigh
-            }
+            if (renderer.hasPendingPrefetchWork()) renderer.prefetch(idleState)
         }
-        assertTrue(reachedCurrentPageHigh)
-        assertEquals(HistoryPrefetchPriority.CurrentPageHigh, renderer.lastPrefetchPriorityForTest())
-        assertTrue(delegate.renderedViewportRects.size <= 1)
+        assertTrue(
+            (renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentScaleCoverage.label] ?: 0) > 0,
+        )
+        assertFalse(renderer.hasPendingPrefetchWork())
+    }
+
+    @Test
+    fun currentScaleCoverageDoesNotRasterizeAlreadyQualifiedExactTile() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+            nanoTime = { 0L },
+        )
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(300, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), state)
+        delegate.renderedViewportRects.clear()
+
+        renderer.prefetch(state)
+
+        assertEquals(HistoryPrefetchPriority.CurrentScaleCoverage, renderer.lastPrefetchPriorityForTest())
+        assertEquals(1, delegate.renderedViewportRects.size)
+        assertTrue(
+            (renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label] ?: 0) > 0,
+        )
+    }
+
+    @Test
+    fun sceneGenerationChangeRebuildsCoveragePrefetchSession() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+            nanoTime = { 0L },
+        )
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(300, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+        )
+        renderer.prefetch(state)
+        val firstKey = renderer.prefetchSessionKeyForTest()
+
+        renderer.prefetch(state.copy(sceneGeneration = 1L))
+
+        assertNotEquals(firstKey, renderer.prefetchSessionKeyForTest())
+        assertEquals(1L, renderer.prefetchSessionKeyForTest()?.sceneGeneration)
     }
 
     @Test

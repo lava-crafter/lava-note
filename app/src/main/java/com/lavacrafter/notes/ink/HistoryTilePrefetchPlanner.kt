@@ -72,6 +72,7 @@ internal data class HistoryPrefetchTileId(
 
 internal enum class HistoryPrefetchPriority {
     VisibleExact,
+    CurrentScaleCoverage,
     DirectionalHigh,
     ZoomSafetyVisible,
     CurrentPageHigh,
@@ -228,6 +229,7 @@ internal data class HistoryPrefetchSessionKey(
     val currentPageId: Long?,
     val directionBucket: Int,
     val interactionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle,
+    val sceneGeneration: Long = 0L,
 )
 
 internal data class HistoryPrefetchSliceResult(
@@ -355,6 +357,7 @@ internal class HistoryTilePrefetchSession<T>(
             listOf(preferredP1Priority, otherP1Priority)
         }
         return p1Priorities + listOf(
+            HistoryPrefetchPriority.CurrentScaleCoverage,
             HistoryPrefetchPriority.SamePageFallback,
             HistoryPrefetchPriority.CurrentPageHigh,
             HistoryPrefetchPriority.FarLow,

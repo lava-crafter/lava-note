@@ -126,6 +126,26 @@ class HistoryTileSnapshotCacheTest {
         assertFalse(result.blockedByProtectedEntries)
     }
 
+    @Test
+    fun directionalPrefetchCannotEvictProtectedCurrentScaleCoverage() {
+        val coverageKey = key(1, pageId = 11L)
+        val cache = cache(maxSizeKb = 5, protectedKeys = setOf(coverageKey))
+
+        cache.put(
+            coverageKey,
+            snapshot(1, pageId = 11L),
+            TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentScaleCoverage,
+        )
+        cache.put(
+            key(2, pageId = 11L),
+            snapshot(2, pageId = 11L),
+            TiledInkHistoryRenderer.HistoryPrefetchTier.DirectionalHigh,
+        )
+
+        assertTrue(cache.get(coverageKey) != null)
+        assertNull(cache.get(key(2, pageId = 11L)))
+    }
+
     private fun cache(removed: MutableList<CacheEntry>) = PriorityTileSnapshotCache(
         maxSizeKb = 5,
         onEntryRemoved = { _, _, _, old, _ -> removed += old },
