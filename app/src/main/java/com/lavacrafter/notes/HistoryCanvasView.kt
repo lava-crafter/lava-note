@@ -42,6 +42,7 @@ import com.lavacrafter.notes.ink.InkHistoryRenderer
 import com.lavacrafter.notes.ink.HistoryTileAppendMutation
 import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
+import com.lavacrafter.notes.ink.HistoryTileQualityContract
 import com.lavacrafter.notes.ink.HistoryPrefetchEnvironment
 import com.lavacrafter.notes.ink.HistoryPrefetchThermalLevel
 import com.lavacrafter.notes.ink.HistoryViewportMotion
@@ -125,8 +126,6 @@ class HistoryCanvasView : View {
         private const val FAST_SCROLL_VELOCITY_DOC_UNITS_PER_SEC: Float = 2200f
         private const val PDF_ZOOM_SCALE_EPSILON: Float = 0.001f
         private const val VIEWPORT_SCALE_UNSETTLED_EPSILON: Float = 0.05f
-        private const val INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER: Float = 0.75f
-        private const val FAST_INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER: Float = 0.75f
         private const val REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS: Long = 120L
         private const val IDLE_HISTORY_PREFETCH_BATCH_DELAY_MS: Long = 16L
         private const val VIEWPORT_MOTION_MIN_SAMPLE_MS: Long = 4L
@@ -1223,7 +1222,7 @@ class HistoryCanvasView : View {
             }
         }
         val line2 = if (diagnostics != null) {
-            "tiles ${diagnostics.visibleTileRange} ink=${diagnostics.visibleInkTileCount} empty=${diagnostics.visibleEmptyTileCount} hi=${diagnostics.renderedCurrentCount + diagnostics.exactHitCount} fb=${diagnostics.visibleFallbackTileCount} exactMiss=${diagnostics.visibleExactMissTileCount} qualityMiss=${diagnostics.visibleQualityMissTileCount} densityMin=${diagnostics.minimumVisibleEffectiveDensity ?: "-"} below=${diagnostics.visibleBelowDensityTileCount} staleRejected=${diagnostics.visibleStaleRejectedTileCount} transparent=${diagnostics.visibleTransparentForCorrectnessTileCount} protected=${diagnostics.protectedVisibleTileCount}/${diagnostics.protectedVisibleBytesKb}KB overflow=${diagnostics.cacheOverBudgetKb}KB trimBlocked=${diagnostics.cacheTrimBlockedByProtection} prefetchBlocked=${diagnostics.nonVisiblePrefetchSuppressedByOverflow} block=${diagnostics.newTileRendersSuppressed}"
+            "tiles ${diagnostics.visibleTileRange} ink=${diagnostics.visibleInkTileCount} empty=${diagnostics.visibleEmptyTileCount} hi=${diagnostics.renderedCurrentCount + diagnostics.exactHitCount} fb=${diagnostics.visibleFallbackTileCount} exactMiss=${diagnostics.visibleExactMissTileCount} qualityMiss=${diagnostics.visibleQualityMissTileCount} qualityFloor=${diagnostics.qualityFloor} densityMin=${diagnostics.minimumVisibleEffectiveDensity ?: "-"} belowQualityFloorVisible=${diagnostics.belowVisibleDensityFloorCount} rejectedBelow=${diagnostics.visibleBelowDensityTileCount} staleRejected=${diagnostics.visibleStaleRejectedTileCount} transparent=${diagnostics.visibleTransparentForCorrectnessTileCount} protected=${diagnostics.protectedVisibleTileCount}/${diagnostics.protectedVisibleBytesKb}KB overflow=${diagnostics.cacheOverBudgetKb}KB trimBlocked=${diagnostics.cacheTrimBlockedByProtection} prefetchBlocked=${diagnostics.nonVisiblePrefetchSuppressedByOverflow} block=${diagnostics.newTileRendersSuppressed}"
         } else {
             "tiles pending"
         }
@@ -1544,14 +1543,9 @@ class HistoryCanvasView : View {
             !pdfZoomingOutActive &&
             !viewportScaleUnsettled
         return if (canRenderInteractiveMediumTiles) {
-            val multiplier = if (isFastScrolling) {
-                FAST_INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER
-            } else {
-                INTERACTIVE_HISTORY_RENDER_SCALE_MULTIPLIER
-            }
-            (stableScale * multiplier).coerceAtLeast(0.001f)
+            (stableScale * HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY).coerceAtLeast(0.001f)
         } else {
-            stableScale
+            (stableScale * HistoryTileQualityContract.EXACT_EFFECTIVE_DENSITY).coerceAtLeast(0.001f)
         }
     }
 

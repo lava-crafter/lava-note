@@ -552,7 +552,7 @@ class HistoryCanvasViewTest {
         val state = view.snapshotRenderState()!!
         assertEquals(liveTransform, state.viewportTransform)
         assertEquals(settledTransform.safeScale, state.renderScaleBucket ?: 0f, 0.0001f)
-        assertEquals(settledTransform.safeScale * 0.75f, state.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(settledTransform.safeScale * 0.85f, state.historyRenderScaleBucket ?: 0f, 0.0001f)
         assertEquals(HistoryViewportInteraction.Pan, state.viewportInteraction)
         assertTrue(state.cacheOnlyComposition)
         assertFalse(state.shouldSuppressNewHistoryTileRenders())
@@ -646,7 +646,7 @@ class HistoryCanvasViewTest {
 
         view.setInteracting(true)
 
-        assertEquals(0.75f, view.snapshotRenderState()!!.historyRenderScaleBucket!!, 0.0001f)
+        assertEquals(0.85f, view.snapshotRenderState()!!.historyRenderScaleBucket!!, 0.0001f)
     }
 
     @Test
@@ -660,7 +660,22 @@ class HistoryCanvasViewTest {
         view.setInteracting(true)
         setPrivateField(view, "isFastScrolling", true)
 
-        assertEquals(0.75f, view.snapshotRenderState()!!.historyRenderScaleBucket!!, 0.0001f)
+        assertEquals(0.85f, view.snapshotRenderState()!!.historyRenderScaleBucket!!, 0.0001f)
+    }
+
+    @Test
+    fun settledHistoryRenderingKeepsExactScaleTarget() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                viewportTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 2f,
+            )
+        )
+        setPrivateField(view, "renderScaleBucket", 2f)
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+
+        assertEquals(2f, view.snapshotRenderState()!!.historyRenderScaleBucket!!, 0.0001f)
     }
 
     @Test

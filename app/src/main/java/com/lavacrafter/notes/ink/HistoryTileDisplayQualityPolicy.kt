@@ -2,11 +2,11 @@ package com.lavacrafter.notes.ink
 
 import kotlin.math.abs
 
-/** Selects only content-safe history snapshots that meet the visible density floor. */
-internal class HistoryTileDisplayQualityPolicy(
-    val minimumEffectiveDensity: Float = 0.75f,
-    val zoomContinuityMinimumEffectiveDensity: Float = 0.5f,
-) {
+/** Selects only content-safe history snapshots that meet the shared visible density floor. */
+internal class HistoryTileDisplayQualityPolicy {
+    val minimumEffectiveDensity: Float
+        get() = HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY
+
     data class Candidate<T>(
         val value: T,
         val scaleBucket: Float,
@@ -22,7 +22,23 @@ internal class HistoryTileDisplayQualityPolicy(
     }
 
     fun isHighQuality(snapshotScaleBucket: Float, liveViewportScale: Float): Boolean =
-        effectiveDensity(snapshotScaleBucket, liveViewportScale) + EPSILON >= HIGH_QUALITY_DENSITY
+        effectiveDensity(snapshotScaleBucket, liveViewportScale) + HistoryTileQualityContract.DENSITY_EPSILON >=
+            HistoryTileQualityContract.EXACT_EFFECTIVE_DENSITY
+
+    fun isVisibleDensityQualified(snapshotScaleBucket: Float, liveViewportScale: Float): Boolean =
+        effectiveDensity(snapshotScaleBucket, liveViewportScale) + HistoryTileQualityContract.DENSITY_EPSILON >=
+            minimumEffectiveDensity
+
+    /** Quantizes a requested density and then verifies the resulting bucket against the floor. */
+    fun quantizeVisibleScaleBucket(
+        liveViewportScale: Float,
+        targetEffectiveDensity: Float = minimumEffectiveDensity,
+        bucketScale: (Float) -> Float,
+    ): Float? {
+        val requestedScale = liveViewportScale.coerceAtLeast(MIN_SCALE) * targetEffectiveDensity
+        val quantizedScale = bucketScale(requestedScale)
+        return quantizedScale.takeIf { isVisibleDensityQualified(it, liveViewportScale) }
+    }
 
     fun <T> selectCandidate(
         candidates: Collection<Candidate<T>>,
@@ -43,27 +59,6 @@ internal class HistoryTileDisplayQualityPolicy(
         )
     }
 
-    /**
-     * Zoom never creates a new bitmap. If preferred 75% coverage is unavailable, a current-safe
-     * 50% snapshot is preferable to a transparent hole and is replaced after settle.
-     */
-    fun <T> rankZoomContinuityCandidates(
-        candidates: Collection<Candidate<T>>,
-        targetScaleBucket: Float,
-        liveViewportScale: Float,
-    ): List<Candidate<T>> = rankCandidatesAtDensityFloor(
-        candidates = candidates,
-        targetScaleBucket = targetScaleBucket,
-        liveViewportScale = liveViewportScale,
-        densityFloor = zoomContinuityMinimumEffectiveDensity,
-    )
-
-    fun isZoomContinuityCandidate(snapshotScaleBucket: Float, liveViewportScale: Float): Boolean {
-        val density = effectiveDensity(snapshotScaleBucket, liveViewportScale)
-        return density + EPSILON >= zoomContinuityMinimumEffectiveDensity &&
-            density + EPSILON < minimumEffectiveDensity
-    }
-
     private fun <T> rankCandidatesAtDensityFloor(
         candidates: Collection<Candidate<T>>,
         targetScaleBucket: Float,
@@ -72,7 +67,8 @@ internal class HistoryTileDisplayQualityPolicy(
     ): List<Candidate<T>> {
         return candidates.filter { candidate ->
             (candidate.currentForTile || candidate.appendSafeForComposite) &&
-                effectiveDensity(candidate.scaleBucket, liveViewportScale) + EPSILON >= densityFloor
+                effectiveDensity(candidate.scaleBucket, liveViewportScale) +
+                HistoryTileQualityContract.DENSITY_EPSILON >= densityFloor
         }.sortedWith { left, right ->
             compareValues(contentSafetyRank(left), contentSafetyRank(right))
                 .takeIf { it != 0 }
@@ -103,7 +99,8 @@ internal class HistoryTileDisplayQualityPolicy(
     ): Int {
         val leftDensity = effectiveDensity(left.scaleBucket, liveViewportScale)
         val rightDensity = effectiveDensity(right.scaleBucket, liveViewportScale)
-        val highQuality = minOf(leftDensity, rightDensity) + EPSILON >= HIGH_QUALITY_DENSITY
+        val highQuality = minOf(leftDensity, rightDensity) + HistoryTileQualityContract.DENSITY_EPSILON >=
+            HistoryTileQualityContract.EXACT_EFFECTIVE_DENSITY
         if (highQuality) {
             // Once both candidates fully resolve the live display, exact target geometry is the
             // most efficient choice. A larger bitmap no longer improves effective screen quality.
@@ -127,11 +124,10 @@ internal class HistoryTileDisplayQualityPolicy(
         return compareValues(right.scaleBucket, left.scaleBucket)
     }
 
-    private fun isExact(left: Float, right: Float): Boolean = abs(left - right) <= EPSILON
+    private fun isExact(left: Float, right: Float): Boolean =
+        abs(left - right) <= HistoryTileQualityContract.DENSITY_EPSILON
 
     private companion object {
         private const val MIN_SCALE = 0.001f
-        private const val EPSILON = 0.0001f
-        private const val HIGH_QUALITY_DENSITY = 1f
     }
 }

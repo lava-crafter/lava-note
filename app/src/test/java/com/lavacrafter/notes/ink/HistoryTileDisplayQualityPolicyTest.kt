@@ -4,52 +4,45 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.ceil
 
 class HistoryTileDisplayQualityPolicyTest {
     private val policy = HistoryTileDisplayQualityPolicy()
 
     @Test
     fun densityImmediatelyBelowFloorIsRejected() {
-        assertNull(policy.selectCandidate(listOf(current("low", 0.749f)), 1f, 1f))
+        assertNull(policy.selectCandidate(listOf(current("low", 0.849f)), 1f, 1f))
     }
 
     @Test
     fun densityAtFloorIsAccepted() {
-        assertEquals("floor", policy.selectCandidate(listOf(current("floor", 0.75f)), 1f, 1f)?.value)
+        assertEquals("floor", policy.selectCandidate(listOf(current("floor", 0.85f)), 1f, 1f)?.value)
     }
 
     @Test
-    fun zoomContinuityAcceptsHalfDensityWhenPreferredCandidateIsUnavailable() {
-        val selected = policy.rankZoomContinuityCandidates(
-            candidates = listOf(current("continuity", 0.5f)),
+    fun zoomRejectsHalfAndThreeQuarterDensityCandidates() {
+        val ranked = policy.rankCandidates(
+            candidates = listOf(current("half", 0.5f), current("three-quarter", 0.75f)),
             targetScaleBucket = 1f,
             liveViewportScale = 1f,
-        ).single()
-
-        assertEquals("continuity", selected.value)
-        assertTrue(policy.isZoomContinuityCandidate(selected.scaleBucket, 1f))
-    }
-
-    @Test
-    fun zoomContinuityRejectsDensityBelowHalf() {
-        assertTrue(
-            policy.rankZoomContinuityCandidates(
-                candidates = listOf(current("too-soft", 0.499f)),
-                targetScaleBucket = 1f,
-                liveViewportScale = 1f,
-            ).isEmpty()
         )
+
+        assertTrue(ranked.isEmpty())
     }
 
     @Test
-    fun preferredCandidateWinsOverZoomContinuityCandidate() {
-        val selected = policy.rankZoomContinuityCandidates(
-            candidates = listOf(current("continuity", 0.5f), current("preferred", 0.75f)),
-            targetScaleBucket = 1f,
-            liveViewportScale = 1f,
-        ).first()
+    fun upwardBucketQuantizationPreservesVisibleDensityFloor() {
+        val quantized = policy.quantizeVisibleScaleBucket(liveViewportScale = 1f) { requested ->
+            ceil(requested / 0.125f) * 0.125f
+        }
 
-        assertEquals("preferred", selected.value)
+        assertEquals(0.875f, quantized ?: 0f, 0.0001f)
+        assertTrue(policy.effectiveDensity(quantized ?: 0f, 1f) >= 0.85f)
+    }
+
+    @Test
+    fun downwardBucketQuantizationIsRejectedAfterQuantization() {
+        assertNull(policy.quantizeVisibleScaleBucket(liveViewportScale = 1f) { 0.75f })
     }
 
     @Test
@@ -66,8 +59,8 @@ class HistoryTileDisplayQualityPolicyTest {
     @Test
     fun highQualityCurrentWinsOverExactAcceptableCurrent() {
         val selected = policy.selectCandidate(
-            candidates = listOf(current("interactive-exact", 0.75f), current("stable-high", 1f)),
-            targetScaleBucket = 0.75f,
+            candidates = listOf(current("interactive-exact", 0.85f), current("stable-high", 1f)),
+            targetScaleBucket = 0.85f,
             liveViewportScale = 1f,
         )
 
@@ -88,8 +81,8 @@ class HistoryTileDisplayQualityPolicyTest {
     @Test
     fun denserAcceptableCurrentWinsWithinAcceptableBand() {
         val selected = policy.selectCandidate(
-            candidates = listOf(current("soft", 0.75f), current("denser", 0.875f)),
-            targetScaleBucket = 0.75f,
+            candidates = listOf(current("soft", 0.85f), current("denser", 0.875f)),
+            targetScaleBucket = 0.85f,
             liveViewportScale = 1f,
         )
 
@@ -138,7 +131,7 @@ class HistoryTileDisplayQualityPolicyTest {
             candidates = listOf(
                 HistoryTileDisplayQualityPolicy.Candidate(
                     value = "append-safe",
-                    scaleBucket = 0.75f,
+                    scaleBucket = 0.85f,
                     currentForTile = false,
                     appendSafeForComposite = true,
                 )

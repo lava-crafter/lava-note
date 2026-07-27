@@ -157,6 +157,10 @@ data class HistoryTileFrameDiagnostics(
     val visibleQualityMissTileCount: Int = 0,
     /** Lowest effective density among bitmap snapshots actually drawn, or null when none were drawn. */
     val minimumVisibleEffectiveDensity: Float? = null,
+    /** Shared hard floor for every bitmap snapshot actually drawn by the history layer. */
+    val qualityFloor: Float = HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY,
+    /** Number of actually drawn snapshots below [qualityFloor]; normal rendering keeps this at zero. */
+    val belowVisibleDensityFloorCount: Int = 0,
     /** Visible tiles using an explicitly proven append-safe composite base. */
     val appendSafeCompositeTileCount: Int = 0,
     /** Exact-current visible-high entries protected across all currently visible pages. */

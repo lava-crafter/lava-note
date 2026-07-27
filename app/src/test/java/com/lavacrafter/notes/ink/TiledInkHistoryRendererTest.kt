@@ -923,7 +923,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun cacheOnlyPanComposesAdjacentLowerScaleSnapshotsAcrossTileBoundary() {
+    fun cacheOnlyPanComposesAdjacentQualifiedScaleSnapshotsAcrossTileBoundary() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -937,9 +937,9 @@ class TiledInkHistoryRendererTest {
                 contentRevision = 0L,
                 tracker = tracker,
                 canvasDimensions = Size(400, 100),
-                viewportTransform = CanvasViewportTransform(scale = 0.75f, offsetX = 0f, offsetY = 0f),
-                renderScaleBucket = 0.75f,
-                historyRenderScaleBucket = 0.75f,
+                viewportTransform = CanvasViewportTransform(scale = 0.875f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.875f,
+                historyRenderScaleBucket = 0.875f,
                 viewportRect = RectF(0f, 0f, 266f, 100f),
             ),
         )
@@ -965,7 +965,9 @@ class TiledInkHistoryRendererTest {
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
         assertTrue(diagnostics?.newTileRendersSuppressed == false)
-        assertEquals(0.75f, diagnostics?.minimumVisibleEffectiveDensity ?: 0f, 0.0001f)
+        assertEquals(0.875f, diagnostics?.minimumVisibleEffectiveDensity ?: 0f, 0.0001f)
+        assertEquals(0.85f, diagnostics?.qualityFloor ?: 0f, 0.0001f)
+        assertEquals(0, diagnostics?.belowVisibleDensityFloorCount)
         assertEquals(0, diagnostics?.visibleQualityMissTileCount)
         assertTrue(liveCanvas.drawBitmapCalls.size >= 2)
         liveCanvas.drawBitmapCalls.forEachIndexed { index, left ->
@@ -1044,9 +1046,9 @@ class TiledInkHistoryRendererTest {
                 contentRevision = 0L,
                 tracker = tracker,
                 canvasDimensions = Size(100, 100),
-                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
-                renderScaleBucket = 1f,
-                historyRenderScaleBucket = 1f,
+                viewportTransform = CanvasViewportTransform(scale = 1.125f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 1.125f,
+                historyRenderScaleBucket = 1.125f,
                 viewportRect = RectF(0f, 0f, 100f, 100f),
             ),
         )
@@ -1216,8 +1218,8 @@ class TiledInkHistoryRendererTest {
             tracker = tracker,
             canvasDimensions = Size(800, 100),
             viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
-            renderScaleBucket = 0.5f,
-            historyRenderScaleBucket = 0.5f,
+            renderScaleBucket = 0.625f,
+            historyRenderScaleBucket = 0.625f,
             viewportRect = RectF(0f, 0f, 400f, 100f),
         )
         repeat(24) { renderer.prefetch(lowerScalePrefetchState) }
@@ -1244,7 +1246,10 @@ class TiledInkHistoryRendererTest {
         )
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
-        assertTrue((diagnostics?.fallback075Count ?: 0) > 0)
+        assertTrue((diagnostics?.visibleFallbackTileCount ?: 0) > 0)
+        assertTrue((diagnostics?.minimumVisibleEffectiveDensity ?: 0f) >= 0.85f)
+        assertEquals(0, diagnostics?.belowVisibleDensityFloorCount)
+        assertEquals(0, diagnostics?.fallback075Count)
         assertEquals(0, diagnostics?.fallback05Count)
         assertTrue(diagnostics?.newTileRendersSuppressed == true)
         assertTrue(zoomCanvas.drawBitmapCalls.any { it.dst.left >= 249f && it.dst.right > 300f })
@@ -1346,8 +1351,8 @@ class TiledInkHistoryRendererTest {
 
         val buckets = renderer.zoomOutFallbackPrefetchScaleBuckets(10f)
 
-        assertTrue(buckets.contains(2.5f))
-        assertTrue(buckets.contains(1.625f))
+        assertTrue(buckets.contains(6.375f))
+        assertTrue(buckets.contains(2.125f))
     }
 
     @Test
@@ -1362,11 +1367,12 @@ class TiledInkHistoryRendererTest {
             contentRevision = 0L,
             tracker = HistoryDirtyRegionTracker(),
             canvasDimensions = Size(400, 100),
+            viewportTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f),
             viewportRect = RectF(100f, 0f, 300f, 100f),
-            renderScaleBucket = 1f,
-            historyRenderScaleBucket = 1f,
+            renderScaleBucket = 2f,
+            historyRenderScaleBucket = 2f,
         )
-        repeat(24) { renderer.prefetch(state) }
+        repeat(64) { renderer.prefetch(state) }
 
         val cacheByTier = renderer.cacheTierSummaryForTest()
         assertTrue((cacheByTier[TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh.label] ?: 0) > 0)
@@ -1660,7 +1666,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun zoomUsesCurrentHalfDensitySnapshotForContinuityWithoutRasterizing() {
+    fun zoomRejectsCurrentHalfDensitySnapshotWithoutRasterizing() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
         val tracker = HistoryDirtyRegionTracker()
@@ -1699,11 +1705,13 @@ class TiledInkHistoryRendererTest {
         )
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
-        assertEquals(1, zoomCanvas.drawBitmapCalls.size)
-        assertEquals(1, diagnostics?.fallback05Count)
-        assertEquals(0, diagnostics?.visibleQualityMissTileCount)
-        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
-        assertEquals(0.5f, diagnostics?.minimumVisibleEffectiveDensity ?: 0f, 0.0001f)
+        assertTrue(zoomCanvas.drawBitmapCalls.isEmpty())
+        assertEquals(0, diagnostics?.fallback05Count)
+        assertEquals(1, diagnostics?.visibleQualityMissTileCount)
+        assertEquals(1, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertEquals(1, diagnostics?.visibleBelowDensityTileCount)
+        assertEquals(0, diagnostics?.belowVisibleDensityFloorCount)
+        assertNull(diagnostics?.minimumVisibleEffectiveDensity)
     }
 
     @Test

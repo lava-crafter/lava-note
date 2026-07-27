@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.ceil
 
 class HistoryTilePrefetchPlannerTest {
     private val viewport = HistoryPrefetchRect(100f, 100f, 200f, 200f)
@@ -151,11 +152,19 @@ class HistoryTilePrefetchPlannerTest {
     }
 
     @Test
-    fun upperZoomSafetyScaleCoversTwoTimesZoomAtDensityFloor() {
-        val scales = HistoryTilePrefetchPolicy.upperZoomSafetyScaleBuckets(2f) { it }
+    fun upperZoomSafetyScaleCoversTwoTimesZoomAtVisibleDensityFloor() {
+        val scales = HistoryTilePrefetchPolicy.upperZoomSafetyScaleBuckets(2f, ::bucketScale)
 
-        assertEquals(listOf(3f), scales)
-        assertEquals(0.75f, scales.single() / 4f, 0.0001f)
+        assertEquals(listOf(3.5f), scales)
+        assertEquals(0.875f, scales.single() / 4f, 0.0001f)
+    }
+
+    @Test
+    fun lowerFallbackPlanningUsesOnlyQualifiedVisibleDensity() {
+        val scales = HistoryTilePrefetchPolicy.lowerFallbackScaleBuckets(1f, ::bucketScale)
+
+        assertEquals(listOf(0.875f), scales)
+        assertTrue(scales.all { it / 1f >= HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY })
     }
 
     private fun candidate(
@@ -187,4 +196,6 @@ class HistoryTilePrefetchPlannerTest {
         currentPageId = 1L,
         directionBucket = 1,
     )
+
+    private fun bucketScale(scale: Float): Float = ceil(scale / 0.125f) * 0.125f
 }
