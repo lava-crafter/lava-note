@@ -741,6 +741,45 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun settledPrefetchKeepsFinalReliableDirectionAfterRawSampleExpires() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        val drawingData = DrawingData().apply {
+            strokes += testStroke(id = 41, bounds = RectF(0f, 0f, 10f, 10f))
+        }
+        view.applyRenderInputs(renderInputs(drawingData))
+        setPrivateField(view, "smoothedViewportVelocityX", 240f)
+        setPrivateField(view, "smoothedViewportVelocityY", -60f)
+        setPrivateLong(view, "lastViewportMotionSampleUptimeMs", SystemClock.uptimeMillis().coerceAtLeast(1L))
+        view.setInteracting(true)
+        view.setInteracting(false)
+        val expired = SystemClock.uptimeMillis() - 1_000L
+        setPrivateLong(view, "lastViewportMotionSampleUptimeMs", expired)
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", expired)
+        setPrivateLong(view, "lastViewportSettledUptimeMs", expired)
+        val state = view.snapshotRenderState()!!
+
+        view.prefetchHistoryCache(state, listOf(1f))
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        val motion = historyRenderer.prefetchStates.single().viewportMotion
+        assertEquals(240f, motion.velocityX, 0.0001f)
+        assertEquals(-60f, motion.velocityY, 0.0001f)
+        assertTrue(motion.isReliable)
+        assertNotEquals(0, motion.directionBucket)
+
+        historyRenderer.prefetchStates.clear()
+        view.setViewportTransform(CanvasViewportTransform(scale = 1f, offsetX = -10f, offsetY = 0f))
+        setPrivateLong(view, "lastViewportMotionSampleUptimeMs", expired)
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", expired)
+        setPrivateLong(view, "lastViewportSettledUptimeMs", expired)
+        view.prefetchHistoryCache(view.snapshotRenderState()!!, listOf(1f))
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertFalse(historyRenderer.prefetchStates.single().viewportMotion.isReliable)
+    }
+
+    @Test
     fun appendTileMutationDisabledByDefaultBuildFlag() {
         val view = testHistoryCanvasView()
         setPrivateField(

@@ -183,6 +183,8 @@ class HistoryCanvasView : View {
     private var lastViewportMotionSampleUptimeMs: Long = 0L
     private var smoothedViewportVelocityX: Float = 0f
     private var smoothedViewportVelocityY: Float = 0f
+    private var settledPrefetchMotionHint: HistoryViewportMotion = HistoryViewportMotion.Unreliable
+    private var settledPrefetchMotionGeneration: Long = Long.MIN_VALUE
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
@@ -568,6 +570,8 @@ class HistoryCanvasView : View {
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
         if (this.viewportTransform != viewportTransform) {
             cancelSettleInvalidate()
+            settledPrefetchMotionHint = HistoryViewportMotion.Unreliable
+            settledPrefetchMotionGeneration = Long.MIN_VALUE
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
         }
         this.viewportTransform = viewportTransform
@@ -663,6 +667,8 @@ class HistoryCanvasView : View {
         this.isInteracting = interacting
         if (interacting) {
             forceViewportCatchUpAfterInteraction = false
+            settledPrefetchMotionHint = HistoryViewportMotion.Unreliable
+            settledPrefetchMotionGeneration = Long.MIN_VALUE
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
             cancelIdleHistoryPrefetch("interacting")
             cancelFastScrollSettle()
@@ -670,6 +676,7 @@ class HistoryCanvasView : View {
             cancelStableRenderScaleApply()
         } else {
             lastViewportSettledUptimeMs = SystemClock.uptimeMillis()
+            latchSettledPrefetchMotion()
             scheduleSettleInvalidateIfNeeded()
             scheduleStableRenderScaleApplyIfNeeded()
         }
@@ -894,7 +901,7 @@ class HistoryCanvasView : View {
             state.copy(
                 renderScaleBucket = scaleBucket,
                 historyRenderScaleBucket = scaleBucket,
-                viewportMotion = resolveHistoryViewportMotion(),
+                viewportMotion = resolveHistoryPrefetchMotion(),
                 settledIdleDurationMs = settledIdleDurationMs(),
                 prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
             )
@@ -1651,6 +1658,27 @@ class HistoryCanvasView : View {
             velocityY = velocityY,
             sampleAgeMs = sampleAgeMs,
         )
+    }
+
+    private fun latchSettledPrefetchMotion() {
+        val motion = resolveHistoryViewportMotion()
+        if (motion.isReliable) {
+            // A post-settle prefetch session can start after the raw 250 ms sample window. Keep
+            // the final reliable direction tied to this viewport generation until interaction or
+            // a viewport change invalidates it, instead of degrading to symmetric prefetch before
+            // DirectionalHigh gets a chance to run.
+            settledPrefetchMotionHint = motion.copy(sampleAgeMs = 0L)
+            settledPrefetchMotionGeneration = viewportGeneration
+        } else {
+            settledPrefetchMotionHint = HistoryViewportMotion.Unreliable
+            settledPrefetchMotionGeneration = Long.MIN_VALUE
+        }
+    }
+
+    private fun resolveHistoryPrefetchMotion(): HistoryViewportMotion {
+        return settledPrefetchMotionHint.takeIf {
+            settledPrefetchMotionGeneration == viewportGeneration && it.isReliable
+        } ?: resolveHistoryViewportMotion()
     }
 
     private fun settledIdleDurationMs(): Long {

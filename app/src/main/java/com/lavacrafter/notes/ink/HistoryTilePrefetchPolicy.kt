@@ -2,6 +2,16 @@ package com.lavacrafter.notes.ink
 
 /** Pure scale-selection policy used by idle history-tile prefetch. */
 internal object HistoryTilePrefetchPolicy {
+    fun upperZoomSafetyScaleBuckets(
+        stableScaleBucket: Float,
+        bucketScale: (Float) -> Float,
+    ): List<Float> {
+        val stable = bucketScale(stableScaleBucket.coerceAtLeast(0.001f))
+        return listOf(bucketScale(stable * 1.5f))
+            .filter { it > stable + 0.0001f }
+            .distinct()
+    }
+
     fun lowerFallbackScaleBuckets(
         requestedScaleBucket: Float,
         bucketScale: (Float) -> Float,

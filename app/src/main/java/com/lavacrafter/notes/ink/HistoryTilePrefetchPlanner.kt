@@ -73,6 +73,7 @@ internal data class HistoryPrefetchTileId(
 internal enum class HistoryPrefetchPriority {
     VisibleExact,
     DirectionalHigh,
+    ZoomSafetyVisible,
     CurrentPageHigh,
     SamePageFallback,
     FarLow,
@@ -286,6 +287,13 @@ internal class HistoryTilePrefetchSession<T>(
         return (candidates.getValue(priority).size - cursors.getValue(priority)).coerceAtLeast(0)
     }
 
+    fun stopPriority(priority: HistoryPrefetchPriority, stopSession: Boolean = false) {
+        stoppedPriorities += priority
+        if (stopSession || stoppedPriorities.size == HistoryPrefetchPriority.entries.size) {
+            stopped = true
+        }
+    }
+
     fun recordSlice(priority: HistoryPrefetchPriority, result: HistoryPrefetchSliceResult) {
         totalRenderedTileCount += result.renderedCount
         consecutiveNoProgressBatchCount = if (result.selectedCount > 0 && result.netProgress <= 0) {
@@ -296,8 +304,7 @@ internal class HistoryTilePrefetchSession<T>(
             consecutiveNoProgressBatchCount
         }
         if (consecutiveNoProgressBatchCount >= 3) {
-            stoppedPriorities += priority
-            stopped = true
+            stopPriority(priority, stopSession = true)
         }
         if (visited.size >= totalWorkLimit || stoppedPriorities.size == HistoryPrefetchPriority.entries.size) {
             stopped = true

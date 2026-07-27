@@ -30,6 +30,39 @@ class HistoryTileDisplayQualityPolicyTest {
     }
 
     @Test
+    fun highQualityCurrentWinsOverExactAcceptableCurrent() {
+        val selected = policy.selectCandidate(
+            candidates = listOf(current("interactive-exact", 0.75f), current("stable-high", 1f)),
+            targetScaleBucket = 0.75f,
+            liveViewportScale = 1f,
+        )
+
+        assertEquals("stable-high", selected?.value)
+    }
+
+    @Test
+    fun highQualityCurrentWinsOverCloserAcceptableCurrent() {
+        val selected = policy.selectCandidate(
+            candidates = listOf(current("closer-soft", 0.875f), current("high", 1.25f)),
+            targetScaleBucket = 1f,
+            liveViewportScale = 1f,
+        )
+
+        assertEquals("high", selected?.value)
+    }
+
+    @Test
+    fun denserAcceptableCurrentWinsWithinAcceptableBand() {
+        val selected = policy.selectCandidate(
+            candidates = listOf(current("soft", 0.75f), current("denser", 0.875f)),
+            targetScaleBucket = 0.75f,
+            liveViewportScale = 1f,
+        )
+
+        assertEquals("denser", selected?.value)
+    }
+
+    @Test
     fun currentQualifiedCandidateWinsOverAppendSafeCandidate() {
         val selected = policy.selectCandidate(
             candidates = listOf(

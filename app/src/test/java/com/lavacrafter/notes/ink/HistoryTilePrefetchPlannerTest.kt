@@ -115,6 +115,17 @@ class HistoryTilePrefetchPlannerTest {
     }
 
     @Test
+    fun explicitlyStoppedPriorityDoesNotConsumeOrRetryItsCandidates() {
+        val session = session(listOf("a", "b"))
+
+        session.stopPriority(HistoryPrefetchPriority.DirectionalHigh)
+
+        assertFalse(session.hasRemaining(HistoryPrefetchPriority.DirectionalHigh))
+        assertNull(session.nextCandidate(HistoryPrefetchPriority.DirectionalHigh) { true })
+        assertEquals(0, session.visitedCount())
+    }
+
+    @Test
     fun powerAndThermalPolicyDisableLowerTiers() {
         val normal = HistoryPrefetchExecutionPolicy.allowedPriorities(HistoryPrefetchEnvironment())
         val powerSave = HistoryPrefetchExecutionPolicy.allowedPriorities(
@@ -136,6 +147,15 @@ class HistoryTilePrefetchPlannerTest {
         assertEquals(setOf(HistoryPrefetchPriority.VisibleExact), severe)
         assertTrue(inactive.isEmpty())
         assertFalse(HistoryPrefetchPriority.FarLow in powerSave)
+        assertFalse(HistoryPrefetchPriority.ZoomSafetyVisible in powerSave)
+    }
+
+    @Test
+    fun upperZoomSafetyScaleCoversTwoTimesZoomAtDensityFloor() {
+        val scales = HistoryTilePrefetchPolicy.upperZoomSafetyScaleBuckets(2f) { it }
+
+        assertEquals(listOf(3f), scales)
+        assertEquals(0.75f, scales.single() / 4f, 0.0001f)
     }
 
     private fun candidate(
