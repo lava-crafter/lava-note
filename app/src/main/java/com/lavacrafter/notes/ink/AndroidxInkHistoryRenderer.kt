@@ -177,6 +177,10 @@ data class HistoryTileFrameDiagnostics(
     val coverageCriticalPanRenderCount: Int = 0,
     /** Visible priority candidates deferred because their estimated tile cost exceeded the frame budget. */
     val rasterDeferredByEstimatedCostCount: Int = 0,
+    /** Cumulative non-visible history rasters rejected before bitmap generation by cache admission. */
+    val prefetchAdmissionRejectedCount: Long = 0L,
+    /** Cumulative anomaly count where a completed prefetch raster failed to add net coverage. */
+    val prefetchRasterWithoutNetProgressCount: Long = 0L,
 )
 
 data class HistoryTileAppendMutation(

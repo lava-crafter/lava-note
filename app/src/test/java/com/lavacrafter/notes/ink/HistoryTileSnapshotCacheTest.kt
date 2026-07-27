@@ -22,7 +22,7 @@ class HistoryTileSnapshotCacheTest {
         val visible = snapshot(1)
         val far = snapshot(2)
 
-        cache.put(key(1), visible, TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+        cache.put(key(1), visible, TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact)
         cache.put(key(2), far, TiledInkHistoryRenderer.HistoryPrefetchTier.FarLow)
 
         assertSame(visible, cache.get(key(1)))
@@ -43,11 +43,11 @@ class HistoryTileSnapshotCacheTest {
         val first = snapshot(1)
         val replacement = snapshot(2)
 
-        cache.put(key(1), first, TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+        cache.put(key(1), first, TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact)
         assertEquals(1, cache.demoteStaleVisibleHigh { _, _ -> false })
-        cache.put(key(1), replacement, TiledInkHistoryRenderer.HistoryPrefetchTier.NearbyHigh)
+        cache.put(key(1), replacement, TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentPageHigh)
 
-        assertEquals(TiledInkHistoryRenderer.HistoryPrefetchTier.NearbyHigh, cache.tierSnapshot().getValue(key(1)))
+        assertEquals(TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentPageHigh, cache.tierSnapshot().getValue(key(1)))
         assertEquals(1, events.size)
         assertSame(first, events.single().first.snapshot)
         assertSame(replacement, events.single().second!!.snapshot)
@@ -58,11 +58,11 @@ class HistoryTileSnapshotCacheTest {
         val protectedKeys = mutableSetOf(key(1, pageId = 11L), key(2, pageId = 22L))
         val cache = cache(maxSizeKb = 5, protectedKeys = protectedKeys)
 
-        cache.put(key(1, 11L), snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+        cache.put(key(1, 11L), snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact)
         val result = cache.put(
             key(2, 22L),
             snapshot(2, pageId = 22L),
-            TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh,
+            TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact,
         ).trimResult
 
         assertTrue(cache.get(key(1, 11L)) != null)
@@ -81,7 +81,7 @@ class HistoryTileSnapshotCacheTest {
             staleKeys = staleKeys,
         )
 
-        cache.put(key(1, 11L), snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+        cache.put(key(1, 11L), snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact)
         cache.put(key(2, 22L), snapshot(2, pageId = 22L), TiledInkHistoryRenderer.HistoryPrefetchTier.FarLow)
 
         assertNull(cache.get(key(1, 11L)))
@@ -94,8 +94,8 @@ class HistoryTileSnapshotCacheTest {
         val secondKey = key(2, pageId = 22L)
         val protectedKeys = mutableSetOf(firstKey, secondKey)
         val cache = cache(maxSizeKb = 5, protectedKeys = protectedKeys)
-        cache.put(firstKey, snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
-        cache.put(secondKey, snapshot(2, pageId = 22L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+        cache.put(firstKey, snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact)
+        cache.put(secondKey, snapshot(2, pageId = 22L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact)
 
         protectedKeys.remove(firstKey)
         val trimResult = cache.trimToSize(cache.maxSize(), reason = "protectionShrink")
@@ -112,12 +112,12 @@ class HistoryTileSnapshotCacheTest {
         val visibleKey = key(1, pageId = 11L)
         val prefetchKey = key(2, pageId = 22L)
         val cache = cache(maxSizeKb = 5, protectedKeys = setOf(visibleKey))
-        cache.put(visibleKey, snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh)
+        cache.put(visibleKey, snapshot(1, pageId = 11L), TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact)
 
         val result = cache.put(
             prefetchKey,
             snapshot(2, pageId = 22L),
-            TiledInkHistoryRenderer.HistoryPrefetchTier.NearbyHigh,
+            TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentPageHigh,
         ).trimResult
 
         assertNull(cache.get(prefetchKey))
@@ -129,7 +129,7 @@ class HistoryTileSnapshotCacheTest {
     private fun cache(removed: MutableList<CacheEntry>) = PriorityTileSnapshotCache(
         maxSizeKb = 5,
         onEntryRemoved = { _, _, _, old, _ -> removed += old },
-        isProtected = { _, entry -> entry.tier == TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh },
+        isProtected = { _, entry -> entry.tier == TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact },
         isStale = { _, _ -> false },
         protectsSamePageFallbackFloor = { _, _ -> false },
     )

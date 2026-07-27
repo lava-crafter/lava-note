@@ -98,6 +98,7 @@ class TiledInkHistoryRenderer(
     private companion object {
         private const val TILE_RENDER_PADDING_PX = 32
         private const val TILE_SOURCE_EDGE_GUARD_PX = 4
+        private const val ARGB_8888_BYTES_PER_PIXEL = 4L
         private const val EDGE_PRIORITY_SHORT_LIST_THRESHOLD = 4
         private const val MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES = 4
         private const val MAX_VISIBLE_HIGH_PREFETCH_TARGET_TILES = 56
@@ -157,10 +158,16 @@ class TiledInkHistoryRenderer(
         val evictionRank: Int,
     ) {
         FarLow(label = "FarLow", evictionRank = 0),
-        AdjacentMedium(label = "AdjacentMedium", evictionRank = 1),
-        NearbyHigh(label = "NearbyHigh", evictionRank = 2),
-        SamePageFallback(label = "SamePageFallback", evictionRank = 3),
-        VisibleHigh(label = "VisibleHigh", evictionRank = 4),
+        IdleFallback(label = "IdleFallback", evictionRank = 1),
+        SamePageFallback(label = "SamePageFallback", evictionRank = 2),
+        AdjacentCoverage(label = "AdjacentCoverage", evictionRank = 3),
+        CurrentPageHigh(label = "CurrentPageHigh", evictionRank = 3),
+        ZoomSafetyHigh(label = "ZoomSafetyHigh", evictionRank = 4),
+        DirectionalHigh(label = "DirectionalHigh", evictionRank = 4),
+        CurrentScaleCoverage(label = "CurrentScaleCoverage", evictionRank = 6),
+        ProjectedLandingExact(label = "ProjectedLandingExact", evictionRank = 7),
+        VisibleExact(label = "VisibleExact", evictionRank = 8),
+        CurrentPresentation(label = "CurrentPresentation", evictionRank = 9),
     }
 
     private data class TileSnapshotUpdate(
@@ -316,6 +323,7 @@ class TiledInkHistoryRenderer(
     }
     private val displayQualityPolicy = HistoryTileDisplayQualityPolicy()
     private val retiredDisplayBitmaps = RetiredDisplayBitmapQueue()
+    private var cacheValueInteractionHint = HistoryPrefetchInteractionHint.Idle
     private var activeProtectedDisplayBitmapRefs: IdentityHashMap<Bitmap, Int>? = null
     private var deferredProtectedDisplayBitmapReleases: IdentityHashMap<Bitmap, DeferredDisplayBitmapRelease>? = null
     private var presentationRenderFrameId = 0L
@@ -327,6 +335,7 @@ class TiledInkHistoryRenderer(
         },
         isStale = ::isCacheEntryStale,
         protectsSamePageFallbackFloor = ::isSamePageFallbackSoftFloorProtected,
+        valueRank = { tier -> HistoryTileCacheValuePolicy.evictionRank(tier, cacheValueInteractionHint) },
     )
     private var currentVisibleProtectionSet: VisibleHighProtectionSet? = null
     private var previousVisibleProtectionSet: VisibleHighProtectionSet? = null
@@ -348,12 +357,22 @@ class TiledInkHistoryRenderer(
     private var strokeQueryLogCounter = 0
     private var tileDrawTraceLogCounter = 0
     private var averageTileRenderDurationNanos = 0L
+    private var prefetchAdmissionRejectedCount = 0L
+    private var prefetchRasterWithoutNetProgressCount = 0L
 
     private fun isSamePageFallbackSoftFloorProtected(
         entry: CacheEntry,
         fallbackStats: Pair<Int, Int>,
     ): Boolean {
         if (entry.tier != HistoryPrefetchTier.SamePageFallback) return false
+        if (cacheValueInteractionHint != HistoryPrefetchInteractionHint.Idle) return false
+        if (lastPrefetchPriority == HistoryPrefetchPriority.VisibleExact ||
+            lastPrefetchPriority == HistoryPrefetchPriority.DirectionalHigh ||
+            lastPrefetchPriority == HistoryPrefetchPriority.ZoomSafetyVisible ||
+            lastPrefetchPriority == HistoryPrefetchPriority.CurrentPageHigh
+        ) {
+            return false
+        }
         val (fallbackCount, fallbackSizeKb) = fallbackStats
         return fallbackCount <= SAME_PAGE_FALLBACK_SOFT_FLOOR_TILES ||
             fallbackSizeKb <= SAME_PAGE_FALLBACK_SOFT_FLOOR_KB
@@ -515,6 +534,7 @@ class TiledInkHistoryRenderer(
         state: InkHistoryRenderState,
         strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?
     ) {
+        cacheValueInteractionHint = state.prefetchInteractionHint
         val visibleDocumentRect = state.viewportRect
         if (visibleDocumentRect == null) {
             if (state.cacheOnlyComposition) return
@@ -920,6 +940,8 @@ class TiledInkHistoryRenderer(
                 newTileRendersSuppressed = suppressNewTileRenders,
                 coverageCriticalPanRenderCount = diagnostics.coverageCriticalPanRenderCount,
                 rasterDeferredByEstimatedCostCount = diagnostics.rasterDeferredByEstimatedCostCount,
+                prefetchAdmissionRejectedCount = prefetchAdmissionRejectedCount,
+                prefetchRasterWithoutNetProgressCount = prefetchRasterWithoutNetProgressCount,
                 visiblePageIds = visibleTiles.mapTo(linkedSetOf()) { it.pageId },
                 skippedTileCount = skippedTiles.size,
                 staleTileCount = staleTiles.size,
@@ -1200,7 +1222,7 @@ class TiledInkHistoryRenderer(
                 }
                 if (demotedCount > 0) {
                     historyTileExperimentLog {
-                        "historyTileCacheTierDemote: from=${HistoryPrefetchTier.VisibleHigh.label} to=${HistoryPrefetchTier.NearbyHigh.label} count=$demotedCount cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
+                        "historyTileCacheTierDemote: from=${HistoryPrefetchTier.VisibleExact.label} to=${HistoryPrefetchTier.CurrentPageHigh.label} count=$demotedCount cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
                     }
                 }
             } else {
@@ -1364,6 +1386,7 @@ class TiledInkHistoryRenderer(
         } else {
             state
         }
+        cacheValueInteractionHint = prefetchState.prefetchInteractionHint
         val scaleBucket = bucketScale(prefetchState.historyRenderScaleBucket ?: prefetchState.renderScaleBucket ?: prefetchState.viewportTransform.safeScale)
         val stableScaleBucket = bucketScale(prefetchState.renderScaleBucket ?: prefetchState.viewportTransform.safeScale)
         val visibleTiles = planTiles(prefetchState,
@@ -1449,7 +1472,7 @@ class TiledInkHistoryRenderer(
             ?.let(session::consecutiveNoProgressBatchCount)
             ?: 0
         historyTileExperimentLog {
-            "historyTilePrefetchSession: frame=${prefetchState.historyFrameId} key=$sessionKey priority=$lastPrefetchPriority environment=${prefetchState.prefetchEnvironment} allowedPriorities=$allowedPriorities cursorVisited=${session.visitedCount()} selected=${result.selectedCount} rendered=${result.renderedCount} coverageAdded=${result.exactCoverageAdded} sameOrHigherEvicted=${result.sameOrHigherTierEvictedCount} netProgress=${result.netProgress} noProgress=$noProgressCount missing=${result.missingBefore}->${result.missingAfter} timeExpired=${result.timeExpired} cacheBlocked=${result.blockedByCacheProtection} pending=$pendingPrefetchWork stopped=${session.stopped} totalRendered=${session.totalRenderedTileCount} cacheSizeKb=${cache.size()}/${cache.maxSize()}"
+            "historyTilePrefetchSession: frame=${prefetchState.historyFrameId} key=$sessionKey priority=$lastPrefetchPriority environment=${prefetchState.prefetchEnvironment} allowedPriorities=$allowedPriorities cursorVisited=${session.visitedCount()} selected=${result.selectedCount} rendered=${result.renderedCount} coverageAdded=${result.exactCoverageAdded} sameOrHigherEvicted=${result.sameOrHigherTierEvictedCount} netProgress=${result.netProgress} noProgress=$noProgressCount admissionRejected=$prefetchAdmissionRejectedCount rasterWithoutNetProgress=$prefetchRasterWithoutNetProgressCount missing=${result.missingBefore}->${result.missingAfter} timeExpired=${result.timeExpired} cacheBlocked=${result.blockedByCacheProtection} pending=$pendingPrefetchWork stopped=${session.stopped} totalRendered=${session.totalRenderedTileCount} cacheSizeKb=${cache.size()}/${cache.maxSize()}"
         }
     }
 
@@ -1479,7 +1502,7 @@ class TiledInkHistoryRenderer(
                 visibleDocumentRect.height() * state.viewportTransform.safeScale,
             ),
         ).take(MAX_VISIBLE_HIGH_PREFETCH_TARGET_TILES).map {
-            HistoryPrefetchWorkItem(it, scaleBucket, HistoryPrefetchPriority.VisibleExact, HistoryPrefetchTier.VisibleHigh)
+            HistoryPrefetchWorkItem(it, scaleBucket, HistoryPrefetchPriority.VisibleExact, HistoryPrefetchTier.VisibleExact)
         }
         if (visibleMissing.isNotEmpty()) {
             return HistoryTilePrefetchSession(
@@ -1502,7 +1525,7 @@ class TiledInkHistoryRenderer(
             snapToPixels = false,
         )
         val directionalCandidates = directionalTiles.map { tile ->
-            val item = HistoryPrefetchWorkItem(tile, scaleBucket, HistoryPrefetchPriority.DirectionalHigh, HistoryPrefetchTier.NearbyHigh)
+            val item = HistoryPrefetchWorkItem(tile, scaleBucket, HistoryPrefetchPriority.DirectionalHigh, HistoryPrefetchTier.DirectionalHigh)
             HistoryPrefetchCandidate(
                 value = item,
                 id = item.id,
@@ -1540,7 +1563,7 @@ class TiledInkHistoryRenderer(
                     ),
                     scaleBucket = zoomSafetyScale,
                     priority = HistoryPrefetchPriority.ZoomSafetyVisible,
-                    cacheTier = HistoryPrefetchTier.NearbyHigh,
+                    cacheTier = HistoryPrefetchTier.ZoomSafetyHigh,
                     viewport = viewport,
                     documentBounds = documentBounds,
                     limit = MAX_ZOOM_SAFETY_PREFETCH_TARGET_TILES,
@@ -1557,7 +1580,7 @@ class TiledInkHistoryRenderer(
                 tiles = pageTiles,
                 scaleBucket = scaleBucket,
                 priority = HistoryPrefetchPriority.CurrentPageHigh,
-                cacheTier = HistoryPrefetchTier.NearbyHigh,
+                cacheTier = HistoryPrefetchTier.CurrentPageHigh,
                 viewport = viewport,
                 documentBounds = documentBounds,
                 limit = MAX_PREFETCH_SESSION_CANDIDATES_PER_TIER,
@@ -1736,7 +1759,7 @@ class TiledInkHistoryRenderer(
         }
         val startNanos = nanoTime()
         val sameOrHigherEvictionsBefore = cacheEvictionCountAtOrAbove(
-            if (priority == HistoryPrefetchPriority.VisibleExact) HistoryPrefetchTier.VisibleHigh else priority.cacheTier()
+            if (priority == HistoryPrefetchPriority.VisibleExact) HistoryPrefetchTier.VisibleExact else priority.cacheTier()
         )
         val missingBefore = session.remainingCount(priority)
         var selected = 0
@@ -1799,7 +1822,7 @@ class TiledInkHistoryRenderer(
         val missingAfter = session.remainingCount(priority)
         val sameOrHigherTierEvictedCount = (
             cacheEvictionCountAtOrAbove(
-                if (priority == HistoryPrefetchPriority.VisibleExact) HistoryPrefetchTier.VisibleHigh else priority.cacheTier()
+                if (priority == HistoryPrefetchPriority.VisibleExact) HistoryPrefetchTier.VisibleExact else priority.cacheTier()
             ) - sameOrHigherEvictionsBefore
             ).coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val hasMore = session.hasRemaining(priority) || hasPendingAllowedSessionWork(session, allowedPriorities)
@@ -1814,6 +1837,9 @@ class TiledInkHistoryRenderer(
             blockedByCacheProtection = false,
             hasMoreCandidates = hasMore,
         )
+        if (result.renderedCount > 0 && result.netProgress <= 0) {
+            prefetchRasterWithoutNetProgressCount += 1L
+        }
         session.recordSlice(priority, result)
         return result.copy(hasMoreCandidates = hasMore && !session.stopped)
     }
@@ -1843,17 +1869,22 @@ class TiledInkHistoryRenderer(
     )
 
     private fun HistoryPrefetchPriority.cacheTier(): HistoryPrefetchTier = when (this) {
-        HistoryPrefetchPriority.VisibleExact -> HistoryPrefetchTier.VisibleHigh
-        HistoryPrefetchPriority.DirectionalHigh,
-        HistoryPrefetchPriority.ZoomSafetyVisible,
-        HistoryPrefetchPriority.CurrentPageHigh -> HistoryPrefetchTier.NearbyHigh
+        HistoryPrefetchPriority.VisibleExact -> HistoryPrefetchTier.VisibleExact
+        HistoryPrefetchPriority.DirectionalHigh -> HistoryPrefetchTier.DirectionalHigh
+        HistoryPrefetchPriority.ZoomSafetyVisible -> HistoryPrefetchTier.ZoomSafetyHigh
+        HistoryPrefetchPriority.CurrentPageHigh -> HistoryPrefetchTier.CurrentPageHigh
         HistoryPrefetchPriority.SamePageFallback -> HistoryPrefetchTier.SamePageFallback
         HistoryPrefetchPriority.FarLow -> HistoryPrefetchTier.FarLow
     }
 
     private fun cacheEvictionCountAtOrAbove(tier: HistoryPrefetchTier): Long {
+        val thresholdRank = HistoryTileCacheValuePolicy.evictionRank(tier, cacheValueInteractionHint)
         return cacheEvictionCountByTier.entries.sumOf { (candidateTier, count) ->
-            if (candidateTier.evictionRank >= tier.evictionRank) count else 0L
+            if (HistoryTileCacheValuePolicy.evictionRank(candidateTier, cacheValueInteractionHint) >= thresholdRank) {
+                count
+            } else {
+                0L
+            }
         }
     }
 
@@ -2030,7 +2061,7 @@ class TiledInkHistoryRenderer(
         allowFallbacks: Boolean = true,
         diagnostics: RenderPassDiagnostics,
         protectedSnapshots: ProtectedRenderPassSnapshots? = null,
-        cacheTier: HistoryPrefetchTier = HistoryPrefetchTier.VisibleHigh,
+        cacheTier: HistoryPrefetchTier = HistoryPrefetchTier.VisibleExact,
         requireDisplayQuality: Boolean = true,
     ): ObtainedTileSnapshot? {
         val liveViewportScale = state.viewportTransform.safeScale
@@ -2094,9 +2125,9 @@ class TiledInkHistoryRenderer(
                     )
                 }
             }
-            if (cacheTier == HistoryPrefetchTier.VisibleHigh) {
+            if (cacheTier == HistoryPrefetchTier.VisibleExact) {
                 synchronized(cache) {
-                    cache.promoteTier(key, HistoryPrefetchTier.VisibleHigh)
+                    cache.promoteTier(key, HistoryPrefetchTier.VisibleExact)
                 }
             }
             diagnostics.exactHitCount += 1
@@ -2165,6 +2196,25 @@ class TiledInkHistoryRenderer(
             diagnostics.visibleStaleRejectedTileCount += 1
         }
 
+        val cacheAdmission = if (cacheTier != HistoryPrefetchTier.VisibleExact) {
+            synchronized(cache) {
+                cache.admit(
+                    key = key,
+                    incomingSizeKb = estimateTileSnapshotSizeKb(renderDocumentRect, scaleBucket),
+                    tier = cacheTier,
+                )
+            }
+        } else {
+            null
+        }
+        if (cacheAdmission?.accepted == false) {
+            prefetchAdmissionRejectedCount += 1L
+            historyTileExperimentLog {
+                "historyTilePrefetchAdmission: frame=${state.historyFrameId} action=rejected tier=${cacheTier.label} incomingKb=${cacheAdmission.incomingSizeKb} requiredEvictionKb=${cacheAdmission.requiredEvictionKb} ${tileSummary(tile)} key=${tileKeySummary(key)} cacheSizeKb=${cache.size()}/${cache.maxSize()}"
+            }
+            return null
+        }
+
         staleExactSnapshot?.let { snapshot ->
             tryAppendToSnapshot(
                 state = state,
@@ -2175,7 +2225,7 @@ class TiledInkHistoryRenderer(
             )?.let { updatedSnapshot ->
                 var replacedSnapshot: TileSnapshot? = null
                 synchronized(cache) {
-                    val putResult = cache.put(key, updatedSnapshot.snapshot, cacheTier)
+                    val putResult = cache.put(key, updatedSnapshot.snapshot, cacheTier, cacheAdmission)
                     replacedSnapshot = putResult.replacedSnapshot
                     recordCacheTrimResult(putResult.trimResult, reason = "put:${cacheTier.label}")
                     cacheMutationRevision += 1L
@@ -2207,7 +2257,7 @@ class TiledInkHistoryRenderer(
         val tileSnapshot = renderTileBitmap(state, tile, renderDocumentRect, scaleBucket, key, strokeDrawer)
         var replacedSnapshot: TileSnapshot? = null
         synchronized(cache) {
-            val putResult = cache.put(key, tileSnapshot, cacheTier)
+            val putResult = cache.put(key, tileSnapshot, cacheTier, cacheAdmission)
             replacedSnapshot = putResult.replacedSnapshot
             recordCacheTrimResult(putResult.trimResult, reason = "put:${cacheTier.label}")
             cacheMutationRevision += 1L
@@ -2559,7 +2609,7 @@ class TiledInkHistoryRenderer(
                 strokeDrawer = null,
                 allowSynchronousRender = true,
                 diagnostics = RenderPassDiagnostics(),
-                cacheTier = HistoryPrefetchTier.VisibleHigh,
+                cacheTier = HistoryPrefetchTier.VisibleExact,
                 requireDisplayQuality = false,
             )
             selected += 1
@@ -2587,9 +2637,15 @@ class TiledInkHistoryRenderer(
     private fun prefetchSliceTileBudget(tier: HistoryPrefetchTier): Int {
         return when (tier) {
             HistoryPrefetchTier.SamePageFallback -> SAME_PAGE_FALLBACK_PREFETCH_SLICE_TILES
-            HistoryPrefetchTier.NearbyHigh -> NEARBY_HIGH_PREFETCH_SLICE_TILES
-            HistoryPrefetchTier.AdjacentMedium -> ADJACENT_MEDIUM_PREFETCH_SLICE_TILES
-            HistoryPrefetchTier.VisibleHigh -> MAX_VISIBLE_HIGH_PREFETCH_SLICE_TILES
+            HistoryPrefetchTier.CurrentPageHigh,
+            HistoryPrefetchTier.ZoomSafetyHigh,
+            HistoryPrefetchTier.DirectionalHigh -> NEARBY_HIGH_PREFETCH_SLICE_TILES
+            HistoryPrefetchTier.IdleFallback,
+            HistoryPrefetchTier.AdjacentCoverage -> ADJACENT_MEDIUM_PREFETCH_SLICE_TILES
+            HistoryPrefetchTier.VisibleExact,
+            HistoryPrefetchTier.CurrentScaleCoverage,
+            HistoryPrefetchTier.ProjectedLandingExact,
+            HistoryPrefetchTier.CurrentPresentation -> MAX_VISIBLE_HIGH_PREFETCH_SLICE_TILES
             HistoryPrefetchTier.FarLow -> ADJACENT_MEDIUM_PREFETCH_SLICE_TILES
         }
     }
@@ -2606,7 +2662,7 @@ class TiledInkHistoryRenderer(
         val tiers = ArrayList<PrefetchCoverageTier>(5)
         val fallbackScaleBuckets = zoomOutFallbackPrefetchScaleBuckets(stableScaleBucket)
         tiers += PrefetchCoverageTier(
-            tier = HistoryPrefetchTier.NearbyHigh,
+            tier = HistoryPrefetchTier.CurrentPageHigh,
             overscanMultiplier = VIEWPORT_CATCH_UP_SCREEN_OVERSCAN_MULTIPLIER,
             synchronousTileBudget = MAX_NEARBY_VIEWPORT_CATCH_UP_SYNCHRONOUS_TILES,
             scaleBuckets = listOf(scaleBucket),
@@ -2615,7 +2671,7 @@ class TiledInkHistoryRenderer(
         val lowerScaleBuckets = lowerFallbackScaleBuckets(scaleBucket)
         lowerScaleBuckets.firstOrNull()?.let { mediumScaleBucket ->
             tiers += PrefetchCoverageTier(
-                tier = HistoryPrefetchTier.AdjacentMedium,
+                tier = HistoryPrefetchTier.IdleFallback,
                 overscanMultiplier = PREFETCH_ADJACENT_MEDIUM_SCREEN_OVERSCAN_MULTIPLIER,
                 synchronousTileBudget = MAX_ADJACENT_MEDIUM_PREFETCH_SYNCHRONOUS_TILES,
                 scaleBuckets = listOf(mediumScaleBucket),
@@ -3066,7 +3122,7 @@ class TiledInkHistoryRenderer(
                     strokeDrawer = null,
                     allowSynchronousRender = true,
                     diagnostics = RenderPassDiagnostics(),
-                    cacheTier = HistoryPrefetchTier.NearbyHigh,
+                    cacheTier = HistoryPrefetchTier.CurrentPageHigh,
                     requireDisplayQuality = false,
                 )
             }
@@ -3499,6 +3555,15 @@ class TiledInkHistoryRenderer(
         } finally {
             scratchBitmapPool.recycle(scratchBitmap)
         }
+    }
+
+    private fun estimateTileSnapshotSizeKb(renderDocumentRect: RectF, scaleBucket: Float): Int {
+        val widthPx = max(1, (renderDocumentRect.width() * scaleBucket).roundToInt())
+        val heightPx = max(1, (renderDocumentRect.height() * scaleBucket).roundToInt())
+        return ((widthPx.toLong() * heightPx.toLong() * ARGB_8888_BYTES_PER_PIXEL + 1023L) / 1024L)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+            .coerceAtLeast(1)
     }
 
     private fun isSnapshotCurrentForReuse(
@@ -4076,6 +4141,10 @@ class TiledInkHistoryRenderer(
     internal fun prefetchSessionKeyForTest(): HistoryPrefetchSessionKey? = prefetchSession?.key
 
     internal fun prefetchSessionVisitedCountForTest(): Int = prefetchSession?.visitedCount() ?: 0
+
+    internal fun prefetchAdmissionRejectedCountForTest(): Long = prefetchAdmissionRejectedCount
+
+    internal fun prefetchRasterWithoutNetProgressCountForTest(): Long = prefetchRasterWithoutNetProgressCount
 
     private fun cacheTierBytesSummary(): Map<String, Long> {
         return synchronized(cache) {

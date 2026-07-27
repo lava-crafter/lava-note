@@ -1300,12 +1300,12 @@ class TiledInkHistoryRendererTest {
 
         repeat(3) { renderer.prefetch(state) }
         val firstNearbyCount = renderer.cacheTierSummaryForTest()[
-            TiledInkHistoryRenderer.HistoryPrefetchTier.NearbyHigh.label
+            TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomSafetyHigh.label
         ] ?: 0
 
         renderer.prefetch(state)
         val secondNearbyCount = renderer.cacheTierSummaryForTest()[
-            TiledInkHistoryRenderer.HistoryPrefetchTier.NearbyHigh.label
+            TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomSafetyHigh.label
         ] ?: 0
 
         assertTrue(firstNearbyCount > 0)
@@ -1375,7 +1375,7 @@ class TiledInkHistoryRendererTest {
         repeat(64) { renderer.prefetch(state) }
 
         val cacheByTier = renderer.cacheTierSummaryForTest()
-        assertTrue((cacheByTier[TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh.label] ?: 0) > 0)
+        assertTrue((cacheByTier[TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label] ?: 0) > 0)
         assertTrue((cacheByTier[TiledInkHistoryRenderer.HistoryPrefetchTier.SamePageFallback.label] ?: 0) > 0)
     }
 
@@ -1660,7 +1660,7 @@ class TiledInkHistoryRendererTest {
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
         assertEquals(
-            setOf(TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh.label),
+            setOf(TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label),
             renderer.cacheTierSummaryForTest().filterValues { it > 0 }.keys,
         )
     }
@@ -2080,8 +2080,8 @@ class TiledInkHistoryRendererTest {
         renderer.prefetch(state)
 
         assertEquals(HistoryPrefetchPriority.VisibleExact, renderer.lastPrefetchPriorityForTest())
-        assertTrue((renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleHigh.label] ?: 0) > 0)
-        assertEquals(0, renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.NearbyHigh.label] ?: 0)
+        assertTrue((renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label] ?: 0) > 0)
+        assertEquals(0, renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.DirectionalHigh.label] ?: 0)
     }
 
     @Test
@@ -2137,6 +2137,61 @@ class TiledInkHistoryRendererTest {
         assertEquals(HistoryPrefetchPriority.ZoomSafetyVisible, renderer.lastPrefetchPriorityForTest())
         assertEquals(1, delegate.renderedViewportRects.size)
         assertEquals(1, renderer.lastPrefetchSliceResultForTest()?.renderedCount)
+    }
+
+    @Test
+    fun rejectedPrefetchAdmissionDoesNotInvokeDelegateRaster() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 50,
+            nanoTime = { 0L },
+        )
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(100, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+            prefetchInteractionHint = HistoryPrefetchInteractionHint.PostZoom,
+            settledIdleDurationMs = 100L,
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), state)
+        delegate.renderedViewportRects.clear()
+
+        renderer.prefetch(state)
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertTrue(renderer.prefetchAdmissionRejectedCountForTest() > 0L)
+        assertEquals(0, renderer.lastPrefetchSliceResultForTest()?.renderedCount)
+    }
+
+    @Test
+    fun acceptedPrefetchRasterAddsNetCoverageWithoutAnomaly() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+            nanoTime = { 0L },
+        )
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(100, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+            prefetchInteractionHint = HistoryPrefetchInteractionHint.PostZoom,
+            settledIdleDurationMs = 100L,
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), state)
+        delegate.renderedViewportRects.clear()
+
+        renderer.prefetch(state)
+
+        assertEquals(1, renderer.lastPrefetchSliceResultForTest()?.renderedCount)
+        assertTrue((renderer.lastPrefetchSliceResultForTest()?.netProgress ?: 0) > 0)
+        assertEquals(0L, renderer.prefetchAdmissionRejectedCountForTest())
+        assertEquals(0L, renderer.prefetchRasterWithoutNetProgressCountForTest())
     }
 
     @Test
