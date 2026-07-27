@@ -44,6 +44,7 @@ import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.ink.HistoryTileQualityContract
 import com.lavacrafter.notes.ink.HistoryPrefetchEnvironment
+import com.lavacrafter.notes.ink.HistoryPrefetchInteractionHint
 import com.lavacrafter.notes.ink.HistoryPrefetchThermalLevel
 import com.lavacrafter.notes.ink.HistoryViewportMotion
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
@@ -194,6 +195,7 @@ class HistoryCanvasView : View {
     private var allowInteractiveTileMissRenders: Boolean = false
     private var cacheOnlyComposition: Boolean = false
     private var requestedViewportInteraction: HistoryViewportInteraction = HistoryViewportInteraction.Settled
+    private var historyPrefetchInteractionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle
     private var pendingHistoryInvalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.None
     private var pendingHistoryInvalidationBaseContentRevision: Long? = null
     private var lastCommittedHistoryContentRevision: Long? = null
@@ -502,7 +504,7 @@ class HistoryCanvasView : View {
                 changed = true
             }
             if (requestedViewportInteraction != inputs.viewportInteraction) {
-                requestedViewportInteraction = inputs.viewportInteraction
+                updateRequestedViewportInteraction(inputs.viewportInteraction)
                 changed = true
             }
             if (viewportTransform != inputs.viewportTransform) {
@@ -622,7 +624,17 @@ class HistoryCanvasView : View {
     internal fun isCacheOnlyCompositionActive(): Boolean = cacheOnlyComposition
 
     internal fun setViewportInteraction(interaction: HistoryViewportInteraction) {
+        updateRequestedViewportInteraction(interaction)
+    }
+
+    private fun updateRequestedViewportInteraction(interaction: HistoryViewportInteraction) {
         requestedViewportInteraction = interaction
+        historyPrefetchInteractionHint = when (interaction) {
+            HistoryViewportInteraction.Pan,
+            HistoryViewportInteraction.FastPanOrFling -> HistoryPrefetchInteractionHint.PostPanOrFling
+            HistoryViewportInteraction.Zoom -> HistoryPrefetchInteractionHint.PostZoom
+            HistoryViewportInteraction.Settled -> historyPrefetchInteractionHint
+        }
     }
 
     fun setRenderScaleBucket(scaleBucket: Float) {
@@ -764,6 +776,7 @@ class HistoryCanvasView : View {
             scrollVelocityY = scrollVelocityY,
             scrollDirection = scrollDirection,
             viewportMotion = resolveHistoryViewportMotion(),
+            prefetchInteractionHint = historyPrefetchInteractionHint,
             isFastScrolling = isFastScrolling,
             stableRenderScale = this.renderScaleBucket,
             viewportGeneration = viewportGeneration,
@@ -1066,6 +1079,7 @@ class HistoryCanvasView : View {
             historyTileInvalidation = historyDirtyRegionTracker,
             historyTileAppendMutation = resolveHistoryTileAppendMutation(currentRevision),
             immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
+            prefetchInteractionHint = historyPrefetchInteractionHint,
         )
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(

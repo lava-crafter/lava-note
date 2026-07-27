@@ -86,6 +86,7 @@ data class InkHistoryRenderState(
     val historyTileAppendMutation: HistoryTileAppendMutation? = null,
     val immediateViewportCatchUp: Boolean = false,
     val settledIdleDurationMs: Long = Long.MAX_VALUE,
+    val prefetchInteractionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle,
     val prefetchEnvironment: HistoryPrefetchEnvironment = HistoryPrefetchEnvironment(),
 ) {
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {

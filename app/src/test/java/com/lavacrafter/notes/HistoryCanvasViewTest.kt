@@ -9,6 +9,7 @@ import android.view.View
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.ink.HistoryPrefetchInteractionHint
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.ink.InkHistoryRenderState
@@ -753,6 +754,20 @@ class HistoryCanvasViewTest {
         assertEquals(120f, motion.velocityX, 0.0001f)
         assertEquals(-80f, motion.velocityY, 0.0001f)
         assertTrue(motion.isReliable)
+    }
+
+    @Test
+    fun settledRenderStateRetainsLastHistoryPrefetchInteractionHint() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()))
+
+        view.setViewportInteraction(HistoryViewportInteraction.Zoom)
+        view.setViewportInteraction(HistoryViewportInteraction.Settled)
+
+        assertEquals(
+            HistoryPrefetchInteractionHint.PostZoom,
+            view.snapshotRenderState()!!.prefetchInteractionHint,
+        )
     }
 
     @Test

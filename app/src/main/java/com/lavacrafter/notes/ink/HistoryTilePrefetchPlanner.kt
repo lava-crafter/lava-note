@@ -79,6 +79,12 @@ internal enum class HistoryPrefetchPriority {
     FarLow,
 }
 
+enum class HistoryPrefetchInteractionHint {
+    PostPanOrFling,
+    PostZoom,
+    Idle,
+}
+
 enum class HistoryPrefetchThermalLevel {
     Normal,
     Moderate,
@@ -221,6 +227,7 @@ internal data class HistoryPrefetchSessionKey(
     val settledScaleBucketBits: Int,
     val currentPageId: Long?,
     val directionBucket: Int,
+    val interactionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle,
 )
 
 internal data class HistoryPrefetchSliceResult(
@@ -250,8 +257,10 @@ internal class HistoryTilePrefetchSession<T>(
     private val cursors = HistoryPrefetchPriority.entries.associateWith { 0 }.toMutableMap()
     private val visited = linkedSetOf<HistoryPrefetchTileId>()
     private val stoppedPriorities = linkedSetOf<HistoryPrefetchPriority>()
-    var consecutiveNoProgressBatchCount: Int = 0
-        private set
+    private val consecutiveNoProgressBatchCounts = HistoryPrefetchPriority.entries
+        .associateWith { 0 }
+        .toMutableMap()
+    private var lastServedP1Priority: HistoryPrefetchPriority? = null
     var totalRenderedTileCount: Int = 0
         private set
     var stopped: Boolean = false
@@ -289,27 +298,72 @@ internal class HistoryTilePrefetchSession<T>(
 
     fun stopPriority(priority: HistoryPrefetchPriority, stopSession: Boolean = false) {
         stoppedPriorities += priority
-        if (stopSession || stoppedPriorities.size == HistoryPrefetchPriority.entries.size) {
+        if (stopSession) {
             stopped = true
         }
     }
 
     fun recordSlice(priority: HistoryPrefetchPriority, result: HistoryPrefetchSliceResult) {
         totalRenderedTileCount += result.renderedCount
-        consecutiveNoProgressBatchCount = if (result.selectedCount > 0 && result.netProgress <= 0) {
-            consecutiveNoProgressBatchCount + 1
+        if (priority == HistoryPrefetchPriority.DirectionalHigh ||
+            priority == HistoryPrefetchPriority.ZoomSafetyVisible
+        ) {
+            lastServedP1Priority = priority
+        }
+        val previousNoProgressCount = consecutiveNoProgressBatchCounts.getValue(priority)
+        val noProgressCount = if (result.selectedCount > 0 && result.netProgress <= 0) {
+            previousNoProgressCount + 1
         } else if (result.netProgress > 0) {
             0
         } else {
-            consecutiveNoProgressBatchCount
+            previousNoProgressCount
         }
-        if (consecutiveNoProgressBatchCount >= 3) {
-            stopPriority(priority, stopSession = true)
+        consecutiveNoProgressBatchCounts[priority] = noProgressCount
+        if (noProgressCount >= MAX_CONSECUTIVE_NO_PROGRESS_BATCHES) {
+            stopPriority(priority)
         }
-        if (visited.size >= totalWorkLimit || stoppedPriorities.size == HistoryPrefetchPriority.entries.size) {
+        if (visited.size >= totalWorkLimit) {
             stopped = true
         }
     }
 
+    fun consecutiveNoProgressBatchCount(priority: HistoryPrefetchPriority): Int =
+        consecutiveNoProgressBatchCounts.getValue(priority)
+
+    fun isPriorityStopped(priority: HistoryPrefetchPriority): Boolean = priority in stoppedPriorities
+
+    fun hasPendingWork(allowedPriorities: Set<HistoryPrefetchPriority>): Boolean =
+        !stopped && allowedPriorities.any(::hasRemaining)
+
+    fun stopIfNoPendingWork(allowedPriorities: Set<HistoryPrefetchPriority>) {
+        if (!hasPendingWork(allowedPriorities)) stopped = true
+    }
+
+    fun orderedNonVisiblePriorities(preferredP1Priority: HistoryPrefetchPriority): List<HistoryPrefetchPriority> {
+        require(
+            preferredP1Priority == HistoryPrefetchPriority.DirectionalHigh ||
+                preferredP1Priority == HistoryPrefetchPriority.ZoomSafetyVisible
+        )
+        val otherP1Priority = if (preferredP1Priority == HistoryPrefetchPriority.DirectionalHigh) {
+            HistoryPrefetchPriority.ZoomSafetyVisible
+        } else {
+            HistoryPrefetchPriority.DirectionalHigh
+        }
+        val p1Priorities = if (lastServedP1Priority == preferredP1Priority) {
+            listOf(otherP1Priority, preferredP1Priority)
+        } else {
+            listOf(preferredP1Priority, otherP1Priority)
+        }
+        return p1Priorities + listOf(
+            HistoryPrefetchPriority.SamePageFallback,
+            HistoryPrefetchPriority.CurrentPageHigh,
+            HistoryPrefetchPriority.FarLow,
+        )
+    }
+
     fun visitedCount(): Int = visited.size
+
+    private companion object {
+        private const val MAX_CONSECUTIVE_NO_PROGRESS_BATCHES = 3
+    }
 }

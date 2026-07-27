@@ -101,8 +101,26 @@ class HistoryTilePrefetchPlannerTest {
     }
 
     @Test
-    fun threeNoProgressSlicesStopSession() {
-        val session = session(listOf("a", "b", "c"))
+    fun interactionHintChangeProducesDifferentSessionKey() {
+        val postPan = sessionKey(viewportGeneration = 1L).copy(
+            interactionHint = HistoryPrefetchInteractionHint.PostPanOrFling,
+        )
+        val postZoom = postPan.copy(interactionHint = HistoryPrefetchInteractionHint.PostZoom)
+
+        assertNotEquals(postPan, postZoom)
+    }
+
+    @Test
+    fun threeNoProgressSlicesStopOnlyCurrentPriority() {
+        val session = HistoryTilePrefetchSession(
+            key = sessionKey(1L),
+            candidatesByPriority = mapOf(
+                HistoryPrefetchPriority.DirectionalHigh to listOf("a", "b", "c"),
+                HistoryPrefetchPriority.ZoomSafetyVisible to listOf("zoom"),
+            ),
+            idOf = { value -> HistoryPrefetchTileId(0L, 1, value.hashCode(), 0) },
+            startedUptimeMs = 0L,
+        )
         repeat(3) {
             session.nextCandidate(HistoryPrefetchPriority.DirectionalHigh) { true }
             session.recordSlice(
@@ -111,8 +129,11 @@ class HistoryTilePrefetchPlannerTest {
             )
         }
 
-        assertTrue(session.stopped)
-        assertEquals(3, session.consecutiveNoProgressBatchCount)
+        assertFalse(session.stopped)
+        assertTrue(session.isPriorityStopped(HistoryPrefetchPriority.DirectionalHigh))
+        assertTrue(session.hasRemaining(HistoryPrefetchPriority.ZoomSafetyVisible))
+        assertEquals(3, session.consecutiveNoProgressBatchCount(HistoryPrefetchPriority.DirectionalHigh))
+        assertEquals(0, session.consecutiveNoProgressBatchCount(HistoryPrefetchPriority.ZoomSafetyVisible))
     }
 
     @Test
