@@ -8,6 +8,13 @@ internal data class TileKey(val fallbackKey: TileFallbackKey)
 internal data class TileReuseContextKey(
     val hiddenStrokeIdsHash: Int,
     val drawingDataIdentityHash: Int,
+    /** Exact hidden-stroke identity prevents deterministic Set.hashCode collisions. */
+    val hiddenStrokeIds: Set<Int> = emptySet(),
+    /** Stable document geometry identity; unlike scene generation, this only changes tile layout. */
+    val documentWidthBits: Int = 0,
+    val documentHeightBits: Int = 0,
+    val pageLayoutRenderSignature: Int = 0,
+    val canvasGeometrySignature: Int = 0,
 )
 
 internal data class TileFallbackKey(

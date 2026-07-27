@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.ink
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,6 +44,22 @@ class HistoryTileDisplayQualityPolicyTest {
     @Test
     fun downwardBucketQuantizationIsRejectedAfterQuantization() {
         assertNull(policy.quantizeVisibleScaleBucket(liveViewportScale = 1f) { 0.75f })
+    }
+
+    @Test
+    fun requestedBitmapQualityAcceptsEqualTargetBucket() {
+        assertTrue(policy.meetsRequestedBitmapQuality(candidateScaleBucket = 1f, requestedScaleBucket = 1f))
+    }
+
+    @Test
+    fun requestedBitmapQualityAcceptsHigherTargetBucket() {
+        assertTrue(policy.meetsRequestedBitmapQuality(candidateScaleBucket = 1.25f, requestedScaleBucket = 1f))
+    }
+
+    @Test
+    fun requestedBitmapQualityRejectsVisibleButLowerTargetBucket() {
+        assertTrue(policy.isVisibleDensityQualified(snapshotScaleBucket = 0.875f, liveViewportScale = 1f))
+        assertFalse(policy.meetsRequestedBitmapQuality(candidateScaleBucket = 0.875f, requestedScaleBucket = 1f))
     }
 
     @Test

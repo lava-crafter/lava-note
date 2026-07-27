@@ -29,6 +29,12 @@ internal class HistoryTileDisplayQualityPolicy {
         effectiveDensity(snapshotScaleBucket, liveViewportScale) + HistoryTileQualityContract.DENSITY_EPSILON >=
             minimumEffectiveDensity
 
+    /** True when a cached bitmap has at least the requested raster bucket's source resolution. */
+    fun meetsRequestedBitmapQuality(
+        candidateScaleBucket: Float,
+        requestedScaleBucket: Float,
+    ): Boolean = candidateScaleBucket + HistoryTileQualityContract.DENSITY_EPSILON >= requestedScaleBucket
+
     /** Quantizes a requested density and then verifies the resulting bucket against the floor. */
     fun quantizeVisibleScaleBucket(
         liveViewportScale: Float,

@@ -353,7 +353,7 @@ class TiledInkHistoryRenderer(
     private var currentScaleCoverageProtectionSet: VisibleHighProtectionSet? = null
     private var previousVisibleProtectionEnabled = true
     private var activeProtectionContentRevision: Long = Long.MIN_VALUE
-    private var activeProtectionSceneGeneration: Long = Long.MIN_VALUE
+    private var activeProtectionReuseContextKey: TileReuseContextKey? = null
     private var activeProtectionInvalidation: HistoryTileInvalidation? = null
     private var lastCacheTrimResult = CacheTrimResult(0, 0, maxCacheSizeKb, 0, false)
     private var cacheOverflowPeakKb = 0
@@ -518,7 +518,7 @@ class TiledInkHistoryRenderer(
     }
 
     private fun isSnapshotCurrentForActiveProtection(snapshot: TileSnapshot): Boolean {
-        if (snapshot.sceneGeneration != activeProtectionSceneGeneration) return false
+        if (snapshot.bitmap.isRecycled || snapshot.reuseContextKey != activeProtectionReuseContextKey) return false
         val invalidation = activeProtectionInvalidation
         return if (invalidation != null) {
             !invalidation.isTileDirty(
@@ -1340,7 +1340,7 @@ class TiledInkHistoryRenderer(
         )
         synchronized(cache) {
             activeProtectionContentRevision = state.contentRevision
-            activeProtectionSceneGeneration = state.sceneGeneration
+            activeProtectionReuseContextKey = protectionSet?.reuseContextKey
             activeProtectionInvalidation = state.historyTileInvalidation
             currentScaleCoverageProtectionSet = buildCurrentScaleCoverageProtectionSet(
                 state = state,
@@ -2185,7 +2185,7 @@ class TiledInkHistoryRenderer(
         previousVisibleProtectionSet = null
         currentScaleCoverageProtectionSet = null
         activeProtectionContentRevision = Long.MIN_VALUE
-        activeProtectionSceneGeneration = Long.MIN_VALUE
+        activeProtectionReuseContextKey = null
         activeProtectionInvalidation = null
         cache.evictAll(reason = "clearCache")
         recordCacheTrimResult(
@@ -2212,7 +2212,7 @@ class TiledInkHistoryRenderer(
                 previousVisibleProtectionSet = null
                 currentScaleCoverageProtectionSet = null
                 activeProtectionContentRevision = Long.MIN_VALUE
-                activeProtectionSceneGeneration = Long.MIN_VALUE
+                activeProtectionReuseContextKey = null
                 activeProtectionInvalidation = null
                 recordCacheTrimResult(
                     CacheTrimResult(0, 0, cache.maxSize(), 0, false),
@@ -2391,13 +2391,41 @@ class TiledInkHistoryRenderer(
                 publishedBitmapScope = "cache",
             )
         }
-        if (!synchronousRenderAllowed) {
-            val candidateScan = collectTileDisplayCandidates(
+        val displayCandidateScan by lazy {
+            collectTileDisplayCandidates(
                 state = state,
                 tile = tile,
                 protectedSnapshots = protectedSnapshots,
-            )
-            recordRejectedDisplayCandidates(diagnostics, candidateScan)
+            ).also { recordRejectedDisplayCandidates(diagnostics, it) }
+        }
+        if (allowFallbacks) {
+            val requestedQualityCandidates = displayCandidateScan.candidates.filter { candidate ->
+                displayQualityPolicy.meetsRequestedBitmapQuality(candidate.scaleBucket, scaleBucket)
+            }
+            val selectedRequestedQualityCandidate = if (requireDisplayQuality) {
+                displayQualityPolicy.selectCandidate(
+                    candidates = requestedQualityCandidates,
+                    targetScaleBucket = scaleBucket,
+                    liveViewportScale = liveViewportScale,
+                )
+            } else {
+                requestedQualityCandidates.maxByOrNull { it.scaleBucket }
+            }
+            selectedRequestedQualityCandidate?.let { candidate ->
+                val snapshot = candidate.value
+                historyTileExperimentLog {
+                    "historyTileCandidateReuse: frame=${state.historyFrameId} path=requestedQualityCandidate ${tileSummary(tile)} requestedScaleBucket=$scaleBucket candidateScaleBucket=${snapshot.scaleBucket} liveViewportScale=$liveViewportScale bitmap=${bitmapSummary(snapshot.bitmap)} bitmapFp=${bitmapFingerprint(snapshot.bitmap)} snapshotRevision=${snapshot.contentRevision} stateRevision=${state.contentRevision}"
+                }
+                return ObtainedTileSnapshot(
+                    snapshot = snapshot,
+                    currentForRequestedKey = false,
+                    displayPath = HistoryTileDisplayPath.CurrentScaleFallback,
+                    publishedBitmapScope = "currentRevisionCache",
+                )
+            }
+        }
+        if (!synchronousRenderAllowed) {
+            val candidateScan = displayCandidateScan
             val selectedCachedCandidate = displayQualityPolicy.selectCandidate(
                 candidates = candidateScan.candidates,
                 targetScaleBucket = scaleBucket,
@@ -2720,7 +2748,9 @@ class TiledInkHistoryRenderer(
         scaleBucket: Float,
         snapshot: TileSnapshot,
     ): Boolean {
-        if (snapshot.sceneGeneration != state.sceneGeneration) return false
+        if (snapshot.bitmap.isRecycled || snapshot.reuseContextKey != tileReuseContextKey(state, tile.documentRect)) {
+            return false
+        }
         val invalidation = state.historyTileInvalidation
         return if (invalidation != null) {
             !invalidation.isTileDirty(
@@ -4007,7 +4037,11 @@ class TiledInkHistoryRenderer(
         state: InkHistoryRenderState,
         snapshot: TileSnapshot,
     ): Boolean {
-        if (snapshot.sceneGeneration != state.sceneGeneration) return false
+        if (snapshot.bitmap.isRecycled ||
+            snapshot.reuseContextKey != tileReuseContextKey(state, snapshot.coreDocumentRect)
+        ) {
+            return false
+        }
         val invalidation = state.historyTileInvalidation
         return if (invalidation != null) {
             !invalidation.isTileDirty(
@@ -4933,7 +4967,20 @@ class TiledInkHistoryRenderer(
         return TileReuseContextKey(
             hiddenStrokeIdsHash = state.hiddenStrokeIds.hashCode(),
             drawingDataIdentityHash = state.drawingData?.let { System.identityHashCode(it) } ?: 0,
+            hiddenStrokeIds = state.hiddenStrokeIds.toSet(),
+            documentWidthBits = documentWidthPx.toBits(),
+            documentHeightBits = documentHeightPx.toBits(),
+            pageLayoutRenderSignature = state.pageLayout?.renderSignature ?: 0,
+            canvasGeometrySignature = 31 * state.canvasConfig.hashCode() + (state.canvasDimensions?.hashCode() ?: 0),
         )
+    }
+
+    private fun tileReuseContextKey(
+        state: InkHistoryRenderState,
+        documentRect: RectF,
+    ): TileReuseContextKey {
+        val (documentWidthPx, documentHeightPx) = resolveTileDocumentDimensions(state, documentRect)
+        return buildTileReuseContextKey(state, documentWidthPx, documentHeightPx)
     }
 
     private fun bucketScale(scale: Float): Float {

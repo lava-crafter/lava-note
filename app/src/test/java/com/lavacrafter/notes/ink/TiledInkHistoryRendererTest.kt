@@ -1936,7 +1936,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun panKeepsHighQualitySnapshotWhenInteractiveExactSnapshotAlsoExists() {
+    fun interactiveRequestReusesHigherQualitySnapshotInsteadOfRedrawing() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
         val tracker = HistoryDirtyRegionTracker()
@@ -1954,11 +1954,13 @@ class TiledInkHistoryRendererTest {
             ),
         )
         val highBitmap = highCanvas.drawnBitmaps.single()
+        delegate.renderedViewportRects.clear()
         val interactiveCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
         renderer.render(
             interactiveCanvas,
             renderState(
                 contentRevision = 0L,
+                sceneGeneration = 1L,
                 tracker = tracker,
                 canvasDimensions = Size(100, 100),
                 viewportTransform = CanvasViewportTransform(scale = 0.75f, offsetX = 0f, offsetY = 0f),
@@ -1967,8 +1969,8 @@ class TiledInkHistoryRendererTest {
                 viewportRect = RectF(0f, 0f, 100f, 100f),
             ),
         )
-        assertTrue(interactiveCanvas.drawnBitmaps.single() !== highBitmap)
-        delegate.renderedViewportRects.clear()
+        assertSame(highBitmap, interactiveCanvas.drawnBitmaps.single())
+        assertTrue(delegate.renderedViewportRects.isEmpty())
         val panCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
 
         renderer.render(
@@ -2643,6 +2645,7 @@ class TiledInkHistoryRendererTest {
         pageContents: List<PageContentData> = emptyList(),
         pageLayout: PageLayout? = null,
         viewportGeneration: Long = 0L,
+        sceneGeneration: Long = 0L,
         viewportMotion: HistoryViewportMotion = HistoryViewportMotion.Unreliable,
         settledIdleDurationMs: Long = Long.MAX_VALUE,
         prefetchInteractionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle,
@@ -2669,6 +2672,7 @@ class TiledInkHistoryRendererTest {
             viewportInteraction = viewportInteraction,
             viewportMotion = viewportMotion,
             viewportGeneration = viewportGeneration,
+            sceneGeneration = sceneGeneration,
             contentRevision = contentRevision,
             pageContents = pageContents,
             pageBackgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication()),

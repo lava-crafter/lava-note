@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -15,6 +16,37 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class HistoryTileSnapshotCacheTest {
+    @Test
+    fun reuseContextDistinguishesDocumentGeometry() {
+        val context = TileReuseContextKey(
+            hiddenStrokeIdsHash = 1,
+            drawingDataIdentityHash = 2,
+            documentWidthBits = 100f.toBits(),
+            documentHeightBits = 200f.toBits(),
+            pageLayoutRenderSignature = 3,
+            canvasGeometrySignature = 4,
+        )
+
+        assertNotEquals(context, context.copy(documentHeightBits = 201f.toBits()))
+        assertNotEquals(context, context.copy(pageLayoutRenderSignature = 5))
+        assertNotEquals(context, context.copy(canvasGeometrySignature = 6))
+    }
+
+    @Test
+    fun reuseContextDistinguishesHiddenStrokeSetsWithCollidingHashes() {
+        val firstHiddenSet = setOf(1, 4)
+        val secondHiddenSet = setOf(5)
+        assertEquals(firstHiddenSet.hashCode(), secondHiddenSet.hashCode())
+
+        val context = TileReuseContextKey(
+            hiddenStrokeIdsHash = firstHiddenSet.hashCode(),
+            drawingDataIdentityHash = 2,
+            hiddenStrokeIds = firstHiddenSet,
+        )
+
+        assertNotEquals(context, context.copy(hiddenStrokeIds = secondHiddenSet))
+    }
+
     @Test
     fun lowerPriorityEntryIsEvictedBeforeVisibleHighEntry() {
         val removed = mutableListOf<CacheEntry>()
