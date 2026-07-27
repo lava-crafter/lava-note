@@ -692,6 +692,10 @@ class HistoryCanvasView : View {
             latchSettledPrefetchMotion()
             scheduleSettleInvalidateIfNeeded()
             scheduleStableRenderScaleApplyIfNeeded()
+            // Surface-managed history views disable legacy invalidation. Ensure a completed
+            // pinch still receives a frame that can observe the settled scale and request tile
+            // catch-up without requiring a later pan to wake the renderer.
+            postInvalidateOnAnimation()
         }
         requestLegacyInvalidate("interacting")
         schedulePdfViewportPlan()

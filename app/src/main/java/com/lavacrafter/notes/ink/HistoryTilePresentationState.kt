@@ -34,11 +34,14 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
 
     private data class Presentation<TileId, Snapshot>(
         val key: Key,
+        val requiredTiles: Set<TileId>,
         val snapshotsByTile: Map<TileId, Snapshot>,
         val exact: Boolean,
     )
 
     private var current: Presentation<TileId, Snapshot>? = null
+    private var pendingKey: Key? = null
+    private var pendingRequiredTiles: Set<TileId> = emptySet()
     private var pendingExactSnapshots: Map<TileId, Snapshot> = emptyMap()
     private var presentationGeneration = 0L
 
@@ -48,42 +51,79 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
         coverageSnapshots: Map<TileId, Snapshot>,
         exactSnapshots: Map<TileId, Snapshot>,
         coverageMayReplaceCurrent: Boolean = false,
+        retainCurrentAcrossViewportChange: Boolean = false,
     ): Selection<TileId, Snapshot> {
         val active = current
-        if (active != null && active.key != key) {
+        if (active != null && active.key != key && !retainCurrentAcrossViewportChange) {
             // A different revision, scene, viewport generation, or scale generation must never
             // retain a composition whose geometry/content no longer matches the request.
             current = null
-            pendingExactSnapshots = emptyMap()
+            clearPending()
         }
 
-        val coverageComplete = requiredTiles.all(coverageSnapshots::containsKey)
-        val exactComplete = requiredTiles.all(exactSnapshots::containsKey)
-        if (coverageComplete) {
-            pendingExactSnapshots = exactSnapshots
-        } else {
+        if (requiredTiles.isEmpty()) {
+            // An empty visible-ink request must not retain a previous non-empty composition.
+            current = null
+            clearPending()
+            return Selection(
+                snapshotsByTile = emptyMap(),
+                mode = Mode.Live,
+                generation = presentationGeneration,
+                barrierActive = false,
+                currentCoverageComplete = true,
+                pendingExactComplete = true,
+            )
+        }
+
+        val normalizedRequiredTiles = requiredTiles.toSet()
+        val normalizedCoverage = coverageSnapshots.filterKeys { it in normalizedRequiredTiles }
+        val normalizedExact = exactSnapshots.filterKeys { it in normalizedRequiredTiles }
+        val coverageComplete = normalizedRequiredTiles.all(normalizedCoverage::containsKey)
+        val exactComplete = normalizedRequiredTiles.all(normalizedExact::containsKey)
+
+        if (pendingKey != key || pendingRequiredTiles != normalizedRequiredTiles) {
+            pendingKey = key
+            pendingRequiredTiles = normalizedRequiredTiles
             pendingExactSnapshots = emptyMap()
         }
+        // Protect every exact result collected for this request, not only a complete set. Cache
+        // trimming must not make an atomic commit impossible between frames.
+        pendingExactSnapshots = normalizedExact.toMap()
 
         val currentPresentation = current
         when {
             currentPresentation == null && coverageComplete -> {
-                commit(key, if (exactComplete) exactSnapshots else coverageSnapshots, exactComplete)
+                commit(key, normalizedRequiredTiles, if (exactComplete) normalizedExact else normalizedCoverage, exactComplete)
             }
-            currentPresentation?.key == key && exactComplete &&
-                (!currentPresentation.exact || coverageMayReplaceCurrent) -> {
-                // The exact set is complete, so replace the entire visible composition once.
-                commit(key, exactSnapshots, exact = true)
+            currentPresentation != null && currentPresentation.key != key && coverageComplete -> {
+                // Keep the previous content-safe presentation until the new viewport is complete.
+                commit(key, normalizedRequiredTiles, if (exactComplete) normalizedExact else normalizedCoverage, exactComplete)
             }
-            currentPresentation?.key == key && coverageComplete && coverageMayReplaceCurrent -> {
+            exactComplete && !isCompleteExactPresentation(
+                currentPresentation,
+                key,
+                normalizedRequiredTiles,
+                normalizedExact,
+            ) -> {
+                // Exact completeness is authoritative. In particular, a same-key request whose
+                // required set expanded must replace an older exact subset exactly once.
+                commit(key, normalizedRequiredTiles, normalizedExact, exact = true)
+            }
+            currentPresentation?.key == key && currentPresentation.requiredTiles == normalizedRequiredTiles &&
+                coverageComplete && coverageMayReplaceCurrent -> {
                 // A better qualified coverage candidate may replace a lower-quality committed
                 // composition, but callers must prove it cannot downgrade any tile.
-                commit(key, coverageSnapshots, exact = false)
+                commit(key, normalizedRequiredTiles, normalizedCoverage, exact = false)
             }
         }
 
         val committed = current
-        val barrierActive = committed?.key == key && !committed.exact && !exactComplete
+        val currentCoverageComplete = committed != null &&
+            committed.key == key &&
+            committed.requiredTiles == normalizedRequiredTiles &&
+            normalizedRequiredTiles.all(committed.snapshotsByTile::containsKey)
+        val barrierActive = committed != null && !exactComplete &&
+            (!currentCoverageComplete || !committed.exact)
         val mode = when {
             committed == null -> Mode.AwaitExactCommit
             barrierActive -> Mode.HoldCoverage
@@ -94,8 +134,8 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
             mode = mode,
             generation = presentationGeneration,
             barrierActive = barrierActive,
-            currentCoverageComplete = committed?.key == key,
-            pendingExactComplete = coverageComplete && exactComplete,
+            currentCoverageComplete = currentCoverageComplete,
+            pendingExactComplete = exactComplete,
         )
     }
 
@@ -111,20 +151,47 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
 
     fun clear() {
         current = null
-        pendingExactSnapshots = emptyMap()
+        clearPending()
     }
 
     /** Drops a retained composition before it can expose a destructive-stale snapshot. */
     fun invalidateIf(snapshotIsCurrent: (Snapshot) -> Boolean) {
         if (current?.snapshotsByTile?.values?.all(snapshotIsCurrent) != true) {
             current = null
-            pendingExactSnapshots = emptyMap()
+            clearPending()
         }
     }
 
-    private fun commit(key: Key, snapshots: Map<TileId, Snapshot>, exact: Boolean) {
-        current = Presentation(key = key, snapshotsByTile = snapshots.toMap(), exact = exact)
+    private fun isCompleteExactPresentation(
+        presentation: Presentation<TileId, Snapshot>?,
+        key: Key,
+        requiredTiles: Set<TileId>,
+        exactSnapshots: Map<TileId, Snapshot>,
+    ): Boolean = presentation?.exact == true &&
+        presentation.key == key &&
+        presentation.requiredTiles == requiredTiles &&
+        requiredTiles.all(presentation.snapshotsByTile::containsKey) &&
+        presentation.snapshotsByTile == exactSnapshots
+
+    private fun clearPending() {
+        pendingKey = null
+        pendingRequiredTiles = emptySet()
         pendingExactSnapshots = emptyMap()
+    }
+
+    private fun commit(
+        key: Key,
+        requiredTiles: Set<TileId>,
+        snapshots: Map<TileId, Snapshot>,
+        exact: Boolean,
+    ) {
+        current = Presentation(
+            key = key,
+            requiredTiles = requiredTiles.toSet(),
+            snapshotsByTile = snapshots.toMap(),
+            exact = exact,
+        )
+        clearPending()
         presentationGeneration += 1L
     }
 }
