@@ -181,6 +181,12 @@ data class HistoryTileFrameDiagnostics(
     val prefetchAdmissionRejectedCount: Long = 0L,
     /** Cumulative anomaly count where a completed prefetch raster failed to add net coverage. */
     val prefetchRasterWithoutNetProgressCount: Long = 0L,
+    /** History-only atomic composition state; it does not describe PDF or realtime presentation. */
+    val presentationMode: String = "Live",
+    val presentationGeneration: Long = 0L,
+    val presentationBarrierActive: Boolean = false,
+    val currentCoverageComplete: Boolean = false,
+    val pendingExactComplete: Boolean = false,
 )
 
 data class HistoryTileAppendMutation(
