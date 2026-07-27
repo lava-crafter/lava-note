@@ -168,6 +168,10 @@ data class HistoryTileFrameDiagnostics(
     val nonVisiblePrefetchSuppressedByOverflow: Boolean = false,
     /** True when the current render state forbids producing any new history tile bitmap. */
     val newTileRendersSuppressed: Boolean = false,
+    /** Interactive Pan renders admitted only because no reusable coverage could be displayed. */
+    val coverageCriticalPanRenderCount: Int = 0,
+    /** Visible priority candidates deferred because their estimated tile cost exceeded the frame budget. */
+    val rasterDeferredByEstimatedCostCount: Int = 0,
 )
 
 data class HistoryTileAppendMutation(

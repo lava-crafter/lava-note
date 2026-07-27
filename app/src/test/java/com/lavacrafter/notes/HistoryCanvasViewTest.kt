@@ -780,6 +780,40 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun exactCoverageSchedulesOneImmediateZoomSafetyPrefetch() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer(reportExactCoverage = true)
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        val drawingData = DrawingData().apply {
+            strokes += testStroke(id = 72, bounds = RectF(0f, 0f, 10f, 10f))
+        }
+        view.applyRenderInputs(renderInputs(drawingData))
+        view.layout(0, 0, 100, 100)
+        val settledAt = SystemClock.uptimeMillis() - 1_000L
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", settledAt)
+        setPrivateLong(view, "lastViewportSettledUptimeMs", settledAt)
+
+        invokePrivate(
+            view,
+            "onDraw",
+            Canvas::class.java,
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+        )
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertEquals(1, historyRenderer.prefetchStates.size)
+
+        invokePrivate(
+            view,
+            "onDraw",
+            Canvas::class.java,
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+        )
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertEquals(1, historyRenderer.prefetchStates.size)
+    }
+
+    @Test
     fun appendTileMutationDisabledByDefaultBuildFlag() {
         val view = testHistoryCanvasView()
         setPrivateField(
@@ -936,7 +970,9 @@ class HistoryCanvasViewTest {
         }
     }
 
-    private class RecordingPrefetchHistoryRenderer : InkHistoryRenderer {
+    private class RecordingPrefetchHistoryRenderer(
+        private val reportExactCoverage: Boolean = false,
+    ) : InkHistoryRenderer {
         val prefetchStates = mutableListOf<InkHistoryRenderState>()
         val cancelReasons = mutableListOf<String>()
 
@@ -944,7 +980,27 @@ class HistoryCanvasViewTest {
             canvas: Canvas,
             state: InkHistoryRenderState,
             strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
-        ) = Unit
+        ) {
+            if (reportExactCoverage) {
+                state.onHistoryTileFrameDiagnostics?.invoke(
+                    com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics(
+                        frameId = state.historyFrameId,
+                        visibleTileCount = 1,
+                        visibleTileRange = "0,0",
+                        renderedCurrentCount = 0,
+                        exactHitCount = 1,
+                        cacheMissSkipCount = 0,
+                        staleResultCount = 0,
+                        skippedTileCount = 0,
+                        staleTileCount = 0,
+                        interacting = false,
+                        scaleUnsettled = false,
+                        zoomOut = false,
+                        viewportRect = state.viewportRect,
+                    )
+                )
+            }
+        }
 
         override fun prefetch(state: InkHistoryRenderState) {
             prefetchStates += state

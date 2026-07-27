@@ -19,6 +19,40 @@ class HistoryTileDisplayQualityPolicyTest {
     }
 
     @Test
+    fun zoomContinuityAcceptsHalfDensityWhenPreferredCandidateIsUnavailable() {
+        val selected = policy.rankZoomContinuityCandidates(
+            candidates = listOf(current("continuity", 0.5f)),
+            targetScaleBucket = 1f,
+            liveViewportScale = 1f,
+        ).single()
+
+        assertEquals("continuity", selected.value)
+        assertTrue(policy.isZoomContinuityCandidate(selected.scaleBucket, 1f))
+    }
+
+    @Test
+    fun zoomContinuityRejectsDensityBelowHalf() {
+        assertTrue(
+            policy.rankZoomContinuityCandidates(
+                candidates = listOf(current("too-soft", 0.499f)),
+                targetScaleBucket = 1f,
+                liveViewportScale = 1f,
+            ).isEmpty()
+        )
+    }
+
+    @Test
+    fun preferredCandidateWinsOverZoomContinuityCandidate() {
+        val selected = policy.rankZoomContinuityCandidates(
+            candidates = listOf(current("continuity", 0.5f), current("preferred", 0.75f)),
+            targetScaleBucket = 1f,
+            liveViewportScale = 1f,
+        ).first()
+
+        assertEquals("preferred", selected.value)
+    }
+
+    @Test
     fun exactCurrentWinsOverHigherScaleCurrent() {
         val selected = policy.selectCandidate(
             candidates = listOf(current("higher", 2f), current("exact", 1f)),

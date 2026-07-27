@@ -36,6 +36,17 @@ internal data class HistoryTileRasterBudget(
     }
 }
 
+/** Explains a visible-tile raster admission decision in diagnostics and experiment logs. */
+internal enum class HistoryTileRasterAdmissionReason {
+    AllowedWithinBudget,
+    CoverageCriticalPan,
+    SuppressedForZoom,
+    DeferredByEstimatedCost,
+    TileBudgetExhausted,
+    ReusableCoverageAvailable,
+    NotPriorityCandidate,
+}
+
 /** Central raster permission and per-frame budget policy for history tiles. */
 internal object HistoryTileRasterPolicy {
     private const val NANOS_PER_MILLISECOND = 1_000_000L

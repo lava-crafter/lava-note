@@ -188,6 +188,7 @@ class HistoryCanvasView : View {
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
+    private var lastZoomSafetyPrefetchSignature: String? = null
     private val idleHistoryPrefetchScaleQueue = ArrayDeque<Float>()
     private var idleHistoryPrefetchBaseState: InkHistoryRenderState? = null
     private var applyingRenderInputs: Boolean = false
@@ -667,6 +668,7 @@ class HistoryCanvasView : View {
         this.isInteracting = interacting
         if (interacting) {
             forceViewportCatchUpAfterInteraction = false
+            lastZoomSafetyPrefetchSignature = null
             settledPrefetchMotionHint = HistoryViewportMotion.Unreliable
             settledPrefetchMotionGeneration = Long.MIN_VALUE
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
@@ -1090,6 +1092,13 @@ class HistoryCanvasView : View {
         ) {
             forceViewportCatchUpAfterInteraction = false
         }
+        scheduleZoomSafetyPrefetchAfterExactCoverage(
+            state = historyRenderState,
+            diagnostics = diagnostics,
+            effectiveInteracting = effectiveInteracting,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
+        )
         drawHistoryDebugOverlay(
             canvas = canvas,
             interacting = effectiveInteracting,
@@ -1115,6 +1124,33 @@ class HistoryCanvasView : View {
 
     private fun clearViewBounds(canvas: android.graphics.Canvas) {
         clearRect(canvas, 0f, 0f, width.toFloat(), height.toFloat())
+    }
+
+    private fun scheduleZoomSafetyPrefetchAfterExactCoverage(
+        state: InkHistoryRenderState,
+        diagnostics: HistoryTileFrameDiagnostics?,
+        effectiveInteracting: Boolean,
+        pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
+    ) {
+        if (diagnostics == null || diagnostics.visibleExactMissTileCount != 0 ||
+            effectiveInteracting || isFastScrolling || pdfZoomingOutActive || viewportScaleUnsettled ||
+            isRealtimeInputActive() || !renderingActive
+        ) {
+            return
+        }
+        val signature = "${state.viewportGeneration}:${state.contentRevision}:${state.renderScaleBucket?.toBits()}:${state.viewportRect}"
+        if (lastZoomSafetyPrefetchSignature == signature) return
+        lastZoomSafetyPrefetchSignature = signature
+        logDebug("historyPrefetch: schedule zoom-safety signature=$signature")
+        prefetchHistoryCache(
+            state = state.copy(
+                viewportMotion = resolveHistoryPrefetchMotion(),
+                settledIdleDurationMs = settledIdleDurationMs(),
+                prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
+            ),
+            renderScaleBuckets = listOf(state.renderScaleBucket ?: viewportTransform.safeScale),
+        )
     }
 
     private fun clearBeforeHistoryRender(canvas: android.graphics.Canvas, state: InkHistoryRenderState) {

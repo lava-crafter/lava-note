@@ -5,6 +5,7 @@ import kotlin.math.abs
 /** Selects only content-safe history snapshots that meet the visible density floor. */
 internal class HistoryTileDisplayQualityPolicy(
     val minimumEffectiveDensity: Float = 0.75f,
+    val zoomContinuityMinimumEffectiveDensity: Float = 0.5f,
 ) {
     data class Candidate<T>(
         val value: T,
@@ -34,9 +35,44 @@ internal class HistoryTileDisplayQualityPolicy(
         targetScaleBucket: Float,
         liveViewportScale: Float,
     ): List<Candidate<T>> {
+        return rankCandidatesAtDensityFloor(
+            candidates = candidates,
+            targetScaleBucket = targetScaleBucket,
+            liveViewportScale = liveViewportScale,
+            densityFloor = minimumEffectiveDensity,
+        )
+    }
+
+    /**
+     * Zoom never creates a new bitmap. If preferred 75% coverage is unavailable, a current-safe
+     * 50% snapshot is preferable to a transparent hole and is replaced after settle.
+     */
+    fun <T> rankZoomContinuityCandidates(
+        candidates: Collection<Candidate<T>>,
+        targetScaleBucket: Float,
+        liveViewportScale: Float,
+    ): List<Candidate<T>> = rankCandidatesAtDensityFloor(
+        candidates = candidates,
+        targetScaleBucket = targetScaleBucket,
+        liveViewportScale = liveViewportScale,
+        densityFloor = zoomContinuityMinimumEffectiveDensity,
+    )
+
+    fun isZoomContinuityCandidate(snapshotScaleBucket: Float, liveViewportScale: Float): Boolean {
+        val density = effectiveDensity(snapshotScaleBucket, liveViewportScale)
+        return density + EPSILON >= zoomContinuityMinimumEffectiveDensity &&
+            density + EPSILON < minimumEffectiveDensity
+    }
+
+    private fun <T> rankCandidatesAtDensityFloor(
+        candidates: Collection<Candidate<T>>,
+        targetScaleBucket: Float,
+        liveViewportScale: Float,
+        densityFloor: Float,
+    ): List<Candidate<T>> {
         return candidates.filter { candidate ->
             (candidate.currentForTile || candidate.appendSafeForComposite) &&
-                effectiveDensity(candidate.scaleBucket, liveViewportScale) + EPSILON >= minimumEffectiveDensity
+                effectiveDensity(candidate.scaleBucket, liveViewportScale) + EPSILON >= densityFloor
         }.sortedWith { left, right ->
             compareValues(contentSafetyRank(left), contentSafetyRank(right))
                 .takeIf { it != 0 }
