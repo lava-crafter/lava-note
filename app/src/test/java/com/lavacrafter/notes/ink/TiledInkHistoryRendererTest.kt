@@ -631,6 +631,176 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun settledCatchUpRetainsMediumPresentationUntilExactScaleCommitsAtomically() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
+        val tracker = HistoryDirtyRegionTracker()
+        val drawingData = DrawingData().apply {
+            strokes.add(testStroke(id = 1, bounds = RectF(10f, 10f, 90f, 90f)))
+        }
+        val initialCanvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(
+            initialCanvas,
+            renderState(
+                contentRevision = drawingData.contentRevision,
+                tracker = tracker,
+                drawingData = drawingData,
+                canvasDimensions = Size(100, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                renderScaleBucket = 0.85f,
+                historyRenderScaleBucket = 0.85f,
+            ),
+        )
+
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val handoffCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        val targetState = renderState(
+            contentRevision = drawingData.contentRevision,
+            tracker = tracker,
+            drawingData = drawingData,
+            cacheOnlyComposition = true,
+            deferCacheMisses = true,
+            immediateViewportCatchUp = true,
+            canvasDimensions = Size(100, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+            renderScaleBucket = 1f,
+            historyRenderScaleBucket = 1f,
+            viewportGeneration = 1L,
+            onHistoryTileFrameDiagnostics = { diagnostics = it },
+        )
+
+        renderer.render(handoffCanvas, targetState)
+
+        assertTrue(handoffCanvas.drawBitmapCalls.isNotEmpty())
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertEquals(1, diagnostics?.visibleExactMissTileCount)
+        assertTrue(diagnostics?.transitionHoldActive == true)
+        assertEquals(1, diagnostics?.transitionSourceSnapshotCount)
+        assertTrue(diagnostics?.transitionFullyCovered == true)
+        assertFalse(diagnostics?.replacementCommitted == true)
+
+        // The first live catch-up frame builds exact tiles behind the retained composition.
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            targetState.copy(deferCacheMisses = false, historyFrameId = 1L),
+        )
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            targetState.copy(deferCacheMisses = false, historyFrameId = 2L),
+        )
+
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertEquals(0, diagnostics?.visibleExactMissTileCount)
+        assertFalse(diagnostics?.transitionHoldActive == true)
+        assertTrue(diagnostics?.replacementCommitted == true)
+        assertTrue(diagnostics?.oldPresentationRetired == true)
+    }
+
+    @Test
+    fun transitionPresentationRemainsDrawableUnderCachePressureUntilExactCommit() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 60)
+        val tracker = HistoryDirtyRegionTracker()
+        val drawingData = DrawingData().apply {
+            strokes.add(testStroke(id = 1, bounds = RectF(10f, 10f, 90f, 90f)))
+        }
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = drawingData.contentRevision,
+                tracker = tracker,
+                drawingData = drawingData,
+                canvasDimensions = Size(100, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                renderScaleBucket = 0.85f,
+                historyRenderScaleBucket = 0.85f,
+            ),
+        )
+
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val targetState = renderState(
+            contentRevision = drawingData.contentRevision,
+            tracker = tracker,
+            drawingData = drawingData,
+            cacheOnlyComposition = true,
+            immediateViewportCatchUp = true,
+            canvasDimensions = Size(100, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+            renderScaleBucket = 1f,
+            historyRenderScaleBucket = 1f,
+            viewportGeneration = 1L,
+            onHistoryTileFrameDiagnostics = { diagnostics = it },
+        )
+
+        renderer.render(
+            RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            targetState.copy(deferCacheMisses = true),
+        )
+        assertTrue(diagnostics?.transitionHoldActive == true)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+
+        // Build the exact target while the old presentation remains protected, forcing a brief
+        // over-budget cache. The following frame commits atomically and can retire the old set.
+        renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), targetState.copy(historyFrameId = 1L))
+        assertTrue((diagnostics?.cacheOverBudgetKb ?: 0) > 0)
+        assertTrue(diagnostics?.transitionHoldActive == true)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+
+        renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), targetState.copy(historyFrameId = 2L))
+        assertTrue(diagnostics?.replacementCommitted == true)
+        assertTrue(diagnostics?.oldPresentationRetired == true)
+        assertEquals(0, diagnostics?.cacheOverBudgetKb)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+    }
+
+    @Test
+    fun partiallyOverlappingRetainedSnapshotDoesNotClearTargetExactDebt() {
+        val renderer = TiledInkHistoryRenderer(CountingHistoryRenderer(), tileSizePx = 100, maxCacheSizeKb = 1024)
+        val tracker = HistoryDirtyRegionTracker()
+        val drawingData = DrawingData().apply {
+            // A 0.85 bucket tile reaches into the next exact bucket tile but cannot fully cover it.
+            strokes.add(testStroke(id = 1, bounds = RectF(105f, 10f, 110f, 90f)))
+        }
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = drawingData.contentRevision,
+                tracker = tracker,
+                drawingData = drawingData,
+                canvasDimensions = Size(200, 100),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                renderScaleBucket = 0.85f,
+                historyRenderScaleBucket = 0.85f,
+            ),
+        )
+
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        renderer.render(
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = drawingData.contentRevision,
+                tracker = tracker,
+                drawingData = drawingData,
+                cacheOnlyComposition = true,
+                deferCacheMisses = true,
+                immediateViewportCatchUp = true,
+                canvasDimensions = Size(200, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -100f, offsetY = 0f),
+                viewportRect = RectF(100f, 0f, 200f, 100f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportGeneration = 1L,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(diagnostics?.transitionHoldActive == true)
+        assertEquals(1, diagnostics?.visibleExactMissTileCount)
+        assertEquals(1, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertFalse(diagnostics?.transitionFullyCovered == true)
+    }
+
+    @Test
     fun sparseVisibleBlankTilesAreCurrentWithoutBitmapOrExactMiss() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(

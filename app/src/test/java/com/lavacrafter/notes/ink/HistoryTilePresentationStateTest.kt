@@ -75,7 +75,7 @@ class HistoryTilePresentationStateTest {
             requiredTiles = setOf("left", "right", "entering"),
             coverageSnapshots = mapOf("left" to "left"),
             exactSnapshots = mapOf("left" to "left"),
-            retainCurrentAcrossViewportChange = true,
+            retainCurrentForTransition = true,
         )
 
         assertEquals(initialCoverage, held.snapshotsByTile)
@@ -88,7 +88,7 @@ class HistoryTilePresentationStateTest {
             requiredTiles = replacement.keys,
             coverageSnapshots = replacement,
             exactSnapshots = replacement,
-            retainCurrentAcrossViewportChange = true,
+            retainCurrentForTransition = true,
         )
 
         assertEquals(replacement, committed.snapshotsByTile)
@@ -172,5 +172,66 @@ class HistoryTilePresentationStateTest {
             exactSnapshots = mapOf("a" to "exact-a"),
         )
         assertEquals(2L, complete.generation)
+    }
+
+    @Test
+    fun scaleChangeTransitionKeepsCurrentAndPendingExactProtectedUntilAtomicCommit() {
+        val state = HistoryTilePresentationState<String, String>()
+        val old = mapOf("left" to "old-left", "right" to "old-right")
+        state.select(key, old.keys, old, old)
+        val exactScaleKey = key.copy(
+            viewportGeneration = key.viewportGeneration + 1,
+            scaleBucketBits = 1.2f.toBits(),
+            viewportSignature = key.viewportSignature + 1,
+        )
+
+        val held = state.select(
+            key = exactScaleKey,
+            requiredTiles = old.keys,
+            coverageSnapshots = mapOf("left" to "coverage-left", "right" to "coverage-right"),
+            exactSnapshots = mapOf("left" to "new-left"),
+            retainCurrentForTransition = true,
+        )
+
+        assertEquals(old, held.snapshotsByTile)
+        assertTrue(held.transitionHoldActive)
+        assertFalse(held.replacementCommittedThisCall)
+        assertEquals(1L, held.generation)
+        assertEquals(setOf("old-left", "old-right", "new-left"), state.protectedSnapshots().toSet())
+
+        val replacement = mapOf("left" to "new-left", "right" to "new-right")
+        val committed = state.select(
+            key = exactScaleKey,
+            requiredTiles = replacement.keys,
+            coverageSnapshots = replacement,
+            exactSnapshots = replacement,
+            retainCurrentForTransition = true,
+        )
+
+        assertEquals(replacement, committed.snapshotsByTile)
+        assertFalse(committed.transitionHoldActive)
+        assertTrue(committed.replacementCommittedThisCall)
+        assertTrue(committed.oldPresentationRetired)
+        assertEquals(2L, committed.generation)
+        assertEquals(replacement.values.toSet(), state.protectedSnapshots().toSet())
+    }
+
+    @Test
+    fun destructiveChangeClearsEvenWhenTransitionRetentionWasRequested() {
+        val state = HistoryTilePresentationState<String, String>()
+        state.select(key, setOf("tile"), mapOf("tile" to "old"), mapOf("tile" to "old"))
+
+        assertTrue(state.invalidateIf { it != "old" })
+        val changed = state.select(
+            key = key.copy(contentRevision = key.contentRevision + 1),
+            requiredTiles = setOf("tile"),
+            coverageSnapshots = emptyMap(),
+            exactSnapshots = emptyMap(),
+            retainCurrentForTransition = true,
+        )
+
+        assertTrue(changed.snapshotsByTile.isEmpty())
+        assertFalse(changed.transitionHoldActive)
+        assertTrue(state.protectedSnapshots().isEmpty())
     }
 }

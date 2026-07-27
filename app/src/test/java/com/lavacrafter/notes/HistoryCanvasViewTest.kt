@@ -9,6 +9,7 @@ import android.view.View
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.ink.HistoryTileFrameDiagnostics
 import com.lavacrafter.notes.ink.HistoryPrefetchInteractionHint
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.data.DrawingData
@@ -637,6 +638,58 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun transformEndKeepsImmediateCatchUpUntilExactPresentationReportsComplete() {
+        val renderer = SettleHandoffHistoryRenderer()
+        val view = testHistoryCanvasView(renderer)
+        val transform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f)
+        view.layout(0, 0, 100, 100)
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                allowInteractiveTileMissRenders = true,
+                cacheOnlyComposition = true,
+                viewportTransform = transform,
+                renderScaleBucket = 2f,
+                viewportRect = RectF(0f, 0f, 50f, 50f),
+            ),
+        )
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+        runPrivateRunnable(view, "stableRenderScaleApplyRunnable")
+        view.setInteracting(true)
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                allowInteractiveTileMissRenders = true,
+                cacheOnlyComposition = true,
+                viewportTransform = CanvasViewportTransform(scale = 2f, offsetX = -10f, offsetY = 0f),
+                renderScaleBucket = 2f,
+                viewportRect = RectF(5f, 0f, 55f, 50f),
+            ),
+        )
+        invokePrivate(view, "onDraw", Canvas::class.java, Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)))
+
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)
+        view.setInteracting(false)
+        view.requestImmediateViewportCatchUp()
+        invokePrivate(view, "onDraw", Canvas::class.java, Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)))
+        invokePrivate(view, "onDraw", Canvas::class.java, Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)))
+
+        val interactive = renderer.states.first()
+        val partialExact = renderer.states[1]
+        val exactComplete = renderer.states[2]
+        assertEquals(HistoryViewportInteraction.Pan, interactive.viewportInteraction)
+        assertEquals(1.7f, interactive.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertEquals(HistoryViewportInteraction.Settled, partialExact.viewportInteraction)
+        assertTrue(partialExact.immediateViewportCatchUp)
+        assertEquals(2f, partialExact.historyRenderScaleBucket ?: 0f, 0.0001f)
+        assertTrue(exactComplete.immediateViewportCatchUp)
+        assertEquals(listOf(1, 0), renderer.diagnostics.map { it.visibleExactMissTileCount })
+        assertTrue(renderer.diagnostics.all { it.visibleTransparentForCorrectnessTileCount == 0 })
+        assertEquals(listOf(1L, 2L), renderer.diagnostics.map { it.presentationGeneration })
+
+        invokePrivate(view, "onDraw", Canvas::class.java, Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)))
+        assertFalse(renderer.states.last().immediateViewportCatchUp)
+    }
+
+    @Test
     fun interactiveTileRenderingUsesMediumScaleUntilViewportSettles() {
         val view = testHistoryCanvasView()
         view.applyRenderInputs(
@@ -1050,6 +1103,42 @@ class HistoryCanvasViewTest {
             strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
         ) {
             states += state
+        }
+    }
+
+    private class SettleHandoffHistoryRenderer : InkHistoryRenderer {
+        val states = mutableListOf<InkHistoryRenderState>()
+        val diagnostics = mutableListOf<HistoryTileFrameDiagnostics>()
+
+        override fun render(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ) {
+            states += state
+            if (!state.immediateViewportCatchUp) return
+            val exactMisses = if (diagnostics.isEmpty()) 1 else 0
+            val frameDiagnostics = HistoryTileFrameDiagnostics(
+                frameId = state.historyFrameId,
+                visibleTileCount = 1,
+                visibleTileRange = "0,0",
+                renderedCurrentCount = 0,
+                exactHitCount = if (exactMisses == 0) 1 else 0,
+                cacheMissSkipCount = 0,
+                staleResultCount = 0,
+                skippedTileCount = 0,
+                staleTileCount = 0,
+                interacting = state.isInteracting,
+                scaleUnsettled = state.viewportScaleUnsettled,
+                zoomOut = state.pdfZoomingOutActive,
+                viewportRect = state.viewportRect,
+                visibleExactMissTileCount = exactMisses,
+                visibleTransparentForCorrectnessTileCount = 0,
+                presentationGeneration = if (exactMisses == 0) 2L else 1L,
+                replacementCommitted = exactMisses == 0,
+            )
+            diagnostics += frameDiagnostics
+            state.onHistoryTileFrameDiagnostics?.invoke(frameDiagnostics)
         }
     }
 

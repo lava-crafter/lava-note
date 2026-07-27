@@ -30,6 +30,12 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
         val barrierActive: Boolean,
         val currentCoverageComplete: Boolean,
         val pendingExactComplete: Boolean,
+        /** A content-safe presentation from the preceding viewport request remains displayable. */
+        val transitionHoldActive: Boolean = false,
+        /** This call atomically replaced the committed presentation. */
+        val replacementCommittedThisCall: Boolean = false,
+        /** A preceding presentation left the protected set as part of this replacement. */
+        val oldPresentationRetired: Boolean = false,
     )
 
     private data class Presentation<TileId, Snapshot>(
@@ -51,10 +57,10 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
         coverageSnapshots: Map<TileId, Snapshot>,
         exactSnapshots: Map<TileId, Snapshot>,
         coverageMayReplaceCurrent: Boolean = false,
-        retainCurrentAcrossViewportChange: Boolean = false,
+        retainCurrentForTransition: Boolean = false,
     ): Selection<TileId, Snapshot> {
         val active = current
-        if (active != null && active.key != key && !retainCurrentAcrossViewportChange) {
+        if (active != null && active.key != key && !retainCurrentForTransition) {
             // A different revision, scene, viewport generation, or scale generation must never
             // retain a composition whose geometry/content no longer matches the request.
             current = null
@@ -91,12 +97,16 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
         pendingExactSnapshots = normalizedExact.toMap()
 
         val currentPresentation = current
+        val generationBeforeSelection = presentationGeneration
         when {
             currentPresentation == null && coverageComplete -> {
                 commit(key, normalizedRequiredTiles, if (exactComplete) normalizedExact else normalizedCoverage, exactComplete)
             }
-            currentPresentation != null && currentPresentation.key != key && coverageComplete -> {
+            currentPresentation != null && currentPresentation.key != key && coverageComplete &&
+                (!retainCurrentForTransition || exactComplete) -> {
                 // Keep the previous content-safe presentation until the new viewport is complete.
+                // A transition hold specifically waits for the exact barrier so fallback coverage
+                // and incrementally generated exact tiles cannot take over tile-by-tile.
                 commit(key, normalizedRequiredTiles, if (exactComplete) normalizedExact else normalizedCoverage, exactComplete)
             }
             exactComplete && !isCompleteExactPresentation(
@@ -129,6 +139,9 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
             barrierActive -> Mode.HoldCoverage
             else -> Mode.Live
         }
+        val replacementCommittedThisCall = presentationGeneration != generationBeforeSelection
+        val oldPresentationRetired = replacementCommittedThisCall &&
+            active != null && active.key != key
         return Selection(
             snapshotsByTile = committed?.snapshotsByTile.orEmpty(),
             mode = mode,
@@ -136,6 +149,9 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
             barrierActive = barrierActive,
             currentCoverageComplete = currentCoverageComplete,
             pendingExactComplete = exactComplete,
+            transitionHoldActive = committed != null && committed.key != key,
+            replacementCommittedThisCall = replacementCommittedThisCall,
+            oldPresentationRetired = oldPresentationRetired,
         )
     }
 
@@ -155,11 +171,14 @@ internal class HistoryTilePresentationState<TileId, Snapshot> {
     }
 
     /** Drops a retained composition before it can expose a destructive-stale snapshot. */
-    fun invalidateIf(snapshotIsCurrent: (Snapshot) -> Boolean) {
-        if (current?.snapshotsByTile?.values?.all(snapshotIsCurrent) != true) {
+    fun invalidateIf(snapshotIsCurrent: (Snapshot) -> Boolean): Boolean {
+        val active = current ?: return false
+        if (!active.snapshotsByTile.values.all(snapshotIsCurrent)) {
             current = null
             clearPending()
+            return true
         }
+        return false
     }
 
     private fun isCompleteExactPresentation(

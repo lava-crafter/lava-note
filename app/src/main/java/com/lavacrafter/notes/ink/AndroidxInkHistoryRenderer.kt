@@ -187,6 +187,14 @@ data class HistoryTileFrameDiagnostics(
     val presentationBarrierActive: Boolean = false,
     val currentCoverageComplete: Boolean = false,
     val pendingExactComplete: Boolean = false,
+    /** A content-safe preceding presentation is supplying transition coverage. */
+    val transitionHoldActive: Boolean = false,
+    val transitionSourceSnapshotCount: Int = 0,
+    val transitionFullyCovered: Boolean = false,
+    val targetRequiredTileCount: Int = 0,
+    val targetExactCandidateCount: Int = 0,
+    val replacementCommitted: Boolean = false,
+    val oldPresentationRetired: Boolean = false,
 )
 
 data class HistoryTileAppendMutation(
