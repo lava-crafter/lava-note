@@ -737,8 +737,6 @@ class TiledInkHistoryRenderer(
             visibleBounds = visibleBounds,
             documentBounds = documentBounds,
             scaleBucket = scaleBucket,
-            reusableCoverageTileCoordinates =
-                reusableCoveragePlan.coveredByReusableCoverageTileCoordinates,
             reusableCoverageAtRequestedQualityTileCoordinates =
                 reusableCoveragePlan.reusableCoverageAtRequestedQualityTileCoordinates,
         )
@@ -2805,7 +2803,6 @@ class TiledInkHistoryRenderer(
         visibleBounds: RectF,
         documentBounds: RectF,
         scaleBucket: Float,
-        reusableCoverageTileCoordinates: Set<Triple<Long, Int, Int>> = emptySet(),
         reusableCoverageAtRequestedQualityTileCoordinates: Set<Triple<Long, Int, Int>> = emptySet(),
     ): ViewportCatchUpPriorityPlan {
         if (state.shouldSuppressNewHistoryTileRenders() ||
@@ -2833,20 +2830,9 @@ class TiledInkHistoryRenderer(
                 synchronousTileBudget = 0,
             )
         }
-        // Spend the bounded catch-up budget on actual display holes before refining tiles that
-        // already have reusable bitmap coverage. Otherwise a small entering-edge hole can remain
-        // transparent while larger, already-visible fallback tiles consume the whole frame.
-        val (coveredMissCandidates, uncoveredMissCandidates) = missCandidates.partition { tile ->
-            tile.coordinate() in reusableCoverageTileCoordinates
-        }
-        val visiblePriorityTiles = (
-            rankViewportCatchUpPriorityTiles(
-                visibleTiles = uncoveredMissCandidates,
-                bounds = visibleBounds,
-            ) + rankViewportCatchUpPriorityTiles(
-                visibleTiles = coveredMissCandidates,
-                bounds = visibleBounds,
-            )
+        val visiblePriorityTiles = rankViewportCatchUpPriorityTiles(
+            visibleTiles = missCandidates,
+            bounds = visibleBounds,
         ).take(HistoryTileRasterPolicy.resolve(state).maxTiles)
         return ViewportCatchUpPriorityPlan(
             tileCoordinates = visiblePriorityTiles.mapTo(linkedSetOf()) { it.coordinate() },
@@ -3634,13 +3620,7 @@ class TiledInkHistoryRenderer(
         state: InkHistoryRenderState,
         scaleBucket: Float,
     ): Boolean {
-        val currentKey = tilePresentationState.currentKey()
-        if (currentKey == null) {
-            historyTileExperimentLog {
-                "historyTilePresentationRetention: frame=${state.historyFrameId} retain=false reason=no_current targetScaleBucket=$scaleBucket immediateViewportCatchUp=${state.immediateViewportCatchUp} interaction=${state.viewportInteraction} cacheOnly=${state.cacheOnlyComposition}"
-            }
-            return false
-        }
+        val currentKey = tilePresentationState.currentKey() ?: return false
         val qualified = hasQualifiedRetainedPresentation(state, state.viewportTransform.safeScale)
         val cacheOnlyPan = state.cacheOnlyComposition &&
             (state.viewportInteraction == HistoryViewportInteraction.Pan ||
@@ -3648,16 +3628,7 @@ class TiledInkHistoryRenderer(
             currentKey.scaleBucketBits == scaleBucket.toBits()
         // Immediate catch-up begins after interaction state and render-scale identity can change.
         // The retained composition is reused geometrically, so matching tile keys are not needed.
-        val retain = qualified && (cacheOnlyPan || state.immediateViewportCatchUp)
-        historyTileExperimentLog {
-            "historyTilePresentationRetention: frame=${state.historyFrameId} retain=$retain reason=${when {
-                !qualified -> "unqualified"
-                cacheOnlyPan -> "cache_only_pan"
-                state.immediateViewportCatchUp -> "immediate_catch_up"
-                else -> "transition_not_requested"
-            }} currentScaleBucketBits=${currentKey.scaleBucketBits} targetScaleBucketBits=${scaleBucket.toBits()} immediateViewportCatchUp=${state.immediateViewportCatchUp} interaction=${state.viewportInteraction} cacheOnly=${state.cacheOnlyComposition}"
-        }
-        return retain
+        return qualified && (cacheOnlyPan || state.immediateViewportCatchUp)
     }
 
     private fun viewportPresentationSignature(state: InkHistoryRenderState): Int {
@@ -4641,7 +4612,6 @@ class TiledInkHistoryRenderer(
             distinctEdges
         }
     }
-
     /**
      * Retains a finer current snapshot only when it covers the visible portion of the requested
      * tile. This preserves quality monotonicity without using a partial overlap as composition

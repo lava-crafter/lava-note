@@ -1209,51 +1209,6 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun settledCatchUpRasterizesUncoveredTileBeforeReusableQualityDebt() {
-        val delegate = CountingHistoryRenderer()
-        val renderer = TiledInkHistoryRenderer(
-            delegate = delegate,
-            tileSizePx = 100,
-            maxCacheSizeKb = 4096,
-            nanoTime = { 0L },
-        )
-        val tracker = HistoryDirtyRegionTracker()
-        renderer.render(
-            Canvas(Bitmap.createBitmap(394, 100, Bitmap.Config.ARGB_8888)),
-            renderState(
-                contentRevision = 0L,
-                tracker = tracker,
-                canvasDimensions = Size(600, 100),
-                viewportTransform = CanvasViewportTransform(scale = 0.875f, offsetX = 0f, offsetY = 0f),
-                renderScaleBucket = 0.875f,
-                historyRenderScaleBucket = 0.875f,
-                viewportRect = RectF(0f, 0f, 450f, 100f),
-            ),
-        )
-        delegate.renderedViewportRects.clear()
-        var diagnostics: HistoryTileFrameDiagnostics? = null
-
-        renderer.render(
-            Canvas(Bitmap.createBitmap(500, 100, Bitmap.Config.ARGB_8888)),
-            renderState(
-                contentRevision = 0L,
-                tracker = tracker,
-                canvasDimensions = Size(600, 100),
-                viewportRect = RectF(0f, 0f, 500f, 100f),
-                viewportGeneration = 1L,
-                onHistoryTileFrameDiagnostics = { diagnostics = it },
-            ),
-        )
-
-        // Four full tiles already have qualified 0.875x coverage. The fifth tile is only
-        // partially covered and must consume the bounded four-tile budget before quality debt.
-        assertEquals(4, diagnostics?.renderedCurrentCount)
-        assertEquals(0, diagnostics?.visibleUncoveredTileCount)
-        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
-        assertTrue(delegate.renderedViewportRects.any { rect -> rect.right >= 500f })
-    }
-
-    @Test
     fun nonCacheOnlyPanUsesHigherBucketCrossGridUnionAsRequestedQualityCoverage() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
