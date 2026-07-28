@@ -88,7 +88,8 @@ class HistoryCanvasView : View {
         context = context,
         attrs = attrs,
         defStyleAttr = defStyleAttr,
-        historyRenderer = InkBackendFactory.createHistoryRenderer(context),
+        // PDF rendering investigation: keep the page/PDF background, but bypass the tiled ink history layer.
+        historyRenderer = InkBackendFactory.createBackgroundOnlyHistoryRenderer(),
         pageBackgroundRenderer = PageBackgroundRenderer(context),
     )
 

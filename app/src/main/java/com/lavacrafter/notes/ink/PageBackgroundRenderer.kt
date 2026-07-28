@@ -687,7 +687,7 @@ class PageBackgroundRenderer(context: Context) {
             right = visibleRect.right - pageRect.left,
             bottom = visibleRect.bottom - pageRect.top,
         )
-        var currentHighQualityCoverage = highQualityRequests.associateWith(coordinator::resolveHighQualityCoverage)
+        val currentHighQualityCoverage = highQualityRequests.associateWith(coordinator::resolveHighQualityCoverage)
         val leaseKey = PdfDisplayLeaseKey(viewportId, PdfPageIdentity(noteId, sourcePath, sourcePageIndex))
         val sourceRevision = PdfSourceRevision.from(sourceFile)
         val previousLeaseKeys = pdfDisplayLeaseManager.current(leaseKey)
@@ -872,8 +872,9 @@ class PageBackgroundRenderer(context: Context) {
         var highQualityCacheHits = 0
         var missingHighQualityTiles = 0
         highQualityRequests.forEach { request ->
-            val highQualityCoverage = coordinator.resolveHighQualityCoverage(request)
-            currentHighQualityCoverage = currentHighQualityCoverage + (request to highQualityCoverage)
+            // Coverage was resolved above for presentation and protection. Reusing it avoids
+            // a second full cache scan and an O(n²) Map-copy pattern for large visible grids.
+            val highQualityCoverage = currentHighQualityCoverage.getValue(request)
             if (highQualityCoverage.isComplete) {
                 highQualityCacheHits += 1
             } else {

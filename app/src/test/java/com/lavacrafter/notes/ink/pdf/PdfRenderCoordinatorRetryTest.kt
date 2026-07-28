@@ -72,6 +72,25 @@ class PdfRenderCoordinatorRetryTest {
         }
     }
 
+    @Test
+    fun nearHighProtectedBudgetDoesNotShrinkTheFinalHighTileGridAndEntersCooldown() {
+        val source = File.createTempFile("pdf-near-protected-budget", ".pdf")
+        val coordinator = coordinator()
+        try {
+            val request = request(source, viewportId = 94L).copy(quality = PdfRenderQuality.NEAR_HIGH)
+            coordinator.updateViewportContext(1L, 0, ScrollDirection.None, false, false, 4f, 11L, 94L)
+
+            invokeScheduleRetryForFailure(coordinator, request, 11L, PdfRenderFailureReason.CACHE_PROTECTED_BUDGET)
+
+            assertEquals(0L, retryCounter(coordinator).get())
+            assertTrue(failureCooldowns(coordinator).isNotEmpty())
+            assertEquals(1024, coordinator.constrainHighQualityTileSize(94L, 4f, 1024))
+        } finally {
+            coordinator.clear()
+            source.delete()
+        }
+    }
+
     private fun request(source: File, viewportId: Long) = PdfRenderRequest(
         identity = PdfPageIdentity(1L, source.absolutePath, 0),
         sourceFile = source,

@@ -26,7 +26,7 @@ class PdfRenderCoordinatorBudgetTest {
 
 
     @Test
-    fun highZoomWorkingSetUsesSmallerTilesWithoutReducingRequiredScale() {
+    fun highZoomWorkingSetKeepsAnEfficientGridWithoutReducingRequiredScale() {
         val result = PdfViewportWorkingSetPolicy.resolve(
             visiblePageLocal = PdfPageTileRect(0f, 0f, 1600f, 2560f),
             pageWidthPoints = 1600f,
@@ -40,7 +40,7 @@ class PdfRenderCoordinatorBudgetTest {
         assertTrue(result.tileSizePx in setOf(1024, 768, 512, 384, 256, 192, 128))
         assertEquals(4f, result.requiredScale, 0f)
         assertEquals(4f, result.actualScale, 0f)
-        assertTrue(result.tileSizePx < PdfPageTilePlanner.DEFAULT_TILE_SIZE_PX)
+        assertTrue(result.tileSizePx > 128)
         assertTrue(result.maxTileSubmissionsPerPass < 6)
         assertTrue(result.exceedsBudgetShare)
     }
@@ -78,6 +78,32 @@ class PdfRenderCoordinatorBudgetTest {
         assertEquals(0.75f, result.actualScale, 0f)
         assertTrue(result.maxTileSubmissionsPerPass < 6)
         assertTrue(result.exceedsBudgetShare)
+    }
+
+    @Test
+    fun overBudgetHighZoomPrefersAnEfficientGridOverTinyTiles() {
+        val result = PdfViewportWorkingSetPolicy.resolve(
+            visiblePageLocal = PdfPageTileRect(210f, 252f, 494f, 430f),
+            pageWidthPoints = 720f,
+            pageHeightPoints = 913f,
+            requestedRenderScale = 9.25f,
+            highQualityBudgetBytes = 21 * 1024 * 1024,
+            visiblePageCount = 1,
+            activeViewportCount = 1,
+        )
+
+        val tileCount = PdfPageTilePlanner.tilesForVisiblePage(
+            PdfPageTileRect(210f, 252f, 494f, 430f),
+            pageWidthPoints = 720f,
+            pageHeightPoints = 913f,
+            renderScale = result.actualScale,
+            tileSizePx = result.tileSizePx,
+        ).size
+
+        assertEquals(9.25f, result.requiredScale, 0f)
+        assertTrue(result.tileSizePx >= 384)
+        assertTrue(tileCount < 50)
+        assertTrue(result.maxTileSubmissionsPerPass in 1..6)
     }
 
     @Test

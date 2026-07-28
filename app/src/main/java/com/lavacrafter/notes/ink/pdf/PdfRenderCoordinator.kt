@@ -1213,40 +1213,6 @@ internal class PdfRenderCoordinator private constructor(
         }
     }
 
-    /** queueLock must be held. Applies the documented soft-pressure order. */
-    private fun reclaimForHighSoftPressureLocked(incomingKey: PdfBitmapCacheKey, incomingBytes: Long) {
-        queuedJobsByKey.values.toList()
-            .filter { it.request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH }
-            .forEach(::removeQueuedJobLocked)
-        inFlightJobsByKey.entries.toList()
-            .filter { (_, job) -> job.request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH }
-            .forEach { (key, _) -> inFlightRequests[key]?.cancel() }
-        evictCachedKeysMatching { key, metadata ->
-            metadata?.speculative == true && key !in protectedHighQualityKeys()
-        }
-
-        listOf(lowQualityCache, mediumQualityCache, nearHighQualityCache).forEach { cache ->
-            evictCachedKeys(cache) { key -> !isCurrentlyVisibleCacheKey(key) }
-        }
-
-        val existingBytes = synchronized(highQualityCache) {
-            highQualityCache.snapshot()[incomingKey]?.bitmap?.byteCount ?: 0
-        }
-        if (synchronized(highQualityCache) {
-                highQualityCache.size().toLong() - existingBytes + incomingBytes <= highQualityBudgetBytes
-            }
-        ) return
-        val protectedKeys = protectedHighQualityKeys()
-        val replaceableRetained = PdfRetainedHighQualityReplacementPolicy.replacementVictims(
-            incomingKey = incomingKey,
-            cachedHighKeys = synchronized(highQualityCache) { highQualityCache.snapshot().keys },
-            protectedViewports = protectedViewports.values,
-        )
-        evictCachedKeys(highQualityCache) { key ->
-            key != incomingKey && (key !in protectedKeys || key in replaceableRetained)
-        }
-    }
-
     private fun evictCachedKeysMatching(predicate: (PdfBitmapCacheKey, PdfCachedSnapshotMetadata?) -> Boolean) {
         listOf(lowQualityCache, mediumQualityCache, nearHighQualityCache, highQualityCache).forEach { cache ->
             evictCachedKeys(cache) { key -> predicate(key, cachedSnapshotMetadata[key]) }
@@ -1724,16 +1690,6 @@ internal class PdfRenderCoordinator private constructor(
                 inFlightBytes = (usage.inFlightBytes - request.reservedBitmapBytes()).coerceAtLeast(0L),
             )
         }
-        if (snapshot.cacheKey.quality == PdfRenderQuality.HIGH && isVisibleWork(request)) {
-            val projectedHighBytes = synchronized(cache) {
-                cache.size().toLong() - (cache.snapshot()[snapshot.cacheKey]?.bitmap?.byteCount ?: 0) + snapshot.bitmap.byteCount
-            }
-            if (projectedHighBytes > highQualityBudgetBytes) {
-                synchronized(queueLock) {
-                    reclaimForHighSoftPressureLocked(snapshot.cacheKey, snapshot.bitmap.byteCount.toLong())
-                }
-            }
-        }
         synchronized(cache) {
             if (!PdfRenderQueuePolicy.canAdmitSnapshot(snapshot.bitmap.byteCount, cache.maxSize())) {
                 snapshot.bitmap.recycleIfNeeded()
@@ -2068,6 +2024,15 @@ internal class PdfRenderCoordinator private constructor(
         reason: PdfRenderFailureReason,
     ) {
         if (!isCurrentVisibleDemand(request, generation)) return
+        // NEAR_HIGH is an optional motion refinement. A protected-budget rejection must not
+        // split it and lower the viewport-wide HIGH tile ceiling used by the final renderer.
+        // Cool it down instead of repeatedly rasterizing bitmaps that cannot be admitted.
+        if (reason == PdfRenderFailureReason.CACHE_PROTECTED_BUDGET && request.quality != PdfRenderQuality.HIGH) {
+            val key = request.cacheKey()
+            recordFailure(key)
+            retryAttempts.remove(key)
+            return
+        }
         val key = request.cacheKey()
         val attempt = retryAttempts.merge(key, 1, Int::plus)?.minus(1) ?: 0
         when (val directive = PdfRenderRetryPolicy.directive(reason, attempt)) {

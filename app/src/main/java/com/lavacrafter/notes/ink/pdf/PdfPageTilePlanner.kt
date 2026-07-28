@@ -105,7 +105,6 @@ internal object PdfViewportWorkingSetPolicy {
     private const val TARGET_BUDGET_RATIO = 0.95f
     private const val BYTES_PER_PIXEL = 4L
     private const val DEFAULT_MAX_TILE_SUBMISSIONS_PER_PASS = 6
-    private const val MIN_TILE_SIZE_BYTES = 128L * 128L * BYTES_PER_PIXEL
 
     fun resolve(
         visiblePageLocal: PdfPageTileRect,
@@ -135,25 +134,32 @@ internal object PdfViewportWorkingSetPolicy {
             }
         }
 
-        val perSubmissionTargetBytes = (targetBytes / DEFAULT_MAX_TILE_SUBMISSIONS_PER_PASS)
-            .coerceAtLeast(MIN_TILE_SIZE_BYTES)
-        val minimumEdge = candidateTileSizes.firstOrNull { edge ->
-            estimateLargestTileBytes(
+        // Splitting a fixed viewport into smaller tiles does not materially reduce its raster
+        // footprint. Once none of the candidate grids fits the target share, choosing the
+        // absolute smallest estimate can still pick 128px at a grid boundary and turn a
+        // modestly over-budget viewport into hundreds of tiles. Accept up to 25% raster
+        // overhead to select the largest comparably efficient grid, then bound submissions.
+        val estimatedBytesByEdge = candidateTileSizes.associateWith { edge ->
+            estimateBytes(
                 visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, edge,
-            ) <= perSubmissionTargetBytes
-        } ?: candidateTileSizes.last()
+            )
+        }
+        val minimumEstimatedBytes = estimatedBytesByEdge.values.minOrNull() ?: 0L
+        val selectedEdge = candidateTileSizes.firstOrNull { edge ->
+            estimatedBytesByEdge.getValue(edge) <= minimumEstimatedBytes * 5L / 4L
+        } ?: candidateTileSizes.first()
         val requiredBytes = estimateBytes(
-            visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, minimumEdge,
+            visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, selectedEdge,
         )
         val submissionRatio = targetBytes.toDouble() / requiredBytes.coerceAtLeast(1L).toDouble()
         val largestTileBytes = estimateLargestTileBytes(
-            visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, minimumEdge,
+            visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, selectedEdge,
         ).coerceAtLeast(1L)
         val submissionsThatFitShare = (targetBytes / largestTileBytes).toInt().coerceAtLeast(1)
         return PdfViewportWorkingSet(
             requiredScale = requestedScale,
             actualScale = requestedScale,
-            tileSizePx = minimumEdge,
+            tileSizePx = selectedEdge,
             estimatedBytes = requiredBytes,
             exceedsBudgetShare = requiredBytes > targetBytes,
             maxTileSubmissionsPerPass = minOf(
