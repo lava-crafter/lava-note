@@ -30,7 +30,6 @@ internal fun rememberCanvasStrokeSession(
     drawingData: DrawingData,
     historyRedrawScheduler: HistoryRedrawScheduler,
     currentBrushProvider: () -> Brush,
-    postStrokeCorrectionEnabledProvider: () -> Boolean,
     eraserSizeProvider: () -> Float,
     currentStrokeUnitLengthCmProvider: () -> Float,
     currentBranchIdProvider: () -> String,
@@ -52,6 +51,7 @@ internal fun rememberCanvasStrokeSession(
     inkBackend: InkInputBackend,
     touchNavigationController: TouchNavigationController,
     shapeRecognitionScope: CoroutineScope,
+    completionTracker: AndroidxInkCompletionTracker,
 ): CanvasStrokeSession {
     val strokeSession = remember(
         noteId,
@@ -65,12 +65,13 @@ internal fun rememberCanvasStrokeSession(
         historyRedrawScheduler,
         inkBackend,
         touchNavigationController,
+        completionTracker,
     ) {
         CanvasStrokeSession(
             strokeInputState = strokeInputState,
             inProgressInkBrushes = mutableStateMapOf(),
             committedInkIds = mutableStateMapOf(),
-            pendingStrokesByInkId = mutableStateMapOf(),
+            pendingInkStrokeMetadataByInkId = mutableStateMapOf(),
             pendingFinishedInkIds = mutableStateMapOf(),
             pendingShapeStrokes = mutableStateListOf(),
             shapeRecognitionScope = shapeRecognitionScope,
@@ -81,7 +82,6 @@ internal fun rememberCanvasStrokeSession(
             historyController = historyController,
             historyRedrawScheduler = historyRedrawScheduler,
             currentBrushProvider = currentBrushProvider,
-            postStrokeCorrectionEnabledProvider = postStrokeCorrectionEnabledProvider,
             eraserSizeProvider = eraserSizeProvider,
             currentStrokeUnitLengthCmProvider = currentStrokeUnitLengthCmProvider,
             currentBranchIdProvider = currentBranchIdProvider,
@@ -111,6 +111,7 @@ internal fun rememberCanvasStrokeSession(
             onHandoffStrokeRemoveRequested = onHandoffStrokeRemoveRequested,
             scheduleAfterNextFrame = scheduleAfterNextFrame,
             inkBackend = inkBackend,
+            completionTracker = completionTracker,
         )
     }
 

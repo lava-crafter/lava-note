@@ -35,6 +35,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
+import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.math.rememberCanvasMathState
 import com.lavacrafter.notes.canvas.page.CanvasPageController
@@ -73,7 +74,7 @@ internal fun rememberCanvasSession(
     canvasPageGapPx: Float,
     noteContentFileStore: NoteContentFileStore?,
     historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
-    finishActiveStrokeForCompaction: () -> Stroke?,
+    completionTracker: AndroidxInkCompletionTracker,
     onPreviewPathUpdated: (String?) -> Unit,
     scope: CoroutineScope,
     retainedDocumentState: CanvasDocumentState? = null,
@@ -142,7 +143,7 @@ internal fun rememberCanvasSession(
             historyController = historyController,
         )
     }
-    val persistenceController = remember(noteId, documentState, scope, contentRepository, finishActiveStrokeForCompaction, onPreviewPathUpdated) {
+    val persistenceController = remember(noteId, documentState, scope, contentRepository, completionTracker, onPreviewPathUpdated) {
         CanvasPersistenceController(
             noteId = noteId,
             persistenceScope = scope,
@@ -150,8 +151,8 @@ internal fun rememberCanvasSession(
             onPreviewPathUpdated = onPreviewPathUpdated,
             currentBranchId = { documentState.activeNoteBranchId },
             currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
-            finishActiveStrokeForCompaction = finishActiveStrokeForCompaction,
             snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
+            completionTracker = completionTracker,
         )
     }
     val pdfImportController = remember(noteId, contentRepository, persistenceController, scope) {
@@ -223,7 +224,7 @@ internal fun rememberCanvasSession(
             viewportController = viewportController,
             contentRepository = contentRepository,
             currentBranchId = { documentState.activeNoteBranchId },
-            persistChanges = persistenceController::persistChanges,
+            persistChanges = persistenceController::persistChangesAfterAndroidxInkCompletion,
         )
     }
     val noteBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {

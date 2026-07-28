@@ -360,13 +360,29 @@ class StrokeManager {
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = box?.let { RectF(it.xMin, it.yMin, it.xMax, it.yMax) }
         ensureNextIdAtLeast(strokeId + 1)
+        val resolvedPoints = if (points.isNotEmpty()) {
+            points
+        } else {
+            val inputs = inkStroke.inputs
+            buildCompatibilityStrokePoints(inputs.size) { index ->
+                val input = inputs[index]
+                InputSample(
+                    x = input.x,
+                    y = input.y,
+                    pressure = input.pressure,
+                    elapsedTimeMillis = input.elapsedTimeMillis,
+                    tiltRadians = input.tiltRadians,
+                    orientationRadians = input.orientationRadians,
+                )
+            }
+        }
         return Stroke(
             id = strokeId,
             brush = brush,
             inkStroke = inkStroke,
             geomData = null,
             bounds = bounds,
-            points = points,
+            points = resolvedPoints,
             pageIndex = pageIndex,
             strokeUnitLengthCm = strokeUnitLengthCm,
             coordinateSpace = coordinateSpace,
@@ -775,6 +791,23 @@ class StrokeManager {
             androidType == MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
             else -> InputToolType.UNKNOWN
         }
+    }
+}
+
+internal fun buildCompatibilityStrokePoints(
+    inputCount: Int,
+    inputAt: (Int) -> InputSample,
+): List<StrokePoint> {
+    return List(inputCount) { index ->
+        val input = inputAt(index)
+        StrokePoint(
+            x = input.x,
+            y = input.y,
+            pressure = input.pressure,
+            elapsedTimeMillis = input.elapsedTimeMillis,
+            tiltRadians = input.tiltRadians,
+            orientationRadians = input.orientationRadians,
+        )
     }
 }
 

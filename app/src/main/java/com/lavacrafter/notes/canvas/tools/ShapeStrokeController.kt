@@ -46,6 +46,7 @@ internal class ShapeStrokeController(
     private val noteId: Long,
     private val state: CanvasUiState,
     private val pendingShapeStrokes: MutableList<Stroke>,
+    private val pendingShapeBranchIds: MutableMap<Int, String>,
     private val drawingData: DrawingData,
     private val strokeManager: StrokeManager,
     private val historyController: CanvasHistoryController,
@@ -53,7 +54,7 @@ internal class ShapeStrokeController(
     private val shapeRecognitionScope: CoroutineScope,
     private val selectedShapeModeProvider: () -> ShapeToolMode,
     private val noteContentFileStoreProvider: () -> NoteContentFileStore?,
-    private val commitFinishedStroke: (Stroke) -> Unit,
+    private val commitFinishedStroke: (Stroke, String) -> Unit,
 ) {
     fun regularizeShapeStrokes(strokes: List<Stroke>, mode: ShapeToolMode): RegularizedShapeStroke? {
         val firstStroke = strokes.firstOrNull() ?: return null
@@ -83,10 +84,13 @@ internal class ShapeStrokeController(
         }
 
         val strokesToRecognize = pendingShapeStrokes.toList()
+        val capturedBranchId = pendingShapeBranchIds[strokesToRecognize.first().id]
+            ?: return
         val mode = state.pendingShapeMode ?: selectedShapeModeProvider()
         state.pendingShapeRecognitionJob?.cancel()
         state.pendingShapeRecognitionJob = null
         pendingShapeStrokes.clear()
+        strokesToRecognize.forEach { pendingShapeBranchIds.remove(it.id) }
         state.pendingShapeMode = null
         state.pendingShapeBrush = null
         state.pendingShapePageIndex = null
@@ -108,7 +112,7 @@ internal class ShapeStrokeController(
                 reason = "shape-source-strokes-removed",
                 invalidationScope = HistoryInvalidationScope.strokesRemoved(strokesToRecognize),
             )
-            commitFinishedStroke(recognizedStroke)
+            commitFinishedStroke(recognizedStroke, capturedBranchId)
         } else {
             historyRedrawScheduler.requestRedraw(
                 reason = "shape-recognition-failed",
@@ -125,14 +129,19 @@ internal class ShapeStrokeController(
         }
     }
 
-    fun queueStroke(stroke: Stroke) {
+    fun queueStroke(stroke: Stroke, branchId: String) {
         if (stroke.brush.type != ToolType.SHAPES) {
-            commitFinishedStroke(stroke)
+            commitFinishedStroke(stroke, branchId)
             return
         }
         if (
             pendingShapeStrokes.isNotEmpty() &&
-            (state.pendingShapeMode != selectedShapeModeProvider() || state.pendingShapeBrush != stroke.brush || state.pendingShapePageIndex != stroke.pageIndex)
+            (
+                state.pendingShapeMode != selectedShapeModeProvider() ||
+                    state.pendingShapeBrush != stroke.brush ||
+                    state.pendingShapePageIndex != stroke.pageIndex ||
+                    pendingShapeBranchIds[pendingShapeStrokes.first().id] != branchId
+            )
         ) {
             flush("shape-context-changed")
         }
@@ -141,6 +150,7 @@ internal class ShapeStrokeController(
         state.pendingShapeBrush = stroke.brush
         state.pendingShapePageIndex = stroke.pageIndex
         pendingShapeStrokes.add(stroke)
+        pendingShapeBranchIds[stroke.id] = branchId
         synchronized(drawingData.lock) {
             drawingData.strokes.add(stroke)
         }

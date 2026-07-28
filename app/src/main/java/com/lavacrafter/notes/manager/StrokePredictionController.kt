@@ -17,7 +17,6 @@ limitations under the License.
 
 
 import android.view.MotionEvent
-import android.view.InputDevice
 import androidx.input.motionprediction.common.Configuration
 import androidx.input.motionprediction.kalman.MultiPointerPredictor
 import java.util.Locale
@@ -92,13 +91,15 @@ fun resolveStrokePredictionProfile(
 }
 
 fun isSamsungSpenLike(event: MotionEvent): Boolean {
-    val deviceName = event.device?.name?.lowercase(Locale.ROOT).orEmpty()
-    if (deviceName.contains("s pen") || deviceName.contains("spen") || deviceName.contains("samsung")) {
-        return true
-    }
+    return isSamsungSpenDeviceName(event.device?.name)
+}
 
-    val toolType = event.getToolType(event.actionIndex)
-    return toolType == MotionEvent.TOOL_TYPE_STYLUS || event.isFromSource(InputDevice.SOURCE_STYLUS)
+internal fun isSamsungSpenDeviceName(deviceName: String?): Boolean {
+    val normalizedName = deviceName?.lowercase(Locale.ROOT).orEmpty()
+    return normalizedName.contains("s pen") ||
+        normalizedName.contains("spen") ||
+        normalizedName.contains("sec_e-pen") ||
+        normalizedName.contains("sec e-pen")
 }
 
 class StrokePredictionSession(profile: StrokePredictionProfile) {

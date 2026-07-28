@@ -3,6 +3,8 @@ package com.lavacrafter.notes.canvas
 import android.graphics.Color
 import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.data.BranchNoteMutation
+import androidx.ink.authoring.InProgressStrokeId
+import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteLoadResult
@@ -15,8 +17,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -90,9 +95,91 @@ class CanvasPersistenceControllerTest {
         assertTrue(repository.appendMutationCalls.single().single().stroke?.id == 7)
     }
 
+    @Test
+    fun compactNowWaitsForAndroidxCompletionWithoutForcingFallbackGeometry() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val repository = RecordingDocumentSource()
+        val completionTracker = AndroidxInkCompletionTracker()
+        val inkId = InProgressStrokeId()
+        var activeStrokeId: Int? = 42
+        val controller = CanvasPersistenceController(
+            noteId = 1L,
+            persistenceScope = CoroutineScope(Dispatchers.Unconfined + Job()),
+            contentRepository = repository,
+            onPreviewPathUpdated = {},
+            currentBranchId = { "main" },
+            currentActiveStrokeId = { activeStrokeId },
+            snapshotCurrentStrokes = { emptyList() },
+            completionTracker = completionTracker,
+            callbackDispatcher = dispatcher,
+            clock = dispatcher::currentTimeMillis,
+        )
+        completionTracker.markActive(inkId, 42)
+        controller.setPendingOperationCount(1)
+
+        val job = controller.compactNow()
+
+        assertNotNull(job)
+        assertTrue(repository.compactCalls.isEmpty())
+
+        activeStrokeId = null
+        completionTracker.complete(inkId)
+        runBlocking { job?.join() }
+
+        assertEquals(1, repository.compactCalls.size)
+    }
+
+    @Test
+    fun pageMutationWaitsForAndroidxCompletionBarrier() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val tracker = AndroidxInkCompletionTracker()
+        val inkId = InProgressStrokeId()
+        val controller = controller(
+            contentRepository = RecordingDocumentSource(),
+            callbackDispatcher = dispatcher,
+            completionTracker = tracker,
+        )
+        var mutationRan = false
+        tracker.markAwaitingFinishedStroke(inkId, 42)
+
+        val job = controller.persistChangesAfterAndroidxInkCompletion("page mutation") {
+            mutationRan = true
+        }
+
+        assertFalse(mutationRan)
+        tracker.complete(inkId)
+        runBlocking { job.join() }
+        assertTrue(mutationRan)
+    }
+
+    @Test
+    fun branchFlushWaitsForAndroidxCompletionBarrier() {
+        val dispatcher = FakePersistenceCallbackDispatcher()
+        val tracker = AndroidxInkCompletionTracker()
+        val inkId = InProgressStrokeId()
+        val controller = controller(
+            contentRepository = RecordingDocumentSource(),
+            callbackDispatcher = dispatcher,
+            completionTracker = tracker,
+        )
+        var flushCompleted = false
+        tracker.markAwaitingHistoryVisibility(inkId, 42)
+
+        val job = CoroutineScope(Dispatchers.Unconfined + Job()).launch {
+            controller.flushForBranchMutation()
+            flushCompleted = true
+        }
+
+        assertFalse(flushCompleted)
+        tracker.complete(inkId)
+        runBlocking { job.join() }
+        assertTrue(flushCompleted)
+    }
+
     private fun controller(
         contentRepository: DocumentSource,
         callbackDispatcher: FakePersistenceCallbackDispatcher,
+        completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
     ): CanvasPersistenceController {
         return CanvasPersistenceController(
             noteId = 1L,
@@ -101,8 +188,8 @@ class CanvasPersistenceControllerTest {
             onPreviewPathUpdated = {},
             currentBranchId = { "main" },
             currentActiveStrokeId = { null },
-            finishActiveStrokeForCompaction = { null },
             snapshotCurrentStrokes = { emptyList() },
+            completionTracker = completionTracker,
             callbackDispatcher = callbackDispatcher,
             clock = callbackDispatcher::currentTimeMillis,
         )

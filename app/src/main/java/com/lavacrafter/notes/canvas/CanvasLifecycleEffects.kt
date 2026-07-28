@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
+import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.math.CanvasMathOverlayBridge
 import com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator
@@ -49,10 +50,12 @@ internal fun CanvasHistoryRuntimeEffect(
 internal fun CanvasStrokeSessionReferenceEffect(
     strokeSessionRef: AtomicReference<CanvasStrokeSession?>,
     strokeSession: CanvasStrokeSession,
+    inProgressInkViewProvider: () -> InProgressStrokesView?,
 ) {
     DisposableEffect(strokeSession) {
         strokeSessionRef.set(strokeSession)
         onDispose {
+            strokeSession.discardPendingAndroidxInkCompletion(inProgressInkViewProvider())
             if (strokeSessionRef.get() === strokeSession) {
                 strokeSessionRef.set(null)
             }
