@@ -305,6 +305,12 @@ class TiledInkHistoryRenderer(
         val snapshotsByKey: Map<TileKey, TileSnapshot>,
     )
 
+    /** Revision-only proof that the current presentation is safe to hold for one pure append. */
+    private data class HistoryTileAppendPresentationLatch(
+        val baseContentRevision: Long,
+        val targetContentRevision: Long,
+    )
+
     private val resolvedScratchPoolMaxSizeBytes = scratchPoolMaxSizeBytes
         ?.coerceAtLeast(1)
         ?: resolveScratchPoolMaxSizeBytes(maxCacheSizeKb)
@@ -332,6 +338,10 @@ class TiledInkHistoryRenderer(
     }
     private val displayQualityPolicy = HistoryTileDisplayQualityPolicy()
     private val tilePresentationState = HistoryTilePresentationState<TileKey, TileSnapshot>()
+    // A cache replacement may remove a bitmap that the atomic presentation barrier is still
+    // drawing. Detached ownership bridges that gap until the presentation no longer protects it.
+    private val detachedPresentationBitmaps = IdentityHashMap<Bitmap, Boolean>()
+    private var historyTileAppendPresentationLatch: HistoryTileAppendPresentationLatch? = null
     private val retiredDisplayBitmaps = RetiredDisplayBitmapQueue()
     private var cacheValueInteractionHint = HistoryPrefetchInteractionHint.Idle
     private var activeProtectedDisplayBitmapRefs: IdentityHashMap<Bitmap, Int>? = null
@@ -409,10 +419,42 @@ class TiledInkHistoryRenderer(
             }
         }
         if (oldEntry.snapshot.bitmap !== newEntry?.snapshot?.bitmap && !oldEntry.snapshot.bitmap.isRecycled) {
-            recycleDisplayBitmap(
-                bitmap = oldEntry.snapshot.bitmap,
-                reason = "cacheEntryRemoved evicted=$evicted reason=$reason tier=${oldEntry.tier.label} key=${tileKeySummary(key)} oldRevision=${oldEntry.snapshot.contentRevision}",
-            )
+            val releaseReason = "cacheEntryRemoved evicted=$evicted reason=$reason tier=${oldEntry.tier.label} key=${tileKeySummary(key)} oldRevision=${oldEntry.snapshot.contentRevision}"
+            if (isPresentationSnapshotProtected(oldEntry.snapshot)) {
+                detachPresentationBitmap(oldEntry.snapshot.bitmap, releaseReason)
+            } else {
+                recycleDisplayBitmap(bitmap = oldEntry.snapshot.bitmap, reason = releaseReason)
+            }
+        }
+    }
+
+    private fun detachPresentationBitmap(bitmap: Bitmap, reason: String) {
+        if (bitmap.isRecycled || detachedPresentationBitmaps.put(bitmap, true) != null) return
+        historyTileExperimentLog {
+            "historyTileDetachedPresentationBitmap: action=retain reason=$reason bitmap=${bitmapSummary(bitmap)} bitmapFp=${bitmapFingerprint(bitmap)} detachedCount=${detachedPresentationBitmaps.size}"
+        }
+    }
+
+    /** Releases only cache-detached bitmaps that neither the current nor pending presentation owns. */
+    private fun releaseUnprotectedDetachedPresentationBitmaps(reason: String) {
+        val iterator = detachedPresentationBitmaps.keys.iterator()
+        var releasedCount = 0
+        while (iterator.hasNext()) {
+            val bitmap = iterator.next()
+            if (isPresentationBitmapProtected(bitmap)) continue
+            iterator.remove()
+            if (!bitmap.isRecycled) {
+                recycleDisplayBitmap(
+                    bitmap = bitmap,
+                    reason = "detachedPresentationReleased trigger=$reason",
+                )
+                releasedCount += 1
+            }
+        }
+        if (releasedCount > 0) {
+            historyTileExperimentLog {
+                "historyTileDetachedPresentationBitmap: action=release trigger=$reason released=$releasedCount remaining=${detachedPresentationBitmaps.size}"
+            }
         }
     }
 
@@ -482,7 +524,11 @@ class TiledInkHistoryRenderer(
     }
 
     private fun isPresentationSnapshotProtected(snapshot: TileSnapshot): Boolean {
-        return tilePresentationState.protectedSnapshots().any { it.bitmap === snapshot.bitmap }
+        return isPresentationBitmapProtected(snapshot.bitmap)
+    }
+
+    private fun isPresentationBitmapProtected(bitmap: Bitmap): Boolean {
+        return tilePresentationState.protectedSnapshots().any { it.bitmap === bitmap }
     }
 
     private fun isVisibleHighEntryProtected(
@@ -692,7 +738,8 @@ class TiledInkHistoryRenderer(
         // of viewport interaction state. It owns fully covered tiles before normal presentation
         // can expose a transparent hole.
         val reusableCoverageActive = requiredVisibleInkTiles.isNotEmpty() &&
-            !allRequiredTargetExactAlreadyCached
+            !allRequiredTargetExactAlreadyCached &&
+            state.historyTileAppendMutation == null
         val reusableCoveragePlan = if (reusableCoverageActive) {
             drawReusableCoverageCachedTiles(
                 canvas = canvas,
@@ -817,9 +864,10 @@ class TiledInkHistoryRenderer(
             }
             // A reusable composition may own the current pixels, but its target exact snapshot
             // still belongs to this request's atomic candidate set.
-            currentExactTileSnapshot(renderState, tile, documentBounds, scaleBucket)?.let { snapshot ->
-                exactSnapshotsByTile[presentationTileKey(renderState, tile, documentBounds, scaleBucket)] = snapshot
-            }
+            currentExactTileSnapshot(renderState, tile, documentBounds, scaleBucket)
+                ?.let { snapshot ->
+                    exactSnapshotsByTile[presentationTileKey(renderState, tile, documentBounds, scaleBucket)] = snapshot
+                }
             if (reusableCoverageCoveredTile) {
                 if (reusableCoverageWithQualityDebtTile) {
                     diagnostics.nonExactTileCount += 1
@@ -899,8 +947,9 @@ class TiledInkHistoryRenderer(
             }
             val presentationCandidate = higherQualifiedSnapshot ?: obtained.snapshot
             coverageSnapshotsByTile[tileKey] = presentationCandidate
-            if (obtained.currentForRequestedKey || higherQualifiedSnapshot != null ||
-                presentationCandidate.scaleBucket + 0.0001f >= scaleBucket
+            if ((obtained.currentForRequestedKey || higherQualifiedSnapshot != null ||
+                    presentationCandidate.scaleBucket + 0.0001f >= scaleBucket) &&
+                isSnapshotCurrentForReuse(renderState, presentationCandidate)
             ) {
                 // A current snapshot at higher density is a valid exact replacement for the
                 // target tile even when its cache key was built for a finer bucket.
@@ -2194,6 +2243,9 @@ class TiledInkHistoryRenderer(
 
     override fun clearCache() {
         cancelPrefetch("clearCache")
+        clearAppendPresentationLatch(reason = "cacheClear")
+        tilePresentationState.clear()
+        releaseUnprotectedDetachedPresentationBitmaps(reason = "clearCache")
         currentVisibleProtectionSet = null
         previousVisibleProtectionSet = null
         currentScaleCoverageProtectionSet = null
@@ -2220,6 +2272,9 @@ class TiledInkHistoryRenderer(
             ComponentCallbacks2.TRIM_MEMORY_MODERATE,
             ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
             ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                clearAppendPresentationLatch(reason = "trimMemoryProcessSurvival")
+                tilePresentationState.clear()
+                releaseUnprotectedDetachedPresentationBitmaps(reason = "trimMemoryProcessSurvival")
                 cache.evictAll(reason = "trimMemoryProcessSurvival")
                 currentVisibleProtectionSet = null
                 previousVisibleProtectionSet = null
@@ -2253,6 +2308,7 @@ class TiledInkHistoryRenderer(
                     trigger = "trimMemoryRunning-afterTrim",
                     minRenderFrameAge = LOW_MEMORY_RETIRED_DISPLAY_BITMAP_MIN_RENDER_FRAME_AGE,
                 )
+                releaseUnprotectedDetachedPresentationBitmaps(reason = "trimMemoryRunning")
             }
         }
         historyTileExperimentLog {
@@ -2604,7 +2660,7 @@ class TiledInkHistoryRenderer(
             ) {
                 return@mapNotNull null
             }
-            if (!isSnapshotCurrentForReuse(state, snapshot)) {
+            if (!isSnapshotCurrentForReuse(state, snapshot) || requiresAppendRevisionUpgrade(state, snapshot)) {
                 rejectedStaleSnapshot = true
                 return@mapNotNull null
             }
@@ -2614,8 +2670,6 @@ class TiledInkHistoryRenderer(
             HistoryTileDisplayQualityPolicy.Candidate(
                 value = snapshot,
                 scaleBucket = snapshot.scaleBucket,
-                // No stale append-composite candidate is exposed here: the renderer does not
-                // currently receive proof that the realtime/handoff layer still owns the stroke.
                 currentForTile = true,
             )
         }
@@ -2764,6 +2818,9 @@ class TiledInkHistoryRenderer(
         if (snapshot.bitmap.isRecycled || snapshot.reuseContextKey != tileReuseContextKey(state, tile.documentRect)) {
             return false
         }
+        if (requiresAppendRevisionUpgrade(state, snapshot)) {
+            return false
+        }
         val invalidation = state.historyTileInvalidation
         return if (invalidation != null) {
             !invalidation.isTileDirty(
@@ -2775,7 +2832,8 @@ class TiledInkHistoryRenderer(
                 snapshotContentRevision = snapshot.contentRevision,
             )
         } else {
-            snapshot.contentRevision == state.contentRevision
+            snapshot.contentRevision == state.contentRevision ||
+                snapshot.contentRevision == appendPresentationTransition(state)?.baseContentRevision
         }
     }
 
@@ -3506,6 +3564,166 @@ class TiledInkHistoryRenderer(
         }
     }
 
+    /**
+     * A pure append upgrades only dirty base-revision tiles. Without invalidation data, appended
+     * strokes are matched against the snapshot's page and render document rect.
+     */
+    private fun requiresAppendRevisionUpgrade(
+        state: InkHistoryRenderState,
+        snapshot: TileSnapshot,
+    ): Boolean {
+        val transition = appendPresentationTransition(state) ?: return false
+        if (snapshot.contentRevision != transition.baseContentRevision) return false
+        val invalidation = state.historyTileInvalidation
+        if (invalidation != null) {
+            return invalidation.isTileDirty(
+                pageId = snapshot.pageId,
+                tileX = snapshot.tileX,
+                tileY = snapshot.tileY,
+                tileDocumentRect = snapshot.coreDocumentRect,
+                scaleBucket = snapshot.scaleBucket,
+                snapshotContentRevision = snapshot.contentRevision,
+            )
+        }
+        val appendMutation = state.historyTileAppendMutation ?: return true
+        return appendMutation.addedStrokes.any { stroke ->
+            strokeMatchesSnapshotPage(state, stroke, snapshot) &&
+                strokeIntersectsTile(stroke, snapshot.renderDocumentRect, resolvePageRect(state, stroke))
+        }
+    }
+
+    private fun strokeMatchesSnapshotPage(
+        state: InkHistoryRenderState,
+        stroke: Stroke,
+        snapshot: TileSnapshot,
+    ): Boolean {
+        val pageLayout = state.pageLayout ?: return snapshot.pageId == 0L && stroke.pageIndex == 0
+        return if (stroke.pageId != 0L) {
+            stroke.pageId == snapshot.pageId
+        } else {
+            pageLayout.pageSpecById(snapshot.pageId)?.index == stroke.pageIndex
+        }
+    }
+
+    private fun canRetainAppendPresentation(
+        state: InkHistoryRenderState,
+        snapshot: TileSnapshot,
+    ): Boolean = appendPresentationSnapshotRejectionReason(state, snapshot) == null
+
+    /**
+     * The append handoff is deliberately narrower than normal cache reuse: it may expose only
+     * the proven base revision for the active pure-append transition, with unchanged tile-reuse
+     * geometry. Scene generation normally advances with a document mutation, so it is not a
+     * rejection condition here. The caller may keep it until target-revision exact tiles commit.
+     */
+    private fun appendPresentationSnapshotRejectionReason(
+        state: InkHistoryRenderState,
+        snapshot: TileSnapshot,
+    ): String? {
+        val transition = appendPresentationTransition(state) ?: return "appendTransitionMissing"
+        return when {
+            snapshot.contentRevision != transition.baseContentRevision ->
+                "baseRevisionMismatch(snapshot=${snapshot.contentRevision},base=${transition.baseContentRevision})"
+            snapshot.bitmap.isRecycled -> "recycledBitmap"
+            snapshot.reuseContextKey != tileReuseContextKey(state, snapshot.coreDocumentRect) ->
+                "reuseContextOrGeometryMismatch"
+            !displayQualityPolicy.isVisibleDensityQualified(
+                snapshot.scaleBucket,
+                state.viewportTransform.safeScale,
+            ) -> "visibleQualityMismatch(snapshotScale=${snapshot.scaleBucket},viewportScale=${state.viewportTransform.safeScale})"
+            else -> null
+        }
+    }
+
+    private fun appendPresentationRetentionRejectionReason(
+        state: InkHistoryRenderState,
+        scaleBucket: Float,
+        requiredTileKeys: Set<TileKey>,
+    ): String? {
+        val transition = appendPresentationTransition(state) ?: return "appendTransitionMissing"
+        val currentKey = tilePresentationState.currentKey() ?: return "noCommittedPresentation"
+        val currentSnapshots = tilePresentationState.currentSnapshots()
+        return when {
+            currentKey.contentRevision != transition.baseContentRevision ->
+                "presentationBaseRevisionMismatch(presentation=${currentKey.contentRevision},base=${transition.baseContentRevision})"
+            currentKey.scaleBucketBits != scaleBucket.toBits() ->
+                "presentationScaleMismatch(presentationBits=${currentKey.scaleBucketBits},targetBits=${scaleBucket.toBits()})"
+            !currentSnapshots.keys.containsAll(requiredTileKeys) ->
+                "presentationGeometryMismatch(missingRequired=${requiredTileKeys.count { it !in currentSnapshots }})"
+            else -> currentSnapshots.values
+                .mapNotNull { snapshot -> appendPresentationSnapshotRejectionReason(state, snapshot) }
+                .firstOrNull()
+        }
+    }
+
+    private fun appendPresentationTransition(state: InkHistoryRenderState): HistoryTileAppendPresentationLatch? {
+        val incoming = state.historyTileAppendMutation
+        if (incoming != null &&
+            incoming.targetContentRevision == state.contentRevision &&
+            incoming.baseContentRevision < incoming.targetContentRevision
+        ) {
+            return HistoryTileAppendPresentationLatch(
+                baseContentRevision = incoming.baseContentRevision,
+                targetContentRevision = incoming.targetContentRevision,
+            )
+        }
+        return historyTileAppendPresentationLatch?.takeIf { latch ->
+            incoming == null && latch.targetContentRevision == state.contentRevision
+        }
+    }
+
+    private fun synchronizeAppendPresentationLatch(state: InkHistoryRenderState) {
+        val latch = historyTileAppendPresentationLatch ?: return
+        val incoming = state.historyTileAppendMutation
+        val reason = when {
+            state.contentRevision != latch.targetContentRevision ->
+                "targetRevisionMismatch(target=${latch.targetContentRevision},state=${state.contentRevision})"
+            incoming != null &&
+                (incoming.baseContentRevision != latch.baseContentRevision ||
+                    incoming.targetContentRevision != latch.targetContentRevision) ->
+                "atomicTargetReplacement(base=${incoming.baseContentRevision},target=${incoming.targetContentRevision})"
+            else -> null
+        }
+        if (reason != null) clearAppendPresentationLatch(reason, state)
+    }
+
+    private fun acquireAppendPresentationLatchIfSafe(
+        state: InkHistoryRenderState,
+        scaleBucket: Float,
+        requiredTileKeys: Set<TileKey>,
+        selection: HistoryTilePresentationState.Selection<TileKey, TileSnapshot>,
+    ) {
+        val incoming = state.historyTileAppendMutation ?: return
+        if (historyTileAppendPresentationLatch != null ||
+            incoming.targetContentRevision != state.contentRevision ||
+            incoming.baseContentRevision >= incoming.targetContentRevision ||
+            !selection.transitionHoldActive ||
+            appendPresentationRetentionRejectionReason(state, scaleBucket, requiredTileKeys) != null
+        ) return
+        historyTileAppendPresentationLatch = HistoryTileAppendPresentationLatch(
+            baseContentRevision = incoming.baseContentRevision,
+            targetContentRevision = incoming.targetContentRevision,
+        )
+        historyTileExperimentLog {
+            "historyTileAppendPresentationLatch: action=acquire frame=${state.historyFrameId} " +
+                "base=${incoming.baseContentRevision} target=${incoming.targetContentRevision} " +
+                "snapshots=${selection.snapshotsByTile.size} required=${requiredTileKeys.size}"
+        }
+    }
+
+    private fun clearAppendPresentationLatch(
+        reason: String,
+        state: InkHistoryRenderState? = null,
+    ) {
+        val latch = historyTileAppendPresentationLatch ?: return
+        historyTileAppendPresentationLatch = null
+        historyTileExperimentLog {
+            "historyTileAppendPresentationLatch: action=clear reason=$reason " +
+                "frame=${state?.historyFrameId ?: "none"} base=${latch.baseContentRevision} " +
+                "target=${latch.targetContentRevision} stateRevision=${state?.contentRevision ?: "none"}"
+        }
+    }
+
     private fun captureProtectedRenderPassSnapshots(
         state: InkHistoryRenderState,
         visibleTiles: List<HistoryRenderTile>,
@@ -3579,22 +3797,44 @@ class TiledInkHistoryRenderer(
             retainCurrentForTransition = canRetainPresentationForTransition(
                 state = state,
                 scaleBucket = scaleBucket,
+                requiredTileKeys = requiredTileKeys,
             ),
         )
+        releaseUnprotectedDetachedPresentationBitmaps(reason = "presentationSelection")
         historyTileExperimentLog {
             "historyTilePresentationCommit: frame=${state.historyFrameId} generation=${selection.generation} mode=${selection.mode} barrier=${selection.barrierActive} required=${requiredTileKeys.size} currentRequired=${selection.currentCoverageComplete} committed=${selection.snapshotsByTile.size} presentationDrawn=deferred reuseFullyCovered=deferred composedCovered=deferred exactCandidates=${exactSnapshots.size} currentCoverageComplete=${selection.currentCoverageComplete} pendingExactComplete=${selection.pendingExactComplete}"
+        }
+        acquireAppendPresentationLatchIfSafe(state, scaleBucket, requiredTileKeys, selection)
+        if (selection.replacementCommittedThisCall &&
+            tilePresentationState.currentKey()?.contentRevision == historyTileAppendPresentationLatch?.targetContentRevision
+        ) {
+            clearAppendPresentationLatch(reason = "atomicTargetReplacement", state = state)
         }
         return selection
     }
 
     private fun invalidatePresentationFor(state: InkHistoryRenderState) {
+        synchronizeAppendPresentationLatch(state)
         // Viewport, signature, and scale changes are target-request changes, not destructive
         // invalidations. Keep their display composition protected until select() atomically
         // replaces it; only content/scene/recycled invalidity may clear it before collection.
+        val appendRetentionRejections = if (appendPresentationTransition(state) != null) {
+            tilePresentationState.currentSnapshots().values
+                .mapNotNull { snapshot -> appendPresentationSnapshotRejectionReason(state, snapshot) }
+                .distinct()
+        } else {
+            emptyList()
+        }
         if (tilePresentationState.invalidateIf { snapshot ->
-                !snapshot.bitmap.isRecycled && isSnapshotCurrentForReuse(state, snapshot)
+                !snapshot.bitmap.isRecycled &&
+                    (isSnapshotCurrentForReuse(state, snapshot) || canRetainAppendPresentation(state, snapshot))
             }
         ) {
+            releaseUnprotectedDetachedPresentationBitmaps(reason = "presentationDestructiveInvalidation")
+            clearAppendPresentationLatch(
+                reason = appendRetentionRejections.ifEmpty { listOf("destructiveInvalidation") }.joinToString(),
+                state = state,
+            )
             synchronized(cache) {
                 recordCacheTrimResult(
                     cache.trimToSize(cache.maxSize(), reason = "presentationDestructiveInvalidation"),
@@ -3619,6 +3859,7 @@ class TiledInkHistoryRenderer(
     private fun canRetainPresentationForTransition(
         state: InkHistoryRenderState,
         scaleBucket: Float,
+        requiredTileKeys: Set<TileKey>,
     ): Boolean {
         val currentKey = tilePresentationState.currentKey() ?: return false
         val qualified = hasQualifiedRetainedPresentation(state, state.viewportTransform.safeScale)
@@ -3628,7 +3869,26 @@ class TiledInkHistoryRenderer(
             currentKey.scaleBucketBits == scaleBucket.toBits()
         // Immediate catch-up begins after interaction state and render-scale identity can change.
         // The retained composition is reused geometrically, so matching tile keys are not needed.
-        return qualified && (cacheOnlyPan || state.immediateViewportCatchUp)
+        val appendRejectionReason = appendPresentationRetentionRejectionReason(
+            state = state,
+            scaleBucket = scaleBucket,
+            requiredTileKeys = requiredTileKeys,
+        )
+        val appendTransition = appendPresentationTransition(state) != null && appendRejectionReason == null
+        if (appendPresentationTransition(state) != null && appendRejectionReason != null) {
+            historyTileExperimentLog {
+                "historyTileAppendPresentationLatch: action=reject frame=${state.historyFrameId} " +
+                    "reason=$appendRejectionReason currentKey=$currentKey targetScaleBucket=$scaleBucket " +
+                    "required=${requiredTileKeys.size} currentSnapshots=${tilePresentationState.currentSnapshots().size} " +
+                    "stateRevision=${state.contentRevision} transition=${appendPresentationTransition(state)}"
+            }
+            clearAppendPresentationLatch(appendRejectionReason, state)
+        }
+        // The append transition has independently proved that every retained snapshot is from
+        // the append base revision, has compatible geometry, and meets visible quality. Do not
+        // gate it on normal reuse qualification: a document mutation advances scene generation
+        // and may otherwise turn this content-safe hold into an empty frame.
+        return appendTransition || (qualified && (cacheOnlyPan || state.immediateViewportCatchUp))
     }
 
     private fun viewportPresentationSignature(state: InkHistoryRenderState): Int {
@@ -4056,6 +4316,9 @@ class TiledInkHistoryRenderer(
         ) {
             return false
         }
+        if (requiresAppendRevisionUpgrade(state, snapshot)) {
+            return false
+        }
         val invalidation = state.historyTileInvalidation
         return if (invalidation != null) {
             !invalidation.isTileDirty(
@@ -4067,7 +4330,8 @@ class TiledInkHistoryRenderer(
                 snapshotContentRevision = snapshot.contentRevision,
             )
         } else {
-            snapshot.contentRevision == state.contentRevision
+            snapshot.contentRevision == state.contentRevision ||
+                snapshot.contentRevision == appendPresentationTransition(state)?.baseContentRevision
         }
     }
 
@@ -4310,13 +4574,16 @@ class TiledInkHistoryRenderer(
             !snapshot.bitmap.isRecycled &&
                 snapshot.reuseContextKey == reuseContextKey &&
                 RectF.intersects(snapshot.coreDocumentRect, visibleDocumentRect) &&
-                isSnapshotCurrentForReuse(state, snapshot)
+                isSnapshotCurrentForReuse(state, snapshot) &&
+                !requiresAppendRevisionUpgrade(state, snapshot)
         }
         val relevantSnapshots = retainedRelevantSnapshots + cachedRelevantSnapshots.filter { cached ->
             retainedRelevantSnapshots.none { retained -> retained.bitmap === cached.bitmap }
         }
         val reusableCandidates = relevantSnapshots.mapNotNull { snapshot ->
-                if (!isSnapshotCurrentForReuse(state, snapshot)) return@mapNotNull null
+                if (!isSnapshotCurrentForReuse(state, snapshot) ||
+                    requiresAppendRevisionUpgrade(state, snapshot)
+                ) return@mapNotNull null
                 HistoryTileDisplayQualityPolicy.Candidate(
                     value = snapshot,
                     scaleBucket = snapshot.scaleBucket,
@@ -4644,6 +4911,29 @@ class TiledInkHistoryRenderer(
 
     internal fun retiredDisplayBitmapCountForTest(): Int {
         return retiredDisplayBitmaps.size
+    }
+
+    internal fun detachedPresentationBitmapCountForTest(): Int {
+        return detachedPresentationBitmaps.size
+    }
+
+    /** Exercises the cache-replacement ownership path with a currently presented snapshot. */
+    internal fun replaceProtectedPresentationBitmapForTest(): Bitmap? {
+        val (key, snapshot) = tilePresentationState.currentSnapshots().entries.firstOrNull { (key, snapshot) ->
+            synchronized(cache) { cache.get(key)?.bitmap === snapshot.bitmap }
+        } ?: return null
+        val replacement = snapshot.bitmap.copy(
+            snapshot.bitmap.config ?: Bitmap.Config.ARGB_8888,
+            snapshot.bitmap.isMutable,
+        )
+        synchronized(cache) {
+            cache.put(
+                key = key,
+                snapshot = snapshot.copy(bitmap = replacement),
+                tier = HistoryPrefetchTier.CurrentPresentation,
+            )
+        }
+        return snapshot.bitmap
     }
 
     private fun cacheScaleSummary(): Map<Float, Int> {

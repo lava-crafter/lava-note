@@ -155,10 +155,14 @@ internal class CanvasStrokeController(
                 "commitFinishedStroke: stored strokeId=${stroke.id} totalStrokes=${drawingData.strokes.size} contentRevision=${drawingData.contentRevision}"
             )
         }
+        val invalidationScope = HistoryInvalidationScope.strokeAdded(stroke)
+        // Register the append mutation before Compose can request a history draw for the new
+        // content revision. The actual redraw remains input-idle deferred.
+        historyRedrawScheduler.recordInvalidation(invalidationScope)
         onCommittedContentChanged()
         historyRedrawScheduler.requestRedrawAfterInputIdle(
             reason = "stroke-committed",
-            invalidationScope = HistoryInvalidationScope.strokeAdded(stroke),
+            invalidationScope = HistoryInvalidationScope.None,
         )
         persistStrokeAdded(branchId, stroke)
     }

@@ -871,6 +871,7 @@ class HistoryCanvasViewTest {
         }
         view.applyRenderInputs(renderInputs(drawingData))
         view.layout(0, 0, 100, 100)
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", SystemClock.uptimeMillis() - 1_000L)
         val settledAt = SystemClock.uptimeMillis() - 1_000L
         setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", settledAt)
         setPrivateLong(view, "lastViewportSettledUptimeMs", settledAt)
@@ -897,17 +898,72 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun appendTileMutationDisabledByDefaultBuildFlag() {
+    fun appendTileMutationIsCreatedForPureStrokeAddition() {
         val view = testHistoryCanvasView()
         setPrivateField(
             target = view,
             fieldName = "pendingHistoryInvalidationScope",
             value = HistoryInvalidationScope.strokeAdded(testStroke(id = 7, bounds = RectF(0f, 0f, 10f, 10f))),
         )
+        setPrivateField(
+            target = view,
+            fieldName = "pendingHistoryInvalidationBaseContentRevision",
+            value = 0L,
+        )
 
         val mutation = invokePrivateWithResult<Any?>(view, "resolveHistoryTileAppendMutation", Long::class.javaPrimitiveType!!, 1L)
 
-        assertNull(mutation)
+        assertTrue(mutation != null)
+    }
+
+    @Test
+    fun appendTileMutationSurvivesDeferredRedrawsAndClearsAfterExactCoverage() {
+        val historyRenderer = ExactMissHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        val drawingData = DrawingData().apply {
+            strokes += testStroke(id = 8, bounds = RectF(0f, 0f, 10f, 10f))
+        }
+        view.applyRenderInputs(renderInputs(drawingData))
+        view.layout(0, 0, 100, 100)
+        setPrivateField(
+            target = view,
+            fieldName = "pendingHistoryInvalidationScope",
+            value = HistoryInvalidationScope.strokeAdded(testStroke(id = 9, bounds = RectF(10f, 10f, 20f, 20f))),
+        )
+        setPrivateField(
+            target = view,
+            fieldName = "pendingHistoryInvalidationBaseContentRevision",
+            value = drawingData.contentRevision - 1,
+        )
+
+        invokePrivate(
+            view,
+            "onDraw",
+            Canvas::class.java,
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+        )
+        invokePrivate(
+            view,
+            "onDraw",
+            Canvas::class.java,
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+        )
+
+        assertEquals(2, historyRenderer.states.size)
+        assertTrue(historyRenderer.states.all { it.historyTileAppendMutation != null })
+
+        historyRenderer.reportExactCoverage = true
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", SystemClock.uptimeMillis() - 1_000L)
+        invokePrivate(
+            view,
+            "onDraw",
+            Canvas::class.java,
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+        )
+
+        assertNull(
+            invokePrivateWithResult<Any?>(view, "resolveHistoryTileAppendMutation", Long::class.javaPrimitiveType!!, drawingData.contentRevision),
+        )
     }
 
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
@@ -1091,6 +1147,37 @@ class HistoryCanvasViewTest {
 
         override fun cancelPrefetch(reason: String) {
             cancelReasons += reason
+        }
+    }
+
+    private class ExactMissHistoryRenderer : InkHistoryRenderer {
+        val states = mutableListOf<InkHistoryRenderState>()
+        var reportExactCoverage = false
+
+        override fun render(
+            canvas: Canvas,
+            state: InkHistoryRenderState,
+            strokeDrawer: ((androidx.ink.strokes.Stroke) -> Unit)?,
+        ) {
+            states += state
+            state.onHistoryTileFrameDiagnostics?.invoke(
+                HistoryTileFrameDiagnostics(
+                    frameId = state.historyFrameId,
+                    visibleTileCount = 1,
+                    visibleTileRange = "0,0",
+                    renderedCurrentCount = 0,
+                    exactHitCount = if (reportExactCoverage) 1 else 0,
+                    cacheMissSkipCount = if (reportExactCoverage) 0 else 1,
+                    staleResultCount = 0,
+                    skippedTileCount = if (reportExactCoverage) 0 else 1,
+                    staleTileCount = 0,
+                    interacting = false,
+                    scaleUnsettled = false,
+                    zoomOut = false,
+                    viewportRect = state.viewportRect,
+                    visibleExactMissTileCount = if (reportExactCoverage) 0 else 1,
+                ),
+            )
         }
     }
 

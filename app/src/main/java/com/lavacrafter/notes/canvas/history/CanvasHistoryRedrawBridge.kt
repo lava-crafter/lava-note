@@ -19,6 +19,18 @@ internal class CanvasHistoryRedrawBridge(
     private var pendingReason: String? = null
     private var pendingInvalidationScope: HistoryInvalidationScope? = null
 
+    fun recordInvalidation(invalidationScope: HistoryInvalidationScope) {
+        val record: () -> Unit = {
+            historyCanvasViewProvider()?.recordHistoryInvalidation(invalidationScope)
+            Unit
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            record()
+        } else {
+            mainHandler.post(record)
+        }
+    }
+
     fun requestRedraw(
         reason: String = "unspecified",
         immediate: Boolean = false,

@@ -97,7 +97,7 @@ extensions.configure<ApplicationExtension> {
         debug {
             applicationIdSuffix = ".debug"
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
-            buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "false")
+            buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
         }
 
         release {
@@ -108,7 +108,7 @@ extensions.configure<ApplicationExtension> {
             }
 
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
-            buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "false")
+            buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
         }
     }
 }

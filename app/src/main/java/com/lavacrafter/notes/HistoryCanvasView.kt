@@ -1085,6 +1085,13 @@ class HistoryCanvasView : View {
             immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
             prefetchInteractionHint = historyPrefetchInteractionHint,
         )
+        historyRenderState.historyTileAppendMutation?.let { appendMutation ->
+            logDebug(
+                "historyAppendTransition: phase=render frame=$historyFrameId " +
+                    "baseRevision=${appendMutation.baseContentRevision} " +
+                    "targetRevision=${appendMutation.targetContentRevision}",
+            )
+        }
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
             "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting interaction=$viewportInteraction cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
@@ -1122,11 +1129,23 @@ class HistoryCanvasView : View {
             viewportScaleUnsettled = viewportScaleUnsettled,
             historyRenderScaleBucket = effectiveHistoryRenderScaleBucket,
         )
+        // Keep a pure-append mutation alive until its target tiles have exact coverage. Otherwise
+        // a redraw during the realtime cache-miss defer window loses the proof needed to retain
+        // the old presentation, and every history tile can become transparent at once.
+        val appendTransitionPending = historyRenderState.historyTileAppendMutation != null &&
+            diagnostics?.visibleExactMissTileCount?.let { it > 0 } == true
+        if (appendTransitionPending) {
+            logDebug(
+                "historyAppendTransition: phase=hold frame=$historyFrameId " +
+                    "exactMiss=${diagnostics.visibleExactMissTileCount} " +
+                    "uncovered=${diagnostics.visibleUncoveredTileCount}",
+            )
+        }
         if (canCommitHistoryInvalidationScopeAfterDraw(
                 effectiveInteracting = effectiveInteracting,
                 pdfZoomingOutActive = pdfZoomingOutActive,
                 viewportScaleUnsettled = viewportScaleUnsettled,
-            )
+            ) && !appendTransitionPending
         ) {
             pendingHistoryInvalidationScope = HistoryInvalidationScope.None
             pendingHistoryInvalidationBaseContentRevision = null
@@ -1383,7 +1402,7 @@ class HistoryCanvasView : View {
         postInvalidate()
     }
 
-    private fun recordHistoryInvalidation(invalidationScope: HistoryInvalidationScope) {
+    internal fun recordHistoryInvalidation(invalidationScope: HistoryInvalidationScope) {
         val currentRevision = drawingData?.contentRevision ?: 0L
         if (pendingHistoryInvalidationScope is HistoryInvalidationScope.None) {
             pendingHistoryInvalidationBaseContentRevision = lastCommittedHistoryContentRevision

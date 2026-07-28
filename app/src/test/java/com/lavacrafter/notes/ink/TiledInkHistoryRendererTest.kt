@@ -305,6 +305,249 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun appendMutationWithoutInvalidationOnlyUpdatesMatchingPageTile() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
+        val (pageContents, pageLayout) = twoPageLayout()
+        val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 200, Bitmap.Config.ARGB_8888))
+        val appendedStroke = testStroke(
+            id = 99,
+            bounds = RectF(10f, 10f, 20f, 20f),
+            pageIndex = 1,
+            coordinateSpace = StrokeCoordinateSpace.PageLocal,
+            pageId = 22L,
+        )
+
+        renderer.render(
+            canvas,
+            renderState(
+                contentRevision = 0L,
+                tracker = null,
+                canvasDimensions = Size(100, 200),
+                viewportRect = RectF(0f, 0f, 100f, 200f),
+                pageContents = pageContents,
+                pageLayout = pageLayout,
+            ),
+        )
+        val initialBitmaps = canvas.drawnBitmaps.toList()
+        assertEquals(2, initialBitmaps.size)
+
+        canvas.drawBitmapCalls.clear()
+        canvas.drawnBitmaps.clear()
+        renderer.render(
+            canvas,
+            renderState(
+                contentRevision = 1L,
+                tracker = null,
+                appendMutation = HistoryTileAppendMutation(
+                    addedStrokes = listOf(appendedStroke),
+                    baseContentRevision = 0L,
+                    targetContentRevision = 1L,
+                ),
+                canvasDimensions = Size(100, 200),
+                viewportRect = RectF(0f, 0f, 100f, 200f),
+                pageContents = pageContents,
+                pageLayout = pageLayout,
+            ),
+        )
+
+        val appendedBitmaps = canvas.drawnBitmaps.toList()
+        assertEquals(1, delegate.appendCallCount)
+        assertEquals(2, appendedBitmaps.size)
+        assertSame(initialBitmaps[0], appendedBitmaps[0])
+        assertNotSame(initialBitmaps[1], appendedBitmaps[1])
+    }
+
+    @Test
+    fun appendMutationRetainsCompletePresentationAcrossDeferredRedrawUntilTargetRevisionCommits() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(delegate, tileSizePx = 100, maxCacheSizeKb = 1024)
+        val tracker = HistoryDirtyRegionTracker()
+        val drawingData = DrawingData().apply {
+            strokes.add(testStroke(id = 1, bounds = RectF(10f, 10f, 20f, 20f)))
+            strokes.add(testStroke(id = 2, bounds = RectF(110f, 10f, 120f, 20f)))
+        }
+        val initialState = renderState(
+            contentRevision = drawingData.contentRevision,
+            tracker = tracker,
+            drawingData = drawingData,
+        )
+        val initialCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(initialCanvas, initialState)
+        val initialBitmaps = initialCanvas.drawnBitmaps.toList()
+        assertEquals(2, initialBitmaps.size)
+
+        val appendedStroke = testStroke(id = 3, bounds = RectF(10f, 30f, 20f, 40f))
+        drawingData.strokes.add(appendedStroke)
+        tracker.recordDirtyRects(
+            dirtyRects = listOf(RectF(0f, 0f, 50f, 50f)),
+            contentRevision = drawingData.contentRevision,
+        )
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val appendState = renderState(
+            contentRevision = drawingData.contentRevision,
+            tracker = tracker,
+            drawingData = drawingData,
+            deferCacheMisses = true,
+            appendMutation = HistoryTileAppendMutation(
+                addedStrokes = listOf(appendedStroke),
+                baseContentRevision = drawingData.contentRevision - 1,
+                targetContentRevision = drawingData.contentRevision,
+            ),
+            onHistoryTileFrameDiagnostics = { diagnostics = it },
+        )
+
+        val holdCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(holdCanvas, appendState)
+
+        assertEquals(initialBitmaps, holdCanvas.drawnBitmaps)
+        assertTrue(diagnostics?.transitionHoldActive == true)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertEquals(1, diagnostics?.targetExactCandidateCount)
+
+        // The redraw path observed in production drops the append scope after the first hold.
+        // The renderer-owned latch must keep the proven base presentation through every deferred
+        // target-revision redraw instead of falling back to AwaitExactCommit transparency.
+        val redrawState = appendState.copy(historyTileAppendMutation = null)
+        repeat(2) { redraw ->
+            val redrawCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+            renderer.render(
+                redrawCanvas,
+                redrawState.copy(historyFrameId = (redraw + 1).toLong(), viewportGeneration = (redraw + 1).toLong()),
+            )
+
+            assertEquals(initialBitmaps, redrawCanvas.drawnBitmaps)
+            assertTrue(diagnostics?.transitionHoldActive == true)
+            assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+            assertEquals(0, diagnostics?.visibleUncoveredTileCount)
+            assertEquals(1, diagnostics?.targetExactCandidateCount)
+        }
+
+        var replacementCommitted = false
+        repeat(8) { frame ->
+            renderer.render(
+                Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)),
+                redrawState.copy(deferCacheMisses = false, historyFrameId = (frame + 3).toLong()),
+            )
+            replacementCommitted = replacementCommitted || diagnostics?.replacementCommitted == true
+        }
+
+        assertTrue(replacementCommitted)
+        assertFalse(diagnostics?.transitionHoldActive == true)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+    }
+
+    @Test
+    fun retainedAppendPresentationSurvivesCacheReplacementUntilAtomicTargetCommit() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+            scratchPoolMaxSizeBytes = 1,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val drawingData = DrawingData().apply {
+            strokes.add(testStroke(id = 1, bounds = RectF(10f, 10f, 20f, 20f)))
+            strokes.add(testStroke(id = 2, bounds = RectF(110f, 10f, 120f, 20f)))
+        }
+        val initialCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(initialCanvas, renderState(drawingData.contentRevision, tracker, drawingData))
+        val retainedBitmaps = initialCanvas.drawnBitmaps.toList()
+
+        val appendedStroke = testStroke(id = 3, bounds = RectF(10f, 30f, 20f, 40f))
+        drawingData.strokes.add(appendedStroke)
+        tracker.recordDirtyRects(listOf(RectF(0f, 0f, 50f, 50f)), drawingData.contentRevision)
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val targetState = renderState(
+            contentRevision = drawingData.contentRevision,
+            tracker = tracker,
+            drawingData = drawingData,
+            deferCacheMisses = true,
+            appendMutation = HistoryTileAppendMutation(
+                addedStrokes = listOf(appendedStroke),
+                baseContentRevision = drawingData.contentRevision - 1,
+                targetContentRevision = drawingData.contentRevision,
+            ),
+            onHistoryTileFrameDiagnostics = { diagnostics = it },
+        )
+        val holdCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+
+        renderer.render(holdCanvas, targetState)
+
+        assertEquals(retainedBitmaps, holdCanvas.drawnBitmaps)
+        assertTrue(diagnostics?.transitionHoldActive == true)
+        assertEquals(1, diagnostics?.targetExactCandidateCount)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        val detachedBitmap = renderer.replaceProtectedPresentationBitmapForTest()
+            ?: throw AssertionError("Expected a protected presentation bitmap in cache")
+        assertEquals(1, renderer.detachedPresentationBitmapCountForTest())
+        assertFalse(detachedBitmap.isRecycled)
+
+        var replacementCommitted = false
+        repeat(8) { frame ->
+            renderer.render(
+                Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)),
+                targetState.copy(
+                    deferCacheMisses = false,
+                    historyTileAppendMutation = null,
+                    historyFrameId = (frame + 1).toLong(),
+                ),
+            )
+            replacementCommitted = replacementCommitted || diagnostics?.replacementCommitted == true
+        }
+
+        assertTrue(replacementCommitted)
+        assertEquals(0, renderer.detachedPresentationBitmapCountForTest())
+        assertTrue(detachedBitmap.isRecycled)
+    }
+
+    @Test
+    fun clearCacheReleasesDetachedAppendPresentationBitmaps() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+            scratchPoolMaxSizeBytes = 1,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val drawingData = DrawingData().apply {
+            strokes.add(testStroke(id = 1, bounds = RectF(10f, 10f, 20f, 20f)))
+            strokes.add(testStroke(id = 2, bounds = RectF(110f, 10f, 120f, 20f)))
+        }
+        val initialCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(initialCanvas, renderState(drawingData.contentRevision, tracker, drawingData))
+        val retainedBitmaps = initialCanvas.drawnBitmaps.toList()
+        val appendedStroke = testStroke(id = 3, bounds = RectF(10f, 30f, 20f, 40f))
+        drawingData.strokes.add(appendedStroke)
+        tracker.recordDirtyRects(listOf(RectF(0f, 0f, 50f, 50f)), drawingData.contentRevision)
+
+        renderer.render(
+            Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = drawingData.contentRevision,
+                tracker = tracker,
+                drawingData = drawingData,
+                deferCacheMisses = true,
+                appendMutation = HistoryTileAppendMutation(
+                    addedStrokes = listOf(appendedStroke),
+                    baseContentRevision = drawingData.contentRevision - 1,
+                    targetContentRevision = drawingData.contentRevision,
+                ),
+            ),
+        )
+
+        val detachedBitmap = renderer.replaceProtectedPresentationBitmapForTest()
+            ?: throw AssertionError("Expected a protected presentation bitmap in cache")
+        assertEquals(1, renderer.detachedPresentationBitmapCountForTest())
+        assertFalse(detachedBitmap.isRecycled)
+
+        renderer.clearCache()
+
+        assertEquals(0, renderer.detachedPresentationBitmapCountForTest())
+        assertTrue(detachedBitmap.isRecycled)
+    }
+
+    @Test
     fun destructiveMutationFallsBackToFullRebuildInsteadOfAppend() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
@@ -2822,7 +3065,7 @@ class TiledInkHistoryRendererTest {
 
     private fun renderState(
         contentRevision: Long,
-        tracker: HistoryDirtyRegionTracker,
+        tracker: HistoryTileInvalidation?,
         drawingData: DrawingData? = null,
         appendMutation: HistoryTileAppendMutation? = null,
         allowInteractiveTileMissRenders: Boolean = false,
@@ -2924,7 +3167,13 @@ class TiledInkHistoryRendererTest {
         assertTrue(diagnostics?.newTileRendersSuppressed == true)
     }
 
-    private fun testStroke(id: Int, bounds: RectF): Stroke {
+    private fun testStroke(
+        id: Int,
+        bounds: RectF,
+        pageIndex: Int = 0,
+        coordinateSpace: StrokeCoordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+        pageId: Long = 0L,
+    ): Stroke {
         return Stroke(
             id = id,
             points = listOf(
@@ -2933,9 +3182,10 @@ class TiledInkHistoryRendererTest {
             ),
             inkStroke = allocateWithoutConstructor(androidx.ink.strokes.Stroke::class.java),
             brush = Brush(ToolType.PEN, android.graphics.Color.BLACK, 4f, 1f),
-            pageIndex = 0,
+            pageIndex = pageIndex,
             bounds = bounds,
-            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+            coordinateSpace = coordinateSpace,
+            pageId = pageId,
         )
     }
 

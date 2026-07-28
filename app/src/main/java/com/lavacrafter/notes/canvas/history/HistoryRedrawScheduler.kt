@@ -8,6 +8,12 @@ import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 
 internal interface HistoryRedrawScheduler {
+    /**
+     * Records a content mutation immediately without requesting a draw. This lets a later
+     * input-idle redraw distinguish an additive revision from an untracked revision change.
+     */
+    fun recordInvalidation(invalidationScope: HistoryInvalidationScope) = Unit
+
     fun requestRedraw(
         reason: String,
         invalidationScope: HistoryInvalidationScope = HistoryInvalidationScope.Full,
@@ -49,6 +55,7 @@ private class MainThreadHistoryRedrawCallbackDispatcher : HistoryRedrawCallbackD
 internal class CoalescingHistoryRedrawScheduler(
     private val onScheduledRedraw: (String, HistoryInvalidationScope) -> Unit,
     private val onImmediateRedraw: (String, HistoryInvalidationScope) -> Unit = onScheduledRedraw,
+    private val onInvalidationRecorded: (HistoryInvalidationScope) -> Unit = {},
     private val normalCoalesceDelayMs: Long = DEFAULT_NORMAL_COALESCE_DELAY_MS,
     private val inputIdleDelayMs: Long = DEFAULT_INPUT_IDLE_DELAY_MS,
     private val maxIdleDelayMs: Long = DEFAULT_MAX_IDLE_DELAY_MS,
@@ -80,6 +87,7 @@ internal class CoalescingHistoryRedrawScheduler(
         onImmediateRedraw = { reason, invalidationScope ->
             bridge.requestRedraw(reason = reason, immediate = true, invalidationScope = invalidationScope)
         },
+        onInvalidationRecorded = bridge::recordInvalidation,
     )
 
     private val normalRedrawRunnable = Runnable { runNormalRedraw() }
@@ -93,6 +101,10 @@ internal class CoalescingHistoryRedrawScheduler(
     private var pendingNormalScope: HistoryInvalidationScope? = null
     private var pendingIdleScope: HistoryInvalidationScope? = null
     private var firstPendingIdleUptimeMs: Long = NO_PENDING_IDLE_UPTIME_MS
+
+    override fun recordInvalidation(invalidationScope: HistoryInvalidationScope) {
+        onInvalidationRecorded(invalidationScope)
+    }
 
     override fun requestRedraw(reason: String, invalidationScope: HistoryInvalidationScope) {
         val resolution = synchronized(this) {
@@ -375,6 +387,7 @@ internal class CoalescingHistoryRedrawScheduler(
 internal class ImmediateHistoryRedrawScheduler(
     private val onCommittedRedraw: (String, HistoryInvalidationScope) -> Unit,
     private val onImmediateRedraw: (String, HistoryInvalidationScope) -> Unit = onCommittedRedraw,
+    private val onInvalidationRecorded: (HistoryInvalidationScope) -> Unit = {},
 ) : HistoryRedrawScheduler {
     constructor(
         onCommittedRedraw: (String) -> Unit,
@@ -391,7 +404,12 @@ internal class ImmediateHistoryRedrawScheduler(
         onImmediateRedraw = { reason, invalidationScope ->
             bridge.requestRedraw(reason = reason, immediate = true, invalidationScope = invalidationScope)
         },
+        onInvalidationRecorded = bridge::recordInvalidation,
     )
+
+    override fun recordInvalidation(invalidationScope: HistoryInvalidationScope) {
+        onInvalidationRecorded(invalidationScope)
+    }
 
     override fun requestRedraw(reason: String, invalidationScope: HistoryInvalidationScope) {
         onCommittedRedraw(reason, invalidationScope)

@@ -97,6 +97,39 @@ class HistoryTilePresentationStateTest {
     }
 
     @Test
+    fun additiveContentRevisionCanRetainPresentationUntilNewExactTilesAreComplete() {
+        val state = HistoryTilePresentationState<String, String>()
+        val old = mapOf("left" to "old-left", "right" to "old-right")
+        state.select(key, old.keys, old, old)
+
+        val appendRevision = key.copy(contentRevision = key.contentRevision + 1)
+        val held = state.select(
+            key = appendRevision,
+            requiredTiles = old.keys,
+            coverageSnapshots = emptyMap(),
+            exactSnapshots = emptyMap(),
+            retainCurrentForTransition = true,
+        )
+
+        assertEquals(old, held.snapshotsByTile)
+        assertTrue(held.transitionHoldActive)
+        assertEquals(HistoryTilePresentationState.Mode.HoldCoverage, held.mode)
+
+        val replacement = mapOf("left" to "new-left", "right" to "new-right")
+        val committed = state.select(
+            key = appendRevision,
+            requiredTiles = replacement.keys,
+            coverageSnapshots = replacement,
+            exactSnapshots = replacement,
+            retainCurrentForTransition = true,
+        )
+
+        assertEquals(replacement, committed.snapshotsByTile)
+        assertTrue(committed.replacementCommittedThisCall)
+        assertTrue(committed.oldPresentationRetired)
+    }
+
+    @Test
     fun expandedRequiredSetHoldsExactSubsetUntilWholeExactSetArrives() {
         val state = HistoryTilePresentationState<String, String>()
         state.select(key, setOf("a"), mapOf("a" to "a"), mapOf("a" to "a"))
