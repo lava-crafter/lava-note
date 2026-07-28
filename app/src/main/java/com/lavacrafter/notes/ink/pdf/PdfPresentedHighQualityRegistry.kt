@@ -102,7 +102,7 @@ internal object PdfHighQualityProtectionPolicy {
             retainedPresentedKeys = previous
                 ?.takeIf { it.noteId == noteId }
                 ?.keys
-                ?.let { filterKeys(it, noteId) }
+                ?.let { filterDisplayKeys(it, noteId) }
                 .orEmpty(),
             // Frame IDs may reset when a viewport is recreated. The retained keys
             // receive one explicit handoff frame below; do not carry old IDs.
@@ -118,8 +118,9 @@ internal object PdfHighQualityProtectionPolicy {
         requestKeys: Collection<PdfBitmapCacheKey>,
         retainedPresentedKeys: Collection<PdfBitmapCacheKey>,
     ): PdfProtectedHighQualityViewport {
-        val current = filterKeys(requestKeys, noteId)
-        val retained = filterKeys(retainedPresentedKeys, noteId) - current
+        // Final HIGH demand is intentionally separate from NEAR_HIGH display protection.
+        val current = filterHighKeys(requestKeys, noteId)
+        val retained = filterDisplayKeys(retainedPresentedKeys, noteId) - current
         if (previous == null || previous.noteId != noteId || previous.generation != generation) {
             return PdfProtectedHighQualityViewport(noteId, generation, frameId, current, retained)
         }
@@ -167,13 +168,22 @@ internal object PdfHighQualityProtectionPolicy {
         )
     }
 
-    private fun filterKeys(
+    private fun filterHighKeys(
+        keys: Collection<PdfBitmapCacheKey>,
+        noteId: Long,
+    ): Set<PdfBitmapCacheKey> = keys.asSequence()
+        .filter { key ->
+            key.identity.noteId == noteId && key.quality == PdfRenderQuality.HIGH && !key.isWholePage
+        }
+        .toCollection(LinkedHashSet())
+
+    private fun filterDisplayKeys(
         keys: Collection<PdfBitmapCacheKey>,
         noteId: Long,
     ): Set<PdfBitmapCacheKey> = keys.asSequence()
         .filter { key ->
             key.identity.noteId == noteId &&
-                key.quality == PdfRenderQuality.HIGH &&
+                (key.quality == PdfRenderQuality.HIGH || key.quality == PdfRenderQuality.NEAR_HIGH) &&
                 !key.isWholePage
         }
         .toCollection(LinkedHashSet())

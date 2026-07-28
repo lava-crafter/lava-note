@@ -17,7 +17,7 @@ class PdfRenderQueuePolicyTest {
 
     @Test
     fun policyDropsStaleHighAndFarMediumWork() {
-        val context = PdfViewportContext(1L, 2, ScrollDirection.None, false, false, 1f, 4L, 0L)
+        val context = PdfViewportContext(1L, 2, ScrollDirection.None, false, false, 1f, 4L, 0L, viewportId = 11L)
         assertEquals(
             "stale_generation",
             PdfRenderQueuePolicy.dropReason(
@@ -25,6 +25,7 @@ class PdfRenderQueuePolicyTest {
                     PdfRenderQuality.HIGH,
                     generation = 3,
                     visible = false,
+                    viewportId = 11L,
                     requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
                 ),
                 context,
@@ -70,6 +71,32 @@ class PdfRenderQueuePolicyTest {
         assertTrue(PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing, incoming))
         assertFalse(PdfRenderQueuePolicy.shouldReplaceQueuedJob(incoming, existing))
         assertFalse(PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing.copy(generation = 5), incoming))
+    }
+
+    @Test
+    fun visibleRequestSupersedesOnlySpeculativeOrGuardBandInFlightWork() {
+        val visible = job(
+            quality = PdfRenderQuality.MEDIUM,
+            visible = true,
+            requestClass = PdfRenderRequestClass.VISIBLE_FALLBACK,
+        )
+        val nearbyPrefetch = visible.copy(
+            request = visible.request.copy(
+                visible = false,
+                requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
+            ),
+        )
+        val guardBand = visible.copy(
+            request = visible.request.copy(
+                visible = false,
+                requestClass = PdfRenderRequestClass.IDLE_GUARD_BAND,
+            ),
+        )
+
+        assertTrue(PdfRenderQueuePolicy.shouldSupersedeInFlightJob(nearbyPrefetch, visible))
+        assertTrue(PdfRenderQueuePolicy.shouldSupersedeInFlightJob(guardBand, visible))
+        assertFalse(PdfRenderQueuePolicy.shouldSupersedeInFlightJob(visible, visible))
+        assertFalse(PdfRenderQueuePolicy.shouldSupersedeInFlightJob(visible, nearbyPrefetch))
     }
 
     @Test
@@ -158,13 +185,7 @@ class PdfRenderQueuePolicyTest {
                 maxBytes = Long.MAX_VALUE,
             ),
         )
-    }
-
-    @Test
-    fun rejectedMediumFallbackSelectsLowSafetyNet() {
-        assertTrue(PdfRenderQueuePolicy.shouldFallbackToLow(PdfSnapshotRequestStatus.REJECTED))
-        assertTrue(PdfRenderQueuePolicy.shouldFallbackToLow(PdfSnapshotRequestStatus.COOLDOWN))
-        assertFalse(PdfRenderQueuePolicy.shouldFallbackToLow(PdfSnapshotRequestStatus.ENQUEUED))
+        assertEquals(Long.MAX_VALUE, PdfRenderQueuePolicy.estimatedBitmapBytes(Int.MAX_VALUE, Int.MAX_VALUE))
     }
 
     @Test
@@ -215,7 +236,7 @@ class PdfRenderQueuePolicyTest {
     }
 
     @Test
-    fun panGenerationKeepsAdmittedVisibleHighButCancelsSpeculativeHigh() {
+    fun panGenerationRetainsRelevantVisibleHighAndDropsIrrelevantSpeculativeHigh() {
         val visible = job(
             quality = PdfRenderQuality.HIGH,
             viewportId = 11L,
@@ -228,9 +249,7 @@ class PdfRenderQueuePolicyTest {
             requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
         )
 
-        assertFalse(PdfHighQualityMotionCancellationPolicy.shouldCancelForNewViewportGeneration(visible))
-        assertTrue(PdfHighQualityMotionCancellationPolicy.shouldCancelForNewViewportGeneration(speculative))
-        val newerViewport = PdfViewportContext(1L, 2, ScrollDirection.Down, false, true, 1f, 1L, 0L)
+        val newerViewport = PdfViewportContext(1L, 2, ScrollDirection.Down, false, true, 1f, 1L, 0L, viewportId = 11L)
         assertNull(PdfRenderQueuePolicy.dropReason(visible, newerViewport))
         assertEquals("stale_generation", PdfRenderQueuePolicy.dropReason(speculative, newerViewport))
     }

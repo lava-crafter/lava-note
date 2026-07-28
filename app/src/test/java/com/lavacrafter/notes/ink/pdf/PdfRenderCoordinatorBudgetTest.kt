@@ -132,6 +132,120 @@ class PdfRenderCoordinatorBudgetTest {
         assertTrue(budget.lowQualityBudgetBytes / (1024 * 1024) > (totalBytes * 0.08f).toInt() / (1024 * 1024))
     }
 
+    @Test
+    fun visibleNearHighMayExceedSoftBudgetOnlyForPresentedCoverageUnderHardCeiling() {
+        val usage = PdfProcessMemoryUsage(20L, 0L, 0L, 0L)
+
+        assertTrue(
+            PdfRenderMemoryPolicy.canAdmitVisibleNearHighOverSoftBudget(
+                currentNearHighBytes = 16L,
+                incomingBytes = 8L,
+                nearHighSoftBudgetBytes = 20L,
+                hasPresentedVisibleCoverage = true,
+                usageBeforeIncoming = usage,
+                hardCeilingBytes = 32L,
+            ),
+        )
+        assertTrue(
+            !PdfRenderMemoryPolicy.canAdmitVisibleNearHighOverSoftBudget(
+                currentNearHighBytes = 16L,
+                incomingBytes = 8L,
+                nearHighSoftBudgetBytes = 20L,
+                hasPresentedVisibleCoverage = false,
+                usageBeforeIncoming = usage,
+                hardCeilingBytes = 32L,
+            ),
+        )
+        assertTrue(
+            !PdfRenderMemoryPolicy.canAdmitVisibleNearHighOverSoftBudget(
+                currentNearHighBytes = 16L,
+                incomingBytes = 16L,
+                nearHighSoftBudgetBytes = 20L,
+                hasPresentedVisibleCoverage = true,
+                usageBeforeIncoming = usage,
+                hardCeilingBytes = 32L,
+            ),
+        )
+    }
+
+    @Test
+    fun speculativeNearHighUsesSoftBudgetRatherThanPhysicalCacheCeiling() {
+        val limit = PdfRenderQueuePolicy.speculativeLimitBytes(
+            PdfRenderQuality.NEAR_HIGH,
+            softBudgetBytes = 20,
+            physicalMaxBytes = 100,
+        )
+
+        assertEquals(20L, limit)
+        assertTrue(!PdfRenderQueuePolicy.canInsertWithoutEviction(16L, 0L, 8L, limit))
+    }
+
+    @Test
+    fun ordinaryNearHighAdmissionKeepsProtectedTilesAndReclaimsUnprotectedStaleTiles() {
+        val currentDemand = cacheKey(PdfRenderQuality.HIGH, left = 0f)
+        val protected = cacheKey(PdfRenderQuality.NEAR_HIGH, left = 300f)
+        val intersecting = cacheKey(PdfRenderQuality.NEAR_HIGH, left = 50f)
+        val stale = cacheKey(PdfRenderQuality.NEAR_HIGH, left = 200f)
+
+        val victims = PdfNearHighAdmissionPolicy.ordinaryVictims(
+            cachedKeys = listOf(protected, intersecting, stale),
+            protectedKeys = setOf(protected),
+            isCurrentSpatialDemand = { key ->
+                PdfNearHighAdmissionPolicy.isCurrentSpatialDemand(key, setOf(currentDemand))
+            },
+            isExactCurrentGenerationBootstrap = { false },
+        )
+
+        assertEquals(listOf(stale), victims)
+    }
+
+    @Test
+    fun staleMetadataAloneDoesNotProtectNearHighButExactCurrentBootstrapCanGrowInitialWorkingSet() {
+        val stale = cacheKey(PdfRenderQuality.NEAR_HIGH, left = 200f)
+        assertEquals(
+            listOf(stale),
+            PdfNearHighAdmissionPolicy.ordinaryVictims(
+                cachedKeys = listOf(stale),
+                protectedKeys = emptySet(),
+                isCurrentSpatialDemand = { false },
+                isExactCurrentGenerationBootstrap = { false },
+            ),
+        )
+        assertTrue(
+            !PdfNearHighAdmissionPolicy.isExactCurrentGenerationBootstrap(
+                metadataVisible = true,
+                cachedGeneration = 4L,
+                currentGeneration = 5L,
+                hasPublishedCurrentHighDemand = false,
+            ),
+        )
+        assertTrue(
+            PdfNearHighAdmissionPolicy.isExactCurrentGenerationBootstrap(
+                metadataVisible = true,
+                cachedGeneration = 5L,
+                currentGeneration = 5L,
+                hasPublishedCurrentHighDemand = false,
+            ),
+        )
+        assertTrue(
+            PdfNearHighAdmissionPolicy.permitsVisibleOverSoftGrowth(
+                incomingIsCurrentSpatialDemand = false,
+                incomingIsExactCurrentGenerationBootstrap = true,
+                hasCurrentOrPresentedCoverage = false,
+            ),
+        )
+    }
+
+    private fun cacheKey(quality: PdfRenderQuality, left: Float) = PdfBitmapCacheKey(
+        identity = PdfPageIdentity(1L, "page.pdf", 0),
+        widthPx = 100,
+        heightPx = 100,
+        quality = quality,
+        scaleBucket = 1f,
+        isWholePage = false,
+        offsetX = -left,
+    )
+
     private fun coordinator(): PdfRenderCoordinator {
         val constructor = PdfRenderCoordinator::class.java.getDeclaredConstructor(android.content.Context::class.java)
         constructor.isAccessible = true

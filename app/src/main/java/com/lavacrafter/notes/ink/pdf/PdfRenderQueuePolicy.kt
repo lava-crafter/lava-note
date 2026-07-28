@@ -14,7 +14,69 @@ internal data class PdfViewportContext(
     val stableRenderScale: Float,
     val generation: Long,
     val lastUpdatedUptimeMs: Long,
+    /** Identifies the viewport that supplied this context; 0 is the legacy global viewport. */
+    val viewportId: Long = 0L,
 )
+
+/**
+ * Admits queued or completed work across viewport generations only while its page-anchored cache
+ * key remains useful near the current viewport. Source revision validation remains separate and
+ * mandatory at coordinator admission points.
+ */
+internal object PdfGenerationRelevancePolicy {
+    private const val VISIBLE_NEIGHBORHOOD_PAGES = 4
+    private const val IDLE_GUARD_BAND_PAGES = 1
+
+    fun accepts(
+        request: PdfRenderRequest,
+        jobGeneration: Long,
+        currentViewport: PdfViewportContext?,
+    ): Boolean = accepts(
+        noteId = request.identity.noteId,
+        canvasPageIndex = request.canvasPageIndex,
+        viewportId = request.viewportId,
+        quality = request.quality,
+        requestClass = request.requestClass,
+        jobGeneration = jobGeneration,
+        currentViewport = currentViewport,
+    )
+
+    fun accepts(
+        noteId: Long,
+        canvasPageIndex: Int,
+        viewportId: Long,
+        quality: PdfRenderQuality,
+        requestClass: PdfRenderRequestClass,
+        jobGeneration: Long,
+        currentViewport: PdfViewportContext?,
+    ): Boolean {
+        // Legacy/non-viewport requests are stable cache work, not viewport-bound work.
+        if (viewportId == 0L) return true
+        val viewport = currentViewport ?: return false
+        if (viewport.viewportId != viewportId || viewport.noteId != noteId) return false
+        if (jobGeneration == viewport.generation) return true
+        if (jobGeneration > viewport.generation) return false
+        return kotlin.math.abs(canvasPageIndex - viewport.currentCanvasPageIndex) <=
+            maxDistance(quality, requestClass, viewport)
+    }
+
+    private fun maxDistance(
+        quality: PdfRenderQuality,
+        requestClass: PdfRenderRequestClass,
+        viewport: PdfViewportContext,
+    ): Int = when (requestClass) {
+        PdfRenderRequestClass.VISIBLE_FOREGROUND,
+        PdfRenderRequestClass.VISIBLE_FALLBACK,
+        PdfRenderRequestClass.MOTION_REFINEMENT -> VISIBLE_NEIGHBORHOOD_PAGES
+        PdfRenderRequestClass.IDLE_GUARD_BAND -> IDLE_GUARD_BAND_PAGES
+        PdfRenderRequestClass.NEARBY_PREFETCH -> when (quality) {
+            PdfRenderQuality.HIGH -> 1
+            PdfRenderQuality.NEAR_HIGH -> 3
+            PdfRenderQuality.MEDIUM -> if (viewport.isFastScrolling) 8 else 4
+            PdfRenderQuality.LOW -> 8
+        }
+    }
+}
 
 internal data class PdfCacheBudgetConfig(
     val totalBudgetBytes: Int,
@@ -31,6 +93,7 @@ internal data class PdfCachedSnapshotMetadata(
     val nearVisible: Boolean,
     val viewportId: Long = 0L,
     val generation: Long = 0L,
+    val canvasPageIndex: Int = 0,
 ) {
     val speculative: Boolean
         get() = requestClass == PdfRenderRequestClass.NEARBY_PREFETCH
@@ -84,10 +147,71 @@ internal object PdfRenderMemoryPolicy {
         return exceedsSoftBudget && canReserve(usageBeforeIncoming, incomingBytes, hardCeilingBytes)
     }
 
+    fun canAdmitVisibleNearHighOverSoftBudget(
+        currentNearHighBytes: Long,
+        incomingBytes: Long,
+        nearHighSoftBudgetBytes: Long,
+        hasPresentedVisibleCoverage: Boolean,
+        usageBeforeIncoming: PdfProcessMemoryUsage,
+        hardCeilingBytes: Long,
+    ): Boolean {
+        if (!hasPresentedVisibleCoverage) return false
+        return canAdmitVisibleHighOverSoftBudget(
+            currentHighBytes = currentNearHighBytes,
+            incomingBytes = incomingBytes,
+            highSoftBudgetBytes = nearHighSoftBudgetBytes,
+            usageBeforeIncoming = usageBeforeIncoming,
+            hardCeilingBytes = hardCeilingBytes,
+        )
+    }
+
     fun maxActiveRenders(usage: PdfProcessMemoryUsage, hardCeilingBytes: Long): Int {
         if (hardCeilingBytes <= 0L) return 1
         return if (usage.totalBytes.toDouble() / hardCeilingBytes >= PRESSURE_CONCURRENCY_RATIO) 1 else 2
     }
+}
+
+/** Pure victim selection for NEAR_HIGH's soft-budget working set. */
+internal object PdfNearHighAdmissionPolicy {
+    fun isExactCurrentGenerationBootstrap(
+        metadataVisible: Boolean,
+        cachedGeneration: Long,
+        currentGeneration: Long?,
+        hasPublishedCurrentHighDemand: Boolean,
+    ): Boolean = metadataVisible && currentGeneration == cachedGeneration && !hasPublishedCurrentHighDemand
+
+    fun isCurrentSpatialDemand(
+        key: PdfBitmapCacheKey,
+        currentHighRequestKeys: Collection<PdfBitmapCacheKey>,
+    ): Boolean {
+        if (key.isWholePage) return false
+        val keyRect = PdfPageTileCoverageResolver.rectFor(key)
+        return currentHighRequestKeys.any { requestKey ->
+            requestKey.quality == PdfRenderQuality.HIGH &&
+                !requestKey.isWholePage &&
+                requestKey.identity == key.identity &&
+                requestKey.sourceRevision == key.sourceRevision &&
+                PdfPageTileCoverageResolver.rectFor(requestKey).intersection(keyRect) != null
+        }
+    }
+
+    fun ordinaryVictims(
+        cachedKeys: Collection<PdfBitmapCacheKey>,
+        protectedKeys: Set<PdfBitmapCacheKey>,
+        isCurrentSpatialDemand: (PdfBitmapCacheKey) -> Boolean,
+        isExactCurrentGenerationBootstrap: (PdfBitmapCacheKey) -> Boolean,
+    ): List<PdfBitmapCacheKey> = cachedKeys.filter { key ->
+        key !in protectedKeys &&
+            !isCurrentSpatialDemand(key) &&
+            !isExactCurrentGenerationBootstrap(key)
+    }
+
+    fun permitsVisibleOverSoftGrowth(
+        incomingIsCurrentSpatialDemand: Boolean,
+        incomingIsExactCurrentGenerationBootstrap: Boolean,
+        hasCurrentOrPresentedCoverage: Boolean,
+    ): Boolean = (incomingIsCurrentSpatialDemand || incomingIsExactCurrentGenerationBootstrap) &&
+        (hasCurrentOrPresentedCoverage || incomingIsExactCurrentGenerationBootstrap)
 }
 
 /** Pure cache-budget and queue decisions; Pdfium execution remains in the coordinator. */
@@ -110,6 +234,16 @@ internal object PdfRenderQueuePolicy {
             return true
         }
         return existing.priority < incoming.priority || existing.generation < incoming.generation
+    }
+
+    /** A visible demand must not inherit speculative cache admission from the same raster key. */
+    fun shouldSupersedeInFlightJob(existing: PdfRenderJob, incoming: PdfRenderJob): Boolean {
+        return incoming.request.visible &&
+            !existing.request.visible &&
+            existing.request.requestClass in setOf(
+                PdfRenderRequestClass.NEARBY_PREFETCH,
+                PdfRenderRequestClass.IDLE_GUARD_BAND,
+            )
     }
 
     fun canLaunch(requestClass: PdfRenderRequestClass, activePrefetchCount: Int): Boolean {
@@ -148,12 +282,19 @@ internal object PdfRenderQueuePolicy {
         return incomingBytes <= maxBytes - retainedBytes
     }
 
-    fun shouldFallbackToLow(status: PdfSnapshotRequestStatus): Boolean {
-        return status == PdfSnapshotRequestStatus.REJECTED || status == PdfSnapshotRequestStatus.COOLDOWN
+    /** Speculative work is constrained by its quality's soft budget, not cache capacity. */
+    fun speculativeLimitBytes(quality: PdfRenderQuality, softBudgetBytes: Int, physicalMaxBytes: Int): Long {
+        return if (quality == PdfRenderQuality.NEAR_HIGH) softBudgetBytes.toLong() else physicalMaxBytes.toLong()
     }
 
-    private fun estimatedBitmapBytes(widthPx: Int, heightPx: Int): Long {
-        return widthPx.toLong() * heightPx.toLong() * 4L
+    /** Overflow-safe ARGB_8888 estimate used for pre-render cache admission. */
+    fun estimatedBitmapBytes(widthPx: Int, heightPx: Int): Long {
+        if (widthPx <= 0 || heightPx <= 0) return Long.MAX_VALUE
+        val width = widthPx.toLong()
+        val height = heightPx.toLong()
+        if (width > Long.MAX_VALUE / height) return Long.MAX_VALUE
+        val pixels = width * height
+        return if (pixels > Long.MAX_VALUE / 4L) Long.MAX_VALUE else pixels * 4L
     }
 
     /**
@@ -216,20 +357,27 @@ internal object PdfRenderQueuePolicy {
 
     fun dropReason(job: PdfRenderJob, context: PdfViewportContext?): String? {
         context ?: return null
+        if (!PdfGenerationRelevancePolicy.accepts(job.request, job.generation, context)) {
+            return "stale_generation"
+        }
+        // A retained stale job was measured against its former viewport. Re-score its
+        // distance against the current viewport so work that became nearby can finish.
+        val distance = if (job.request.viewportId != 0L && job.generation < context.generation) {
+            kotlin.math.abs(job.request.canvasPageIndex - context.currentCanvasPageIndex).toFloat()
+        } else {
+            job.distanceToViewport
+        }
         if (job.request.quality == PdfRenderQuality.HIGH && !job.request.isWholePage) {
             return when {
-                job.generation < context.generation &&
-                    PdfHighQualityMotionCancellationPolicy.shouldCancelForNewViewportGeneration(job) ->
-                    "stale_generation"
-                job.request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH && job.distanceToViewport > 1f ->
-                    "high_prefetch_too_far(distance=${job.distanceToViewport},max=1.0)"
+                job.request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH && distance > 1f ->
+                    "high_prefetch_too_far(distance=$distance,max=1.0)"
                 else -> null
             }
         }
         if (job.request.quality == PdfRenderQuality.NEAR_HIGH && !job.request.isWholePage) {
             return when {
                 context.isFastScrolling -> "near_high_too_fast"
-                job.distanceToViewport > 3f -> "near_high_too_far(distance=${job.distanceToViewport},max=3.0)"
+                distance > 3f -> "near_high_too_far(distance=$distance,max=3.0)"
                 else -> null
             }
         }
@@ -238,14 +386,14 @@ internal object PdfRenderQueuePolicy {
                 return null
             }
             val maxDistance = if (context.isFastScrolling) 8f else 4f
-            return if (job.distanceToViewport > maxDistance) "medium_too_far(distance=${job.distanceToViewport},max=$maxDistance)" else null
+            return if (distance > maxDistance) "medium_too_far(distance=$distance,max=$maxDistance)" else null
         }
         if (job.request.quality == PdfRenderQuality.LOW) {
             if (job.request.isWholePage && job.request.visible) {
                 return null
             }
-            if (job.distanceToViewport > 8f) {
-                return "low_too_far(distance=${job.distanceToViewport},max=8.0)"
+            if (distance > 8f) {
+                return "low_too_far(distance=$distance,max=8.0)"
             }
         }
         return null
@@ -254,18 +402,5 @@ internal object PdfRenderQueuePolicy {
     fun jobsToDrop(jobs: Collection<PdfRenderJob>, maximumRetained: Int): List<PdfRenderJob> {
         if (jobs.size <= maximumRetained) return emptyList()
         return jobs.sortedWith(comparator).drop(maximumRetained.coerceAtLeast(0))
-    }
-}
-
-/**
- * A pan may invalidate the exact viewport generation several times per second.
- * Visible HIGH work that was already admitted is still useful for the overlapping
- * portion of the new viewport, so moving cancels speculative work only.  Zoom has
- * separate scale-unsettled handling and is not routed through this policy.
- */
-internal object PdfHighQualityMotionCancellationPolicy {
-    fun shouldCancelForNewViewportGeneration(job: PdfRenderJob): Boolean {
-        if (job.request.quality != PdfRenderQuality.HIGH || job.request.isWholePage) return false
-        return !job.request.visible || job.request.requestClass != PdfRenderRequestClass.VISIBLE_FOREGROUND
     }
 }

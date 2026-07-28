@@ -65,7 +65,7 @@ class PdfRenderCoordinatorRetryTest {
 
             assertTrue(failureCooldowns(coordinator).isEmpty())
             assertEquals(1L, retryCounter(coordinator).get())
-            assertEquals(256, coordinator.constrainHighQualityTileSize(93L, 10L, 1024))
+            assertEquals(256, coordinator.constrainHighQualityTileSize(93L, 4f, 1024))
         } finally {
             coordinator.clear()
             source.delete()

@@ -73,7 +73,7 @@ class PdfPresentedHighQualityRegistryTest {
     @Test
     fun generationHandoffConvergesToCurrentAndRetainedPresentedKeys() {
         val oldRequest = highKey(left = 0f)
-        val retained = highKey(left = 100f)
+        val retained = highKey(left = 100f).copy(quality = PdfRenderQuality.NEAR_HIGH)
         val current = highKey(left = 200f)
         val generationN = protectedViewport(
             generation = 10L,
@@ -116,6 +116,16 @@ class PdfPresentedHighQualityRegistryTest {
             retainedPresentedKeys = setOf(retained),
         )
         assertEquals(setOf(current, retained), afterGrace.keys)
+    }
+
+    @Test
+    fun presentedNearHighIsRemovedWhenDisjointAndNotRenewed() {
+        val registry = PdfPresentedHighQualityRegistry()
+        val near = highKey(left = 0f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+        registry.recordPresented(leaseKey, revision, PdfPageTileRect(0f, 0f, 100f, 100f), setOf(near))
+
+        assertTrue(registry.retainedKeys(leaseKey, revision, PdfPageTileRect(200f, 0f, 300f, 100f)).isEmpty())
+        assertTrue(registry.retainedKeys(leaseKey, revision, PdfPageTileRect(0f, 0f, 100f, 100f)).isEmpty())
     }
 
     @Test
@@ -213,6 +223,37 @@ class PdfPresentedHighQualityRegistryTest {
                 ),
             ).isEmpty(),
         )
+    }
+
+    @Test
+    fun replacementPolicyRemainsHighOnlyWhenNearHighIsProtected() {
+        val retainedHigh = highKey(left = 0f)
+        val incomingNear = highKey(left = 0f, scale = 2f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+        val protectedNear = highKey(left = 100f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+
+        assertTrue(
+            PdfRetainedHighQualityReplacementPolicy.replacementVictims(
+                incomingKey = incomingNear,
+                cachedHighKeys = setOf(retainedHigh, protectedNear),
+                protectedViewports = listOf(protectedViewport(current = emptySet(), retained = setOf(retainedHigh, protectedNear))),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun nearHighIsDisplayProtectionNotCurrentHighDemand() {
+        val near = highKey(left = 0f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+        val protected = PdfHighQualityProtectionPolicy.protect(
+            previous = null,
+            noteId = identity.noteId,
+            generation = 1L,
+            frameId = 1L,
+            requestKeys = setOf(near),
+            retainedPresentedKeys = setOf(near),
+        )
+
+        assertTrue(protected.currentRequestKeys.isEmpty())
+        assertEquals(setOf(near), protected.retainedPresentedKeys)
     }
 
     private fun protectedViewport(
