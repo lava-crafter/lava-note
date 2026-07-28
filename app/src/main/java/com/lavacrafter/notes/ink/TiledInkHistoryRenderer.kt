@@ -228,9 +228,10 @@ class TiledInkHistoryRenderer(
     private data class ViewportCatchUpPriorityPlan(
         val tileCoordinates: Set<Triple<Long, Int, Int>>,
         val synchronousTileBudget: Int,
-        val coveredByZoomReuseTileCoordinates: Set<Triple<Long, Int, Int>> = emptySet(),
+        val coveredByReusableCoverageTileCoordinates: Set<Triple<Long, Int, Int>> = emptySet(),
         val skippedByHigherQualityOverlapTileCoordinates: Set<Triple<Long, Int, Int>> = emptySet(),
-        val fallbackZoomReuseTileCoordinates: Set<Triple<Long, Int, Int>> = emptySet(),
+        val reusableCoverageWithQualityDebtTileCoordinates: Set<Triple<Long, Int, Int>> = emptySet(),
+        val reusableCoverageAtRequestedQualityTileCoordinates: Set<Triple<Long, Int, Int>> = emptySet(),
     )
 
     private data class PrefetchCoverageTier(
@@ -680,16 +681,13 @@ class TiledInkHistoryRenderer(
             requiredVisibleInkTiles.all { required ->
                 currentExactTileSnapshot(renderState, required.tile, documentBounds, scaleBucket) != null
             }
-        val presentationOwnedTileCoordinates = requiredPresentationTileKeys
-            .filter { (key, _) -> tilePresentationState.currentSnapshots().containsKey(key) }
-            .values
-            .mapTo(linkedSetOf()) { required -> required.tile.coordinate() }
-        val zoomReuseActive = state.cacheOnlyComposition ||
-            state.viewportInteraction == HistoryViewportInteraction.Zoom ||
-            state.immediateViewportCatchUp ||
-            (useCachedTilesOnly && suppressNewTileRenders && stableScaleBucket > scaleBucket + 0.0001f)
-        val zoomReusePlan = if (zoomReuseActive) {
-            drawZoomOutReusedCachedTiles(
+        // Reusable coverage is needed whenever target exact snapshots are incomplete, regardless
+        // of viewport interaction state. It owns fully covered tiles before normal presentation
+        // can expose a transparent hole.
+        val reusableCoverageActive = requiredVisibleInkTiles.isNotEmpty() &&
+            !allRequiredTargetExactAlreadyCached
+        val reusableCoveragePlan = if (reusableCoverageActive) {
+            drawReusableCoverageCachedTiles(
                 canvas = canvas,
                 state = renderState,
                 visibleDocumentRect = clippedVisibleDocumentRect,
@@ -701,7 +699,6 @@ class TiledInkHistoryRenderer(
                 snapToPixels = settled,
                 diagnostics = diagnostics,
                 skipReuseDrawingForExactRequest = allRequiredTargetExactAlreadyCached,
-                presentationOwnedTileCoordinates = presentationOwnedTileCoordinates,
                 retainedPresentationSnapshots = tilePresentationState.currentSnapshots().values,
             )
         } else {
@@ -732,6 +729,8 @@ class TiledInkHistoryRenderer(
             visibleBounds = visibleBounds,
             documentBounds = documentBounds,
             scaleBucket = scaleBucket,
+            reusableCoverageAtRequestedQualityTileCoordinates =
+                reusableCoveragePlan.reusableCoverageAtRequestedQualityTileCoordinates,
         )
         val synchronousRenderTimeBudgetNanos = rasterBudget.timeBudgetNanos
         val coverageCriticalPanEnabled = state.cacheOnlyComposition &&
@@ -746,7 +745,7 @@ class TiledInkHistoryRenderer(
                         documentBounds = documentBounds,
                         scaleBucket = scaleBucket,
                     )
-                }.filterNot { tile -> tile.coordinate() in zoomReusePlan.coveredByZoomReuseTileCoordinates },
+                }.filterNot { tile -> tile.coordinate() in reusableCoveragePlan.coveredByReusableCoverageTileCoordinates },
                 bounds = visibleBounds,
             )
                 .take(maxOf(rasterBudget.maxTiles, if (coverageCriticalPanEnabled) 1 else 0))
@@ -774,10 +773,10 @@ class TiledInkHistoryRenderer(
                 shouldRenderViewportCatchUpTile(renderState)
             }
             val tileCoordinates = tile.coordinate()
-            val zoomReuseCoveredTile = zoomReuseActive &&
-                tileCoordinates in zoomReusePlan.coveredByZoomReuseTileCoordinates
-            val zoomReuseFallbackTile = zoomReuseActive &&
-                tileCoordinates in zoomReusePlan.fallbackZoomReuseTileCoordinates
+            val reusableCoverageCoveredTile = reusableCoverageActive &&
+                tileCoordinates in reusableCoveragePlan.coveredByReusableCoverageTileCoordinates
+            val reusableCoverageWithQualityDebtTile = reusableCoverageActive &&
+                tileCoordinates in reusableCoveragePlan.reusableCoverageWithQualityDebtTileCoordinates
             val priorityCandidate = shouldRenderPriorityTile(renderState, tileStrokeIds) ||
                 viewportCatchUpTile || tileCoordinates in interactivePriorityTileCoordinates
             val withinBudget = canStartSynchronousTileRender(
@@ -789,13 +788,13 @@ class TiledInkHistoryRenderer(
             val coverageCriticalPanTile = coverageCriticalPanEnabled &&
                 prioritySynchronousTiles == 0 &&
                 tileCoordinates in interactivePriorityTileCoordinates &&
-                !zoomReuseCoveredTile
+                !reusableCoverageCoveredTile
             val priorityTile = useCachedTilesOnly && !suppressNewTileRenders &&
                 prioritySynchronousTiles < prioritySynchronousTileBudget && priorityCandidate &&
                 (withinBudget || coverageCriticalPanTile)
             val admissionReason = when {
                 suppressNewTileRenders -> HistoryTileRasterAdmissionReason.SuppressedForZoom
-                zoomReuseCoveredTile -> HistoryTileRasterAdmissionReason.ReusableCoverageAvailable
+                reusableCoverageCoveredTile -> HistoryTileRasterAdmissionReason.ReusableCoverageAvailable
                 coverageCriticalPanTile && priorityTile -> HistoryTileRasterAdmissionReason.CoverageCriticalPan
                 priorityTile -> HistoryTileRasterAdmissionReason.AllowedWithinBudget
                 priorityCandidate && prioritySynchronousTiles >= prioritySynchronousTileBudget -> HistoryTileRasterAdmissionReason.TileBudgetExhausted
@@ -806,15 +805,15 @@ class TiledInkHistoryRenderer(
                 diagnostics.rasterDeferredByEstimatedCostCount += 1
             }
             debugHistoryTileLog {
-                "historyTilePlan: frame=${state.historyFrameId} mode=${presentationMode.logName} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile admission=$admissionReason allowInteractive=${state.allowInteractiveTileMissRenders} coverageCriticalPan=$coverageCriticalPanTile averageTileRenderNanos=$averageTileRenderDurationNanos budgetNanos=$synchronousRenderTimeBudgetNanos zoomReuseCoveredTile=$zoomReuseCoveredTile useCachedTilesOnly=$useCachedTilesOnly suppressNewTileRenders=$suppressNewTileRenders settled=$settled"
+                "historyTilePlan: frame=${state.historyFrameId} mode=${presentationMode.logName} ${tileSummary(tile)} strokeIds=${tileStrokeIds.size} priorityTile=$priorityTile admission=$admissionReason allowInteractive=${state.allowInteractiveTileMissRenders} coverageCriticalPan=$coverageCriticalPanTile averageTileRenderNanos=$averageTileRenderDurationNanos budgetNanos=$synchronousRenderTimeBudgetNanos reusableCoverageCoveredTile=$reusableCoverageCoveredTile useCachedTilesOnly=$useCachedTilesOnly suppressNewTileRenders=$suppressNewTileRenders settled=$settled"
             }
             // A reusable composition may own the current pixels, but its target exact snapshot
             // still belongs to this request's atomic candidate set.
             currentExactTileSnapshot(renderState, tile, documentBounds, scaleBucket)?.let { snapshot ->
                 exactSnapshotsByTile[presentationTileKey(renderState, tile, documentBounds, scaleBucket)] = snapshot
             }
-            if (zoomReuseCoveredTile) {
-                if (zoomReuseFallbackTile) {
+            if (reusableCoverageCoveredTile) {
+                if (reusableCoverageWithQualityDebtTile) {
                     diagnostics.nonExactTileCount += 1
                     diagnostics.visibleFallbackTileCount += 1
                     diagnostics.visibleExactMissTileCount += 1
@@ -826,7 +825,7 @@ class TiledInkHistoryRenderer(
                 // may still build the exact target snapshot, but publish it on the next frame so
                 // translucent ink is never drawn once from the fallback and again from the exact
                 // tile in the same frame.
-                if (zoomReuseFallbackTile && priorityTile && !suppressNewTileRenders) {
+                if (reusableCoverageWithQualityDebtTile && priorityTile && !suppressNewTileRenders) {
                     val tileRenderStartNanos = nanoTime()
                     val generated = obtainTileBitmap(
                         state = renderState,
@@ -855,7 +854,7 @@ class TiledInkHistoryRenderer(
                 scaleBucket = scaleBucket,
                 strokeDrawer = strokeDrawer,
                 allowSynchronousRender = !useCachedTilesOnly || priorityTile,
-                allowFallbacks = !zoomReuseActive,
+                allowFallbacks = !reusableCoverageActive,
                 diagnostics = diagnostics,
                 protectedSnapshots = protectedRenderPassSnapshots,
             )
@@ -897,7 +896,7 @@ class TiledInkHistoryRenderer(
                 // target tile even when its cache key was built for a finer bucket.
                 exactSnapshotsByTile[tileKey] = presentationCandidate
             }
-            if (zoomReuseActive && obtained.snapshot.scaleBucket < stableScaleBucket - 0.0001f) {
+            if (reusableCoverageActive && obtained.snapshot.scaleBucket < stableScaleBucket - 0.0001f) {
                 val higherSnapshot = findHigherQualityReusableSnapshot(
                     state = renderState,
                     tile = tile,
@@ -957,12 +956,14 @@ class TiledInkHistoryRenderer(
             },
             visibleBounds = visibleBounds,
             snapToPixels = settled,
-        )
+        ).filterNot { preparedTileDraw ->
+            preparedTileDraw.tile.coordinate() in reusableCoveragePlan.coveredByReusableCoverageTileCoordinates
+        }
         val presentationDrawnTileKeys = presentationTileDraws.mapTo(linkedSetOf()) { prepared ->
             presentationTileKey(renderState, prepared.tile, documentBounds, scaleBucket)
         }
         val reuseFullyCoveredTileKeys = requiredVisibleInkTiles
-            .filter { it.tile.coordinate() in zoomReusePlan.coveredByZoomReuseTileCoordinates }
+            .filter { it.tile.coordinate() in reusableCoveragePlan.coveredByReusableCoverageTileCoordinates }
             .mapTo(linkedSetOf()) { required ->
                 presentationTileKey(renderState, required.tile, documentBounds, scaleBucket)
             }
@@ -978,10 +979,16 @@ class TiledInkHistoryRenderer(
             diagnostics.visibleTransparentForCorrectnessTileCount = missingComposedTileCount
             diagnostics.visibleQualityMissTileCount = missingComposedTileCount
         }
-        // Reuse/retained coverage is not exact debt payment. Only the target exact set for this
-        // request can clear this counter.
+        // A full reusable union made only of requested-or-better bitmaps is bitmap-quality exact,
+        // even when its pieces come from a different tile grid and cannot form one snapshot.
+        val reusableCoverageAtRequestedQualityTileKeys = requiredVisibleInkTiles
+            .filter { it.tile.coordinate() in reusableCoveragePlan.reusableCoverageAtRequestedQualityTileCoordinates }
+            .mapTo(linkedSetOf()) { required ->
+                presentationTileKey(renderState, required.tile, documentBounds, scaleBucket)
+            }
         diagnostics.visibleExactMissTileCount = (requiredPresentationTileKeys.size -
-            exactSnapshotsByTile.keys.intersect(requiredPresentationTileKeys.keys).size).coerceAtLeast(0)
+            (exactSnapshotsByTile.keys + reusableCoverageAtRequestedQualityTileKeys)
+                .intersect(requiredPresentationTileKeys.keys).size).coerceAtLeast(0)
         historyTileExperimentLog {
             "historyTilePresentationCoverage: frame=${renderState.historyFrameId} transitionHoldActive=${presentationSelection.transitionHoldActive} transitionSourceSnapshotCount=${if (presentationSelection.transitionHoldActive) presentationSelection.snapshotsByTile.size else 0} transitionFullyCovered=${presentationSelection.transitionHoldActive && missingComposedTileCount == 0} targetRequired=${requiredPresentationTileKeys.size} targetExactCandidates=${exactSnapshotsByTile.size} replacementCommitted=${presentationSelection.replacementCommittedThisCall} oldPresentationRetired=${presentationSelection.oldPresentationRetired} required=${requiredPresentationTileKeys.size} currentRequired=${presentationSelection.currentCoverageComplete} committed=${presentationSelection.snapshotsByTile.size} presentationDrawn=${presentationTileDraws.size} reuseFullyCovered=${reuseFullyCoveredTileKeys.size} composedCovered=${composedCoveredRequiredTiles.size} exactCandidates=${exactSnapshotsByTile.size} currentCoverageComplete=${presentationSelection.currentCoverageComplete} pendingExactComplete=${presentationSelection.pendingExactComplete} generation=${presentationSelection.generation} mode=${presentationSelection.mode}"
         }
@@ -989,7 +996,13 @@ class TiledInkHistoryRenderer(
             if (!preparedTileDraw.obtained.currentForRequestedKey) {
                 diagnostics.nonExactTileCount += 1
                 diagnostics.visibleFallbackTileCount += 1
-                diagnostics.visibleExactMissTileCount += 1
+                if (!displayQualityPolicy.meetsRequestedBitmapQuality(
+                        candidateScaleBucket = preparedTileDraw.obtained.snapshot.scaleBucket,
+                        requestedScaleBucket = scaleBucket,
+                    )
+                ) {
+                    diagnostics.visibleExactMissTileCount += 1
+                }
             }
             recordVisibleEffectiveDensity(
                 diagnostics,
@@ -2790,6 +2803,7 @@ class TiledInkHistoryRenderer(
         visibleBounds: RectF,
         documentBounds: RectF,
         scaleBucket: Float,
+        reusableCoverageAtRequestedQualityTileCoordinates: Set<Triple<Long, Int, Int>> = emptySet(),
     ): ViewportCatchUpPriorityPlan {
         if (state.shouldSuppressNewHistoryTileRenders() ||
             state.deferCacheMisses ||
@@ -2808,7 +2822,7 @@ class TiledInkHistoryRenderer(
                 tile = tile,
                 documentBounds = documentBounds,
                 scaleBucket = scaleBucket,
-            )
+            ) || tile.coordinate() in reusableCoverageAtRequestedQualityTileCoordinates
         }
         if (missCandidates.isEmpty()) {
             return ViewportCatchUpPriorityPlan(
@@ -4258,7 +4272,7 @@ class TiledInkHistoryRenderer(
         }
     }
 
-    private fun drawZoomOutReusedCachedTiles(
+    private fun drawReusableCoverageCachedTiles(
         canvas: Canvas,
         state: InkHistoryRenderState,
         visibleDocumentRect: RectF,
@@ -4270,7 +4284,6 @@ class TiledInkHistoryRenderer(
         snapToPixels: Boolean,
         diagnostics: RenderPassDiagnostics,
         skipReuseDrawingForExactRequest: Boolean,
-        presentationOwnedTileCoordinates: Set<Triple<Long, Int, Int>>,
         retainedPresentationSnapshots: Collection<TileSnapshot>,
     ): ViewportCatchUpPriorityPlan {
         val (documentWidthPx, documentHeightPx) = resolveTileDocumentDimensions(state, visibleDocumentRect)
@@ -4324,18 +4337,33 @@ class TiledInkHistoryRenderer(
         // [reusableSnapshots] is already ordered by effective display quality. A lower raw bucket
         // may still satisfy the shared floor, so raw scale alone must not exclude it from the union.
         val higherQualityCoverageSnapshots = reusableSnapshots
-        val coveredByZoomReuseTileCoordinates = linkedSetOf<Triple<Long, Int, Int>>()
+        val coveredByReusableCoverageTileCoordinates = linkedSetOf<Triple<Long, Int, Int>>()
         val fullyCoveredVisibleTileDocumentRects = linkedMapOf<Triple<Long, Int, Int>, RectF>()
         val skippedByHigherQualityOverlapTileCoordinates = linkedSetOf<Triple<Long, Int, Int>>()
-        val fallbackZoomReuseTileCoordinates = linkedSetOf<Triple<Long, Int, Int>>()
+        val reusableCoverageWithQualityDebtTileCoordinates = linkedSetOf<Triple<Long, Int, Int>>()
+        val reusableCoverageAtRequestedQualityTileCoordinates = linkedSetOf<Triple<Long, Int, Int>>()
         val uncoveredVisibleTiles = currentVisibleTiles.filter { tile ->
+            // Existing target-exact snapshots stay on normal presentation. Reusable coverage only
+            // takes ownership where it prevents a target cache miss from becoming transparent.
+            if (hasExactCurrentTileSnapshot(
+                    state = state,
+                    tile = tile,
+                    documentBounds = documentBounds,
+                    scaleBucket = currentScaleBucket,
+                )
+            ) {
+                return@filter false
+            }
             val visibleTileDocumentRect = documentRectIntersection(tile.documentRect, visibleDocumentRect)
                 ?: return@filter false
             val tileCoordinates = tile.coordinate()
-            val exactTargetCoverage = isDocumentRectCoveredByReusableSnapshots(
+            val requestedQualityCoverage = isDocumentRectCoveredByReusableSnapshots(
                 documentRect = visibleTileDocumentRect,
                 reusableSnapshots = reusableSnapshots.filter { snapshot ->
-                    abs(snapshot.scaleBucket - currentScaleBucket) <= 0.0001f
+                    displayQualityPolicy.meetsRequestedBitmapQuality(
+                        candidateScaleBucket = snapshot.scaleBucket,
+                        requestedScaleBucket = currentScaleBucket,
+                    )
                 },
             )
             val coveredByHigherQualityReuse = isDocumentRectCoveredByReusableSnapshots(
@@ -4343,10 +4371,12 @@ class TiledInkHistoryRenderer(
                 reusableSnapshots = higherQualityCoverageSnapshots,
             )
             if (coveredByHigherQualityReuse) {
-                coveredByZoomReuseTileCoordinates += tileCoordinates
+                coveredByReusableCoverageTileCoordinates += tileCoordinates
                 fullyCoveredVisibleTileDocumentRects[tileCoordinates] = RectF(visibleTileDocumentRect)
-                if (!exactTargetCoverage) {
-                    fallbackZoomReuseTileCoordinates += tileCoordinates
+                if (requestedQualityCoverage) {
+                    reusableCoverageAtRequestedQualityTileCoordinates += tileCoordinates
+                } else {
+                    reusableCoverageWithQualityDebtTileCoordinates += tileCoordinates
                 }
                 return@filter false
             }
@@ -4374,12 +4404,12 @@ class TiledInkHistoryRenderer(
         }
         debugHistoryTileLog {
             val reusableCountByScale = reusableSnapshots.groupingBy { it.scaleBucket }.eachCount()
-            "historyTileZoomReusePass: frame=${state.historyFrameId} mode=${presentationMode.logName} qualityFloor=${HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY} sourceScaleBucket<=$stableScaleBucket currentScaleBucket=$currentScaleBucket reused=${reusableSnapshots.size} reusedByScale=$reusableCountByScale higherQualityCoverage=${higherQualityCoverageSnapshots.size} visibleCurrent=${currentVisibleTiles.size} visibleCurrentRange=${currentVisibleTiles.tileRangeSummary()} coveredByZoomReuse=${coveredByZoomReuseTileCoordinates.size} skippedByHigherQualityOverlap=${skippedByHigherQualityOverlapTileCoordinates.size} uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredVisibleRange=${uncoveredVisibleTiles.tileRangeSummary()} newTileRendersSuppressed=true viewportRect=$visibleDocumentRect"
+            "historyTileReusableCoveragePass: frame=${state.historyFrameId} mode=${presentationMode.logName} qualityFloor=${HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY} sourceScaleBucket<=$stableScaleBucket currentScaleBucket=$currentScaleBucket reused=${reusableSnapshots.size} reusedByScale=$reusableCountByScale visibleCurrent=${currentVisibleTiles.size} visibleCurrentRange=${currentVisibleTiles.tileRangeSummary()} covered=${coveredByReusableCoverageTileCoordinates.size} requestedQualityCovered=${reusableCoverageAtRequestedQualityTileCoordinates.size} qualityDebtCovered=${reusableCoverageWithQualityDebtTileCoordinates.size} skippedByHigherQualityOverlap=${skippedByHigherQualityOverlapTileCoordinates.size} uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredVisibleRange=${uncoveredVisibleTiles.tileRangeSummary()} viewportRect=$visibleDocumentRect"
         }
         historyTileExperimentLog {
             val uncoveredSamples = uncoveredVisibleTiles.take(8).joinToString(prefix = "[", postfix = "]") { "${it.tileX},${it.tileY}" }
             val skippedByHigherQualityOverlapSamples = skippedByHigherQualityOverlapTileCoordinates.take(8).joinToString(prefix = "[", postfix = "]") { "${it.first}:${it.second},${it.third}" }
-            "historyTileZoomOutCoverage: frame=${state.historyFrameId} coverage=visibleUnion higherQualityCoverage=${higherQualityCoverageSnapshots.size} coveredByZoomReuse=${coveredByZoomReuseTileCoordinates.size} skippedByHigherQualityOverlap=${skippedByHigherQualityOverlapTileCoordinates.size} skippedByHigherQualityOverlapSamples=$skippedByHigherQualityOverlapSamples uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredSamples=$uncoveredSamples fallbackHits=${reusableSnapshots.size} newTileRendersSuppressed=true cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
+            "historyTileReusableCoverage: frame=${state.historyFrameId} coverage=visibleUnion covered=${coveredByReusableCoverageTileCoordinates.size} requestedQualityCovered=${reusableCoverageAtRequestedQualityTileCoordinates.size} qualityDebtCovered=${reusableCoverageWithQualityDebtTileCoordinates.size} skippedByHigherQualityOverlap=${skippedByHigherQualityOverlapTileCoordinates.size} skippedByHigherQualityOverlapSamples=$skippedByHigherQualityOverlapSamples uncoveredVisible=${uncoveredVisibleTiles.size} uncoveredSamples=$uncoveredSamples reusableSnapshots=${reusableSnapshots.size} cacheByTier=${cacheTierSummary()} cacheBytesByTier=${cacheTierBytesSummary()}"
         }
 
         val nonOverlappingDrawFragments = ArrayList<Pair<TileSnapshot, RectF>>()
@@ -4389,7 +4419,6 @@ class TiledInkHistoryRenderer(
             val coveredRects = coveredDocumentRectsByPage.getOrPut(snapshot.pageId) { ArrayList() }
             fullyCoveredVisibleTileDocumentRects.forEach { (tileCoordinates, fullyCoveredTileRect) ->
                 if (tileCoordinates.first != snapshot.pageId) return@forEach
-                if (tileCoordinates in presentationOwnedTileCoordinates) return@forEach
                 val visibleSnapshotRect = documentRectIntersection(snapshot.coreDocumentRect, fullyCoveredTileRect)
                     ?: return@forEach
                 subtractCoveredDocumentRects(
@@ -4452,9 +4481,10 @@ class TiledInkHistoryRenderer(
         return ViewportCatchUpPriorityPlan(
             tileCoordinates = emptySet(),
             synchronousTileBudget = 0,
-            coveredByZoomReuseTileCoordinates = coveredByZoomReuseTileCoordinates,
+            coveredByReusableCoverageTileCoordinates = coveredByReusableCoverageTileCoordinates,
             skippedByHigherQualityOverlapTileCoordinates = skippedByHigherQualityOverlapTileCoordinates,
-            fallbackZoomReuseTileCoordinates = fallbackZoomReuseTileCoordinates,
+            reusableCoverageWithQualityDebtTileCoordinates = reusableCoverageWithQualityDebtTileCoordinates,
+            reusableCoverageAtRequestedQualityTileCoordinates = reusableCoverageAtRequestedQualityTileCoordinates,
         )
     }
 
@@ -4632,7 +4662,7 @@ class TiledInkHistoryRenderer(
                     !snapshot.bitmap.isRecycled &&
                         snapshot.pageId == tile.pageId &&
                         snapshot.scaleBucket > selectedSnapshot.scaleBucket + 0.0001f &&
-                        RectF.intersects(snapshot.coreDocumentRect, requiredRect) &&
+                        containsDocumentRect(snapshot.coreDocumentRect, requiredRect) &&
                         isSnapshotCurrentForReuse(state, snapshot) &&
                         displayQualityPolicy.isVisibleDensityQualified(
                             snapshot.scaleBucket,

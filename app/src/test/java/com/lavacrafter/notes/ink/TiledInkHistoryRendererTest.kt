@@ -1139,12 +1139,92 @@ class TiledInkHistoryRendererTest {
         assertEquals(0.85f, diagnostics?.qualityFloor ?: 0f, 0.0001f)
         assertEquals(0, diagnostics?.belowVisibleDensityFloorCount)
         assertEquals(0, diagnostics?.visibleQualityMissTileCount)
+        // The 0.875 union is drawable but remains bitmap-quality debt for the 1x request.
+        assertEquals(1, diagnostics?.visibleExactMissTileCount)
         assertTrue(liveCanvas.drawBitmapCalls.size >= 2)
         liveCanvas.drawBitmapCalls.forEachIndexed { index, left ->
             liveCanvas.drawBitmapCalls.drop(index + 1).forEach { right ->
                 assertFalse(RectF.intersects(left.dst, right.dst))
             }
         }
+    }
+
+    @Test
+    fun nonCacheOnlyPanUsesHigherBucketCrossGridUnionAsRequestedQualityCoverage() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val warmState = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(400, 100),
+            viewportTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f),
+            renderScaleBucket = 2f,
+            historyRenderScaleBucket = 2f,
+            viewportRect = RectF(0f, 0f, 300f, 100f),
+        )
+        repeat(3) { frameId ->
+            renderer.render(
+                canvas = Canvas(Bitmap.createBitmap(600, 200, Bitmap.Config.ARGB_8888)),
+                state = warmState.copy(historyFrameId = frameId.toLong()),
+            )
+        }
+        assertEquals(12, renderer.cacheTierSummaryForTest().values.sum())
+        delegate.renderedViewportRects.clear()
+        val panCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            canvas = panCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                // This deliberately is not cache-only or an immediate catch-up. The 2x grid
+                // splits the 1x target tile, so no single snapshot can own it.
+                isInteracting = true,
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                canvasDimensions = Size(400, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -100f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(100f, 0f, 200f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertTrue(panCanvas.drawBitmapCalls.isNotEmpty())
+        assertEquals(0, diagnostics?.visibleUncoveredTileCount)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertEquals(0, diagnostics?.visibleQualityMissTileCount)
+        assertEquals(0, diagnostics?.visibleExactMissTileCount)
+
+        delegate.renderedViewportRects.clear()
+        val settledCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(
+            canvas = settledCanvas,
+            state = renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(400, 100),
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -100f, offsetY = 0f),
+                renderScaleBucket = 1f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(100f, 0f, 200f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertTrue(settledCanvas.drawBitmapCalls.isNotEmpty())
+        assertEquals(0, diagnostics?.visibleUncoveredTileCount)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertEquals(0, diagnostics?.visibleQualityMissTileCount)
+        assertEquals(0, diagnostics?.visibleExactMissTileCount)
     }
 
     @Test
