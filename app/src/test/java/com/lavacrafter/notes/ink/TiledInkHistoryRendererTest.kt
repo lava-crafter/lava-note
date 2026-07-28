@@ -1150,6 +1150,110 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun partiallyOverlappingHigherBucketDoesNotSuppressTargetExactBootstrapTile() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+            nanoTime = { 0L },
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val lowState = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(200, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), lowState)
+
+        // Populate a finer grid across both target tiles. Each finer snapshot only partially
+        // overlaps the first 1x tile, while the second 1x tile has no exact snapshot of its own.
+        renderer.render(
+            Canvas(Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888)),
+            lowState.copy(
+                viewportTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 2f,
+                historyRenderScaleBucket = 2f,
+                viewportRect = RectF(0f, 0f, 200f, 100f),
+                viewportGeneration = 1L,
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        val panCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            panCanvas,
+            lowState.copy(
+                cacheOnlyComposition = true,
+                isInteracting = true,
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                renderScaleBucket = 2f,
+                historyRenderScaleBucket = 1f,
+                viewportRect = RectF(0f, 0f, 200f, 100f),
+                viewportGeneration = 2L,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertEquals(0, diagnostics?.visibleUncoveredTileCount)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertEquals(0, diagnostics?.visibleQualityMissTileCount)
+        assertTrue(panCanvas.drawBitmapCalls.isNotEmpty())
+        panCanvas.drawBitmapCalls.forEachIndexed { index, left ->
+            panCanvas.drawBitmapCalls.drop(index + 1).forEach { right ->
+                assertFalse(RectF.intersects(left.dst, right.dst))
+            }
+        }
+    }
+
+    @Test
+    fun settledCatchUpRasterizesUncoveredTileBeforeReusableQualityDebt() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+            nanoTime = { 0L },
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        renderer.render(
+            Canvas(Bitmap.createBitmap(394, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(600, 100),
+                viewportTransform = CanvasViewportTransform(scale = 0.875f, offsetX = 0f, offsetY = 0f),
+                renderScaleBucket = 0.875f,
+                historyRenderScaleBucket = 0.875f,
+                viewportRect = RectF(0f, 0f, 450f, 100f),
+            ),
+        )
+        delegate.renderedViewportRects.clear()
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            Canvas(Bitmap.createBitmap(500, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = 0L,
+                tracker = tracker,
+                canvasDimensions = Size(600, 100),
+                viewportRect = RectF(0f, 0f, 500f, 100f),
+                viewportGeneration = 1L,
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        // Four full tiles already have qualified 0.875x coverage. The fifth tile is only
+        // partially covered and must consume the bounded four-tile budget before quality debt.
+        assertEquals(4, diagnostics?.renderedCurrentCount)
+        assertEquals(0, diagnostics?.visibleUncoveredTileCount)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertTrue(delegate.renderedViewportRects.any { rect -> rect.right >= 500f })
+    }
+
+    @Test
     fun nonCacheOnlyPanUsesHigherBucketCrossGridUnionAsRequestedQualityCoverage() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
@@ -1202,6 +1306,7 @@ class TiledInkHistoryRendererTest {
         assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
         assertEquals(0, diagnostics?.visibleQualityMissTileCount)
         assertEquals(0, diagnostics?.visibleExactMissTileCount)
+        assertEquals(0, diagnostics?.renderedCurrentCount)
 
         delegate.renderedViewportRects.clear()
         val settledCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
@@ -1225,6 +1330,66 @@ class TiledInkHistoryRendererTest {
         assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
         assertEquals(0, diagnostics?.visibleQualityMissTileCount)
         assertEquals(0, diagnostics?.visibleExactMissTileCount)
+        assertEquals(0, diagnostics?.renderedCurrentCount)
+    }
+
+    @Test
+    fun presentationOwnedTileWinsOverOverlappingReusableCoverageWithoutRasterizing() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val presentationCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        val presentationState = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(200, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f),
+        )
+
+        renderer.render(presentationCanvas, presentationState)
+        val presentationBitmap = presentationCanvas.drawnBitmaps.single()
+
+        // Warm a finer-grid bitmap that fully covers the presentation-owned target tile, without
+        // changing the committed 1x presentation.
+        repeat(24) {
+            renderer.prefetch(
+                presentationState.copy(
+                    renderScaleBucket = 2f,
+                    historyRenderScaleBucket = 2f,
+                ),
+            )
+        }
+        delegate.renderedViewportRects.clear()
+        val handoffCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+
+        renderer.render(
+            handoffCanvas,
+            presentationState.copy(
+                cacheOnlyComposition = true,
+                deferCacheMisses = true,
+                isInteracting = true,
+                viewportInteraction = HistoryViewportInteraction.Pan,
+                viewportRect = RectF(0f, 0f, 200f, 100f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        // The retained presentation owns tile [0, 100), so its bitmap is drawn once rather than
+        // being replaced by finer reusable fragments. Other newly visible tiles may be filled by
+        // non-overlapping reusable fragments.
+        assertEquals(1, handoffCanvas.drawnBitmaps.count { it === presentationBitmap })
+        handoffCanvas.drawBitmapCalls.forEachIndexed { index, left ->
+            handoffCanvas.drawBitmapCalls.drop(index + 1).forEach { right ->
+                assertFalse(RectF.intersects(left.dst, right.dst))
+            }
+        }
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertEquals(0, diagnostics?.renderedCurrentCount)
     }
 
     @Test
