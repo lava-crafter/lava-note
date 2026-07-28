@@ -37,6 +37,7 @@ internal class CanvasHistoryController(
     historyStateProvider: (() -> CanvasHistoryState)? = null,
     private val currentBranchId: () -> String = { "default" },
     private val coordinator: CanvasHistoryCoordinator = CanvasHistoryCoordinator(),
+    private val sourceRuntimeId: Any? = null,
 ) {
     private val fallbackHistoryState = CanvasHistoryState()
     private val historyState: () -> CanvasHistoryState = historyStateProvider ?: { fallbackHistoryState }
@@ -44,7 +45,7 @@ internal class CanvasHistoryController(
         coordinator.clearRedo(currentBranchId())
         val state = historyState()
         synchronized(state.mutationLock) { appendUndo(action, state) }
-        coordinator.notifyDocumentChanged(currentBranchId())
+        coordinator.notifyDocumentChanged(currentBranchId(), sourceRuntimeId)
     }
 
     fun clearRedo() {
@@ -121,7 +122,7 @@ internal class CanvasHistoryController(
                 state.redoStack.add(action)
                 mutation
             }
-            coordinator.notifyDocumentChanged(currentBranchId())
+            coordinator.notifyDocumentChanged(currentBranchId(), sourceRuntimeId)
             return result
         }
     }
@@ -173,7 +174,7 @@ internal class CanvasHistoryController(
                 appendUndo(action, state)
                 mutation
             }
-            coordinator.notifyDocumentChanged(currentBranchId())
+            coordinator.notifyDocumentChanged(currentBranchId(), sourceRuntimeId)
             return result
         }
     }

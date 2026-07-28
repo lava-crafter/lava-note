@@ -190,6 +190,7 @@ internal fun CanvasScreen(
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
     val strokeSessionRef = remember { AtomicReference<CanvasStrokeSession?>(null) }
     val androidxInkCompletionTracker = remember(noteId) { AndroidxInkCompletionTracker() }
+    val historyRuntimeId = remember(noteId) { Any() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -225,6 +226,7 @@ internal fun CanvasScreen(
         completionTracker = androidxInkCompletionTracker,
         onPreviewPathUpdated = onPreviewPathUpdated,
         scope = scope,
+        historyRuntimeId = historyRuntimeId,
         retainedDocumentState = retainedDocumentState,
         retainedHistoryStateProvider = retainedHistoryStateProvider,
         retainedHistoryCoordinator = retainedHistoryCoordinator,
@@ -236,6 +238,7 @@ internal fun CanvasScreen(
         retainedHistoryCoordinator = retainedHistoryCoordinator,
         activeBranchId = session.documentState.activeNoteBranchId,
         historyRedrawScheduler = session.historyRedrawScheduler,
+        runtimeId = historyRuntimeId,
     )
     val documentState = session.documentState
     val sceneCoordinator = remember(noteId, documentState) {
@@ -429,7 +432,10 @@ internal fun CanvasScreen(
                         )
                     }
                     view.prefetchHistoryCache(listOf(targetScale))
-                    session.historyRedrawScheduler.requestRedraw("history-viewport-prefetch")
+                    session.historyRedrawScheduler.requestRedraw(
+                        "history-viewport-prefetch",
+                        HistoryInvalidationScope.None,
+                    )
                     return@launch
                 }
                 if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
@@ -1471,10 +1477,15 @@ internal fun CanvasScreen(
                 callbacks = CanvasSurfaceCallbacks(
                     onAppliedLoadVersionChange = { appliedLoadVersion = it },
                     onRequestHistoryRedraw = { reason, immediate ->
+                        val invalidationScope = when (reason) {
+                            "surface-presentation-settle",
+                            "history-viewport-prefetch" -> HistoryInvalidationScope.None
+                            else -> HistoryInvalidationScope.Full
+                        }
                         if (immediate) {
-                            session.historyRedrawScheduler.flushNow(reason)
+                            session.historyRedrawScheduler.flushNow(reason, invalidationScope)
                         } else {
-                            session.historyRedrawScheduler.requestRedraw(reason)
+                            session.historyRedrawScheduler.requestRedraw(reason, invalidationScope)
                         }
                     },
                     onPageBackgroundCanvasViewCreated = { pageBackgroundCanvasViewRef.value = it },

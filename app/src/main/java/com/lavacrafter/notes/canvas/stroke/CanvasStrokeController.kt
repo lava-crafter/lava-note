@@ -316,7 +316,7 @@ internal class CanvasStrokeController(
         }
 
         if (inkView != null) {
-            scheduleHistoryRenderedFinishedInkStrokesRemoval(inkView, confirmation)
+            removeHistoryRenderedFinishedInkStrokesIfReady(inkView, confirmation)
             logHandoffState("onHistoryStrokeIdsRendered", inkView)
         }
 
@@ -426,7 +426,7 @@ internal class CanvasStrokeController(
         onLowLatencyHostRender()
     }
 
-    private fun scheduleHistoryRenderedFinishedInkStrokesRemoval(
+    private fun removeHistoryRenderedFinishedInkStrokesIfReady(
         inkView: InProgressStrokesView,
         confirmation: RenderedStrokeConfirmation,
     ) {
@@ -452,11 +452,12 @@ internal class CanvasStrokeController(
             FinishedStrokeVisibleOwner.History,
         )
         logHandoffDebug("finishedInkCleanup: historyConfirmed ready strokeIds=$readyRemovalStrokeIds")
-        scheduleAfterNextFrame {
-            scheduleAfterNextFrame {
-                removeHistoryRenderedFinishedInkStrokes(inkView, readyRemovalStrokeIds, confirmation)
-            }
-        }
+        // History confirmation is emitted while the exact history presentation is being drawn.
+        // The realtime ink host is above the history view, so keeping the SDK-finished stroke for
+        // extra frames draws the same translucent stroke twice and creates a localized flash.
+        // Remove it before the upper realtime layer draws this frame; invalid confirmations have
+        // already been rejected above and are revalidated by the removal routine.
+        removeHistoryRenderedFinishedInkStrokes(inkView, readyRemovalStrokeIds, confirmation)
     }
 
     private fun removeHistoryRenderedFinishedInkStrokes(

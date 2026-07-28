@@ -269,7 +269,7 @@ class CanvasStrokeControllerTest {
     }
 
     @Test
-    fun historyConfirmationKeepsRealtimeStrokeForTwoFramesBeforeCleanup() {
+    fun historyConfirmationRemovesRealtimeStrokeImmediatelyAfterExactHistoryDraw() {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null).apply {
             inProgressOverlayVisible = true
         }
@@ -327,13 +327,7 @@ class CanvasStrokeControllerTest {
         controller.onHistoryStrokeIdsRendered(inkView, confirmation)
 
         assertTrue(backend.cancelInkStrokeCalls.isEmpty())
-        assertEquals(1, scheduledFrames.size)
-
-        scheduledFrames.removeFirst().invoke()
-        assertTrue(backend.cancelInkStrokeCalls.isEmpty())
-        assertEquals(1, scheduledFrames.size)
-
-        scheduledFrames.removeFirst().invoke()
+        assertTrue(scheduledFrames.isEmpty())
         assertEquals(listOf(inkId), backend.removeFinishedInkStrokeCalls)
     }
 
@@ -382,7 +376,7 @@ class CanvasStrokeControllerTest {
     }
 
     @Test
-    fun staleGenerationAndDelayedBranchConfirmationCannotRemoveRealtimeStroke() {
+    fun staleGenerationAndWrongBranchConfirmationCannotRemoveRealtimeStroke() {
         var currentGeneration = 8L
         var branchId = "main"
         val state = CanvasUiState(initialSavedCanvasPageHeight = null)
@@ -424,14 +418,17 @@ class CanvasStrokeControllerTest {
 
         assertTrue(scheduledFrames.isEmpty())
 
-        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, sceneGeneration = 9L, branchId = "main"))
-        assertEquals(1, scheduledFrames.size)
-        scheduledFrames.removeFirst().invoke()
         branchId = "other"
-        scheduledFrames.removeFirst().invoke()
+        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, sceneGeneration = 9L, branchId = "main"))
+        assertTrue(scheduledFrames.isEmpty())
+        assertTrue(backend.removeFinishedInkStrokeCalls.isEmpty())
+
+        branchId = "main"
+        controller.onHistoryStrokeIdsRendered(inkView, renderedConfirmation(stroke.id, sceneGeneration = 9L, branchId = "main"))
 
         assertTrue(scheduledFrames.isEmpty())
         assertTrue(backend.cancelInkStrokeCalls.isEmpty())
+        assertEquals(listOf(inkId), backend.removeFinishedInkStrokeCalls)
     }
 
     @Test
@@ -506,9 +503,7 @@ class CanvasStrokeControllerTest {
         controller.onHistoryStrokeIdsRendered(inkView, validConfirmation)
         controller.onHistoryStrokeIdsRendered(inkView, validConfirmation)
 
-        assertEquals(1, scheduledFrames.size)
-        scheduledFrames.removeFirst().invoke()
-        scheduledFrames.removeFirst().invoke()
+        assertTrue(scheduledFrames.isEmpty())
         assertEquals(listOf(inkId), backend.removeFinishedInkStrokeCalls)
     }
 

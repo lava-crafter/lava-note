@@ -77,6 +77,7 @@ internal fun rememberCanvasSession(
     completionTracker: AndroidxInkCompletionTracker,
     onPreviewPathUpdated: (String?) -> Unit,
     scope: CoroutineScope,
+    historyRuntimeId: Any,
     retainedDocumentState: CanvasDocumentState? = null,
     retainedHistoryStateProvider: ((String) -> CanvasHistoryState)? = null,
     retainedHistoryCoordinator: CanvasHistoryCoordinator? = null,
@@ -96,13 +97,21 @@ internal fun rememberCanvasSession(
             historyCoordinator.register(branchId, CanvasHistoryState())
         }
     }
-    val historyController = remember(noteId, documentState.drawingData, documentState.imageObjects, historyStateProvider, historyCoordinator) {
+    val historyController = remember(
+        noteId,
+        documentState.drawingData,
+        documentState.imageObjects,
+        historyStateProvider,
+        historyCoordinator,
+        historyRuntimeId,
+    ) {
         CanvasHistoryController(
             drawingData = documentState.drawingData,
             imageObjects = documentState.imageObjects,
             historyStateProvider = { historyStateProvider(documentState.activeNoteBranchId) },
             currentBranchId = { documentState.activeNoteBranchId },
             coordinator = historyCoordinator,
+            sourceRuntimeId = historyRuntimeId,
         )
     }
     val historyRedrawBridge = remember(noteId, historyCanvasViewProvider) {

@@ -28,13 +28,13 @@ internal fun CanvasHistoryRuntimeEffect(
     retainedHistoryCoordinator: CanvasHistoryCoordinator?,
     activeBranchId: String,
     historyRedrawScheduler: HistoryRedrawScheduler,
+    runtimeId: Any,
 ) {
-    DisposableEffect(retainedHistoryCoordinator, activeBranchId, historyRedrawScheduler) {
+    DisposableEffect(retainedHistoryCoordinator, activeBranchId, historyRedrawScheduler, runtimeId) {
         val coordinator = retainedHistoryCoordinator
         if (coordinator == null) {
             onDispose { }
         } else {
-            val runtimeId = Any()
             coordinator.registerRuntime(activeBranchId, runtimeId) {
                 historyRedrawScheduler.requestRedraw(
                     reason = "shared-branch-mutation",

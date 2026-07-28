@@ -866,7 +866,8 @@ class TiledInkHistoryRenderer(
             // still belongs to this request's atomic candidate set.
             currentExactTileSnapshot(renderState, tile, documentBounds, scaleBucket)
                 ?.let { snapshot ->
-                    exactSnapshotsByTile[presentationTileKey(renderState, tile, documentBounds, scaleBucket)] = snapshot
+                    exactSnapshotsByTile[presentationTileKey(renderState, tile, documentBounds, scaleBucket)] =
+                        snapshotForCurrentPresentation(renderState, snapshot)
                 }
             if (reusableCoverageCoveredTile) {
                 if (reusableCoverageWithQualityDebtTile) {
@@ -946,14 +947,22 @@ class TiledInkHistoryRenderer(
                 null
             }
             val presentationCandidate = higherQualifiedSnapshot ?: obtained.snapshot
-            coverageSnapshotsByTile[tileKey] = presentationCandidate
+            val presentationCandidateIsCurrent = isSnapshotCurrentForReuse(renderState, presentationCandidate)
+            val currentPresentationCandidate = if (presentationCandidateIsCurrent) {
+                snapshotForCurrentPresentation(renderState, presentationCandidate)
+            } else {
+                presentationCandidate
+            }
+            coverageSnapshotsByTile[tileKey] = currentPresentationCandidate
             if ((obtained.currentForRequestedKey || higherQualifiedSnapshot != null ||
                     presentationCandidate.scaleBucket + 0.0001f >= scaleBucket) &&
-                isSnapshotCurrentForReuse(renderState, presentationCandidate)
+                presentationCandidateIsCurrent
             ) {
                 // A current snapshot at higher density is a valid exact replacement for the
-                // target tile even when its cache key was built for a finer bucket.
-                exactSnapshotsByTile[tileKey] = presentationCandidate
+                // target tile even when its cache key was built for a finer bucket. Normalize
+                // presentation metadata without rewriting the cache so an atomic append commit
+                // becomes a homogeneous base for the next consecutive append.
+                exactSnapshotsByTile[tileKey] = currentPresentationCandidate
             }
             val drawParams = visibleTileDrawParamsForSnapshot(
                 tile = tile,
@@ -3675,6 +3684,22 @@ class TiledInkHistoryRenderer(
     private fun synchronizeAppendPresentationLatch(state: InkHistoryRenderState) {
         val latch = historyTileAppendPresentationLatch ?: return
         val incoming = state.historyTileAppendMutation
+        if (incoming != null &&
+            incoming.addedStrokes.isNotEmpty() &&
+            incoming.targetContentRevision == state.contentRevision &&
+            incoming.baseContentRevision == latch.baseContentRevision &&
+            incoming.targetContentRevision > latch.targetContentRevision
+        ) {
+            historyTileAppendPresentationLatch = latch.copy(
+                targetContentRevision = incoming.targetContentRevision,
+            )
+            historyTileExperimentLog {
+                "historyTileAppendPresentationLatch: action=advance frame=${state.historyFrameId} " +
+                    "base=${latch.baseContentRevision} target=${incoming.targetContentRevision} " +
+                    "previousTarget=${latch.targetContentRevision}"
+            }
+            return
+        }
         val reason = when {
             state.contentRevision != latch.targetContentRevision ->
                 "targetRevisionMismatch(target=${latch.targetContentRevision},state=${state.contentRevision})"
@@ -4305,6 +4330,21 @@ class TiledInkHistoryRenderer(
             .coerceAtMost(Int.MAX_VALUE.toLong())
             .toInt()
             .coerceAtLeast(1)
+    }
+
+    private fun snapshotForCurrentPresentation(
+        state: InkHistoryRenderState,
+        snapshot: TileSnapshot,
+    ): TileSnapshot {
+        if (snapshot.contentRevision == state.contentRevision &&
+            snapshot.sceneGeneration == state.sceneGeneration
+        ) {
+            return snapshot
+        }
+        return snapshot.copy(
+            contentRevision = state.contentRevision,
+            sceneGeneration = state.sceneGeneration,
+        )
     }
 
     private fun isSnapshotCurrentForReuse(

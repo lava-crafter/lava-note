@@ -28,6 +28,81 @@ class CanvasHistoryControllerTest {
         assertTrue(paneB.redoStack.isEmpty())
     }
 
+    @Test fun `new operation skips initiating runtime and notifies sibling pane`() {
+        val drawing = DrawingData()
+        val images = mutableListOf<ImageObjectData>()
+        val coordinator = CanvasHistoryCoordinator()
+        val history = coordinator.register("main", CanvasHistoryState())
+        val runtimeA = Any()
+        val runtimeB = Any()
+        var paneARedraws = 0
+        var paneBRedraws = 0
+        var otherBranchRedraws = 0
+        coordinator.registerRuntime("main", runtimeA) { paneARedraws += 1 }
+        coordinator.registerRuntime("main", runtimeB) { paneBRedraws += 1 }
+        coordinator.registerRuntime("other", Any()) { otherBranchRedraws += 1 }
+        val controllerA = controller(
+            drawing = drawing,
+            images = images,
+            history = history,
+            coordinator = coordinator,
+            sourceRuntimeId = runtimeA,
+        )
+
+        controllerA.addUndoAction(HistoryAction.AddImageObject(image(1)))
+
+        assertEquals(0, paneARedraws)
+        assertEquals(1, paneBRedraws)
+        assertEquals(0, otherBranchRedraws)
+    }
+
+    @Test fun `undo and redo skip initiating runtime and notify sibling pane`() {
+        val drawing = DrawingData()
+        val images = mutableListOf(image(1))
+        val coordinator = CanvasHistoryCoordinator()
+        val history = coordinator.register("main", CanvasHistoryState())
+        val runtimeA = Any()
+        var paneARedraws = 0
+        var paneBRedraws = 0
+        coordinator.registerRuntime("main", runtimeA) { paneARedraws += 1 }
+        coordinator.registerRuntime("main", Any()) { paneBRedraws += 1 }
+        val controllerA = controller(
+            drawing = drawing,
+            images = images,
+            history = history,
+            coordinator = coordinator,
+            sourceRuntimeId = runtimeA,
+        )
+        controllerA.addUndoAction(HistoryAction.AddImageObject(image(1)))
+        paneBRedraws = 0
+
+        controllerA.performUndo()
+
+        assertEquals(0, paneARedraws)
+        assertEquals(1, paneBRedraws)
+        assertTrue(images.isEmpty())
+
+        paneBRedraws = 0
+        controllerA.performRedo()
+
+        assertEquals(0, paneARedraws)
+        assertEquals(1, paneBRedraws)
+        assertEquals(listOf(1L), images.map { it.id })
+    }
+
+    @Test fun `notification without source still reaches every runtime`() {
+        val coordinator = CanvasHistoryCoordinator()
+        var paneARedraws = 0
+        var paneBRedraws = 0
+        coordinator.registerRuntime("main", Any()) { paneARedraws += 1 }
+        coordinator.registerRuntime("main", Any()) { paneBRedraws += 1 }
+
+        coordinator.notifyDocumentChanged("main")
+
+        assertEquals(1, paneARedraws)
+        assertEquals(1, paneBRedraws)
+    }
+
     @Test fun `pane cannot undo another pane operation`() {
         val drawing = DrawingData()
         val images = mutableListOf(image(1))
@@ -85,12 +160,14 @@ class CanvasHistoryControllerTest {
         images: MutableList<ImageObjectData>,
         history: CanvasHistoryState,
         coordinator: CanvasHistoryCoordinator,
+        sourceRuntimeId: Any? = null,
     ) = CanvasHistoryController(
         drawingData = drawing,
         imageObjects = images,
         historyStateProvider = { history },
         currentBranchId = { "main" },
         coordinator = coordinator,
+        sourceRuntimeId = sourceRuntimeId,
     )
 
     private fun image(id: Long) = ImageObjectData(
