@@ -61,6 +61,8 @@ data class InkHistoryRenderState(
         else -> HistoryViewportInteraction.Settled
     },
     val stableRenderScale: Float = viewportTransform.safeScale,
+    /** Callers without a route-level limit cannot zoom out beyond their current viewport scale. */
+    val minimumReachableViewportScale: Float = viewportTransform.safeScale,
     val viewportGeneration: Long = 0L,
     val sceneGeneration: Long = 0L,
     val contentRevision: Long,

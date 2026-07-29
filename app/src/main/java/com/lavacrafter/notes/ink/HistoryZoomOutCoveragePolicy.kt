@@ -15,6 +15,36 @@ internal data class HistoryZoomOutCoverageBandPlan(
     val outerDocumentRect: HistoryPrefetchRect,
 )
 
+internal data class HistoryZoomOutCoverageLevelPlan(
+    val levelIndex: Int,
+    val upperLiveScaleRatio: Float,
+    val lowerLiveScaleRatio: Float,
+    val sourceScaleBucket: Float,
+    val innerDocumentRect: HistoryPrefetchRect,
+    val outerDocumentRect: HistoryPrefetchRect,
+)
+
+internal data class HistoryZoomOutMinimumOverviewPlan(
+    val minimumLiveScaleRatio: Float,
+    val sourceScaleBucket: Float,
+    val documentRect: HistoryPrefetchRect,
+)
+
+internal data class HistoryZoomOutCoveragePlanGeometry(
+    val stableViewportScale: Float,
+    val minimumReachableViewportScale: Float,
+    val minimumLiveScaleRatio: Float,
+    val levels: List<HistoryZoomOutCoverageLevelPlan>,
+    val minimumOverview: HistoryZoomOutMinimumOverviewPlan?,
+)
+
+internal data class HistoryZoomOutCoverageLevelReadiness(
+    val levelIndex: Int,
+    val lowerLiveScaleRatio: Float,
+    val requiredCount: Int,
+    val readyCount: Int,
+)
+
 internal data class HistoryZoomOutCoverageReadiness(
     val currentVisibleExactReady: Boolean,
     val nearRequiredCount: Int,
@@ -22,6 +52,11 @@ internal data class HistoryZoomOutCoverageReadiness(
     val primaryRequiredCount: Int,
     val primaryReadyCount: Int,
     val blockedByCacheAdmission: Boolean,
+    val minimumLiveScaleRatio: Float = HistoryZoomOutCoveragePolicy.PRIMARY_LOWER_LIVE_SCALE_RATIO,
+    val minimumOverviewRequiredCount: Int = 0,
+    val minimumOverviewReadyCount: Int = 0,
+    val levels: List<HistoryZoomOutCoverageLevelReadiness> = emptyList(),
+    val suppressedByEnvironment: Boolean = false,
 ) {
     val nearReady: Boolean
         get() = currentVisibleExactReady && nearReadyCount == nearRequiredCount
@@ -30,11 +65,32 @@ internal data class HistoryZoomOutCoverageReadiness(
         get() = nearReady && primaryReadyCount == primaryRequiredCount
 
     val guaranteedMinimumLiveScaleRatio: Float
-        get() = when {
-            primaryReady -> HistoryZoomOutCoveragePolicy.PRIMARY_LOWER_LIVE_SCALE_RATIO
-            nearReady -> HistoryZoomOutCoveragePolicy.NEAR_LOWER_LIVE_SCALE_RATIO
-            else -> 1f
+        get() = if (levels.isNotEmpty()) {
+            if (currentVisibleExactReady) continuousGuaranteedMinimumLiveScaleRatio else 1f
+        } else {
+            when {
+                primaryReady -> minimumLiveScaleRatio
+                nearReady -> HistoryZoomOutCoveragePolicy.NEAR_LOWER_LIVE_SCALE_RATIO
+                else -> 1f
+            }
         }
+
+    val minimumOverviewReady: Boolean
+        get() = minimumOverviewReadyCount == minimumOverviewRequiredCount
+
+    val continuousGuaranteedMinimumLiveScaleRatio: Float
+        get() = if (!currentVisibleExactReady) {
+            1f
+        } else {
+            levels.takeWhile { it.readyCount == it.requiredCount }
+                .lastOrNull()?.lowerLiveScaleRatio ?: 1f
+        }
+
+    val allProgressiveLevelsReady: Boolean
+        get() = levels.drop(1).all { it.readyCount == it.requiredCount }
+
+    val coreReady: Boolean
+        get() = currentVisibleExactReady && nearReady && minimumOverviewReady
 }
 
 /** Pure geometry and source-density policy for zoom-out history coverage. */
@@ -42,6 +98,8 @@ internal object HistoryZoomOutCoveragePolicy {
     const val NEAR_LOWER_LIVE_SCALE_RATIO = 0.75f
     const val PRIMARY_LOWER_LIVE_SCALE_RATIO = 0.5f
 
+    private const val EXTENDED_LEVEL_RATIO = 2f / 3f
+    private const val MAX_LEVEL_COUNT = 16
     private const val VISIBLE_SOURCE_DENSITY = 0.85f
     private val displayQualityPolicy = HistoryTileDisplayQualityPolicy()
 
@@ -90,6 +148,80 @@ internal object HistoryZoomOutCoveragePolicy {
                 ),
                 innerDocumentRect = nearOuter,
                 outerDocumentRect = primaryOuter,
+            ),
+        )
+    }
+
+    /** Builds scale-continuous geometry from the settled scale to the reachable minimum. */
+    fun buildDynamicPlan(
+        stableViewportScale: Float,
+        minimumReachableViewportScale: Float,
+        viewport: HistoryPrefetchRect,
+        documentBounds: HistoryPrefetchRect,
+        bucketScale: (Float) -> Float,
+    ): HistoryZoomOutCoveragePlanGeometry {
+        require(stableViewportScale.isFinite() && stableViewportScale > 0f) {
+            "stableViewportScale must be finite and greater than zero"
+        }
+        validateRect(viewport, "viewport")
+        validateRect(documentBounds, "documentBounds")
+        val minimumRatio = (minimumReachableViewportScale / stableViewportScale)
+            .takeIf { it.isFinite() && it > 0f }
+            ?.coerceAtMost(1f)
+            ?: 1f
+        if (minimumRatio >= 0.9999f) {
+            return HistoryZoomOutCoveragePlanGeometry(
+                stableViewportScale, minimumReachableViewportScale, minimumRatio, emptyList(), null,
+            )
+        }
+
+        val innerViewport = clampToBounds(viewport, documentBounds)
+        val boundaries = mutableListOf(1f)
+        while (boundaries.last() > minimumRatio) {
+            if (boundaries.size >= MAX_LEVEL_COUNT) {
+                boundaries += minimumRatio
+                break
+            }
+            val next = when (boundaries.last()) {
+                1f -> NEAR_LOWER_LIVE_SCALE_RATIO
+                NEAR_LOWER_LIVE_SCALE_RATIO -> PRIMARY_LOWER_LIVE_SCALE_RATIO
+                else -> boundaries.last() * EXTENDED_LEVEL_RATIO
+            }
+            boundaries += next.coerceAtLeast(minimumRatio)
+        }
+        val levels = mutableListOf<HistoryZoomOutCoverageLevelPlan>()
+        var inner = innerViewport
+        boundaries.zipWithNext().forEach { (upper, lower) ->
+            if (upper <= minimumRatio || lower >= upper) return@forEach
+            val outer = focusIndependentEnvelope(innerViewport, documentBounds, lower)
+            val candidate = HistoryZoomOutCoverageLevelPlan(
+                levelIndex = levels.size,
+                upperLiveScaleRatio = upper,
+                lowerLiveScaleRatio = lower,
+                sourceScaleBucket = quantizeSourceScale(stableViewportScale * upper, bucketScale),
+                innerDocumentRect = inner,
+                outerDocumentRect = outer,
+            )
+            val previous = levels.lastOrNull()
+            if (previous != null && previous.sourceScaleBucket == candidate.sourceScaleBucket) {
+                levels[levels.lastIndex] = previous.copy(
+                    lowerLiveScaleRatio = candidate.lowerLiveScaleRatio,
+                    outerDocumentRect = candidate.outerDocumentRect,
+                )
+            } else {
+                levels += candidate
+            }
+            inner = outer
+        }
+        return HistoryZoomOutCoveragePlanGeometry(
+            stableViewportScale = stableViewportScale,
+            minimumReachableViewportScale = minimumReachableViewportScale,
+            minimumLiveScaleRatio = minimumRatio,
+            levels = levels,
+            minimumOverview = HistoryZoomOutMinimumOverviewPlan(
+                minimumLiveScaleRatio = minimumRatio,
+                sourceScaleBucket = quantizeSourceScale(stableViewportScale * minimumRatio, bucketScale),
+                documentRect = focusIndependentEnvelope(innerViewport, documentBounds, minimumRatio),
             ),
         )
     }

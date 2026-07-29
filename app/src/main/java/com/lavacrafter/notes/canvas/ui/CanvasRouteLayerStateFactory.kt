@@ -84,6 +84,7 @@ internal object CanvasRouteLayerStateFactory {
         inputRouteState: CanvasInputRouteState,
         selectedToolType: ToolType,
         runtimeActive: Boolean,
+        minimumReachableViewportScale: Float,
         historyZoomGestureActive: Boolean = false,
     ): CanvasRouteSurfaceLayerState {
         return CanvasRouteSurfaceLayerState(
@@ -102,6 +103,7 @@ internal object CanvasRouteLayerStateFactory {
                 inputRouteState = inputRouteState,
                 selectedToolType = selectedToolType,
                 runtimeActive = runtimeActive,
+                minimumReachableViewportScale = minimumReachableViewportScale,
                 historyZoomGestureActive = historyZoomGestureActive,
             ),
         )

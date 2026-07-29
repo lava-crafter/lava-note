@@ -109,13 +109,13 @@ class HistoryTilePrefetchPlannerTest {
     }
 
     @Test
-    fun interactionHintChangeProducesDifferentSessionKey() {
-        val postPan = sessionKey(viewportGeneration = 1L).copy(
-            interactionHint = HistoryPrefetchInteractionHint.PostPanOrFling,
+    fun minimumReachableScaleChangeProducesDifferentSessionKey() {
+        val halfScale = sessionKey(viewportGeneration = 1L).copy(
+            minimumReachableScaleBits = 0.5f.toBits(),
         )
-        val postZoom = postPan.copy(interactionHint = HistoryPrefetchInteractionHint.PostZoom)
+        val quarterScale = halfScale.copy(minimumReachableScaleBits = 0.25f.toBits())
 
-        assertNotEquals(postPan, postZoom)
+        assertTrue(halfScale != quarterScale)
     }
 
     @Test
@@ -263,8 +263,8 @@ class HistoryTilePrefetchPlannerTest {
         viewportGeneration = viewportGeneration,
         contentRevision = 1L,
         settledScaleBucketBits = 1f.toBits(),
+        minimumReachableScaleBits = 0.5f.toBits(),
         currentPageId = 1L,
-        directionBucket = 1,
     )
 
     private fun bucketScale(scale: Float): Float = ceil(scale / 0.125f) * 0.125f

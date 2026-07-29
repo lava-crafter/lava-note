@@ -89,6 +89,94 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun dynamicCoverageReadinessTracksEveryLevelThroughMinimumScale() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 500,
+            maxCacheSizeKb = 64 * 1024,
+            nanoTime = { 0L },
+        )
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(200, 200),
+            viewportTransform = CanvasViewportTransform(scale = 9.052759f, offsetX = -900f, offsetY = -900f),
+            renderScaleBucket = 9.052759f,
+            historyRenderScaleBucket = 9.052759f,
+            minimumReachableViewportScale = 2.5522873f,
+            viewportRect = RectF(100f, 100f, 122f, 122f),
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)), state)
+
+        repeat(64) {
+            if (renderer.hasPendingPrefetchWork() || it == 0) renderer.prefetch(state)
+        }
+
+        val readiness = renderer.zoomOutCoverageReadinessForTest()!!
+        assertTrue(readiness.levels.size > 2)
+        assertEquals(readiness.levels.indices.toList(), readiness.levels.map { it.levelIndex })
+        assertTrue(readiness.levels.all { it.readyCount == it.requiredCount })
+        assertTrue(readiness.minimumOverviewReady)
+        assertTrue(readiness.allProgressiveLevelsReady)
+        assertEquals(2.5522873f / 9.052759f, readiness.continuousGuaranteedMinimumLiveScaleRatio, 0.0001f)
+    }
+
+    @Test
+    fun environmentSuppressionPreservesCoverageSessionUntilNormalPolicyResumes() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 16 * 1024,
+            nanoTime = { 0L },
+        )
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(600, 100),
+            viewportRect = RectF(200f, 0f, 300f, 100f),
+        )
+
+        renderer.prefetch(state)
+        val key = renderer.prefetchSessionKeyForTest()
+        renderer.prefetch(state.copy(prefetchEnvironment = HistoryPrefetchEnvironment(powerSaveMode = true)))
+        val suppressedVisited = renderer.prefetchSessionVisitedCountForTest()
+
+        assertEquals(key, renderer.prefetchSessionKeyForTest())
+        assertTrue(renderer.zoomOutCoverageReadinessForTest()?.suppressedByEnvironment == true)
+        renderer.prefetch(state)
+
+        assertEquals(key, renderer.prefetchSessionKeyForTest())
+        assertTrue(renderer.prefetchSessionVisitedCountForTest() > suppressedVisited)
+    }
+
+    @Test
+    fun directionAndInteractionHintDoNotReplaceMatchingCoverageSession() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 16 * 1024,
+            nanoTime = { 0L },
+        )
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(600, 100),
+            viewportRect = RectF(200f, 0f, 300f, 100f),
+        )
+
+        renderer.prefetch(state)
+        val key = renderer.prefetchSessionKeyForTest()
+        renderer.prefetch(
+            state.copy(
+                viewportMotion = HistoryViewportMotion(1_000f, 0f, 10L),
+                prefetchInteractionHint = HistoryPrefetchInteractionHint.PostZoom,
+            ),
+        )
+
+        assertEquals(key, renderer.prefetchSessionKeyForTest())
+    }
+
+    @Test
     fun sceneGenerationChangeRemovesOldSnapshotsFromCoverageReadiness() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
@@ -3553,6 +3641,7 @@ class TiledInkHistoryRendererTest {
         viewportTransform: CanvasViewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
         renderScaleBucket: Float = 1f,
         historyRenderScaleBucket: Float = renderScaleBucket,
+        minimumReachableViewportScale: Float = renderScaleBucket * 0.5f,
         viewportRect: RectF = RectF(0f, 0f, 200f, 100f),
         pageContents: List<PageContentData> = emptyList(),
         pageLayout: PageLayout? = null,
@@ -3578,6 +3667,7 @@ class TiledInkHistoryRendererTest {
             viewportTransform = viewportTransform,
             renderScaleBucket = renderScaleBucket,
             historyRenderScaleBucket = historyRenderScaleBucket,
+            minimumReachableViewportScale = minimumReachableViewportScale,
             viewportRect = RectF(viewportRect),
             isInteracting = isInteracting,
             isFastScrolling = isFastScrolling,

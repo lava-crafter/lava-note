@@ -899,7 +899,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun interactionStartCancelsIdlePrefetchSession() {
+    fun interactionStartSuspendsIdlePrefetchWithoutCancellingRendererSession() {
         val historyRenderer = RecordingPrefetchHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
         val state = renderInputs(DrawingData()).let {
@@ -911,7 +911,7 @@ class HistoryCanvasViewTest {
         view.setInteracting(true)
         runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
 
-        assertTrue(historyRenderer.cancelReasons.any { it == "interacting" })
+        assertTrue(historyRenderer.cancelReasons.none { it == "interacting" })
         assertTrue(historyRenderer.prefetchStates.isEmpty())
     }
 
@@ -1019,6 +1019,30 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun minimumScaleChangeReschedulesCoveragePrefetch() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer(reportExactCoverage = true)
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        val drawingData = DrawingData().apply {
+            strokes += testStroke(id = 73, bounds = RectF(0f, 0f, 10f, 10f))
+        }
+        view.applyRenderInputs(renderInputs(drawingData).copy(minimumReachableViewportScale = 0.5f))
+        view.layout(0, 0, 100, 100)
+        val settledAt = SystemClock.uptimeMillis() - 1_000L
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", settledAt)
+        setPrivateLong(view, "lastViewportSettledUptimeMs", settledAt)
+        val canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+        view.applyRenderInputs(renderInputs(drawingData).copy(minimumReachableViewportScale = 0.28f))
+        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertEquals(2, historyRenderer.prefetchStates.size)
+        assertEquals(0.28f, historyRenderer.prefetchStates.last().minimumReachableViewportScale, 0f)
+    }
+
+    @Test
     fun appendTileMutationIsCreatedForPureStrokeAddition() {
         val view = testHistoryCanvasView()
         setPrivateField(
@@ -1087,6 +1111,36 @@ class HistoryCanvasViewTest {
         )
     }
 
+    @Test
+    fun snapshotRenderStateCarriesMinimumReachableViewportScale() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()).copy(minimumReachableViewportScale = 0.28f))
+
+        assertEquals(0.28f, view.snapshotRenderState()!!.minimumReachableViewportScale)
+    }
+
+    @Test
+    fun minimumReachableViewportScaleChangeIsApplied() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()).copy(minimumReachableViewportScale = 0.5f))
+
+        assertTrue(view.applyRenderInputs(renderInputs(DrawingData()).copy(minimumReachableViewportScale = 0.28f)))
+        assertEquals(0.28f, view.snapshotRenderState()!!.minimumReachableViewportScale)
+    }
+
+    @Test
+    fun invalidMinimumReachableViewportScaleFallsBackToViewportScale() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(
+            renderInputs(DrawingData()).copy(
+                viewportTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f),
+                minimumReachableViewportScale = Float.NaN,
+            ),
+        )
+
+        assertEquals(2f, view.snapshotRenderState()!!.minimumReachableViewportScale)
+    }
+
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
         return HistoryCanvasRenderInputs(
             drawingData = drawingData,
@@ -1096,6 +1150,7 @@ class HistoryCanvasViewTest {
             canvasDimensions = Size(100, 100),
             viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f),
             renderScaleBucket = 1f,
+            minimumReachableViewportScale = 1f,
             renderPageBackgrounds = true,
             viewportRect = RectF(0f, 0f, 100f, 100f),
             pageLayout = null,

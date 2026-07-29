@@ -155,7 +155,13 @@ class HistoryTilePrefetchSessionTest {
         far: List<String> = emptyList(),
         totalWorkLimit: Int = 128,
     ) = HistoryTilePrefetchSession(
-        key = HistoryPrefetchSessionKey(1L, 1L, 1f.toBits(), 1L, 1),
+        key = HistoryPrefetchSessionKey(
+            viewportGeneration = 1L,
+            contentRevision = 1L,
+            settledScaleBucketBits = 1f.toBits(),
+            minimumReachableScaleBits = 0.5f.toBits(),
+            currentPageId = 1L,
+        ),
         candidatesByPriority = mapOf(
             HistoryPrefetchPriority.DirectionalHigh to directional,
             HistoryPrefetchPriority.ZoomSafetyVisible to zoom,

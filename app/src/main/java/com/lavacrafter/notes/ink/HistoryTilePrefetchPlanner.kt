@@ -79,6 +79,9 @@ internal data class HistoryPrefetchTileId(
 internal enum class HistoryPrefetchPriority {
     VisibleExact,
     ZoomOutNearCoverage,
+    ZoomOutMinimumOverview,
+    ZoomOutProgressiveCoverage,
+    /** Compatibility-only legacy priority; new sessions use minimum overview/progressive priorities. */
     ZoomOutPrimaryCoverage,
     CurrentScaleCoverage,
     DirectionalHigh,
@@ -234,9 +237,8 @@ internal data class HistoryPrefetchSessionKey(
     val viewportGeneration: Long,
     val contentRevision: Long,
     val settledScaleBucketBits: Int,
+    val minimumReachableScaleBits: Int,
     val currentPageId: Long?,
-    val directionBucket: Int,
-    val interactionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle,
     val sceneGeneration: Long = 0L,
 )
 
@@ -358,11 +360,16 @@ internal class HistoryTilePrefetchSession<T>(
     fun hasPendingWork(allowedPriorities: Set<HistoryPrefetchPriority>): Boolean =
         !stopped && allowedPriorities.any(::hasRemaining)
 
-    fun stopIfNoPendingWork(allowedPriorities: Set<HistoryPrefetchPriority>) {
-        if (!hasPendingWork(allowedPriorities)) {
+    fun stopIfNoRemainingWork() {
+        if (!HistoryPrefetchPriority.entries.any(::hasRemaining)) {
             if (!stopped && stopReason == null) stopReason = "complete"
             stopped = true
         }
+    }
+
+    /** Environment policy may temporarily exclude work; do not treat that as session completion. */
+    fun stopIfNoPendingWork(@Suppress("UNUSED_PARAMETER") allowedPriorities: Set<HistoryPrefetchPriority>) {
+        stopIfNoRemainingWork()
     }
 
     fun orderedNonVisiblePriorities(preferredP1Priority: HistoryPrefetchPriority): List<HistoryPrefetchPriority> {
@@ -382,6 +389,8 @@ internal class HistoryTilePrefetchSession<T>(
         }
         val coveragePriorities = listOf(
             HistoryPrefetchPriority.ZoomOutNearCoverage,
+            HistoryPrefetchPriority.ZoomOutMinimumOverview,
+            HistoryPrefetchPriority.ZoomOutProgressiveCoverage,
             HistoryPrefetchPriority.ZoomOutPrimaryCoverage,
             HistoryPrefetchPriority.CurrentScaleCoverage,
         ).filter(::hasRemaining)

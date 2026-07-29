@@ -122,6 +122,7 @@ internal data class CanvasSurfaceRenderState(
     val viewportTransform: CanvasViewportTransform,
     val viewportRect: android.graphics.RectF,
     val settledRenderScaleBucket: Float,
+    val minimumReachableViewportScale: Float,
     val isTransforming: Boolean,
     val historyZoomGestureActive: Boolean,
     val historyPresentationTransform: CanvasViewportTransform?,
@@ -142,6 +143,7 @@ internal data class CanvasSurfaceRenderState(
             inputRouteState: CanvasInputRouteState,
             selectedToolType: ToolType,
             runtimeActive: Boolean,
+            minimumReachableViewportScale: Float,
             historyZoomGestureActive: Boolean = false,
         ): CanvasSurfaceRenderState {
             return CanvasSurfaceRenderState(
@@ -149,6 +151,7 @@ internal data class CanvasSurfaceRenderState(
                 viewportTransform = sceneSnapshot.viewport.transform,
                 viewportRect = android.graphics.RectF(sceneSnapshot.viewport.documentRect),
                 settledRenderScaleBucket = sceneSnapshot.viewport.transform.safeScale,
+                minimumReachableViewportScale = minimumReachableViewportScale,
                 isTransforming = sceneSnapshot.isInteracting,
                 historyZoomGestureActive = historyZoomGestureActive,
                 historyPresentationTransform = sceneSnapshot.viewport.presentationTransform,
@@ -532,6 +535,7 @@ private fun historyCanvasRenderInputs(
         viewportTransform = liveViewport.transform,
         // This is deliberately the last settled scale, not the live pinch scale.
         renderScaleBucket = renderState.settledRenderScaleBucket,
+        minimumReachableViewportScale = renderState.minimumReachableViewportScale,
         renderPageBackgrounds = false,
         viewportRect = liveViewport.documentRect,
         pageLayout = contentState.pageLayout,
@@ -557,6 +561,7 @@ private fun backgroundHistoryCanvasRenderInputs(
         canvasDimensions = contentState.canvasDimensions,
         viewportTransform = liveViewport.transform,
         renderScaleBucket = liveViewport.transform.safeScale,
+        minimumReachableViewportScale = liveViewport.transform.safeScale,
         renderPageBackgrounds = true,
         viewportRect = liveViewport.documentRect,
         pageLayout = contentState.pageLayout,

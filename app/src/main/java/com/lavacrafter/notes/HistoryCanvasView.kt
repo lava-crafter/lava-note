@@ -77,6 +77,7 @@ data class HistoryCanvasRenderInputs(
     val canvasDimensions: Size?,
     val viewportTransform: CanvasViewportTransform,
     val renderScaleBucket: Float,
+    val minimumReachableViewportScale: Float,
     val renderPageBackgrounds: Boolean,
     val viewportRect: RectF?,
     val pageLayout: PageLayout?,
@@ -145,6 +146,7 @@ class HistoryCanvasView : View {
     private var viewportTransform: CanvasViewportTransform = CanvasViewportTransform(1f, 0f, 0f)
     private var presentedViewportTransformBase: CanvasViewportTransform? = null
     private var renderScaleBucket: Float = 1f
+    private var minimumReachableViewportScale: Float = 1f
     private var requestedRenderScaleBucket: Float = 1f
     private var lastLoggedContentRevision: Long = Long.MIN_VALUE
     @Volatile
@@ -607,6 +609,13 @@ class HistoryCanvasView : View {
             if (applyRenderScaleBucket(inputs.renderScaleBucket, requestInvalidate = false)) {
                 changed = true
             }
+            val normalizedMinimumReachableViewportScale = inputs.minimumReachableViewportScale
+                .takeIf { it.isFinite() && it > 0f }
+                ?: viewportTransform.safeScale
+            if (minimumReachableViewportScale != normalizedMinimumReachableViewportScale) {
+                minimumReachableViewportScale = normalizedMinimumReachableViewportScale
+                changed = true
+            }
             if (renderPageBackgrounds != inputs.renderPageBackgrounds) {
                 renderPageBackgrounds = inputs.renderPageBackgrounds
                 changed = true
@@ -776,7 +785,7 @@ class HistoryCanvasView : View {
             settledPrefetchMotionHint = HistoryViewportMotion.Unreliable
             settledPrefetchMotionGeneration = Long.MIN_VALUE
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
-            cancelIdleHistoryPrefetch("interacting")
+            suspendIdleHistoryPrefetchScheduling("interacting")
             cancelFastScrollSettle()
             cancelSettleInvalidate()
             cancelStableRenderScaleApply()
@@ -872,6 +881,7 @@ class HistoryCanvasView : View {
             prefetchInteractionHint = historyPrefetchInteractionHint,
             isFastScrolling = isFastScrolling,
             stableRenderScale = this.renderScaleBucket,
+            minimumReachableViewportScale = minimumReachableViewportScale,
             viewportGeneration = viewportGeneration,
             sceneGeneration = sceneGeneration,
             contentRevision = currentDrawingData.contentRevision,
@@ -1035,6 +1045,12 @@ class HistoryCanvasView : View {
     }
 
     private fun cancelIdleHistoryPrefetch(reason: String) {
+        suspendIdleHistoryPrefetchScheduling(reason)
+        historyRenderer.cancelPrefetch(reason)
+    }
+
+    /** Stops View callbacks without discarding renderer coverage that can be reused during a gesture. */
+    private fun suspendIdleHistoryPrefetchScheduling(reason: String) {
         val hadPending = pendingIdleHistoryPrefetch
         if (hadPending) {
             removeCallbacks(idleHistoryPrefetchRunnable)
@@ -1047,9 +1063,8 @@ class HistoryCanvasView : View {
             count
         }
         if (hadPending || clearedCount > 0) {
-            logDebug("historyPrefetch: cancelProgressive reason=$reason cleared=$clearedCount hadPending=$hadPending")
+            logDebug("historyPrefetch: suspendProgressive reason=$reason cleared=$clearedCount hadPending=$hadPending")
         }
-        historyRenderer.cancelPrefetch(reason)
     }
 
     fun addStroke(stroke: com.lavacrafter.notes.manager.Stroke) {
@@ -1147,6 +1162,7 @@ class HistoryCanvasView : View {
             scrollDirection = scrollDirection,
             isFastScrolling = isFastScrolling,
             stableRenderScale = renderScaleBucket,
+            minimumReachableViewportScale = minimumReachableViewportScale,
             viewportGeneration = viewportGeneration,
             sceneGeneration = sceneGeneration,
             contentRevision = currentRevision,
@@ -1262,7 +1278,9 @@ class HistoryCanvasView : View {
         ) {
             return
         }
-        val signature = "${state.viewportGeneration}:${state.contentRevision}:${state.renderScaleBucket?.toBits()}:${state.viewportRect}"
+        val prefetchEnvironment = resolveHistoryPrefetchEnvironment()
+        val signature = "${state.viewportGeneration}:${state.contentRevision}:${state.renderScaleBucket?.toBits()}:" +
+            "${state.minimumReachableViewportScale.toBits()}:${state.viewportRect}:$prefetchEnvironment"
         if (lastZoomSafetyPrefetchSignature == signature) return
         lastZoomSafetyPrefetchSignature = signature
         logDebug("historyPrefetch: schedule history-coverage signature=$signature")
@@ -1270,7 +1288,7 @@ class HistoryCanvasView : View {
             state = state.copy(
                 viewportMotion = resolveHistoryPrefetchMotion(),
                 settledIdleDurationMs = settledIdleDurationMs(),
-                prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
+                prefetchEnvironment = prefetchEnvironment,
             ),
             renderScaleBuckets = listOf(state.renderScaleBucket ?: viewportTransform.safeScale),
         )

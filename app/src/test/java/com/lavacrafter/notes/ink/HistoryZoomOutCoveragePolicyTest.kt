@@ -127,6 +127,104 @@ class HistoryZoomOutCoveragePolicyTest {
         assertEquals(1f, readiness.guaranteedMinimumLiveScaleRatio, 0f)
     }
 
+    @Test
+    fun minimumRatioOneProducesNoDynamicZoomOutPlan() {
+        val plan = HistoryZoomOutCoveragePolicy.buildDynamicPlan(2f, 2f, bounds, bounds, ::bucketScale)
+
+        assertTrue(plan.levels.isEmpty())
+        assertEquals(null, plan.minimumOverview)
+    }
+
+    @Test
+    fun ratioPoint282BuildsLevelsThroughExactMinimum() {
+        val plan = HistoryZoomOutCoveragePolicy.buildDynamicPlan(
+            stableViewportScale = 9.052759f,
+            minimumReachableViewportScale = 2.5522873f,
+            viewport = HistoryPrefetchRect(300f, 300f, 700f, 700f),
+            documentBounds = bounds,
+            bucketScale = ::bucketScale,
+        )
+
+        assertEquals(2.5522873f / 9.052759f, plan.levels.last().lowerLiveScaleRatio, 0.00001f)
+        assertTrue(plan.levels.all { it.sourceScaleBucket / (plan.stableViewportScale * it.upperLiveScaleRatio) >= 0.85f })
+        assertEquals(plan.minimumLiveScaleRatio, plan.minimumOverview!!.minimumLiveScaleRatio, 0f)
+    }
+
+    @Test
+    fun dynamicLevelsAreNestedAndGapFree() {
+        val viewport = HistoryPrefetchRect(300f, 300f, 700f, 700f)
+        val plan = HistoryZoomOutCoveragePolicy.buildDynamicPlan(2f, 0.56f, viewport, bounds, ::bucketScale)
+
+        assertEquals(viewport, plan.levels.first().innerDocumentRect)
+        plan.levels.zipWithNext().forEach { (first, second) ->
+            assertEquals(first.lowerLiveScaleRatio, second.upperLiveScaleRatio, 0f)
+            assertEquals(first.outerDocumentRect, second.innerDocumentRect)
+        }
+        assertTrue(contains(plan.minimumOverview!!.documentRect, clampToBounds(viewportForRatio(viewport, plan.minimumLiveScaleRatio))))
+    }
+
+    @Test
+    fun dynamicLevelsFitAllNineFocalPointsAndMinimumOverviewMeetsDensityFloor() {
+        val viewport = HistoryPrefetchRect(300f, 300f, 700f, 700f)
+        val plan = HistoryZoomOutCoveragePolicy.buildDynamicPlan(
+            stableViewportScale = 9.052759f,
+            minimumReachableViewportScale = 2.5522873f,
+            viewport = viewport,
+            documentBounds = bounds,
+            bucketScale = ::bucketScale,
+        )
+
+        plan.levels.forEach { level ->
+            for (xRatio in listOf(0f, 0.5f, 1f)) {
+                for (yRatio in listOf(0f, 0.5f, 1f)) {
+                    val target = clampToBounds(
+                        zoomedViewportAroundFocal(viewport, level.lowerLiveScaleRatio, xRatio, yRatio),
+                    )
+                    assertTrue("level=${level.levelIndex} focal=($xRatio,$yRatio)", contains(level.outerDocumentRect, target))
+                }
+            }
+        }
+        val overview = plan.minimumOverview!!
+        assertTrue(overview.sourceScaleBucket / (plan.stableViewportScale * overview.minimumLiveScaleRatio) >= 0.85f)
+    }
+
+    @Test
+    fun duplicateDynamicBucketsAreCollapsedAndLevelCountIsBounded() {
+        val collapsed = HistoryZoomOutCoveragePolicy.buildDynamicPlan(
+            stableViewportScale = 2f,
+            minimumReachableViewportScale = 1f,
+            viewport = HistoryPrefetchRect(300f, 300f, 700f, 700f),
+            documentBounds = bounds,
+            bucketScale = { kotlin.math.ceil(it) },
+        )
+        val capped = HistoryZoomOutCoveragePolicy.buildDynamicPlan(
+            stableViewportScale = 1f,
+            minimumReachableViewportScale = 0.000001f,
+            viewport = HistoryPrefetchRect(300f, 300f, 700f, 700f),
+            documentBounds = bounds,
+            bucketScale = ::bucketScale,
+        )
+
+        assertEquals(1, collapsed.levels.size)
+        assertEquals(0.5f, collapsed.levels.single().lowerLiveScaleRatio, 0f)
+        assertTrue(capped.levels.size <= 16)
+        assertEquals(0.000001f, capped.levels.last().lowerLiveScaleRatio, 0f)
+    }
+
+    @Test
+    fun invalidDynamicMinimumScaleFallsBackToNoZoomOutPlan() {
+        val plan = HistoryZoomOutCoveragePolicy.buildDynamicPlan(
+            stableViewportScale = 2f,
+            minimumReachableViewportScale = Float.NaN,
+            viewport = bounds,
+            documentBounds = bounds,
+            bucketScale = ::bucketScale,
+        )
+
+        assertTrue(plan.levels.isEmpty())
+        assertEquals(null, plan.minimumOverview)
+    }
+
     private fun plan(viewport: HistoryPrefetchRect) =
         HistoryZoomOutCoveragePolicy.buildPlan(2f, viewport, bounds, ::bucketScale)
 

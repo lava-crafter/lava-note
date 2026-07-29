@@ -1467,6 +1467,7 @@ internal fun CanvasScreen(
                 inputRouteState = inputRouteState,
                 selectedToolType = selectedToolTypeState.value,
                 runtimeActive = runtimeActive,
+                minimumReachableViewportScale = minCanvasScale,
                 historyZoomGestureActive = historyZoomPresentationActive,
             )
             CanvasSurfaceLayer(
