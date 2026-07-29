@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.ink.pdf
 
+import android.os.SystemClock
 import com.lavacrafter.notes.ink.ScrollDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,6 +92,156 @@ class PdfRenderCoordinatorRetryTest {
         }
     }
 
+    @Test
+    fun onlyVisibleForegroundHighRequestsCanCreateFinalGridPressure() {
+        val source = File.createTempFile("pdf-pressure-scope", ".pdf")
+        val coordinator = coordinator()
+        try {
+            val viewportId = 95L
+            val generation = 12L
+            coordinator.updateViewportContext(
+                1L,
+                0,
+                ScrollDirection.None,
+                false,
+                false,
+                4f,
+                generation,
+                viewportId,
+            )
+            val foreground = request(source, viewportId)
+            val nearHigh = foreground.copy(
+                quality = PdfRenderQuality.NEAR_HIGH,
+                requestClass = PdfRenderRequestClass.MOTION_REFINEMENT,
+            )
+            val fallback = foreground.copy(requestClass = PdfRenderRequestClass.VISIBLE_FALLBACK)
+            val invisible = foreground.copy(visible = false)
+
+            assertFalse(invokeScheduleSmallerVisibleRetries(coordinator, nearHigh, generation))
+            assertFalse(invokeScheduleSmallerVisibleRetries(coordinator, fallback, generation))
+            assertFalse(invokeScheduleSmallerVisibleRetries(coordinator, invisible, generation))
+            assertTrue(pressureStates(coordinator).isEmpty())
+
+            assertTrue(invokeScheduleSmallerVisibleRetries(coordinator, foreground, generation))
+            assertEquals(256, pressureStates(coordinator).getValue(viewportId).ceilingPx)
+        } finally {
+            coordinator.clear()
+            source.delete()
+        }
+    }
+
+    @Test
+    fun pressuredGridReturnsToPlannerChoiceAfterCooldownAndSuccessfulAdmissions() {
+        val source = File.createTempFile("pdf-pressure-recovery", ".pdf")
+        val coordinator = coordinator()
+        try {
+            val viewportId = 95L
+            val request = request(source, viewportId)
+            pressureStates(coordinator)[viewportId] = PdfHighQualityTilePressureState(
+                requiredScaleBits = 4f.toBits(),
+                ceilingPx = 256,
+                lastPressureUptimeMs = SystemClock.uptimeMillis(),
+                successfulVisibleAdmissions = 0,
+            )
+
+            assertEquals(256, coordinator.constrainHighQualityTileSize(viewportId, 4f, 1024))
+
+            pressureStates(coordinator).computeIfPresent(viewportId) { _, state ->
+                state.copy(
+                    lastPressureUptimeMs =
+                        SystemClock.uptimeMillis() - PdfHighQualityTilePressurePolicy.RECOVERY_COOLDOWN_MS,
+                )
+            }
+            repeat(PdfHighQualityTilePressurePolicy.REQUIRED_SUCCESSFUL_VISIBLE_ADMISSIONS) {
+                invokeRecordVisibleHighQualityAdmission(coordinator, request)
+            }
+
+            assertEquals(1024, coordinator.constrainHighQualityTileSize(viewportId, 4f, 1024))
+            assertFalse(pressureStates(coordinator).containsKey(viewportId))
+        } finally {
+            coordinator.clear()
+            source.delete()
+        }
+    }
+
+    @Test
+    fun nearHighAdmissionCannotAdvanceHighPressureRecovery() {
+        val source = File.createTempFile("pdf-near-pressure-progress", ".pdf")
+        val coordinator = coordinator()
+        try {
+            val viewportId = 96L
+            pressureStates(coordinator)[viewportId] = PdfHighQualityTilePressureState(
+                requiredScaleBits = 4f.toBits(),
+                ceilingPx = 256,
+                lastPressureUptimeMs = 0L,
+                successfulVisibleAdmissions = 0,
+            )
+            val nearHighRequest = request(source, viewportId).copy(
+                quality = PdfRenderQuality.NEAR_HIGH,
+                requestClass = PdfRenderRequestClass.MOTION_REFINEMENT,
+            )
+
+            repeat(PdfHighQualityTilePressurePolicy.REQUIRED_SUCCESSFUL_VISIBLE_ADMISSIONS) {
+                invokeRecordVisibleHighQualityAdmission(coordinator, nearHighRequest)
+            }
+
+            assertEquals(0, pressureStates(coordinator).getValue(viewportId).successfulVisibleAdmissions)
+            assertEquals(256, coordinator.constrainHighQualityTileSize(viewportId, 4f, 1024))
+        } finally {
+            coordinator.clear()
+            source.delete()
+        }
+    }
+
+    @Test
+    fun visibleFallbackHighAdmissionCannotAdvanceFinalGridRecovery() {
+        val source = File.createTempFile("pdf-fallback-pressure-progress", ".pdf")
+        val coordinator = coordinator()
+        try {
+            val viewportId = 97L
+            pressureStates(coordinator)[viewportId] = PdfHighQualityTilePressureState(
+                requiredScaleBits = 4f.toBits(),
+                ceilingPx = 256,
+                lastPressureUptimeMs = 0L,
+                successfulVisibleAdmissions = 0,
+            )
+            val fallbackRequest = request(source, viewportId).copy(
+                requestClass = PdfRenderRequestClass.VISIBLE_FALLBACK,
+            )
+
+            repeat(PdfHighQualityTilePressurePolicy.REQUIRED_SUCCESSFUL_VISIBLE_ADMISSIONS) {
+                invokeRecordVisibleHighQualityAdmission(coordinator, fallbackRequest)
+            }
+
+            assertEquals(0, pressureStates(coordinator).getValue(viewportId).successfulVisibleAdmissions)
+        } finally {
+            coordinator.clear()
+            source.delete()
+        }
+    }
+
+    @Test
+    fun clearViewportRemovesPressureStateAndStabilizedChoice() {
+        val coordinator = coordinator()
+        try {
+            val viewportId = 98L
+            pressureStates(coordinator)[viewportId] = PdfHighQualityTilePressureState(
+                requiredScaleBits = 4f.toBits(),
+                ceilingPx = 256,
+                lastPressureUptimeMs = 0L,
+                successfulVisibleAdmissions = 0,
+            )
+            assertEquals(256, coordinator.constrainHighQualityTileSize(viewportId, 4f, 1024))
+
+            coordinator.clearViewport(viewportId)
+
+            assertFalse(pressureStates(coordinator).containsKey(viewportId))
+            assertEquals(1024, coordinator.constrainHighQualityTileSize(viewportId, 4f, 1024))
+        } finally {
+            coordinator.clear()
+        }
+    }
+
     private fun request(source: File, viewportId: Long) = PdfRenderRequest(
         identity = PdfPageIdentity(1L, source.absolutePath, 0),
         sourceFile = source,
@@ -139,6 +290,28 @@ class PdfRenderCoordinatorRetryTest {
         ).apply { isAccessible = true }.invoke(coordinator, request, generation, reason)
     }
 
+    private fun invokeScheduleSmallerVisibleRetries(
+        coordinator: PdfRenderCoordinator,
+        request: PdfRenderRequest,
+        generation: Long,
+    ): Boolean {
+        return coordinator.javaClass.getDeclaredMethod(
+            "scheduleSmallerVisibleRetries",
+            PdfRenderRequest::class.java,
+            java.lang.Long.TYPE,
+        ).apply { isAccessible = true }.invoke(coordinator, request, generation) as Boolean
+    }
+
+    private fun invokeRecordVisibleHighQualityAdmission(
+        coordinator: PdfRenderCoordinator,
+        request: PdfRenderRequest,
+    ) {
+        coordinator.javaClass.getDeclaredMethod(
+            "recordVisibleHighQualityAdmission",
+            PdfRenderRequest::class.java,
+        ).apply { isAccessible = true }.invoke(coordinator, request)
+    }
+
     private fun retryCounter(coordinator: PdfRenderCoordinator) = field(coordinator, "retryCounter") as AtomicLong
 
     @Suppress("UNCHECKED_CAST")
@@ -148,6 +321,11 @@ class PdfRenderCoordinatorRetryTest {
     @Suppress("UNCHECKED_CAST")
     private fun failureCooldowns(coordinator: PdfRenderCoordinator) =
         field(coordinator, "failureCooldowns") as ConcurrentHashMap<PdfBitmapCacheKey, Long>
+
+    @Suppress("UNCHECKED_CAST")
+    private fun pressureStates(coordinator: PdfRenderCoordinator) =
+        field(coordinator, "highQualityTilePressureStates") as
+            ConcurrentHashMap<Long, PdfHighQualityTilePressureState>
 
     private fun field(target: Any, name: String): Any = target.javaClass.getDeclaredField(name).apply {
         isAccessible = true

@@ -7,6 +7,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -127,6 +128,38 @@ class PdfRenderCoordinatorBudgetTest {
         assertEquals(10f, result.requiredScale, 0f)
         assertEquals(10f, result.actualScale, 0f)
         assertTrue(result.tileSizePx in setOf(1024, 768, 512, 384, 256, 192, 128))
+    }
+
+    @Test
+    fun publishedVisibleHighDemandWithoutCacheIsOutstanding() {
+        val coordinator = coordinator()
+        val request = PdfRenderRequest(
+            identity = PdfPageIdentity(1L, "doc.pdf", 0),
+            sourceFile = File("doc.pdf"),
+            sourceRevision = PdfSourceRevision("doc.pdf", 100L, 10L),
+            widthPx = 100,
+            heightPx = 100,
+            quality = PdfRenderQuality.HIGH,
+            scaleBucket = 1f,
+            requiredScaleBucket = 1f,
+            visible = true,
+            nearVisible = true,
+            viewportId = 11L,
+            requestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+        )
+
+        coordinator.protectVisibleHighQualityRequests(
+            viewportId = 11L,
+            noteId = 1L,
+            generation = 1L,
+            frameId = 1L,
+            requests = listOf(request),
+        )
+
+        assertTrue(coordinator.hasOutstandingVisibleHighQualityDemand(11L))
+        coordinator.clearViewport(11L)
+        assertTrue(!coordinator.hasOutstandingVisibleHighQualityDemand(11L))
+        coordinator.shutdown()
     }
 
     @Test
