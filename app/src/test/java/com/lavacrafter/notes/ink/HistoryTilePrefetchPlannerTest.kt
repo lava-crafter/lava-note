@@ -83,6 +83,14 @@ class HistoryTilePrefetchPlannerTest {
     }
 
     @Test
+    fun ringMembershipKeepsBoundaryCrossingRectangles() {
+        val inner = HistoryPrefetchRect(100f, 100f, 200f, 200f)
+
+        assertTrue(HistoryPrefetchRect(50f, 120f, 120f, 180f).hasAreaOutside(inner))
+        assertFalse(HistoryPrefetchRect(110f, 110f, 190f, 190f).hasAreaOutside(inner))
+    }
+
+    @Test
     fun sessionCursorDoesNotVisitSameTileTwice() {
         val session = session(listOf("a", "b"))
 
@@ -134,6 +142,47 @@ class HistoryTilePrefetchPlannerTest {
         assertTrue(session.hasRemaining(HistoryPrefetchPriority.ZoomSafetyVisible))
         assertEquals(3, session.consecutiveNoProgressBatchCount(HistoryPrefetchPriority.DirectionalHigh))
         assertEquals(0, session.consecutiveNoProgressBatchCount(HistoryPrefetchPriority.ZoomSafetyVisible))
+    }
+
+    @Test
+    fun sessionDefaultWorkLimitIncludesAllCandidates() {
+        val values = (0 until 200).map { "tile-$it" }
+        val session = HistoryTilePrefetchSession(
+            key = sessionKey(1L),
+            candidatesByPriority = mapOf(HistoryPrefetchPriority.ZoomOutPrimaryCoverage to values),
+            idOf = { value -> HistoryPrefetchTileId(0L, 1, value.hashCode(), 0) },
+            startedUptimeMs = 0L,
+        )
+
+        while (session.nextCandidate(HistoryPrefetchPriority.ZoomOutPrimaryCoverage) { true } != null) {
+            // Consume every candidate without relying on the old fixed session cap.
+        }
+
+        assertEquals(200, session.visitedCount())
+    }
+
+    @Test
+    fun zoomOutCoveragePrioritiesBlockOptionalWork() {
+        val session = HistoryTilePrefetchSession(
+            key = sessionKey(1L),
+            candidatesByPriority = mapOf(
+                HistoryPrefetchPriority.ZoomOutNearCoverage to listOf("near"),
+                HistoryPrefetchPriority.ZoomOutPrimaryCoverage to listOf("primary"),
+                HistoryPrefetchPriority.ZoomSafetyVisible to listOf("optional"),
+            ),
+            idOf = { value -> HistoryPrefetchTileId(0L, 1, value.hashCode(), 0) },
+            startedUptimeMs = 0L,
+        )
+
+        assertEquals(
+            HistoryPrefetchPriority.ZoomOutNearCoverage,
+            session.orderedNonVisiblePriorities(HistoryPrefetchPriority.ZoomSafetyVisible).first(),
+        )
+        session.stopPriority(HistoryPrefetchPriority.ZoomOutNearCoverage)
+        assertEquals(
+            HistoryPrefetchPriority.ZoomOutPrimaryCoverage,
+            session.orderedNonVisiblePriorities(HistoryPrefetchPriority.ZoomSafetyVisible).first(),
+        )
     }
 
     @Test

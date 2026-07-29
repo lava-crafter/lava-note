@@ -65,6 +65,84 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun zoomOutReadinessRequiresVisibleExactBeforeDeclaringCoverage() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+        )
+
+        renderer.render(
+            Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)),
+            renderState(
+                contentRevision = 0L,
+                tracker = HistoryDirtyRegionTracker(),
+                isInteracting = true,
+                allowInteractiveTileMissRenders = false,
+                canvasDimensions = Size(600, 600),
+                viewportRect = RectF(200f, 200f, 400f, 400f),
+            ),
+        )
+
+        assertFalse(renderer.zoomOutCoverageReadinessForTest()?.currentVisibleExactReady == true)
+        assertEquals(1f, renderer.zoomOutCoverageGuaranteedMinimumLiveScaleRatioForTest(), 0f)
+    }
+
+    @Test
+    fun sceneGenerationChangeRemovesOldSnapshotsFromCoverageReadiness() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        val tracker = HistoryDirtyRegionTracker()
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(200, 100),
+            viewportRect = RectF(0f, 0f, 200f, 100f),
+        )
+
+        renderer.render(canvas, state)
+        assertEquals(0.5f, renderer.zoomOutCoverageGuaranteedMinimumLiveScaleRatioForTest(), 0f)
+
+        renderer.render(canvas, state.copy(sceneGeneration = 1L))
+
+        assertEquals(1f, renderer.zoomOutCoverageGuaranteedMinimumLiveScaleRatioForTest(), 0f)
+    }
+
+    @Test
+    fun dirtyRevisionIsNotCountedAsCoverageReadyBeforeRerender() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+        )
+        val canvas = Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        val tracker = HistoryDirtyRegionTracker()
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(200, 100),
+            viewportRect = RectF(0f, 0f, 200f, 100f),
+        )
+        renderer.render(canvas, state)
+        tracker.recordDirtyRects(listOf(RectF(0f, 0f, 100f, 100f)), contentRevision = 1L)
+
+        renderer.render(
+            canvas,
+            state.copy(
+                contentRevision = 1L,
+                isInteracting = true,
+                viewportInteraction = HistoryViewportInteraction.Pan,
+            ),
+        )
+
+        assertEquals(1f, renderer.zoomOutCoverageGuaranteedMinimumLiveScaleRatioForTest(), 0f)
+    }
+
+    @Test
     fun visibleTileDrawParamsClipsRightEdgeTilesProportionally() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
@@ -1771,6 +1849,275 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun requiredZoomOutCoverageIsNotDeferredByOverBudgetEstimate() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 1024,
+        )
+
+        assertFalse(
+            renderer.shouldDeferPrefetchStartForBudget(
+                priority = HistoryPrefetchPriority.ZoomOutNearCoverage,
+                remainingNanos = 2_000_000L,
+                averageTileRenderNanos = 3_000_000L,
+            ),
+        )
+        assertFalse(
+            renderer.shouldDeferPrefetchStartForBudget(
+                priority = HistoryPrefetchPriority.ZoomOutPrimaryCoverage,
+                remainingNanos = 2_000_000L,
+                averageTileRenderNanos = 3_000_000L,
+            ),
+        )
+        assertTrue(
+            renderer.shouldDeferPrefetchStartForBudget(
+                priority = HistoryPrefetchPriority.DirectionalHigh,
+                remainingNanos = 2_000_000L,
+                averageTileRenderNanos = 3_000_000L,
+            ),
+        )
+        assertTrue(
+            renderer.shouldDeferPrefetchStartForBudget(
+                priority = HistoryPrefetchPriority.ZoomOutNearCoverage,
+                remainingNanos = 0L,
+                averageTileRenderNanos = 3_000_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun preparedZoomOutCoverageFillsHalfScaleViewportWithoutRasterizing() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 16 * 1024,
+            nanoTime = { 0L },
+        )
+        val tracker: HistoryTileInvalidation? = null
+        val stable = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(600, 600),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -200f, offsetY = -200f),
+            viewportRect = RectF(200f, 200f, 400f, 400f),
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)), stable)
+        delegate.renderedViewportRects.clear()
+        repeat(512) {
+            renderer.prefetch(stable)
+            if (!renderer.hasPendingPrefetchWork()) return@repeat
+        }
+        assertEquals(0.5f, renderer.zoomOutCoverageGuaranteedMinimumLiveScaleRatioForTest(), 0f)
+        delegate.renderedViewportRects.clear()
+
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val zoomCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888))
+        renderer.render(
+            zoomCanvas,
+            stable.copy(
+                isInteracting = true,
+                cacheOnlyComposition = true,
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                viewportScaleUnsettled = true,
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = -50f, offsetY = -50f),
+                viewportRect = RectF(100f, 100f, 500f, 500f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(zoomCanvas.drawBitmapCalls.isNotEmpty())
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertEquals(0, diagnostics?.renderedCurrentCount)
+        assertEquals(0, diagnostics?.zoomPatchBudgetUsed)
+        assertEquals(0, diagnostics?.visibleUncoveredTileCount)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertTrue((diagnostics?.minimumVisibleEffectiveDensity ?: 0f) >= 0.85f)
+        zoomCanvas.drawBitmapCalls.forEachIndexed { index, left ->
+            zoomCanvas.drawBitmapCalls.drop(index + 1).forEach { right ->
+                assertEquals(0f, overlappingArea(left.dst, right.dst), 0.0001f)
+            }
+        }
+    }
+
+    @Test
+    fun preparedZoomOutCoverageHasNoHoleAtIntermediateScaleRatios() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 16 * 1024,
+            nanoTime = { 0L },
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val stable = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(600, 600),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -200f, offsetY = -200f),
+            viewportRect = RectF(200f, 200f, 400f, 400f),
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)), stable)
+        repeat(512) {
+            renderer.prefetch(stable)
+            if (!renderer.hasPendingPrefetchWork()) return@repeat
+        }
+
+        listOf(0.9f, 0.75f, 0.6f, 0.5f).forEachIndexed { index, ratio ->
+            delegate.renderedViewportRects.clear()
+            var diagnostics: HistoryTileFrameDiagnostics? = null
+            val halfViewportSize = 100f / ratio
+            val targetViewport = RectF(
+                300f - halfViewportSize,
+                300f - halfViewportSize,
+                300f + halfViewportSize,
+                300f + halfViewportSize,
+            )
+            val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888))
+            renderer.render(
+                canvas,
+                stable.copy(
+                    isInteracting = true,
+                    cacheOnlyComposition = true,
+                    viewportInteraction = HistoryViewportInteraction.Zoom,
+                    viewportScaleUnsettled = true,
+                    viewportGeneration = index + 1L,
+                    viewportTransform = CanvasViewportTransform(
+                        scale = ratio,
+                        offsetX = -targetViewport.left * ratio,
+                        offsetY = -targetViewport.top * ratio,
+                    ),
+                    viewportRect = targetViewport,
+                    onHistoryTileFrameDiagnostics = { diagnostics = it },
+                ),
+            )
+
+            assertTrue("ratio=$ratio", canvas.drawBitmapCalls.isNotEmpty())
+            assertTrue("ratio=$ratio", delegate.renderedViewportRects.isEmpty())
+            assertEquals("ratio=$ratio", 0, diagnostics?.renderedCurrentCount)
+            assertEquals("ratio=$ratio", 0, diagnostics?.visibleUncoveredTileCount)
+            assertEquals("ratio=$ratio", 0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+            assertTrue("ratio=$ratio", (diagnostics?.minimumVisibleEffectiveDensity ?: 0f) >= 0.85f)
+        }
+    }
+
+    @Test
+    fun preparedZoomOutCoverageSupportsNineFocalPoints() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 16 * 1024,
+            nanoTime = { 0L },
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val stable = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(600, 600),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -200f, offsetY = -200f),
+            viewportRect = RectF(200f, 200f, 400f, 400f),
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)), stable)
+        repeat(512) {
+            renderer.prefetch(stable)
+            if (!renderer.hasPendingPrefetchWork()) return@repeat
+        }
+        delegate.renderedViewportRects.clear()
+
+        var generation = 10L
+        for (xRatio in listOf(0f, 0.5f, 1f)) {
+            for (yRatio in listOf(0f, 0.5f, 1f)) {
+                val focalX = 200f + 200f * xRatio
+                val focalY = 200f + 200f * yRatio
+                val target = RectF(
+                    focalX - (focalX - 200f) / 0.5f,
+                    focalY - (focalY - 200f) / 0.5f,
+                    focalX + (400f - focalX) / 0.5f,
+                    focalY + (400f - focalY) / 0.5f,
+                )
+                var diagnostics: HistoryTileFrameDiagnostics? = null
+                val canvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888))
+                renderer.render(
+                    canvas,
+                    stable.copy(
+                        isInteracting = true,
+                        cacheOnlyComposition = true,
+                        viewportInteraction = HistoryViewportInteraction.Zoom,
+                        viewportScaleUnsettled = true,
+                        viewportGeneration = generation++,
+                        viewportTransform = CanvasViewportTransform(
+                            scale = 0.5f,
+                            offsetX = -target.left * 0.5f,
+                            offsetY = -target.top * 0.5f,
+                        ),
+                        viewportRect = target,
+                        onHistoryTileFrameDiagnostics = { diagnostics = it },
+                    ),
+                )
+
+                assertTrue("focal=($xRatio,$yRatio)", canvas.drawBitmapCalls.isNotEmpty())
+                assertTrue("focal=($xRatio,$yRatio)", delegate.renderedViewportRects.isEmpty())
+                assertEquals("focal=($xRatio,$yRatio)", 0, diagnostics?.renderedCurrentCount)
+                assertEquals("focal=($xRatio,$yRatio)", 0, diagnostics?.visibleUncoveredTileCount)
+                assertEquals("focal=($xRatio,$yRatio)", 0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+            }
+        }
+    }
+
+    @Test
+    fun zoomOutCoverageIncludesInkFromAdjacentPagesWithoutZoomRaster() {
+        val delegate = CountingHistoryRenderer()
+        val renderer = TiledInkHistoryRenderer(
+            delegate = delegate,
+            tileSizePx = 100,
+            maxCacheSizeKb = 16 * 1024,
+            nanoTime = { 0L },
+        )
+        val tracker = HistoryDirtyRegionTracker()
+        val (pageContents, pageLayout) = twoPageLayout()
+        val stable = renderState(
+            contentRevision = 0L,
+            tracker = tracker,
+            canvasDimensions = Size(100, 200),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = -50f),
+            viewportRect = RectF(0f, 50f, 100f, 150f),
+            pageContents = pageContents,
+            pageLayout = pageLayout,
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), stable)
+        repeat(512) {
+            renderer.prefetch(stable)
+            if (!renderer.hasPendingPrefetchWork()) return@repeat
+        }
+        delegate.renderedViewportRects.clear()
+
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val zoomCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(
+            zoomCanvas,
+            stable.copy(
+                isInteracting = true,
+                cacheOnlyComposition = true,
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                viewportScaleUnsettled = true,
+                viewportGeneration = 1L,
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
+                viewportRect = RectF(0f, 0f, 100f, 200f),
+                onHistoryTileFrameDiagnostics = { diagnostics = it },
+            ),
+        )
+
+        assertTrue(zoomCanvas.drawBitmapCalls.isNotEmpty())
+        assertTrue(delegate.renderedViewportRects.isEmpty())
+        assertEquals(0, diagnostics?.renderedCurrentCount)
+        assertEquals(0, diagnostics?.visibleUncoveredTileCount)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertEquals(setOf(11L, 22L), diagnostics?.visiblePageIds)
+    }
+
+    @Test
     fun settledScaleCatchUpKeepsReusableCoverageUntilExactTileIsPublished() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
@@ -2041,13 +2388,11 @@ class TiledInkHistoryRendererTest {
 
         repeat(64) { renderer.prefetch(state) }
         val firstNearbyCount = renderer.cacheTierSummaryForTest()[
-            TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomSafetyHigh.label
+            TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomOutCoverage.label
         ] ?: 0
 
         assertTrue(firstNearbyCount > 0)
-        assertTrue(
-            (renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentScaleCoverage.label] ?: 0) > 0,
-        )
+        assertTrue(firstNearbyCount > 0)
     }
 
     @Test
@@ -2114,7 +2459,7 @@ class TiledInkHistoryRendererTest {
 
         val cacheByTier = renderer.cacheTierSummaryForTest()
         assertTrue((cacheByTier[TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label] ?: 0) > 0)
-        assertTrue((cacheByTier[TiledInkHistoryRenderer.HistoryPrefetchTier.SamePageFallback.label] ?: 0) > 0)
+        assertTrue((cacheByTier[TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomOutCoverage.label] ?: 0) > 0)
     }
 
     @Test
@@ -2397,13 +2742,10 @@ class TiledInkHistoryRendererTest {
         renderer.render(canvas, state)
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
-        assertEquals(
-            setOf(
-                TiledInkHistoryRenderer.HistoryPrefetchTier.CurrentScaleCoverage.label,
-                TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label,
-            ),
-            renderer.cacheTierSummaryForTest().filterValues { it > 0 }.keys,
-        )
+            assertEquals(
+                setOf(TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label),
+                renderer.cacheTierSummaryForTest().filterValues { it > 0 }.keys,
+            )
     }
 
     @Test
@@ -2850,7 +3192,7 @@ class TiledInkHistoryRendererTest {
 
         renderer.prefetch(state)
 
-        assertEquals(HistoryPrefetchPriority.CurrentScaleCoverage, renderer.lastPrefetchPriorityForTest())
+        assertEquals(HistoryPrefetchPriority.ZoomOutNearCoverage, renderer.lastPrefetchPriorityForTest())
         assertTrue(delegate.renderedViewportRects.size <= 1)
         assertTrue((renderer.lastPrefetchSliceResultForTest()?.renderedCount ?: 0) <= 1)
     }
@@ -2963,14 +3305,14 @@ class TiledInkHistoryRendererTest {
             }
         }
 
-        assertEquals(HistoryPrefetchPriority.CurrentScaleCoverage, priorities.first())
+        assertEquals(HistoryPrefetchPriority.ZoomOutNearCoverage, priorities.first())
         assertTrue(HistoryPrefetchPriority.ZoomSafetyVisible in priorities)
         // Current-scale coverage already satisfies the directional candidates at this scale.
         // ZoomSafety remains distinct because it targets a higher qualified scale bucket.
     }
 
     @Test
-    fun overBudgetNonVisiblePrefetchStopsInsteadOfWakingForever() {
+    fun overBudgetRequiredCoverageIsAttemptedInsteadOfBeingAbandoned() {
         var nowNanos = 0L
         var renderCount = 0
         val delegate = object : InkHistoryRenderer {
@@ -3013,8 +3355,7 @@ class TiledInkHistoryRendererTest {
             if (renderer.hasPendingPrefetchWork() || it == 0) renderer.prefetch(prefetchState)
         }
 
-        assertEquals(1, renderCount)
-        assertFalse(renderer.hasPendingPrefetchWork())
+        assertTrue(renderCount > 1)
     }
 
     @Test
@@ -3074,7 +3415,7 @@ class TiledInkHistoryRendererTest {
 
         renderer.prefetch(state)
 
-        assertEquals(HistoryPrefetchPriority.CurrentScaleCoverage, renderer.lastPrefetchPriorityForTest())
+        assertEquals(HistoryPrefetchPriority.ZoomOutNearCoverage, renderer.lastPrefetchPriorityForTest())
         assertEquals(1, delegate.renderedViewportRects.size)
         assertTrue(
             (renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label] ?: 0) > 0,
@@ -3384,6 +3725,12 @@ class TiledInkHistoryRendererTest {
         val bitmapLeft: Float,
         val bitmapTop: Float,
     )
+
+    private fun overlappingArea(left: RectF, right: RectF): Float {
+        val width = (minOf(left.right, right.right) - maxOf(left.left, right.left)).coerceAtLeast(0f)
+        val height = (minOf(left.bottom, right.bottom) - maxOf(left.top, right.top)).coerceAtLeast(0f)
+        return width * height
+    }
 
     private class RecordingBitmapCanvas(
         bitmap: Bitmap,

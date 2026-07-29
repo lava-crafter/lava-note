@@ -193,6 +193,35 @@ internal class PriorityTileSnapshotCache(
         return true
     }
 
+    /** Changes admission value without touching bitmap ownership or cache size. */
+    fun demoteWhere(
+        fromTier: TiledInkHistoryRenderer.HistoryPrefetchTier,
+        toTier: TiledInkHistoryRenderer.HistoryPrefetchTier,
+        keep: (TileKey, CacheEntry) -> Boolean,
+    ): Int {
+        require(fromTier != toTier) { "demoteWhere requires different tiers" }
+        var demotedCount = 0
+        for ((key, entry) in entries.toList()) {
+            if (entry.tier != fromTier || keep(key, entry)) continue
+            entries[key] = entry.copy(tier = toTier)
+            demotedCount += 1
+        }
+        return demotedCount
+    }
+
+    fun promoteWhere(
+        toTier: TiledInkHistoryRenderer.HistoryPrefetchTier,
+        keep: (TileKey, CacheEntry) -> Boolean,
+    ): Int {
+        var promotedCount = 0
+        for ((key, entry) in entries.toList()) {
+            if (!keep(key, entry) || entry.tier.evictionRank >= toTier.evictionRank) continue
+            entries[key] = entry.copy(tier = toTier)
+            promotedCount += 1
+        }
+        return promotedCount
+    }
+
     fun demoteStaleVisibleHigh(isCurrentVisible: (TileKey, CacheEntry) -> Boolean): Int {
         var demotedCount = 0
         for ((key, entry) in entries.toList()) {

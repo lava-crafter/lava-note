@@ -86,6 +86,41 @@ class HistoryTileSnapshotCacheTest {
     }
 
     @Test
+    fun demoteWhereChangesTierWithoutRemovalOrBitmapOwnershipChange() {
+        val events = mutableListOf<CacheEntry>()
+        val cache = PriorityTileSnapshotCache(
+            maxSizeKb = 16,
+            onEntryRemoved = { _, _, _, old, _ -> events += old },
+            isProtected = { _, _ -> false },
+            isStale = { _, _ -> false },
+            protectsSamePageFallbackFloor = { _, _ -> false },
+        )
+        val kept = snapshot(1)
+        val demoted = snapshot(2)
+        cache.put(key(1), kept, TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomOutCoverage)
+        cache.put(key(2), demoted, TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomOutCoverage)
+
+        assertEquals(
+            1,
+            cache.demoteWhere(
+                fromTier = TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomOutCoverage,
+                toTier = TiledInkHistoryRenderer.HistoryPrefetchTier.SamePageFallback,
+                keep = { key, _ -> key == key(1) },
+            ),
+        )
+        assertEquals(
+            TiledInkHistoryRenderer.HistoryPrefetchTier.ZoomOutCoverage,
+            cache.tierSnapshot().getValue(key(1)),
+        )
+        assertEquals(
+            TiledInkHistoryRenderer.HistoryPrefetchTier.SamePageFallback,
+            cache.tierSnapshot().getValue(key(2)),
+        )
+        assertSame(demoted, cache.get(key(2)))
+        assertTrue(events.isEmpty())
+    }
+
+    @Test
     fun visibleHighEntriesFromTwoPagesCanRemainProtectedOverSoftBudget() {
         val protectedKeys = mutableSetOf(key(1, pageId = 11L), key(2, pageId = 22L))
         val cache = cache(maxSizeKb = 5, protectedKeys = protectedKeys)

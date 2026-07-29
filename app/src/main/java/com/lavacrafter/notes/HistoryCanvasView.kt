@@ -852,7 +852,9 @@ class HistoryCanvasView : View {
         logDebug(
             "historyPrefetch: dispatchProgressive requestedScales=$renderScaleBuckets expandedScales=$normalizedBuckets viewportScale=${state.viewportTransform.safeScale} renderScaleBucket=${state.renderScaleBucket} historyRenderScaleBucket=${state.historyRenderScaleBucket} viewportRect=${state.viewportRect} interacting=${state.isInteracting} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} viewportGeneration=${state.viewportGeneration}"
         )
-        historyRenderer.cancelPrefetch("new-request")
+        // The renderer discards stale session keys itself. Do not unconditionally cancel here:
+        // when visible exact coverage completes, this call starts the coverage pass and must be
+        // able to continue the matching Near/Primary session instead of resetting its cursor.
         synchronized(idleHistoryPrefetchScaleQueue) {
             idleHistoryPrefetchScaleQueue.clear()
             normalizedBuckets.forEach { idleHistoryPrefetchScaleQueue.addLast(it) }
@@ -1123,7 +1125,7 @@ class HistoryCanvasView : View {
         ) {
             forceViewportCatchUpAfterInteraction = false
         }
-        scheduleZoomSafetyPrefetchAfterExactCoverage(
+        scheduleHistoryCoveragePrefetchAfterExactCoverage(
             state = historyRenderState,
             diagnostics = diagnostics,
             effectiveInteracting = effectiveInteracting,
@@ -1169,7 +1171,7 @@ class HistoryCanvasView : View {
         clearRect(canvas, 0f, 0f, width.toFloat(), height.toFloat())
     }
 
-    private fun scheduleZoomSafetyPrefetchAfterExactCoverage(
+    private fun scheduleHistoryCoveragePrefetchAfterExactCoverage(
         state: InkHistoryRenderState,
         diagnostics: HistoryTileFrameDiagnostics?,
         effectiveInteracting: Boolean,
@@ -1185,7 +1187,7 @@ class HistoryCanvasView : View {
         val signature = "${state.viewportGeneration}:${state.contentRevision}:${state.renderScaleBucket?.toBits()}:${state.viewportRect}"
         if (lastZoomSafetyPrefetchSignature == signature) return
         lastZoomSafetyPrefetchSignature = signature
-        logDebug("historyPrefetch: schedule zoom-safety signature=$signature")
+        logDebug("historyPrefetch: schedule history-coverage signature=$signature")
         prefetchHistoryCache(
             state = state.copy(
                 viewportMotion = resolveHistoryPrefetchMotion(),

@@ -47,6 +47,12 @@ internal data class HistoryPrefetchRect(
         val overlapHeight = (min(bottom, other.bottom) - max(top, other.top)).coerceAtLeast(0f)
         return overlapWidth * overlapHeight
     }
+
+    /** True when this rectangle owns any positive-area region outside [inner]. */
+    internal fun hasAreaOutside(inner: HistoryPrefetchRect): Boolean {
+        val intersection = intersectionArea(inner)
+        return width * height - intersection > 0.0001f
+    }
 }
 
 internal data class HistoryPrefetchPage(
@@ -72,6 +78,8 @@ internal data class HistoryPrefetchTileId(
 
 internal enum class HistoryPrefetchPriority {
     VisibleExact,
+    ZoomOutNearCoverage,
+    ZoomOutPrimaryCoverage,
     CurrentScaleCoverage,
     DirectionalHigh,
     ZoomSafetyVisible,
@@ -251,7 +259,7 @@ internal class HistoryTilePrefetchSession<T>(
     candidatesByPriority: Map<HistoryPrefetchPriority, List<T>>,
     private val idOf: (T) -> HistoryPrefetchTileId,
     val startedUptimeMs: Long,
-    private val totalWorkLimit: Int = 128,
+    totalWorkLimit: Int? = null,
 ) {
     private val candidates = HistoryPrefetchPriority.entries.associateWith { priority ->
         candidatesByPriority[priority].orEmpty()
@@ -262,18 +270,25 @@ internal class HistoryTilePrefetchSession<T>(
     private val consecutiveNoProgressBatchCounts = HistoryPrefetchPriority.entries
         .associateWith { 0 }
         .toMutableMap()
+    private val effectiveTotalWorkLimit = totalWorkLimit
+        ?: candidates.values.sumOf { it.size }.coerceAtLeast(1)
     private var lastServedP1Priority: HistoryPrefetchPriority? = null
     var totalRenderedTileCount: Int = 0
         private set
     var stopped: Boolean = false
+        private set
+    var stopReason: String? = null
         private set
 
     fun nextCandidate(
         priority: HistoryPrefetchPriority,
         isStillMissing: (T) -> Boolean,
     ): T? {
-        if (stopped || priority in stoppedPriorities || visited.size >= totalWorkLimit) {
-            if (visited.size >= totalWorkLimit) stopped = true
+        if (stopped || priority in stoppedPriorities || visited.size >= effectiveTotalWorkLimit) {
+            if (visited.size >= effectiveTotalWorkLimit) {
+                stopped = true
+                stopReason = "total-work-limit"
+            }
             return null
         }
         val priorityCandidates = candidates.getValue(priority)
@@ -298,8 +313,13 @@ internal class HistoryTilePrefetchSession<T>(
         return (candidates.getValue(priority).size - cursors.getValue(priority)).coerceAtLeast(0)
     }
 
-    fun stopPriority(priority: HistoryPrefetchPriority, stopSession: Boolean = false) {
+    fun stopPriority(
+        priority: HistoryPrefetchPriority,
+        stopSession: Boolean = false,
+        reason: String = "priority-stopped",
+    ) {
         stoppedPriorities += priority
+        stopReason = "$reason:$priority"
         if (stopSession) {
             stopped = true
         }
@@ -322,10 +342,11 @@ internal class HistoryTilePrefetchSession<T>(
         }
         consecutiveNoProgressBatchCounts[priority] = noProgressCount
         if (noProgressCount >= MAX_CONSECUTIVE_NO_PROGRESS_BATCHES) {
-            stopPriority(priority)
+            stopPriority(priority, reason = "no-progress")
         }
-        if (visited.size >= totalWorkLimit) {
+        if (visited.size >= effectiveTotalWorkLimit) {
             stopped = true
+            stopReason = "total-work-limit"
         }
     }
 
@@ -338,7 +359,10 @@ internal class HistoryTilePrefetchSession<T>(
         !stopped && allowedPriorities.any(::hasRemaining)
 
     fun stopIfNoPendingWork(allowedPriorities: Set<HistoryPrefetchPriority>) {
-        if (!hasPendingWork(allowedPriorities)) stopped = true
+        if (!hasPendingWork(allowedPriorities)) {
+            if (!stopped && stopReason == null) stopReason = "complete"
+            stopped = true
+        }
     }
 
     fun orderedNonVisiblePriorities(preferredP1Priority: HistoryPrefetchPriority): List<HistoryPrefetchPriority> {
@@ -356,8 +380,12 @@ internal class HistoryTilePrefetchSession<T>(
         } else {
             listOf(preferredP1Priority, otherP1Priority)
         }
-        return p1Priorities + listOf(
+        val coveragePriorities = listOf(
+            HistoryPrefetchPriority.ZoomOutNearCoverage,
+            HistoryPrefetchPriority.ZoomOutPrimaryCoverage,
             HistoryPrefetchPriority.CurrentScaleCoverage,
+        ).filter(::hasRemaining)
+        return coveragePriorities + p1Priorities + listOf(
             HistoryPrefetchPriority.SamePageFallback,
             HistoryPrefetchPriority.CurrentPageHigh,
             HistoryPrefetchPriority.FarLow,
