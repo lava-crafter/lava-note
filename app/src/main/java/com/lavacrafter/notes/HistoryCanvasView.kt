@@ -51,6 +51,10 @@ import com.lavacrafter.notes.ink.HistoryViewportMotion
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.ink.ScrollDirection
+import com.lavacrafter.notes.ink.pdf.PdfSnapshotCachedEvent
+import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdate
+import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
+import com.lavacrafter.notes.ink.pdf.PdfViewportMotionTracker
 import com.lavacrafter.notes.ink.maySkipCacheMissHistoryTiles
 import com.lavacrafter.notes.ink.resolveVisibleHistoryContentRects
 import com.lavacrafter.notes.canvas.FORCE_HISTORY_CANVAS_SOFTWARE_LAYER_FOR_DEBUG
@@ -61,7 +65,6 @@ import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicLong
-import com.lavacrafter.notes.ink.pdf.PdfViewportMotionTracker
 import kotlin.math.roundToInt
 
 data class HistoryCanvasRenderInputs(
@@ -208,6 +211,11 @@ class HistoryCanvasView : View {
     private val pdfViewportMotionTracker = PdfViewportMotionTracker()
     @Volatile
     private var pendingPdfViewportSchedule: Boolean = false
+    private val pdfSnapshotBatchLock = Any()
+    private var pdfCallbacksAccepted: Boolean = false
+    private var pendingPdfSnapshotBatch: Boolean = false
+    private var pendingPdfSnapshotPlan: Boolean = false
+    private var pendingPdfSnapshotInvalidate: Boolean = false
     private var pendingPdfRetry: Boolean = false
     private var pdfRetryAtUptimeMs: Long = Long.MAX_VALUE
     private val settleInvalidateRunnable = Runnable {
@@ -276,6 +284,31 @@ class HistoryCanvasView : View {
     }
     private val idleHistoryPrefetchRunnable = Runnable {
         runIdleHistoryPrefetchBatch()
+    }
+    private val pdfSnapshotBatchRunnable = Runnable {
+        val update = synchronized(pdfSnapshotBatchLock) {
+            if (!pendingPdfSnapshotBatch) {
+                PdfSnapshotUiUpdatePolicy.NONE
+            } else {
+                val captured = PdfSnapshotUiUpdate(
+                    scheduleViewportPlan = pendingPdfSnapshotPlan,
+                    invalidateCanvas = pendingPdfSnapshotInvalidate,
+                )
+                pendingPdfSnapshotBatch = false
+                pendingPdfSnapshotPlan = false
+                pendingPdfSnapshotInvalidate = false
+                captured
+            }
+        }
+        if (!update.hasWork || !renderingActive || !renderPageBackgrounds) {
+            return@Runnable
+        }
+        if (update.scheduleViewportPlan) {
+            schedulePdfViewportPlan()
+        }
+        if (update.invalidateCanvas) {
+            scheduleSnapshotInvalidate()
+        }
     }
     private val pdfRetryRunnable = Runnable {
         pendingPdfRetry = false
@@ -368,23 +401,65 @@ class HistoryCanvasView : View {
         color = Color.rgb(232, 232, 234)
         style = Paint.Style.FILL
     }
-    private val pdfSnapshotCachedListener: (com.lavacrafter.notes.ink.pdf.PdfBitmapCacheKey) -> Unit = { cacheKey ->
-        if (isRelevantPdfIdentity(cacheKey.identity)) {
-            schedulePdfViewportPlan()
-            scheduleSnapshotInvalidate()
-        }
-    }
-    private val pdfSourceValidationChangedListener: (com.lavacrafter.notes.ink.pdf.PdfPageIdentity) -> Unit = { identity ->
-        if (isRelevantPdfIdentity(identity)) {
-            schedulePdfViewportPlan()
-            scheduleSnapshotInvalidate()
-        }
-    }
+    private val pdfSnapshotCachedListener: (PdfSnapshotCachedEvent) -> Unit = ::handlePdfSnapshotCached
+    private val pdfSourceValidationChangedListener: (com.lavacrafter.notes.ink.pdf.PdfPageIdentity) -> Unit =
+        ::handlePdfSourceValidationChanged
     private val pdfRenderRetryListener: (com.lavacrafter.notes.ink.pdf.PdfRenderRetryEvent) -> Unit = { event ->
         if (event.viewportId == pdfViewportId && event.generation == viewportGeneration && isRelevantPdfIdentity(event.identity)) {
             schedulePdfHighQualityCatchUp(event.delayMs)
         }
     }
+
+    private fun handlePdfSnapshotCached(event: PdfSnapshotCachedEvent) {
+        val update = PdfSnapshotUiUpdatePolicy.resolve(
+            event = event,
+            identityIsCurrentlyRelevant = isRelevantPdfIdentity(event.cacheKey.identity),
+        )
+        enqueuePdfUiUpdate(update)
+    }
+
+    private fun handlePdfSourceValidationChanged(
+        identity: com.lavacrafter.notes.ink.pdf.PdfPageIdentity,
+    ) {
+        if (!isRelevantPdfIdentity(identity)) {
+            return
+        }
+        enqueuePdfUiUpdate(
+            PdfSnapshotUiUpdate(
+                scheduleViewportPlan = true,
+                invalidateCanvas = true,
+            ),
+        )
+    }
+
+    private fun enqueuePdfUiUpdate(update: PdfSnapshotUiUpdate) {
+        if (!update.hasWork) {
+            return
+        }
+        synchronized(pdfSnapshotBatchLock) {
+            if (!pdfCallbacksAccepted || !renderingActive || !renderPageBackgrounds) {
+                return
+            }
+            pendingPdfSnapshotPlan =
+                pendingPdfSnapshotPlan || update.scheduleViewportPlan
+            pendingPdfSnapshotInvalidate =
+                pendingPdfSnapshotInvalidate || update.invalidateCanvas
+            if (!pendingPdfSnapshotBatch) {
+                pendingPdfSnapshotBatch = true
+                postOnAnimation(pdfSnapshotBatchRunnable)
+            }
+        }
+    }
+
+    private fun cancelPdfSnapshotBatch() {
+        synchronized(pdfSnapshotBatchLock) {
+            pendingPdfSnapshotBatch = false
+            pendingPdfSnapshotPlan = false
+            pendingPdfSnapshotInvalidate = false
+        }
+        removeCallbacks(pdfSnapshotBatchRunnable)
+    }
+
     init {
         setWillNotDraw(false)
         setBackgroundColor(Color.TRANSPARENT)
@@ -426,25 +501,24 @@ class HistoryCanvasView : View {
     private fun registerSnapshotListeners() {
         if (!renderingActive) return
         val pdfCoordinator = com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)
-        if (renderPageBackgrounds && !pdfSnapshotListenerRegistered) {
-            pdfCoordinator?.addOnSnapshotCachedListener(pdfSnapshotCachedListener)
-            pdfSnapshotListenerRegistered = pdfCoordinator != null
-        }
-        if (renderPageBackgrounds && !sourceValidationListenerRegistered) {
-            pdfCoordinator?.addOnSourceValidationChangedListener(pdfSourceValidationChangedListener)
-            sourceValidationListenerRegistered = pdfCoordinator != null
-        }
-        if (renderPageBackgrounds && !pdfRenderRetryListenerRegistered) {
-            pdfCoordinator?.addOnRenderRetryListener(pdfRenderRetryListener)
-            pdfRenderRetryListenerRegistered = pdfCoordinator != null
-        }
-        if (!renderPageBackgrounds && (pdfSnapshotListenerRegistered || sourceValidationListenerRegistered || pdfRenderRetryListenerRegistered)) {
-            if (pdfSnapshotListenerRegistered) pdfCoordinator?.removeOnSnapshotCachedListener(pdfSnapshotCachedListener)
-            if (sourceValidationListenerRegistered) pdfCoordinator?.removeOnSourceValidationChangedListener(pdfSourceValidationChangedListener)
-            if (pdfRenderRetryListenerRegistered) pdfCoordinator?.removeOnRenderRetryListener(pdfRenderRetryListener)
-            pdfSnapshotListenerRegistered = false
-            sourceValidationListenerRegistered = false
-            pdfRenderRetryListenerRegistered = false
+        if (renderPageBackgrounds && pdfCoordinator != null) {
+            synchronized(pdfSnapshotBatchLock) {
+                pdfCallbacksAccepted = true
+            }
+            if (!pdfSnapshotListenerRegistered) {
+                pdfCoordinator.addOnSnapshotCachedListener(pdfSnapshotCachedListener)
+                pdfSnapshotListenerRegistered = true
+            }
+            if (!sourceValidationListenerRegistered) {
+                pdfCoordinator.addOnSourceValidationChangedListener(pdfSourceValidationChangedListener)
+                sourceValidationListenerRegistered = true
+            }
+            if (!pdfRenderRetryListenerRegistered) {
+                pdfCoordinator.addOnRenderRetryListener(pdfRenderRetryListener)
+                pdfRenderRetryListenerRegistered = true
+            }
+        } else {
+            unregisterSnapshotListeners()
         }
     }
 
@@ -461,6 +535,10 @@ class HistoryCanvasView : View {
     }
 
     private fun unregisterSnapshotListeners() {
+        synchronized(pdfSnapshotBatchLock) {
+            pdfCallbacksAccepted = false
+        }
+        cancelPdfSnapshotBatch()
         val pdfCoordinator = com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator.shared(context)
         if (pdfSnapshotListenerRegistered) pdfCoordinator?.removeOnSnapshotCachedListener(pdfSnapshotCachedListener)
         if (sourceValidationListenerRegistered) pdfCoordinator?.removeOnSourceValidationChangedListener(pdfSourceValidationChangedListener)

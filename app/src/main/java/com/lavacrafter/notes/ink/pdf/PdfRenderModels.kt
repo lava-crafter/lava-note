@@ -41,6 +41,10 @@ internal enum class PdfRenderRequestClass {
     NEARBY_PREFETCH,
 }
 
+internal val PdfRenderRequestClass.isSpeculative: Boolean
+    get() = this == PdfRenderRequestClass.IDLE_GUARD_BAND ||
+        this == PdfRenderRequestClass.NEARBY_PREFETCH
+
 internal data class PdfSourceRevision(
     val canonicalPath: String,
     val fileLength: Long,
@@ -112,6 +116,15 @@ internal data class PdfRenderRetryEvent(
     val generation: Long,
     val delayMs: Long,
     val reason: PdfRenderFailureReason,
+)
+
+internal data class PdfSnapshotCachedEvent(
+    val cacheKey: PdfBitmapCacheKey,
+    val viewportId: Long,
+    val generation: Long,
+    val requestClass: PdfRenderRequestClass,
+    val visible: Boolean,
+    val canvasPageIndex: Int,
 )
 
 internal enum class PdfSourceValidationStatus {

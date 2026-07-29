@@ -96,7 +96,7 @@ internal data class PdfCachedSnapshotMetadata(
     val canvasPageIndex: Int = 0,
 ) {
     val speculative: Boolean
-        get() = requestClass == PdfRenderRequestClass.NEARBY_PREFETCH
+        get() = requestClass.isSpeculative
 }
 
 internal data class PdfProcessMemoryUsage(
@@ -246,8 +246,8 @@ internal object PdfRenderQueuePolicy {
             )
     }
 
-    fun canLaunch(requestClass: PdfRenderRequestClass, activePrefetchCount: Int): Boolean {
-        return requestClass != PdfRenderRequestClass.NEARBY_PREFETCH || activePrefetchCount == 0
+    fun canLaunch(requestClass: PdfRenderRequestClass, activeSpeculativeCount: Int): Boolean {
+        return !requestClass.isSpeculative || activeSpeculativeCount == 0
     }
 
     /** A bitmap that cannot fit in its own cache bucket must never be rendered. */
@@ -284,7 +284,13 @@ internal object PdfRenderQueuePolicy {
 
     /** Speculative work is constrained by its quality's soft budget, not cache capacity. */
     fun speculativeLimitBytes(quality: PdfRenderQuality, softBudgetBytes: Int, physicalMaxBytes: Int): Long {
-        return if (quality == PdfRenderQuality.NEAR_HIGH) softBudgetBytes.toLong() else physicalMaxBytes.toLong()
+        if (softBudgetBytes < 0 || physicalMaxBytes < 0) return 0L
+        return when (quality) {
+            PdfRenderQuality.LOW,
+            PdfRenderQuality.MEDIUM,
+            PdfRenderQuality.NEAR_HIGH,
+            PdfRenderQuality.HIGH -> minOf(softBudgetBytes, physicalMaxBytes).toLong()
+        }
     }
 
     /** Overflow-safe ARGB_8888 estimate used for pre-render cache admission. */
@@ -327,7 +333,7 @@ internal object PdfRenderQueuePolicy {
         if (request.quality != PdfRenderQuality.HIGH || request.isWholePage) return false
         if (noteId != null && request.identity.noteId != noteId) return false
         if (viewportId != null && request.viewportId != viewportId) return false
-        return includeForeground || request.requestClass == PdfRenderRequestClass.NEARBY_PREFETCH
+        return includeForeground || request.requestClass.isSpeculative
     }
 
     fun resolveCacheBudgetConfig(memoryClassMb: Int, totalBudgetOverrideBytes: Int? = null): PdfCacheBudgetConfig {

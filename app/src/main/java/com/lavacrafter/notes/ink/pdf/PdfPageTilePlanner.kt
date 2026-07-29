@@ -253,6 +253,25 @@ internal object PdfPageTileCoverageResolver {
         return PdfHighQualityCoverage(covered, uncovered)
     }
 
+    internal fun resolveCandidates(
+        targetRegion: PdfPageTileRect,
+        candidates: List<PdfCoverageCandidate>,
+    ): PdfHighQualityCoverage {
+        var uncovered = listOf(targetRegion)
+        val covered = ArrayList<PdfSnapshotCoverage>()
+        for (candidate in candidates) {
+            if (uncovered.isEmpty()) break
+            val key = candidate.snapshot.cacheKey
+            val newlyCovered = uncovered.mapNotNull { region ->
+                region.intersection(candidate.pageRegion)?.let { PdfSnapshotCoverage(key, it) }
+            }
+            if (newlyCovered.isEmpty()) continue
+            covered += newlyCovered
+            uncovered = uncovered.flatMap { subtract(it, candidate.pageRegion) }
+        }
+        return PdfHighQualityCoverage(covered, uncovered)
+    }
+
     fun resolveAnyScale(
         targetRegion: PdfPageTileRect,
         candidates: Collection<PdfBitmapCacheKey>,
