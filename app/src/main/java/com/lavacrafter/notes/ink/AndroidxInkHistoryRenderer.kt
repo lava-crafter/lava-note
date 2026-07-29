@@ -239,6 +239,11 @@ interface InkHistoryRenderer {
 
     fun trimMemory(level: Int) {
     }
+
+    /** Live reconstructible bitmap memory owned by this renderer. */
+    fun residentBitmapBytes(): Long {
+        return 0L
+    }
 }
 
 internal interface TileLocalInkHistoryRenderer {

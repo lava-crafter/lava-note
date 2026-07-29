@@ -1,7 +1,7 @@
 package com.lavacrafter.notes.ink.pdf
 
 /**
- * Viewport-local HIGH tiles that were actually composited in the last frame.
+ * Viewport-local HIGH/NEAR_HIGH tiles that were actually composited in the last frame.
  *
  * These are deliberately separate from display leases: a partial HIGH overlay is
  * still valuable while a new scale bucket is rendering, but cannot form a
@@ -30,7 +30,7 @@ internal class PdfPresentedHighQualityRegistry {
         return retained
     }
 
-    /** Replaces the entry with the HIGH keys actually used to paint this frame. */
+    /** Replaces the entry with high-quality keys actually used to paint this frame. */
     fun recordPresented(
         key: PdfDisplayLeaseKey,
         sourceRevision: PdfSourceRevision,
@@ -61,7 +61,7 @@ internal class PdfPresentedHighQualityRegistry {
         .filter { candidate ->
             candidate.identity == leaseKey.identity &&
                 candidate.sourceRevision == sourceRevision &&
-                candidate.quality == PdfRenderQuality.HIGH &&
+                (candidate.quality == PdfRenderQuality.HIGH || candidate.quality == PdfRenderQuality.NEAR_HIGH) &&
                 !candidate.isWholePage &&
                 PdfPageTileCoverageResolver.rectFor(candidate).intersection(visibleRegion) != null
         }
@@ -75,6 +75,8 @@ internal data class PdfProtectedHighQualityViewport(
     val frameId: Long,
     val currentRequestKeys: Set<PdfBitmapCacheKey>,
     val retainedPresentedKeys: Set<PdfBitmapCacheKey>,
+    val lastSeenFrameByKey: Map<PdfBitmapCacheKey, Long> =
+        (currentRequestKeys + retainedPresentedKeys).associateWith { frameId },
 ) {
     /** All keys protected from ordinary eviction; the categories remain distinct for replacement. */
     val keys: Set<PdfBitmapCacheKey>
@@ -100,8 +102,11 @@ internal object PdfHighQualityProtectionPolicy {
             retainedPresentedKeys = previous
                 ?.takeIf { it.noteId == noteId }
                 ?.keys
-                ?.let { filterKeys(it, noteId) }
+                ?.let { filterDisplayKeys(it, noteId) }
                 .orEmpty(),
+            // Frame IDs may reset when a viewport is recreated. The retained keys
+            // receive one explicit handoff frame below; do not carry old IDs.
+            lastSeenFrameByKey = emptyMap(),
         )
     }
 
@@ -113,29 +118,72 @@ internal object PdfHighQualityProtectionPolicy {
         requestKeys: Collection<PdfBitmapCacheKey>,
         retainedPresentedKeys: Collection<PdfBitmapCacheKey>,
     ): PdfProtectedHighQualityViewport {
-        val current = filterKeys(requestKeys, noteId)
-        val retained = filterKeys(retainedPresentedKeys, noteId) - current
-        if (previous == null || previous.noteId != noteId || previous.generation != generation ||
-            previous.frameId != frameId
-        ) {
-            // A new frame replaces generation-handoff grace keys. Calls for
-            // additional pages in this frame are unioned below by category.
+        // Final HIGH demand is intentionally separate from NEAR_HIGH display protection.
+        val current = filterHighKeys(requestKeys, noteId)
+        val retained = filterDisplayKeys(retainedPresentedKeys, noteId) - current
+        if (previous == null || previous.noteId != noteId || previous.generation != generation) {
             return PdfProtectedHighQualityViewport(noteId, generation, frameId, current, retained)
         }
+        if (previous.frameId == Long.MIN_VALUE) {
+            return PdfProtectedHighQualityViewport(
+                noteId = noteId,
+                generation = generation,
+                frameId = frameId,
+                currentRequestKeys = current,
+                retainedPresentedKeys = (previous.keys + retained) - current,
+                lastSeenFrameByKey = (current + retained).associateWith { frameId },
+            )
+        }
+        if (previous.frameId != frameId) {
+            // Keep keys seen in the immediately preceding frame until every visible
+            // page has had a chance to renew its lease in this frame.
+            val graceKeys = previous.keys.filterTo(linkedSetOf()) { key ->
+                (previous.lastSeenFrameByKey[key] ?: Long.MIN_VALUE) >= frameId - 1L
+            }
+            val seen = previous.lastSeenFrameByKey
+                .filterKeys { it in graceKeys }
+                .toMutableMap()
+                .apply {
+                    current.forEach { this[it] = frameId }
+                    retained.forEach { this[it] = frameId }
+                }
+            return PdfProtectedHighQualityViewport(
+                noteId = noteId,
+                generation = generation,
+                frameId = frameId,
+                currentRequestKeys = current,
+                retainedPresentedKeys = (graceKeys + retained) - current,
+                lastSeenFrameByKey = seen,
+            )
+        }
         val mergedCurrent = previous.currentRequestKeys + current
+        val seen = previous.lastSeenFrameByKey.toMutableMap().apply {
+            current.forEach { this[it] = frameId }
+            retained.forEach { this[it] = frameId }
+        }
         return previous.copy(
             currentRequestKeys = mergedCurrent,
             retainedPresentedKeys = (previous.retainedPresentedKeys + retained) - mergedCurrent,
+            lastSeenFrameByKey = seen,
         )
     }
 
-    private fun filterKeys(
+    private fun filterHighKeys(
+        keys: Collection<PdfBitmapCacheKey>,
+        noteId: Long,
+    ): Set<PdfBitmapCacheKey> = keys.asSequence()
+        .filter { key ->
+            key.identity.noteId == noteId && key.quality == PdfRenderQuality.HIGH && !key.isWholePage
+        }
+        .toCollection(LinkedHashSet())
+
+    private fun filterDisplayKeys(
         keys: Collection<PdfBitmapCacheKey>,
         noteId: Long,
     ): Set<PdfBitmapCacheKey> = keys.asSequence()
         .filter { key ->
             key.identity.noteId == noteId &&
-                key.quality == PdfRenderQuality.HIGH &&
+                (key.quality == PdfRenderQuality.HIGH || key.quality == PdfRenderQuality.NEAR_HIGH) &&
                 !key.isWholePage
         }
         .toCollection(LinkedHashSet())

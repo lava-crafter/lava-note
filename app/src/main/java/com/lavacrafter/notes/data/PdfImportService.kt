@@ -3,8 +3,8 @@ package com.lavacrafter.notes.data
 import android.content.Context
 import android.net.Uri
 import android.util.Log
-import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.PdfOverviewDiskCache
+import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -13,6 +13,10 @@ internal data class PdfSourcePageSize(val width: Float, val height: Float)
 
 internal fun interface PdfSourceInspector {
     fun inspect(file: File): List<PdfSourcePageSize>?
+}
+
+internal fun interface PdfOverviewSourceWarmer {
+    fun warm(noteId: Long, sourceFile: File, pageSizes: List<PdfSourcePageSize>)
 }
 
 internal class PdfiumSourceInspector(context: Context) : PdfSourceInspector {
@@ -42,6 +46,18 @@ internal class PdfImportService(
     private val pageMetadataStore: PageMetadataStore,
     private val branchPageContentStore: BranchPageContentStore,
     private val sourceInspector: PdfSourceInspector = PdfiumSourceInspector(context),
+    private val overviewSourceWarmer: PdfOverviewSourceWarmer = PdfOverviewSourceWarmer {
+            noteId,
+            sourceFile,
+            pageSizes,
+        ->
+        PdfOverviewDiskCache.shared(context.applicationContext).warmSource(
+            noteId = noteId,
+            sourceFile = sourceFile,
+            pageSizes = pageSizes,
+            anchorPageIndex = 0,
+        )
+    },
 ) {
     private val applicationContext = context.applicationContext
 
@@ -104,21 +120,29 @@ internal class PdfImportService(
                 existingPages.take(insertedPageStart) +
                     importedPages +
                     existingPages.drop(insertedPageStart)
-                ).mapIndexed { index, page -> page.copy(pageIndex = index) }
+            ).mapIndexed { index, page -> page.copy(pageIndex = index) }
             branchPageContentStore.savePageContents(noteId, branchId, updatedPages)
-            PdfOverviewDiskCache.shared(applicationContext).warmSource(noteId, targetFile, dimensions)
+            if (isAssetCommitted(noteId, branchId, relativePath)) {
+                try {
+                    overviewSourceWarmer.warm(noteId, targetFile, dimensions)
+                } catch (error: Throwable) {
+                    Log.w(TAG, "overview warmup could not start noteId=$noteId", error)
+                }
+            }
             PdfImportResult(insertedPageStart, dimensions.size, relativePath)
         } catch (error: Throwable) {
             Log.w(TAG, "import failed noteId=$noteId", error)
             null
         } finally {
             // The page-list commit is the visibility point for the copied asset.
-            val committed = branchPageContentStore.readPageContentsForAssetScan(noteId, branchId)
-                .orEmpty()
-                .any { it.background.assetPath == relativePath }
-            if (!committed) targetFile.delete()
+            if (!isAssetCommitted(noteId, branchId, relativePath)) targetFile.delete()
         }
     }
+
+    private fun isAssetCommitted(noteId: Long, branchId: String, relativePath: String): Boolean =
+        branchPageContentStore.readPageContentsForAssetScan(noteId, branchId)
+            .orEmpty()
+            .any { it.background.assetPath == relativePath }
 
     private fun copySource(sourceUri: Uri, targetFile: File, noteId: Long): Boolean {
         return try {

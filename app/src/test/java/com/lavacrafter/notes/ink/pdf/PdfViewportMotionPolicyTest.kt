@@ -5,6 +5,7 @@ import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.PageSpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,6 +16,14 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class PdfViewportMotionPolicyTest {
+    @Test
+    fun nearHighAndHighUseHighQualityRasterSettings() {
+        assertFalse(PdfRenderQuality.LOW.usesHighQualityRaster)
+        assertFalse(PdfRenderQuality.MEDIUM.usesHighQualityRaster)
+        assertTrue(PdfRenderQuality.NEAR_HIGH.usesHighQualityRaster)
+        assertTrue(PdfRenderQuality.HIGH.usesHighQualityRaster)
+    }
+
     private val layout = PageLayout(
         pageSpecs = (0..5).map { index ->
             PageSpec(
@@ -114,6 +123,18 @@ class PdfViewportMotionPolicyTest {
     }
 
     @Test
+    fun visibleFallbackAlwaysBuildsLowSafetyNetBeforeMediumUpgrade() {
+        assertEquals(
+            listOf(PdfRenderQuality.LOW),
+            PdfVisibleFallbackPlanPolicy.qualitiesFor(PdfRenderQuality.LOW),
+        )
+        assertEquals(
+            listOf(PdfRenderQuality.LOW, PdfRenderQuality.MEDIUM),
+            PdfVisibleFallbackPlanPolicy.qualitiesFor(PdfRenderQuality.MEDIUM),
+        )
+    }
+
+    @Test
     fun motionPlansUseBoundedNearbyRadii() {
         val settled = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.SETTLED)
         val small = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.SMALL_MOVE)
@@ -147,6 +168,49 @@ class PdfViewportMotionPolicyTest {
         assertEquals(setOf(PdfRenderQuality.LOW, PdfRenderQuality.MEDIUM), qualitiesByPage[3]?.toSet())
         assertEquals(setOf(PdfRenderQuality.LOW), qualitiesByPage[8]?.toSet())
         assertEquals(setOf(PdfRenderQuality.LOW), qualitiesByPage[2]?.toSet())
+    }
+
+    @Test
+    fun nearbyPlanIsDirectionFirstBoundedAndKeepsLowBeforeMedium() {
+        val plan = PdfNearbyWholePagePlanPolicy.plan(
+            pageCount = 10,
+            centerPageIndex = 5,
+            scrollDirection = com.lavacrafter.notes.ink.ScrollDirection.Down,
+            mediumRadius = 1,
+            lowRadius = 3,
+        )
+
+        assertEquals(
+            listOf(
+                PdfNearbyWholePageRequest(6, PdfRenderQuality.LOW),
+                PdfNearbyWholePageRequest(6, PdfRenderQuality.MEDIUM),
+                PdfNearbyWholePageRequest(4, PdfRenderQuality.LOW),
+                PdfNearbyWholePageRequest(4, PdfRenderQuality.MEDIUM),
+                PdfNearbyWholePageRequest(7, PdfRenderQuality.LOW),
+                PdfNearbyWholePageRequest(3, PdfRenderQuality.LOW),
+                PdfNearbyWholePageRequest(8, PdfRenderQuality.LOW),
+                PdfNearbyWholePageRequest(2, PdfRenderQuality.LOW),
+            ),
+            plan,
+        )
+        assertEquals(plan.size, plan.toSet().size)
+    }
+
+    @Test
+    fun fastMotionPlanProducesOnlyBoundedLowSafetyNetAtDocumentBoundary() {
+        val fast = PdfViewportMotionQualityPolicy.planFor(PdfViewportMotionState.FAR_OR_FAST_MOVE)
+        val plan = PdfNearbyWholePagePlanPolicy.plan(
+            pageCount = 3,
+            centerPageIndex = 0,
+            scrollDirection = com.lavacrafter.notes.ink.ScrollDirection.Up,
+            mediumRadius = fast.mediumNearbyRadius,
+            lowRadius = fast.lowNearbyRadius,
+        )
+
+        assertTrue(plan.isNotEmpty())
+        assertTrue(plan.all { it.quality == PdfRenderQuality.LOW })
+        assertEquals(listOf(1, 2), plan.map { it.canvasPageIndex })
+        assertEquals(plan.size, plan.map { it.canvasPageIndex }.distinct().size)
     }
 
     @Test

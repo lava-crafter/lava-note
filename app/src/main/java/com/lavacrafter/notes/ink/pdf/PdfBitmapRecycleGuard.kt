@@ -11,6 +11,7 @@ import java.util.IdentityHashMap
 internal class PdfBitmapRecycleGuard {
     private val lock = Any()
     private val retiredBitmaps = Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
+    private val retirementInProgress = Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
     private var activeDrawPasses: Int = 0
 
     fun acquireDrawPass(): PdfBitmapDrawPass {
@@ -22,7 +23,7 @@ internal class PdfBitmapRecycleGuard {
 
     fun retire(bitmap: Bitmap) {
         val recycleImmediately = synchronized(lock) {
-            if (bitmap.isRecycled) {
+            if (bitmap.isRecycled || !retirementInProgress.add(bitmap)) {
                 false
             } else if (activeDrawPasses > 0) {
                 retiredBitmaps += bitmap
@@ -32,7 +33,11 @@ internal class PdfBitmapRecycleGuard {
             }
         }
         if (recycleImmediately) {
-            bitmap.recycleIfNeeded()
+            try {
+                bitmap.recycleIfNeeded()
+            } finally {
+                synchronized(lock) { retirementInProgress.remove(bitmap) }
+            }
         }
     }
 
@@ -50,7 +55,13 @@ internal class PdfBitmapRecycleGuard {
                 emptyList()
             }
         }
-        bitmapsToRecycle.forEach { bitmap -> bitmap.recycleIfNeeded() }
+        bitmapsToRecycle.forEach { bitmap ->
+            try {
+                bitmap.recycleIfNeeded()
+            } finally {
+                synchronized(lock) { retirementInProgress.remove(bitmap) }
+            }
+        }
     }
 
     private fun Bitmap.recycleIfNeeded() {

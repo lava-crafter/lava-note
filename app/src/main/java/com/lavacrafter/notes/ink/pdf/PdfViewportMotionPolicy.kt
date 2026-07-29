@@ -100,6 +100,19 @@ internal data class PdfNearbyWholePageRequest(
     val quality: PdfRenderQuality,
 )
 
+/**
+ * A visible page first establishes the cheapest whole-page safety net, then upgrades it.
+ * HIGH/NEAR_HIGH viewport work still wins through coordinator priority.
+ */
+internal object PdfVisibleFallbackPlanPolicy {
+    fun qualitiesFor(preferredQuality: PdfRenderQuality): List<PdfRenderQuality> = when (preferredQuality) {
+        PdfRenderQuality.LOW -> listOf(PdfRenderQuality.LOW)
+        PdfRenderQuality.MEDIUM -> listOf(PdfRenderQuality.LOW, PdfRenderQuality.MEDIUM)
+        PdfRenderQuality.NEAR_HIGH,
+        PdfRenderQuality.HIGH -> listOf(PdfRenderQuality.LOW, PdfRenderQuality.MEDIUM)
+    }
+}
+
 /** Produces LOW safety-net work first, with a separate MEDIUM upgrade for nearer pages. */
 internal object PdfNearbyWholePagePlanPolicy {
     fun plan(

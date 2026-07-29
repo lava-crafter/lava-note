@@ -51,4 +51,31 @@ class PdfBitmapRecycleGuardTest {
 
         assertTrue(bitmap.isRecycled)
     }
+
+    @Test
+    fun duplicateRetirementIsDeduplicatedAndStillWaitsForDrawPass() {
+        val guard = PdfBitmapRecycleGuard()
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        val drawPass = guard.acquireDrawPass()
+
+        guard.retire(bitmap)
+        guard.retire(bitmap)
+
+        assertFalse(bitmap.isRecycled)
+        assertTrue(guard.retiredByteCount() == bitmap.allocationByteCount.toLong())
+        drawPass.close()
+        assertTrue(bitmap.isRecycled)
+    }
+
+    @Test
+    fun duplicateImmediateRetirementRecyclesOnlyOnceWithoutFailure() {
+        val guard = PdfBitmapRecycleGuard()
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+
+        guard.retire(bitmap)
+        guard.retire(bitmap)
+
+        assertTrue(bitmap.isRecycled)
+        assertTrue(guard.retiredByteCount() == 0L)
+    }
 }

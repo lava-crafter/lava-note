@@ -51,6 +51,7 @@ internal data class PdfPageTile(
  */
 internal object PdfPageTilePlanner {
     const val DEFAULT_TILE_SIZE_PX: Int = 1024
+    const val MIN_TILE_SIZE_PX: Int = 128
 
     fun tilesForVisiblePage(
         visiblePageLocal: PdfPageTileRect,
@@ -60,7 +61,7 @@ internal object PdfPageTilePlanner {
         tileSizePx: Int = DEFAULT_TILE_SIZE_PX,
     ): List<PdfPageTile> {
         val scale = renderScale.coerceAtLeast(0.001f)
-        val tileEdge = tileSizePx.coerceAtLeast(256)
+        val tileEdge = tileSizePx.coerceAtLeast(MIN_TILE_SIZE_PX)
         val pageWidthPx = ceil(pageWidthPoints.coerceAtLeast(0f) * scale).toInt()
         val pageHeightPx = ceil(pageHeightPoints.coerceAtLeast(0f) * scale).toInt()
         if (pageWidthPx <= 0 || pageHeightPx <= 0) return emptyList()
@@ -90,17 +91,20 @@ internal object PdfPageTilePlanner {
 }
 
 internal data class PdfViewportWorkingSet(
-    val targetScale: Float,
-    val renderScale: Float,
+    val requiredScale: Float,
+    val actualScale: Float,
     val tileSizePx: Int,
     val estimatedBytes: Long,
     val exceedsBudgetShare: Boolean,
+    val maxTileSubmissionsPerPass: Int,
 )
 
 internal object PdfViewportWorkingSetPolicy {
-    private val candidateTileSizes = intArrayOf(1024, 768, 512, 256)
+    // Preserve the established sizes first, then progressively reduce allocation size.
+    private val candidateTileSizes = intArrayOf(1024, 768, 512, 384, 256, 192, 128)
     private const val TARGET_BUDGET_RATIO = 0.95f
     private const val BYTES_PER_PIXEL = 4L
+    private const val DEFAULT_MAX_TILE_SUBMISSIONS_PER_PASS = 6
 
     fun resolve(
         visiblePageLocal: PdfPageTileRect,
@@ -119,28 +123,51 @@ internal object PdfViewportWorkingSetPolicy {
         candidateTileSizes.forEach { edge ->
             val bytes = estimateBytes(visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, edge)
             if (bytes <= targetBytes) {
-                return PdfViewportWorkingSet(requestedScale, requestedScale, edge, bytes, exceedsBudgetShare = false)
+                return PdfViewportWorkingSet(
+                    requiredScale = requestedScale,
+                    actualScale = requestedScale,
+                    tileSizePx = edge,
+                    estimatedBytes = bytes,
+                    exceedsBudgetShare = false,
+                    maxTileSubmissionsPerPass = DEFAULT_MAX_TILE_SUBMISSIONS_PER_PASS,
+                )
             }
         }
 
-        val minimumEdge = candidateTileSizes.last()
-        val minimumScale = minOf(0.5f, requestedScale)
-        var effectiveScale = requestedScale
-        var effectiveBytes = estimateBytes(
-            visiblePageLocal, pageWidthPoints, pageHeightPoints, effectiveScale, minimumEdge,
-        )
-        while (effectiveBytes > targetBytes && effectiveScale > minimumScale) {
-            effectiveScale = (effectiveScale - 0.25f).coerceAtLeast(minimumScale)
-            effectiveBytes = estimateBytes(
-                visiblePageLocal, pageWidthPoints, pageHeightPoints, effectiveScale, minimumEdge,
+        // Splitting a fixed viewport into smaller tiles does not materially reduce its raster
+        // footprint. Once none of the candidate grids fits the target share, choosing the
+        // absolute smallest estimate can still pick 128px at a grid boundary and turn a
+        // modestly over-budget viewport into hundreds of tiles. Accept up to 25% raster
+        // overhead to select the largest comparably efficient grid, then bound submissions.
+        val estimatedBytesByEdge = candidateTileSizes.associateWith { edge ->
+            estimateBytes(
+                visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, edge,
             )
         }
+        val minimumEstimatedBytes = estimatedBytesByEdge.values.minOrNull() ?: 0L
+        val selectedEdge = candidateTileSizes.firstOrNull { edge ->
+            estimatedBytesByEdge.getValue(edge) <= minimumEstimatedBytes * 5L / 4L
+        } ?: candidateTileSizes.first()
+        val requiredBytes = estimateBytes(
+            visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, selectedEdge,
+        )
+        val submissionRatio = targetBytes.toDouble() / requiredBytes.coerceAtLeast(1L).toDouble()
+        val largestTileBytes = estimateLargestTileBytes(
+            visiblePageLocal, pageWidthPoints, pageHeightPoints, requestedScale, selectedEdge,
+        ).coerceAtLeast(1L)
+        val submissionsThatFitShare = (targetBytes / largestTileBytes).toInt().coerceAtLeast(1)
         return PdfViewportWorkingSet(
-            targetScale = requestedScale,
-            renderScale = effectiveScale,
-            tileSizePx = minimumEdge,
-            estimatedBytes = effectiveBytes,
-            exceedsBudgetShare = effectiveBytes > targetBytes,
+            requiredScale = requestedScale,
+            actualScale = requestedScale,
+            tileSizePx = selectedEdge,
+            estimatedBytes = requiredBytes,
+            exceedsBudgetShare = requiredBytes > targetBytes,
+            maxTileSubmissionsPerPass = minOf(
+                floor(DEFAULT_MAX_TILE_SUBMISSIONS_PER_PASS * submissionRatio)
+                    .toInt()
+                    .coerceIn(1, DEFAULT_MAX_TILE_SUBMISSIONS_PER_PASS),
+                submissionsThatFitShare,
+            ),
         )
     }
 
@@ -157,6 +184,20 @@ internal object PdfViewportWorkingSetPolicy {
         renderScale = renderScale,
         tileSizePx = tileSizePx,
     ).sumOf { tile -> tile.widthPx.toLong() * tile.heightPx.toLong() * BYTES_PER_PIXEL }
+
+    private fun estimateLargestTileBytes(
+        visiblePageLocal: PdfPageTileRect,
+        pageWidthPoints: Float,
+        pageHeightPoints: Float,
+        renderScale: Float,
+        tileSizePx: Int,
+    ): Long = PdfPageTilePlanner.tilesForVisiblePage(
+        visiblePageLocal = visiblePageLocal,
+        pageWidthPoints = pageWidthPoints,
+        pageHeightPoints = pageHeightPoints,
+        renderScale = renderScale,
+        tileSizePx = tileSizePx,
+    ).maxOfOrNull { tile -> tile.widthPx.toLong() * tile.heightPx.toLong() * BYTES_PER_PIXEL } ?: 0L
 }
 
 internal data class PdfHighQualityCoverage(
@@ -176,6 +217,8 @@ internal object PdfPageTileCoverageResolver {
     fun resolve(
         target: PdfBitmapCacheKey,
         candidates: Collection<PdfBitmapCacheKey>,
+        requiredScaleBucket: Float = target.actualScaleBucket,
+        requireHighQualityRaster: Boolean = target.quality.usesHighQualityRaster,
     ): PdfHighQualityCoverage {
         val targetRect = rectFor(target)
         val eligibleCandidates = candidates.asSequence()
@@ -183,15 +226,16 @@ internal object PdfPageTileCoverageResolver {
                 key.identity == target.identity &&
                     key.sourceRevision == target.sourceRevision &&
                     key.quality.rank >= target.quality.rank &&
+                    (!requireHighQualityRaster || key.quality.usesHighQualityRaster) &&
                     !key.isWholePage &&
-                    key.scaleBucket >= target.scaleBucket
+                    key.actualScaleBucket >= requiredScaleBucket
             }
             .toList()
         var uncovered = listOf(targetRect)
         val covered = ArrayList<PdfSnapshotCoverage>()
         eligibleCandidates
             .sortedWith(
-                compareByDescending<PdfBitmapCacheKey> { it.scaleBucket }
+                compareByDescending<PdfBitmapCacheKey> { it.actualScaleBucket }
                     .thenBy { it.offsetY }
                     .thenBy { it.offsetX }
                     .thenBy { it.widthPx }
@@ -226,6 +270,28 @@ internal object PdfPageTileCoverageResolver {
                 if (newlyCovered.isEmpty()) return@forEach
                 covered += newlyCovered
                 uncovered = uncovered.flatMap { subtract(it, candidateRect) }
+            }
+        return PdfHighQualityCoverage(covered, uncovered)
+    }
+
+    /** Display-only composition: HIGH wins over NEAR_HIGH, both win over fallback. */
+    fun resolvePresentedQuality(
+        targetRegion: PdfPageTileRect,
+        candidates: Collection<PdfBitmapCacheKey>,
+    ): PdfHighQualityCoverage {
+        var uncovered = listOf(targetRegion)
+        val covered = ArrayList<PdfSnapshotCoverage>()
+        candidates.asSequence()
+            .filter { it.quality == PdfRenderQuality.HIGH || it.quality == PdfRenderQuality.NEAR_HIGH }
+            .filterNot { it.isWholePage }
+            .sortedWith(compareByDescending<PdfBitmapCacheKey> { it.quality.rank }.thenByDescending { it.actualScaleBucket })
+            .forEach { key ->
+                val newlyCovered = uncovered.mapNotNull { region ->
+                    region.intersection(rectFor(key))?.let { PdfSnapshotCoverage(key, it) }
+                }
+                if (newlyCovered.isEmpty()) return@forEach
+                covered += newlyCovered
+                uncovered = uncovered.flatMap { subtract(it, rectFor(key)) }
             }
         return PdfHighQualityCoverage(covered, uncovered)
     }

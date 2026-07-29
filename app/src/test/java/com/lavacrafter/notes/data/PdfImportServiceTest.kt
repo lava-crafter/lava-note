@@ -51,13 +51,25 @@ class PdfImportServiceTest {
         val sourceBytes = byteArrayOf(3, 1, 4, 1, 5)
         val source = File(sourceRoot, "lecture.pdf").apply { writeBytes(sourceBytes) }
         var inspectedCopy: ByteArray? = null
-        val service = serviceWithInspector { copiedFile ->
-            inspectedCopy = copiedFile.readBytes()
-            listOf(
-                PdfSourcePageSize(612f, 792f),
-                PdfSourcePageSize(842f, 595f),
-            )
-        }
+        var warmedNoteId: Long? = null
+        var warmedSource: File? = null
+        var warmedPageSizes: List<PdfSourcePageSize>? = null
+        var pageCountAtWarm: Int? = null
+        val service = serviceWithInspector(
+            inspector = { copiedFile ->
+                inspectedCopy = copiedFile.readBytes()
+                listOf(
+                    PdfSourcePageSize(612f, 792f),
+                    PdfSourcePageSize(842f, 595f),
+                )
+            },
+            warmer = { warmNoteId, warmSource, warmPageSizes ->
+                warmedNoteId = warmNoteId
+                warmedSource = warmSource
+                warmedPageSizes = warmPageSizes
+                pageCountAtWarm = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).size
+            },
+        )
 
         val result = requireNotNull(
             service.import(
@@ -82,12 +94,20 @@ class PdfImportServiceTest {
         val copiedAsset = File(fileStore.noteDir(noteId), result.sourcePath)
         assertTrue(copiedAsset.isFile)
         assertArrayEquals(sourceBytes, copiedAsset.readBytes())
+        assertEquals(noteId, warmedNoteId)
+        assertEquals(copiedAsset, warmedSource)
+        assertEquals(listOf(PdfSourcePageSize(612f, 792f), PdfSourcePageSize(842f, 595f)), warmedPageSizes)
+        assertEquals(3, pageCountAtWarm)
     }
 
     @Test
     fun inspectionFailureDeletesUncommittedAsset() {
         val source = File(sourceRoot, "broken.pdf").apply { writeBytes(byteArrayOf(9, 9, 9)) }
-        val service = serviceWithInspector { null }
+        var warmCount = 0
+        val service = serviceWithInspector(
+            inspector = { null },
+            warmer = { _, _, _ -> warmCount++ },
+        )
 
         val result = service.import(
             noteId = noteId,
@@ -99,15 +119,40 @@ class PdfImportServiceTest {
         assertEquals(null, result)
         assertFalse(fileStore.pdfAssetsDir(noteId).listFiles().orEmpty().any { it.isFile })
         assertEquals(1, pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).size)
+        assertEquals(0, warmCount)
     }
 
-    private fun serviceWithInspector(inspector: PdfSourceInspector): PdfImportService {
+    @Test
+    fun warmerFailureDoesNotFailCommittedImport() {
+        val source = File(sourceRoot, "lecture.pdf").apply { writeBytes(byteArrayOf(2, 7, 1, 8)) }
+        val service = serviceWithInspector(
+            inspector = { listOf(PdfSourcePageSize(612f, 792f)) },
+            warmer = { _, _, _ -> error("warmup failure") },
+        )
+
+        val result = service.import(
+            noteId = noteId,
+            branchId = DEFAULT_NOTE_BRANCH_ID,
+            sourceUri = Uri.fromFile(source),
+            insertAtPageIndex = null,
+        )
+
+        assertTrue(result != null)
+        assertTrue(File(fileStore.noteDir(noteId), requireNotNull(result).sourcePath).isFile)
+        assertEquals(2, pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).size)
+    }
+
+    private fun serviceWithInspector(
+        inspector: PdfSourceInspector,
+        warmer: PdfOverviewSourceWarmer = PdfOverviewSourceWarmer { _, _, _ -> },
+    ): PdfImportService {
         return PdfImportService(
             context = context,
             fileStore = fileStore,
             pageMetadataStore = pageMetadataStore,
             branchPageContentStore = pageStore,
             sourceInspector = inspector,
+            overviewSourceWarmer = warmer,
         )
     }
 }

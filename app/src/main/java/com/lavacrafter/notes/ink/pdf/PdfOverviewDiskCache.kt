@@ -22,7 +22,9 @@ import kotlin.math.min
 /** Reconstructible, source-revision keyed low-resolution safety net. */
 internal class PdfOverviewDiskCache private constructor(context: Context) {
     private val applicationContext = context.applicationContext
-    private val root = File(applicationContext.cacheDir, "pdf-overview-v1")
+    // Reconstructible cache only: changing the namespace invalidates old raster
+    // output without migrating or touching source PDFs/workspace data.
+    private val root = File(applicationContext.cacheDir, "pdf-overview-v$PDF_BITMAP_CACHE_VERSION")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val warmingSources = ConcurrentHashMap.newKeySet<PdfSourceRevision>()
     private val completedSources = ConcurrentHashMap.newKeySet<PdfSourceRevision>()
@@ -59,21 +61,28 @@ internal class PdfOverviewDiskCache private constructor(context: Context) {
         writeBitmap(key.identity.noteId, key.sourceRevision, key.identity.pageIndex, snapshot.bitmap)
     }
 
-    fun warmSource(noteId: Long, sourceFile: File, pageSizes: List<PdfSourcePageSize>) {
+    fun warmSource(
+        noteId: Long,
+        sourceFile: File,
+        pageSizes: List<PdfSourcePageSize>,
+        anchorPageIndex: Int = 0,
+    ) {
         val revision = PdfSourceRevision.from(sourceFile)
         if (!sourceFile.isFile || pageSizes.isEmpty() || revision in completedSources || !warmingSources.add(revision)) return
+        val plannedPageIndices = PdfOverviewWarmupPolicy.pageIndices(pageSizes.size, anchorPageIndex)
         scope.launch {
             try {
                 // Foreground first-open work gets a head start.
-                delay(750L)
+                delay(WARMUP_HEAD_START_DELAY_MS)
                 val backend = PdfiumBackend(applicationContext)
                 val handle = backend.openDocument(sourceFile) ?: return@launch
                 try {
-                    pageSizes.forEachIndexed { pageIndex, size ->
-                        if (entryFile(noteId, revision, pageIndex).isFile) return@forEachIndexed
+                    plannedPageIndices.forEach { pageIndex ->
+                        val size = pageSizes[pageIndex]
+                        if (entryFile(noteId, revision, pageIndex).isFile) return@forEach
                         val scale = min(OVERVIEW_SCALE, MAX_LONG_EDGE_PX / maxOf(size.width, size.height).coerceAtLeast(1f))
                             .coerceAtLeast(0.1f)
-                        val bitmap = backend.renderPage(
+                        val renderResult = backend.renderPage(
                             handle = handle,
                             pageIndex = pageIndex,
                             widthPx = ceil(size.width * scale).toInt().coerceAtLeast(1),
@@ -82,7 +91,8 @@ internal class PdfOverviewDiskCache private constructor(context: Context) {
                             renderScale = scale,
                             nativeWidthPoints = size.width.toInt(),
                             nativeHeightPoints = size.height.toInt(),
-                        ) ?: return@forEachIndexed
+                        )
+                        val bitmap = (renderResult as? PdfBackendRenderResult.Success)?.bitmap ?: return@forEach
                         try {
                             writeBitmap(noteId, revision, pageIndex, bitmap)
                         } finally {
@@ -93,7 +103,7 @@ internal class PdfOverviewDiskCache private constructor(context: Context) {
                     handle.close()
                 }
                 trimToBudget()
-                if (pageSizes.indices.all { entryFile(noteId, revision, it).isFile }) {
+                if (plannedPageIndices.all { entryFile(noteId, revision, it).isFile }) {
                     completedSources += revision
                 }
             } catch (error: Throwable) {
@@ -159,6 +169,7 @@ internal class PdfOverviewDiskCache private constructor(context: Context) {
         private const val OVERVIEW_SCALE = 0.6f
         private const val MAX_LONG_EDGE_PX = 1024f
         private const val MAX_DISK_BYTES = 256L * 1024L * 1024L
+        private const val WARMUP_HEAD_START_DELAY_MS = 225L
 
         @Volatile private var instance: PdfOverviewDiskCache? = null
 

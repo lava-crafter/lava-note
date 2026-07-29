@@ -61,6 +61,26 @@ class PdfDisplayLeaseManagerTest {
         assertTrue(stale.retainedPreviousHighQuality)
     }
 
+    @Test
+    fun visibleFallbackHasOneGenerationOfGraceUntilTheNewViewportDraws() {
+        val registry = PdfVisibleFallbackLeaseRegistry()
+        val fallback = candidate(PdfRenderQuality.LOW, complete = true).bitmapKeys.single()
+
+        registry.handoff(viewportId = 10L, generation = 1L)
+        registry.protect(viewportId = 10L, generation = 1L, key = fallback)
+        registry.handoff(viewportId = 10L, generation = 1L)
+
+        assertTrue(registry.contains(fallback))
+
+        registry.handoff(viewportId = 10L, generation = 2L)
+
+        assertTrue(registry.contains(fallback))
+
+        registry.handoff(viewportId = 10L, generation = 3L)
+
+        assertTrue(!registry.contains(fallback))
+    }
+
     private fun candidate(
         quality: PdfRenderQuality,
         complete: Boolean,
