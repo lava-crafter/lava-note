@@ -34,6 +34,8 @@ import com.lavacrafter.notes.ink.pdf.PdfPageCoverageIndex
 import com.lavacrafter.notes.ink.pdf.PdfDisplayLeaseCandidate
 import com.lavacrafter.notes.ink.pdf.PdfDisplayLeaseKey
 import com.lavacrafter.notes.ink.pdf.PdfDisplayLeaseManager
+import com.lavacrafter.notes.ink.pdf.PdfDrawPerformanceTracker
+import com.lavacrafter.notes.ink.pdf.PdfDrawTimingSummary
 import com.lavacrafter.notes.ink.pdf.PdfDirectionalHighPrefetchPolicy
 import com.lavacrafter.notes.ink.pdf.PdfPageTilePlanner
 import com.lavacrafter.notes.ink.pdf.PdfPageTileRect
@@ -51,6 +53,7 @@ import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionQualityPolicy
 import com.lavacrafter.notes.ink.pdf.PdfVisibleFallbackPlanPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotRequestStatus
+import com.lavacrafter.notes.ink.pdf.PdfTileScheduleDiagnostics
 import com.lavacrafter.notes.ink.pdf.PdfTileScheduleStats
 import com.lavacrafter.notes.ink.pdf.PdfTileSubmissionBudget
 import com.lavacrafter.notes.ink.pdf.PdfSourceValidationStatus
@@ -73,6 +76,7 @@ class PageBackgroundRenderer(context: Context) {
         // Phase 4: keep medium fallback visibly usable on large zoom factors.
         private const val MEDIUM_QUALITY_WHOLE_PAGE_SCALE: Float = 2.0f
         private const val IDLE_GUARD_BAND_ATTEMPT_MULTIPLIER: Int = 2
+        private const val MAX_TRACKED_PDF_DRAW_PAGES: Int = 16
     }
 
     private enum class PdfFallbackSource(val logValue: String) {
@@ -93,6 +97,11 @@ class PageBackgroundRenderer(context: Context) {
     private data class PdfHighQualityOverlayResult(
         val drawnTileCount: Int,
         val missingTileCount: Int,
+    )
+
+    private data class PdfDrawTimingDiagnostic(
+        val durationMs: Float?,
+        val summary: PdfDrawTimingSummary?,
     )
 
     private data class NearbyPrefetchSignature(
@@ -145,6 +154,8 @@ class PageBackgroundRenderer(context: Context) {
     private var lastNearbyWholePagePrefetchSignature: NearbyPrefetchSignature? = null
     private val lastPdfDrawDecisionSignatureByPage = LinkedHashMap<String, String>()
     private val lastPdfDrawOutcomeSignatureByPage = LinkedHashMap<String, String>()
+    private val pdfDrawPerformanceTrackersByPage = LinkedHashMap<String, PdfDrawPerformanceTracker>()
+    private val lastPdfTileScheduleSignatureByKey = LinkedHashMap<String, String>()
     private var lastPdfScheduleSignature: String? = null
     private val pdfDisplayLeaseManager = PdfDisplayLeaseManager()
     private val pdfPresentedHighQualityRegistry = PdfPresentedHighQualityRegistry()
@@ -156,6 +167,8 @@ class PageBackgroundRenderer(context: Context) {
         lastNearbyWholePagePrefetchSignature = null
         lastPdfDrawDecisionSignatureByPage.clear()
         lastPdfDrawOutcomeSignatureByPage.clear()
+        pdfDrawPerformanceTrackersByPage.clear()
+        lastPdfTileScheduleSignatureByKey.clear()
         lastPdfScheduleSignature = null
         pdfDisplayLeaseManager.clear()
         pdfPresentedHighQualityRegistry.clear()
@@ -404,6 +417,12 @@ class PageBackgroundRenderer(context: Context) {
             }
             totalStats += budget.snapshot()
         }
+        logPdfTileScheduleIfNeeded(
+            requestClass = requestClass,
+            quality = quality,
+            pageCount = pageIndices.size,
+            stats = totalStats,
+        )
         return totalStats
     }
 
@@ -695,6 +714,11 @@ class PageBackgroundRenderer(context: Context) {
         onCacheMissDeferred: (() -> Unit)?,
         onPdfHighQualityCatchUpNeeded: ((Long) -> Unit)?,
     ) {
+        val drawStartedAtNanos = if (isPdfPerformanceDiagnosticsEnabled()) {
+            SystemClock.elapsedRealtimeNanos()
+        } else {
+            0L
+        }
         val tileRects = prioritizeHighQualityTiles(
             visibleRectTiles(pageRect, visibleRect, actualScaleBucket, tileSizePx),
             visibleRect,
@@ -846,6 +870,12 @@ class PageBackgroundRenderer(context: Context) {
             if (catchUpReason != null) {
                 onPdfHighQualityCatchUpNeeded?.invoke(0L)
             }
+            val drawTiming = capturePdfDrawTiming(
+                noteId = noteId,
+                sourcePath = sourcePath,
+                sourcePageIndex = sourcePageIndex,
+                drawStartedAtNanos = drawStartedAtNanos,
+            )
             logPdfDrawOutcomeIfNeeded(
                 noteId = noteId,
                 sourcePath = sourcePath,
@@ -863,6 +893,13 @@ class PageBackgroundRenderer(context: Context) {
                 historyFrameId = historyFrameId,
                 targetScale = requiredScaleBucket,
                 effectiveScale = actualScaleBucket,
+                tileSizePx = tileSizePx,
+                coverageSnapshotReads = 1,
+                coverageSnapshotCount = pageCoverageIndex.snapshotCount,
+                highCoverageCandidates = pageCoverageIndex.highCandidateCount,
+                nearHighCoverageCandidates = pageCoverageIndex.nearHighCandidateCount,
+                drawDurationMs = drawTiming.durationMs,
+                timingSummary = drawTiming.summary,
             )
             return
         }
@@ -968,6 +1005,12 @@ class PageBackgroundRenderer(context: Context) {
         if (catchUpReason != null) {
             onPdfHighQualityCatchUpNeeded?.invoke(0L)
         }
+        val drawTiming = capturePdfDrawTiming(
+            noteId = noteId,
+            sourcePath = sourcePath,
+            sourcePageIndex = sourcePageIndex,
+            drawStartedAtNanos = drawStartedAtNanos,
+        )
         logPdfDrawOutcomeIfNeeded(
             noteId = noteId,
             sourcePath = sourcePath,
@@ -985,6 +1028,13 @@ class PageBackgroundRenderer(context: Context) {
             historyFrameId = historyFrameId,
             targetScale = requiredScaleBucket,
             effectiveScale = actualScaleBucket,
+            tileSizePx = tileSizePx,
+            coverageSnapshotReads = 1,
+            coverageSnapshotCount = pageCoverageIndex.snapshotCount,
+            highCoverageCandidates = pageCoverageIndex.highCandidateCount,
+            nearHighCoverageCandidates = pageCoverageIndex.nearHighCandidateCount,
+            drawDurationMs = drawTiming.durationMs,
+            timingSummary = drawTiming.summary,
         )
     }
 
@@ -1799,6 +1849,59 @@ class PageBackgroundRenderer(context: Context) {
         )
     }
 
+    private fun isPdfPerformanceDiagnosticsEnabled(): Boolean {
+        return BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)
+    }
+
+    private fun capturePdfDrawTiming(
+        noteId: Long,
+        sourcePath: String,
+        sourcePageIndex: Int,
+        drawStartedAtNanos: Long,
+    ): PdfDrawTimingDiagnostic {
+        if (drawStartedAtNanos == 0L || !isPdfPerformanceDiagnosticsEnabled()) {
+            return PdfDrawTimingDiagnostic(durationMs = null, summary = null)
+        }
+        val durationMs = ((SystemClock.elapsedRealtimeNanos() - drawStartedAtNanos).coerceAtLeast(0L)) /
+            1_000_000f
+        val pageKey = "$noteId|$sourcePath|$sourcePageIndex"
+        var tracker = pdfDrawPerformanceTrackersByPage[pageKey]
+        if (tracker == null) {
+            if (pdfDrawPerformanceTrackersByPage.size >= MAX_TRACKED_PDF_DRAW_PAGES) {
+                val oldestKey = pdfDrawPerformanceTrackersByPage.keys.firstOrNull()
+                if (oldestKey != null) pdfDrawPerformanceTrackersByPage.remove(oldestKey)
+            }
+            tracker = PdfDrawPerformanceTracker()
+            pdfDrawPerformanceTrackersByPage[pageKey] = tracker
+        }
+        return PdfDrawTimingDiagnostic(
+            durationMs = durationMs,
+            summary = tracker.record(durationMs),
+        )
+    }
+
+    private fun logPdfTileScheduleIfNeeded(
+        requestClass: PdfRenderRequestClass,
+        quality: PdfRenderQuality,
+        pageCount: Int,
+        stats: PdfTileScheduleStats,
+    ) {
+        if (!isPdfPerformanceDiagnosticsEnabled()) return
+        val key = "${requestClass.name}|${quality.name}"
+        val signature = PdfTileScheduleDiagnostics.signature(
+            requestClass = requestClass,
+            quality = quality,
+            pageCount = pageCount,
+            stats = stats,
+        )
+        if (lastPdfTileScheduleSignatureByKey[key] == signature) return
+        lastPdfTileScheduleSignatureByKey[key] = signature
+        Log.d(
+            TAG,
+            "pdfTileSchedule requestClass=$requestClass quality=$quality pageCount=$pageCount attempted=${stats.attempted} enqueued=${stats.enqueued} cacheHits=${stats.cacheHits} inFlight=${stats.inFlight} cooldown=${stats.cooldown} rejected=${stats.rejected}",
+        )
+    }
+
     private fun logPdfDrawOutcomeIfNeeded(
         noteId: Long,
         sourcePath: String,
@@ -1816,8 +1919,15 @@ class PageBackgroundRenderer(context: Context) {
         historyFrameId: Long,
         targetScale: Float,
         effectiveScale: Float,
+        tileSizePx: Int,
+        coverageSnapshotReads: Int,
+        coverageSnapshotCount: Int,
+        highCoverageCandidates: Int,
+        nearHighCoverageCandidates: Int,
+        drawDurationMs: Float?,
+        timingSummary: PdfDrawTimingSummary?,
     ) {
-        if (!BuildConfig.DEBUG || !Log.isLoggable(TAG, Log.DEBUG)) {
+        if (!isPdfPerformanceDiagnosticsEnabled()) {
             return
         }
         val pageKey = "$noteId|$sourcePath|$sourcePageIndex|outcome"
@@ -1838,18 +1948,27 @@ class PageBackgroundRenderer(context: Context) {
             highQualitySkipReason.orEmpty(),
             catchUpReason.orEmpty(),
             cacheMissDeferred,
-            viewportGeneration,
-            historyFrameId,
             targetScale,
             effectiveScale,
+            tileSizePx,
+            coverageSnapshotReads,
+            coverageSnapshotCount,
+            highCoverageCandidates,
+            nearHighCoverageCandidates,
         ).joinToString("|")
-        if (lastPdfDrawOutcomeSignatureByPage[pageKey] == signature) {
+        val outcomeChanged = lastPdfDrawOutcomeSignatureByPage[pageKey] != signature
+        if (!outcomeChanged && timingSummary == null) {
             return
         }
-        lastPdfDrawOutcomeSignatureByPage[pageKey] = signature
+        if (outcomeChanged) {
+            lastPdfDrawOutcomeSignatureByPage[pageKey] = signature
+        }
+        val timingWindow = timingSummary?.let { summary ->
+            " timingSamples=${summary.sampleCount} timingP50Ms=${summary.p50Ms} timingP95Ms=${summary.p95Ms} timingMaxMs=${summary.maxMs} timingOver16Ms=${summary.over16MsCount} timingOver32Ms=${summary.over32MsCount}"
+        }.orEmpty()
         Log.d(
             TAG,
-            "pdfDrawResult noteId=$noteId page=$sourcePageIndex viewportGeneration=$viewportGeneration historyFrameId=$historyFrameId targetScale=$targetScale effectiveScale=$effectiveScale outcome=$outcome fallbackSource=${fallbackSource.logValue} highCacheHits=$highQualityCacheHits missingHighTiles=$missingHighQualityTiles lowRequests=$lowRequestCount mediumRequests=$mediumRequestCount highRequests=$highRequestCount highSkipReason=$highQualitySkipReason catchUpReason=$catchUpReason cacheMissDeferred=$cacheMissDeferred"
+            "pdfDrawResult noteId=$noteId page=$sourcePageIndex viewportGeneration=$viewportGeneration historyFrameId=$historyFrameId targetScale=$targetScale effectiveScale=$effectiveScale tileSizePx=$tileSizePx coverageSnapshotReads=$coverageSnapshotReads coverageSnapshotCount=$coverageSnapshotCount highCoverageCandidates=$highCoverageCandidates nearHighCoverageCandidates=$nearHighCoverageCandidates drawDurationMs=$drawDurationMs outcome=$outcome fallbackSource=${fallbackSource.logValue} highCacheHits=$highQualityCacheHits missingHighTiles=$missingHighQualityTiles lowRequests=$lowRequestCount mediumRequests=$mediumRequestCount highRequests=$highRequestCount highSkipReason=$highQualitySkipReason catchUpReason=$catchUpReason cacheMissDeferred=$cacheMissDeferred$timingWindow",
         )
     }
 
