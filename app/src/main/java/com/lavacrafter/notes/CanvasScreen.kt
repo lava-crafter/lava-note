@@ -20,6 +20,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import android.widget.OverScroller
 import android.widget.Toast
@@ -96,7 +97,6 @@ import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
 import com.lavacrafter.notes.canvas.ui.CanvasFastScrollInteraction
 import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
-import com.lavacrafter.notes.canvas.ui.isFastScrollGutterHit
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwner
 import com.lavacrafter.notes.canvas.ui.CanvasPointerAction
@@ -1027,23 +1027,47 @@ internal fun CanvasScreen(
         val fastScrollState = rememberCanvasFastScrollState()
         val fastScrollDraggingState = rememberUpdatedState(fastScrollState.dragging)
         val currentScale = routeMetrics.currentScale
+        val fastScrollDocumentHeightPx = viewportController.currentDocumentHeightPx()
+        val fastScrollTopAnchorPx = viewportController.canvasTopInsetPx(
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )
+        val visibleDocumentHeightPx = (maxHeight - fastScrollTopAnchorPx).coerceAtLeast(1f) /
+            currentScale.coerceAtLeast(0.001f)
+        val fastScrollCanScroll = (fastScrollDocumentHeightPx ?: 0f) > visibleDocumentHeightPx
+        val fastScrollTrack = canvasFastScrollTrack(
+            viewportWidth = maxWidth,
+            viewportHeight = maxHeight,
+            density = density,
+            visibleDocumentHeightPx = visibleDocumentHeightPx,
+            documentHeightPx = fastScrollDocumentHeightPx,
+        )
         val scrollProgress = fastScrollState.scrollProgress(
             viewportTopDocument = preciseScreenOriginDocumentY,
-            documentHeightPx = viewportController.currentDocumentHeightPx(),
+            documentHeightPx = fastScrollDocumentHeightPx,
             currentScale = currentScale,
             viewportHeight = maxHeight,
-            topAnchorY = viewportController.canvasTopInsetPx(
-                toolbarHeightPx = toolbarHeightPx,
-                canvasTopGapPx = canvasTopGapPx,
-            ),
+            topAnchorY = fastScrollTopAnchorPx,
         )
 
         LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null) {
-            fastScrollState.updateScrollState(
-                offsetY = offsetY,
-                isTransforming = isTransforming,
-                flingActive = viewportFlingJob != null,
-            )
+            fun updateFastScrollVisibility() {
+                fastScrollState.updateScrollState(
+                    offsetY = offsetY,
+                    isTransforming = isTransforming,
+                    flingActive = viewportFlingJob != null,
+                    canScroll = fastScrollCanScroll,
+                    nowUptimeMs = SystemClock.uptimeMillis(),
+                    minimumFlingVelocityPxPerSecond = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat(),
+                )
+            }
+            updateFastScrollVisibility()
+            if (!isTransforming && viewportFlingJob == null && !fastScrollState.dragging) {
+                delay(500L)
+                updateFastScrollVisibility()
+                delay(220L)
+                updateFastScrollVisibility()
+            }
         }
 
         LaunchedEffect(inputRouteState.touchNavigationActive, inputState.touchNavigationPointerCount) {
@@ -1497,13 +1521,11 @@ internal fun CanvasScreen(
                         if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
                             viewportController.cancelFling()
                         }
-                        val fastScrollGutterHit = action == CanvasPointerAction.Down && isFastScrollGutterHit(
-                            position = Offset(rawEvent.x, rawEvent.y),
-                            viewportWidth = maxWidth,
-                            viewportHeight = maxHeight,
-                            density = density,
-                            fastScrollInteractive = fastScrollState.interactive && isTouchPointer && !isPalmLikeTouch,
-                        )
+                        val fastScrollGutterHit = action == CanvasPointerAction.Down &&
+                            fastScrollState.interactive &&
+                            isTouchPointer &&
+                            !isPalmLikeTouch &&
+                            fastScrollTrack.containsThumb(Offset(rawEvent.x, rawEvent.y), scrollProgress)
                         val mathOwnsDown =
                             action == CanvasPointerAction.Down &&
                                 !isStylusOrEraser &&
@@ -1541,7 +1563,7 @@ internal fun CanvasScreen(
                             )
                         }
                         if (inputOwner == CanvasInputOwner.FastScroll) {
-                            val track = canvasFastScrollTrack(maxWidth, maxHeight, density)
+                            val track = fastScrollTrack
                             val updateFastScrollProgress: (Float) -> Unit = { progress ->
                                 fastScrollState.applyProgress(
                                     progress = progress,

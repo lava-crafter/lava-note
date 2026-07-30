@@ -320,6 +320,8 @@ internal fun BoxScope.CanvasOverlayLayer(
     RightFastScrollIndicator(
         visible = fastScrollVisible,
         progress = scrollProgress,
+        documentHeightPx = pageLayout?.documentHeightPx,
+        viewportScale = viewportScale,
         modifier = Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()

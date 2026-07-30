@@ -17,6 +17,8 @@ limitations under the License.
 
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
@@ -37,24 +40,35 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.FastScrollGutterWidth
 import com.lavacrafter.notes.canvas.ui.FastScrollThumbHeight
 import kotlin.math.roundToInt
+import kotlin.math.max
 
 @Composable
 fun RightFastScrollIndicator(
     visible: Boolean,
     progress: Float,
+    documentHeightPx: Float? = null,
+    viewportScale: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
     val thumbHeight = FastScrollThumbHeight
     val density = LocalDensity.current
+    val indicatorAlpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = if (visible) 120 else 220),
+        label = "fastScrollAlpha",
+    )
 
     BoxWithConstraints(
         modifier = modifier
             .width(FastScrollGutterWidth)
             .fillMaxHeight()
-            .alpha(if (visible) 1f else 0f)
+            .alpha(indicatorAlpha)
     ) {
         val trackHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val thumbHeightPx = with(density) { thumbHeight.toPx() }
+        val minimumThumbHeightPx = with(density) { thumbHeight.toPx() }
+        val thumbHeightPx = documentHeightPx?.takeIf { it > 0f }?.let { documentHeight ->
+            max(minimumThumbHeightPx, trackHeightPx * (trackHeightPx / viewportScale.coerceAtLeast(0.001f) / documentHeight))
+        }?.coerceAtMost(trackHeightPx) ?: minimumThumbHeightPx.coerceAtMost(trackHeightPx)
         val thumbTravelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(0f)
 
         Box(
@@ -75,7 +89,7 @@ fun RightFastScrollIndicator(
                         )
                     }
                     .width(18.dp)
-                    .height(thumbHeight)
+                    .height(with(density) { thumbHeightPx.toDp() })
                     .clip(CircleShape)
                     .background(Color(0xCC1E88E5)),
             )
