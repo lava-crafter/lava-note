@@ -1345,6 +1345,18 @@ internal fun CanvasScreen(
                             canvasTopGapPx = canvasTopGapPx,
                         )
                     },
+                    resolveDirectDragViewportPosition = { proposedDocumentX, proposedDocumentY, currentScale, viewportWidth, viewportHeight ->
+                        viewportController.positionForDirectDrag(
+                            proposedScreenOriginDocumentX = proposedDocumentX,
+                            proposedScreenOriginDocumentY = proposedDocumentY,
+                            currentScale = currentScale,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                            maximumOverscrollPx = with(density) { 72.dp.toPx() },
+                        )
+                    },
                     applyViewportPosition = { position ->
                         canvasUiState.updateViewport(position)
                     },
@@ -1354,8 +1366,13 @@ internal fun CanvasScreen(
             },
             cancelViewportFling = viewportController::cancelFling,
             onTouchNavigationInteractionStart = ::beginViewportTouchInteraction,
-            onTouchNavigationInteractionEnd = ::endViewportTouchInteraction,
-            canStartViewportFling = { canvasDimensions != null && pageLayout != null },
+            onTouchNavigationInteractionEnd = {
+                endViewportTouchInteraction()
+                viewportController.springBackIfNeeded()
+            },
+            canStartViewportFling = {
+                canvasDimensions != null && pageLayout != null && !viewportController.hasDirectTouchOverscroll()
+            },
             startViewportFling = { velocityX, velocityY ->
                 viewportController.startFling(
                     velocityX = velocityX,

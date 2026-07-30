@@ -37,6 +37,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+private const val SPRING_BACK_DURATION_NANOS = 180_000_000f
+
 internal class CanvasViewportController(
     private val noteId: Long,
     private val state: CanvasUiState,
@@ -54,6 +56,7 @@ internal class CanvasViewportController(
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val onViewportFlingFinished: () -> Unit,
+    private val bottomEdgePullReleaseListener: BottomEdgePullReleaseListener = BottomEdgePullReleaseListener {},
 ) {
     private data class PageLayoutCacheKey(
         val pageWidthPx: Float,
@@ -70,6 +73,9 @@ internal class CanvasViewportController(
     private var cachedPageLayout: PageLayout? = null
     private val flingLifecycle = ViewportFlingLifecycle()
     private var flingOwnsTransforming = false
+    private var springBackJob: Job? = null
+    private var springBackOwnsTransforming = false
+    private var verticalOverscroll: VerticalDragBoundaryResult? = null
 
     fun canvasTopInsetPx(toolbarHeightPx: Float, canvasTopGapPx: Float): Float {
         val bounds = state.toolbarBoundsPx ?: return state.statusBarHeightPx + toolbarHeightPx + canvasTopGapPx
@@ -184,6 +190,7 @@ internal class CanvasViewportController(
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
     ): PreciseViewportPosition? {
+        verticalOverscroll = null
         val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
         val documentHeightPx = currentDocumentHeightPx()?.coerceAtLeast(0f) ?: return null
         val safeScale = currentScale.coerceAtLeast(0.001f)
@@ -211,6 +218,7 @@ internal class CanvasViewportController(
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
     ): PreciseViewportPosition? {
+        verticalOverscroll = null
         val layout = currentPageLayout() ?: return null
         val topAnchorY = canvasTopInsetPx(toolbarHeightPx = toolbarHeightPx, canvasTopGapPx = canvasTopGapPx)
         val safeScale = currentScale.coerceAtLeast(0.001f)
@@ -297,13 +305,128 @@ internal class CanvasViewportController(
         )
     }
 
+    fun positionForDirectDrag(
+        proposedScreenOriginDocumentX: Double,
+        proposedScreenOriginDocumentY: Double,
+        currentScale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+        maximumOverscrollPx: Float,
+    ): PreciseViewportPosition {
+        rememberViewportBounds(viewportWidth, viewportHeight, toolbarHeightPx, canvasTopGapPx)
+        val strictPosition = normalizedViewportPosition(
+            proposedScreenOriginDocumentX = proposedScreenOriginDocumentX,
+            proposedScreenOriginDocumentY = proposedScreenOriginDocumentY,
+            currentScale = currentScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )
+        val boundaryResult = VerticalViewportBoundaryPolicy.resolveDirectDrag(
+            proposedDocumentY = proposedScreenOriginDocumentY,
+            strictDocumentY = strictPosition.screenOriginDocumentY,
+            scale = currentScale,
+            viewportHeightPx = viewportHeight,
+            configuration = VerticalViewportBoundaryConfiguration(maximumOverscrollPx),
+        )
+        verticalOverscroll = boundaryResult.takeIf { it.edge != null }
+        return strictPosition.copy(screenOriginDocumentY = boundaryResult.resolvedDocumentY)
+    }
+
+    fun hasDirectTouchOverscroll(): Boolean = verticalOverscroll?.edge != null
+
+    fun springBackIfNeeded() {
+        val overscroll = verticalOverscroll ?: return
+        if (overscroll.edge == ViewportEdge.Bottom) {
+            bottomEdgePullReleaseListener.onBottomEdgePullReleased(
+                BottomEdgePullRelease(
+                    overscrollDistancePx = overscroll.overscrollDistancePx,
+                    releaseVelocityPxPerSecond = 0f,
+                    gestureDurationMs = 0L,
+                    wasDirectTouch = true,
+                ),
+            )
+        }
+        val startPosition = currentPreciseViewportPosition()
+        val targetPosition = normalizedViewportPosition(
+            proposedScreenOriginDocumentX = startPosition.screenOriginDocumentX,
+            proposedScreenOriginDocumentY = startPosition.screenOriginDocumentY,
+            currentScale = startPosition.scale,
+            viewportWidth = lastViewportWidth,
+            viewportHeight = lastViewportHeight,
+            toolbarHeightPx = lastToolbarHeight,
+            canvasTopGapPx = lastCanvasTopGap,
+        )
+        if (startPosition == targetPosition) {
+            verticalOverscroll = null
+            return
+        }
+        flingLifecycle.invalidate()
+        springBackJob?.cancel()
+        val springToken = flingLifecycle.start()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            springBackOwnsTransforming = true
+            state.isTransforming = true
+            var startFrameNanos = 0L
+            try {
+                while (flingLifecycle.isCurrent(springToken)) {
+                    val frameNanos = withFrameNanos { it }
+                    if (startFrameNanos == 0L) startFrameNanos = frameNanos
+                    val progress = ((frameNanos - startFrameNanos).toFloat() / SPRING_BACK_DURATION_NANOS).coerceIn(0f, 1f)
+                    val eased = 1f - (1f - progress) * (1f - progress)
+                    state.updateViewport(
+                        startPosition.copy(
+                            screenOriginDocumentX = startPosition.screenOriginDocumentX +
+                                (targetPosition.screenOriginDocumentX - startPosition.screenOriginDocumentX) * eased,
+                            screenOriginDocumentY = startPosition.screenOriginDocumentY +
+                                (targetPosition.screenOriginDocumentY - startPosition.screenOriginDocumentY) * eased,
+                        ),
+                    )
+                    if (progress >= 1f) break
+                }
+            } finally {
+                if (flingLifecycle.isCurrent(springToken)) {
+                    verticalOverscroll = null
+                    springBackOwnsTransforming = false
+                    state.isTransforming = false
+                    springBackJob = null
+                }
+            }
+        }
+        springBackJob = job
+        job.start()
+    }
+
+    private var lastViewportWidth = 0f
+    private var lastViewportHeight = 0f
+    private var lastToolbarHeight = 0f
+    private var lastCanvasTopGap = 0f
+
+    private fun rememberViewportBounds(
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+    ) {
+        lastViewportWidth = viewportWidth
+        lastViewportHeight = viewportHeight
+        lastToolbarHeight = toolbarHeightPx
+        lastCanvasTopGap = canvasTopGapPx
+    }
+
     fun cancelFling() {
         flingLifecycle.invalidate()
         viewportScroller.forceFinished(true)
         state.viewportFlingJob?.cancel()
         state.viewportFlingJob = null
-        if (flingOwnsTransforming) {
+        springBackJob?.cancel()
+        springBackJob = null
+        if (flingOwnsTransforming || springBackOwnsTransforming) {
             flingOwnsTransforming = false
+            springBackOwnsTransforming = false
             state.isTransforming = false
         }
     }
@@ -316,6 +439,7 @@ internal class CanvasViewportController(
         toolbarHeightPx: Float,
         canvasTopGapPx: Float,
     ) {
+        rememberViewportBounds(viewportWidth, viewportHeight, toolbarHeightPx, canvasTopGapPx)
         val layout = currentPageLayout()
         val pageWidthPx = layout?.documentWidthPx ?: state.savedCanvasWidth ?: defaultCanvasConfigProvider().dimensions?.width?.toFloat() ?: return
         val startPosition = currentPreciseViewportPosition()

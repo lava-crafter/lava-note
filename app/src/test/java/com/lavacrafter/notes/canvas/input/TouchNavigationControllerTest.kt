@@ -217,6 +217,7 @@ class TouchNavigationControllerTest {
                 viewportHeight = 1000f,
                 normalizeViewportOffsets = { _, _, _, _, _ -> Offset.Zero },
                 normalizeViewportPosition = { x, y, scale, _, _ -> PreciseViewportPosition(scale, x, y) },
+                resolveDirectDragViewportPosition = { x, y, scale, _, _ -> PreciseViewportPosition(scale, x, y) },
                 applyViewportPosition = { viewport = it },
                 palmRejectionEnabled = true,
                 isSamsungSpenLike = { false },

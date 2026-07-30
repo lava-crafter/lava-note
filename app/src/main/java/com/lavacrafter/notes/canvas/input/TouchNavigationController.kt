@@ -194,6 +194,7 @@ internal class TouchNavigationController(
         viewportHeight: Float,
         normalizeViewportOffsets: (Float, Float, Float, Float, Float) -> Offset,
         normalizeViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
+        resolveDirectDragViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
         applyViewportPosition: (PreciseViewportPosition) -> Unit,
         palmRejectionEnabled: Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
@@ -236,7 +237,9 @@ internal class TouchNavigationController(
                 viewportHeight = viewportHeight,
                 normalizeViewportOffsets = normalizeViewportOffsets,
                 normalizeViewportPosition = normalizeViewportPosition,
+                resolveDirectDragViewportPosition = resolveDirectDragViewportPosition,
                 applyViewportPosition = applyViewportPosition,
+                directDrag = true,
             )
             recordMeaningfulMotion(adjustedPan, event.eventTime)
             recordVelocitySample(points, event.eventTime)
@@ -268,7 +271,9 @@ internal class TouchNavigationController(
             viewportHeight = viewportHeight,
             normalizeViewportOffsets = normalizeViewportOffsets,
             normalizeViewportPosition = normalizeViewportPosition,
+            resolveDirectDragViewportPosition = resolveDirectDragViewportPosition,
             applyViewportPosition = applyViewportPosition,
+            directDrag = points.size == 1 && zoom == 1f,
         )
         recordMeaningfulMotion(pan, event.eventTime)
         updateTouchNavigationTracking(points, active = true)
@@ -288,20 +293,32 @@ internal class TouchNavigationController(
         viewportHeight: Float,
         normalizeViewportOffsets: (Float, Float, Float, Float, Float) -> Offset,
         normalizeViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
+        resolveDirectDragViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
         applyViewportPosition: (PreciseViewportPosition) -> Unit,
+        directDrag: Boolean,
     ) {
         if (zoom == 1f && pan == Offset.Zero) return
         val currentScale = currentViewportPosition.scale
         val nextScale = (currentScale * zoom).coerceIn(minCanvasScale, 10f)
         val proposedPosition = PreciseViewport.applyGesture(currentViewportPosition, centroid, pan, nextScale)
         normalizeViewportOffsets(PreciseViewport.offsetX(proposedPosition), PreciseViewport.offsetY(proposedPosition), nextScale, viewportWidth, viewportHeight)
-        val normalizedPosition = normalizeViewportPosition(
-            proposedPosition.screenOriginDocumentX,
-            proposedPosition.screenOriginDocumentY,
-            nextScale,
-            viewportWidth,
-            viewportHeight,
-        )
+        val normalizedPosition = if (directDrag) {
+            resolveDirectDragViewportPosition(
+                proposedPosition.screenOriginDocumentX,
+                proposedPosition.screenOriginDocumentY,
+                nextScale,
+                viewportWidth,
+                viewportHeight,
+            )
+        } else {
+            normalizeViewportPosition(
+                proposedPosition.screenOriginDocumentX,
+                proposedPosition.screenOriginDocumentY,
+                nextScale,
+                viewportWidth,
+                viewportHeight,
+            )
+        }
         applyViewportPosition(normalizedPosition)
     }
 
