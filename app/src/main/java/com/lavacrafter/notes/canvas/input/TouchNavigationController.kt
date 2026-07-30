@@ -26,6 +26,9 @@ import kotlin.math.sqrt
 
 internal data class TouchNavigationConfiguration(
     val touchSlopPx: Float,
+    val minimumFlingVelocityPxPerSecond: Float = 0f,
+    val maximumFlingVelocityPxPerSecond: Float = Float.MAX_VALUE,
+    val releaseIdleTimeoutMs: Long = Long.MAX_VALUE,
 )
 
 internal enum class TouchNavigationState {
@@ -61,6 +64,8 @@ internal class TouchNavigationController(
     private var navigationState = TouchNavigationState.Idle
     private var initialCentroid: Offset? = null
     private var initialUptimeMillis = 0L
+    private var totalDragDistancePx = 0f
+    private var lastMeaningfulMoveUptimeMillis = 0L
 
     fun navigationState(): TouchNavigationState = navigationState
 
@@ -119,6 +124,7 @@ internal class TouchNavigationController(
             navigationState = TouchNavigationState.Pending
             initialCentroid = points.takeIf { it.isNotEmpty() }?.let(::calculateCentroid)
             initialUptimeMillis = event.eventTime
+            lastMeaningfulMoveUptimeMillis = event.eventTime
         }
         if (points.size >= 2) {
             gestureHadMultiTouch = true
@@ -153,13 +159,27 @@ internal class TouchNavigationController(
             updateTouchNavigationTracking(remainingPoints, active = isDragging())
             return null
         }
-        val velocity = if (isDragging() && !gestureHadMultiTouch && velocitySamples.size >= 2) {
+        val rawVelocity = if (velocitySamples.size >= 2) {
             calculateViewportFlingVelocity(velocitySamples)
         } else {
-            null
+            Velocity.Zero
         }
+        val decision = ViewportFlingPolicy.evaluate(
+            ViewportFlingRequest(
+                gestureActivated = isDragging(),
+                gestureHadMultiTouch = gestureHadMultiTouch,
+                totalDragDistancePx = totalDragDistancePx,
+                releaseUptimeMs = event.eventTime,
+                lastMeaningfulMoveUptimeMs = lastMeaningfulMoveUptimeMillis,
+                rawVelocityX = rawVelocity.x,
+                rawVelocityY = rawVelocity.y,
+                minimumFlingVelocity = configuration.minimumFlingVelocityPxPerSecond,
+                maximumFlingVelocity = configuration.maximumFlingVelocityPxPerSecond,
+                releaseIdleTimeoutMs = configuration.releaseIdleTimeoutMs,
+            ),
+        )
         reset()
-        return velocity
+        return (decision as? ViewportFlingDecision.Accepted)?.let { Velocity(it.velocityX, it.velocityY) }
     }
 
     fun cancelTouchNavigation() {
@@ -218,6 +238,7 @@ internal class TouchNavigationController(
                 normalizeViewportPosition = normalizeViewportPosition,
                 applyViewportPosition = applyViewportPosition,
             )
+            recordMeaningfulMotion(adjustedPan, event.eventTime)
             recordVelocitySample(points, event.eventTime)
             return TouchNavigationMoveResult(handled = true, startedDragging = true)
         }
@@ -249,6 +270,7 @@ internal class TouchNavigationController(
             normalizeViewportPosition = normalizeViewportPosition,
             applyViewportPosition = applyViewportPosition,
         )
+        recordMeaningfulMotion(pan, event.eventTime)
         updateTouchNavigationTracking(points, active = true)
         if (points.size < 2) {
             recordVelocitySample(points, event.eventTime)
@@ -312,6 +334,14 @@ internal class TouchNavigationController(
         )
     }
 
+    private fun recordMeaningfulMotion(pan: Offset, eventTime: Long) {
+        val distance = pan.getDistance()
+        if (distance > 0f) {
+            totalDragDistancePx += distance
+            lastMeaningfulMoveUptimeMillis = eventTime
+        }
+    }
+
     private fun clearGestureTracking() {
         velocitySamples.clear()
         gestureHadMultiTouch = false
@@ -334,6 +364,8 @@ internal class TouchNavigationController(
         navigationState = TouchNavigationState.Idle
         initialCentroid = null
         initialUptimeMillis = 0L
+        totalDragDistancePx = 0f
+        lastMeaningfulMoveUptimeMillis = 0L
         updateTouchNavigationTracking(emptyList(), active = false)
         clearGestureTracking()
     }

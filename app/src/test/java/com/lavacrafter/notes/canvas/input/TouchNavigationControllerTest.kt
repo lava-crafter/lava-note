@@ -184,6 +184,21 @@ class TouchNavigationControllerTest {
         assertFalse(fixture.strokeInputState.touchNavigationActive)
     }
 
+    @Test
+    fun releaseAfterIdleTimeoutDoesNotReturnFlingVelocity() {
+        val fixture = fixture(minimumFlingVelocityPxPerSecond = 100f, releaseIdleTimeoutMs = 100L)
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(30f)))
+
+        val velocity = fixture.controller.finishNavigation(
+            motionEvent(200L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(30f)),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+
+        assertNull(velocity)
+    }
+
     private data class Fixture(
         val controller: TouchNavigationController,
         val strokeInputState: StrokeInputState,
@@ -209,11 +224,22 @@ class TouchNavigationControllerTest {
         }
     }
 
-    private fun fixture(touchSlopPx: Float = 8f): Fixture {
+    private fun fixture(
+        touchSlopPx: Float = 8f,
+        minimumFlingVelocityPxPerSecond: Float = 0f,
+        releaseIdleTimeoutMs: Long = Long.MAX_VALUE,
+    ): Fixture {
         val uiState = CanvasUiState(initialSavedCanvasPageHeight = null)
         val strokeInputState = StrokeInputState(uiState)
         return Fixture(
-            controller = TouchNavigationController(strokeInputState, TouchNavigationConfiguration(touchSlopPx)),
+            controller = TouchNavigationController(
+                strokeInputState,
+                TouchNavigationConfiguration(
+                    touchSlopPx = touchSlopPx,
+                    minimumFlingVelocityPxPerSecond = minimumFlingVelocityPxPerSecond,
+                    releaseIdleTimeoutMs = releaseIdleTimeoutMs,
+                ),
+            ),
             strokeInputState = strokeInputState,
         )
     }

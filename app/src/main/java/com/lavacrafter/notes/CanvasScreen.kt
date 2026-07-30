@@ -289,7 +289,14 @@ internal fun CanvasScreen(
     var activeLassoPageIndex by selectionState::activeLassoPageIndex
     val strokeInputState = rememberStrokeInputState(noteId, canvasUiState)
     val touchNavigationConfiguration = remember(context) {
-        TouchNavigationConfiguration(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
+        ViewConfiguration.get(context).let { viewConfiguration ->
+            TouchNavigationConfiguration(
+                touchSlopPx = viewConfiguration.scaledTouchSlop.toFloat(),
+                minimumFlingVelocityPxPerSecond = viewConfiguration.scaledMinimumFlingVelocity.toFloat(),
+                maximumFlingVelocityPxPerSecond = viewConfiguration.scaledMaximumFlingVelocity.toFloat(),
+                releaseIdleTimeoutMs = 100L,
+            )
+        }
     }
     val touchNavigationController = remember(noteId, strokeInputState, touchNavigationConfiguration) {
         TouchNavigationController(strokeInputState, touchNavigationConfiguration)

@@ -32,6 +32,7 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -67,6 +68,8 @@ internal class CanvasViewportController(
 
     private var cachedPageLayoutKey: PageLayoutCacheKey? = null
     private var cachedPageLayout: PageLayout? = null
+    private val flingLifecycle = ViewportFlingLifecycle()
+    private var flingOwnsTransforming = false
 
     fun canvasTopInsetPx(toolbarHeightPx: Float, canvasTopGapPx: Float): Float {
         val bounds = state.toolbarBoundsPx ?: return state.statusBarHeightPx + toolbarHeightPx + canvasTopGapPx
@@ -295,7 +298,14 @@ internal class CanvasViewportController(
     }
 
     fun cancelFling() {
+        flingLifecycle.invalidate()
+        viewportScroller.forceFinished(true)
         state.viewportFlingJob?.cancel()
+        state.viewportFlingJob = null
+        if (flingOwnsTransforming) {
+            flingOwnsTransforming = false
+            state.isTransforming = false
+        }
     }
 
     fun startFling(
@@ -337,6 +347,7 @@ internal class CanvasViewportController(
         val flingDeltaYRange = relativeScrollRange(startOffsetY, minY, maxY)
 
         cancelFling()
+        val flingToken = flingLifecycle.start()
         viewportScroller.fling(
             0,
             0,
@@ -349,10 +360,14 @@ internal class CanvasViewportController(
             0,
             0
         )
-        state.viewportFlingJob = scope.launch {
+        val flingJob = scope.launch(start = CoroutineStart.LAZY) {
+            if (!flingLifecycle.isCurrent(flingToken)) {
+                return@launch
+            }
             state.isTransforming = true
+            flingOwnsTransforming = true
             try {
-                while (viewportScroller.computeScrollOffset()) {
+                while (flingLifecycle.isCurrent(flingToken) && viewportScroller.computeScrollOffset()) {
                     val proposedPosition = PreciseViewport.translateByScreenDelta(
                         current = startPosition,
                         deltaX = viewportScroller.currX.toFloat(),
@@ -371,11 +386,16 @@ internal class CanvasViewportController(
                     withFrameNanos { }
                 }
             } finally {
-                state.isTransforming = false
-                state.viewportFlingJob = null
-                onViewportFlingFinished()
+                if (flingLifecycle.isCurrent(flingToken)) {
+                    flingOwnsTransforming = false
+                    state.isTransforming = false
+                    state.viewportFlingJob = null
+                    onViewportFlingFinished()
+                }
             }
         }
+        state.viewportFlingJob = flingJob
+        flingJob.start()
     }
 
     private fun relativeScrollRange(currentOffset: Float, minOffset: Int, maxOffset: Int): IntRange {
