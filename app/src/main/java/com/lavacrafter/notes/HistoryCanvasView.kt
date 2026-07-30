@@ -49,6 +49,10 @@ import com.lavacrafter.notes.ink.HistoryPrefetchInteractionHint
 import com.lavacrafter.notes.ink.HistoryPrefetchThermalLevel
 import com.lavacrafter.notes.ink.HistoryCoverageAnchor
 import com.lavacrafter.notes.ink.HistoryCoverageTriggerPolicy
+import com.lavacrafter.notes.ink.HistorySnapshotUiUpdate
+import com.lavacrafter.notes.ink.HistorySnapshotUiUpdateContext
+import com.lavacrafter.notes.ink.HistorySnapshotUiUpdatePolicy
+import com.lavacrafter.notes.ink.HistoryTileCachedEvent
 import com.lavacrafter.notes.ink.HistoryViewportMotion
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
@@ -344,6 +348,8 @@ class HistoryCanvasView : View {
     var renderPageBackgrounds: Boolean = true
     /** Host bridge for coalescing PDF completion effects through CanvasRenderCoordinator. */
     internal var onPdfSnapshotUiUpdate: ((PdfSnapshotUiUpdate) -> Unit)? = null
+    /** Host bridge for coalescing history cache completions through CanvasRenderCoordinator. */
+    internal var onHistorySnapshotUiUpdate: ((HistorySnapshotUiUpdate) -> Unit)? = null
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
@@ -476,6 +482,32 @@ class HistoryCanvasView : View {
         } else {
             enqueuePdfUiUpdate(update)
         }
+    }
+
+    private fun publishHistoryUiUpdate(update: HistorySnapshotUiUpdate) {
+        if (!update.hasWork || !renderingActive) return
+        val bridge = onHistorySnapshotUiUpdate
+        if (bridge != null) {
+            bridge(update)
+        } else if (update.invalidateCanvas) {
+            // Standalone views have no per-session coordinator; retain the legacy refresh path.
+            postInvalidateOnAnimation()
+        }
+    }
+
+    private fun historySnapshotUiUpdateContext(): HistorySnapshotUiUpdateContext =
+        HistorySnapshotUiUpdateContext(
+            renderingActive = renderingActive,
+            anchorGeneration = historyCoverageAnchor?.generation ?: viewportGeneration,
+            sceneGeneration = sceneGeneration,
+            contentRevision = drawingData?.contentRevision ?: Long.MIN_VALUE,
+            noteId = noteId,
+            branchId = activeBranchId,
+            reuseContextSignature = historyCoverageReuseContextSignature(),
+        )
+
+    private fun handleHistoryTileCached(event: HistoryTileCachedEvent) {
+        publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.resolve(event, historySnapshotUiUpdateContext()))
     }
 
     private fun cancelPdfSnapshotBatch() {
@@ -934,6 +966,11 @@ class HistoryCanvasView : View {
             onRenderedStrokeIds = onRenderedStrokeIds,
             historyTileInvalidation = historyDirtyRegionTracker,
             historyTileAppendMutation = resolveHistoryTileAppendMutation(currentDrawingData.contentRevision),
+            onHistoryTileCached = ::handleHistoryTileCached,
+            onHistoryCoverageCoreActivated = {
+                publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.coverageCoreActivated(historySnapshotUiUpdateContext()))
+            },
+            historyCoverageReuseContextSignature = historyCoverageReuseContextSignature(),
             immediateViewportCatchUp = forceViewportCatchUpAfterInteraction,
             settledIdleDurationMs = settledIdleDurationMs(),
         )
@@ -1051,7 +1088,6 @@ class HistoryCanvasView : View {
         logDebug(
             "historyPrefetch: invokeProgressive scaleBucket=$scaleBucket remaining=$remaining viewportRect=${state.viewportRect} baseRenderScaleBucket=${state.renderScaleBucket} baseHistoryRenderScaleBucket=${state.historyRenderScaleBucket}"
         )
-        val cacheRevisionBefore = historyRenderer.cacheRevision()
         historyRenderer.prefetch(
             state.copy(
                 renderScaleBucket = scaleBucket,
@@ -1061,9 +1097,6 @@ class HistoryCanvasView : View {
                 prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
             )
         )
-        if (historyRenderer.cacheRevision() != cacheRevisionBefore) {
-            postInvalidateOnAnimation()
-        }
         val rendererHasMoreForScale = historyRenderer.hasPendingPrefetchWork()
         if (rendererHasMoreForScale) {
             synchronized(idleHistoryPrefetchScaleQueue) {

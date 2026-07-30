@@ -1849,13 +1849,14 @@ class TiledInkHistoryRenderer(
         lastPrefetchSliceResult = result
         session.stopIfNoRemainingWork()
         pendingPrefetchWork = session.hasPendingWork(allowedPriorities)
-        updateZoomOutCoverageReadinessForPreload(
+        val coverageCoreActivated = updateZoomOutCoverageReadinessForPreload(
             state = prefetchState,
             visibleDocumentRect = clippedVisibleDocumentRect,
             documentBounds = documentBounds,
             currentScaleBucket = scaleBucket,
             stableScaleBucket = stableScaleBucket,
         )
+        if (coverageCoreActivated) prefetchState.onHistoryCoverageCoreActivated?.invoke()
         val noProgressCount = lastPrefetchPriority
             ?.let(session::consecutiveNoProgressBatchCount)
             ?: 0
@@ -2201,8 +2202,8 @@ class TiledInkHistoryRenderer(
     private fun activateBuildingZoomOutCoveragePlanIfCoreReady(
         plan: HistoryZoomOutCoveragePlan,
         readiness: HistoryZoomOutCoverageReadiness,
-    ) {
-        if (buildingZoomOutCoveragePlan !== plan || !readiness.coreReady) return
+    ): Boolean {
+        if (buildingZoomOutCoveragePlan !== plan || !readiness.coreReady) return false
         val previousActive = activeZoomOutCoveragePlan
         synchronized(cache) {
             cache.promoteWhere(toTier = HistoryPrefetchTier.ZoomOutCoverage) { cacheKey, _ ->
@@ -2238,6 +2239,7 @@ class TiledInkHistoryRenderer(
         activeZoomOutCoveragePlan = plan
         buildingZoomOutCoveragePlan = null
         currentZoomOutCoveragePlan = plan
+        return true
     }
 
     private fun planZoomOutCoverageTiles(
@@ -2278,8 +2280,8 @@ class TiledInkHistoryRenderer(
         documentBounds: RectF,
         currentScaleBucket: Float,
         stableScaleBucket: Float,
-    ) {
-        if (updatingZoomOutCoverageReadiness) return
+    ): Boolean {
+        if (updatingZoomOutCoverageReadiness) return false
         val stableViewportScale = state.stableRenderScale
             .takeIf { it.isFinite() && it > 0f }
             ?: state.viewportTransform.safeScale
@@ -2309,7 +2311,7 @@ class TiledInkHistoryRenderer(
             stableViewportScale = stableViewportScale,
         )
             val plan = installZoomOutCoveragePlan(candidatePlan)
-            updateZoomOutCoverageReadinessForPlan(
+            return updateZoomOutCoverageReadinessForPlan(
                 state = state,
                 visibleDocumentRect = visibleDocumentRect,
                 documentBounds = documentBounds,
@@ -2378,7 +2380,7 @@ class TiledInkHistoryRenderer(
         currentScaleBucket: Float,
         stableScaleBucket: Float,
         plan: HistoryZoomOutCoveragePlan,
-    ) {
+    ): Boolean {
         val stableViewportScale = state.historyCoverageAnchorScale
             .takeIf { it.isFinite() && it > 0f }
             ?: state.stableRenderScale.takeIf { it.isFinite() && it > 0f }
@@ -2455,7 +2457,7 @@ class TiledInkHistoryRenderer(
                 state.prefetchEnvironment.thermalLevel != HistoryPrefetchThermalLevel.Normal,
         )
         currentZoomOutCoverageReadiness = readiness
-        activateBuildingZoomOutCoveragePlanIfCoreReady(plan, readiness)
+        val activated = activateBuildingZoomOutCoveragePlanIfCoreReady(plan, readiness)
         historyTileExperimentLog {
             "zoomOutGuaranteedMinimumLiveScaleRatio=${currentZoomOutCoverageReadiness?.guaranteedMinimumLiveScaleRatio} " +
                 "nearReady=${currentZoomOutCoverageReadiness?.nearReady} " +
@@ -2470,6 +2472,7 @@ class TiledInkHistoryRenderer(
                 "active=${activeZoomOutCoveragePlan?.generationKey} building=${buildingZoomOutCoveragePlan?.generationKey} " +
                 "blocked=$zoomOutCoverageAdmissionBlocked suppressed=${currentZoomOutCoverageReadiness?.suppressedByEnvironment}"
         }
+        return activated
     }
 
     private fun refreshZoomOutCoverageReadiness() {
@@ -3090,6 +3093,31 @@ class TiledInkHistoryRenderer(
                 )
             }
         }
+    }
+
+    private fun InkHistoryRenderState.publishHistoryTileCached(
+        requestClass: HistoryRenderRequestClass,
+        tile: HistoryRenderTile,
+        scaleBucket: Float,
+    ) {
+        onHistoryTileCached?.invoke(
+            HistoryTileCachedEvent(
+                requestClass = requestClass,
+                anchorGeneration = historyCoverageAnchorGeneration,
+                sceneGeneration = sceneGeneration,
+                contentRevision = contentRevision,
+                noteId = noteId,
+                branchId = activeBranchId,
+                reuseContextSignature = historyCoverageReuseContextSignature,
+                pageId = tile.pageId,
+                scaleBucketBits = scaleBucket.toBits(),
+                tileX = tile.tileX,
+                tileY = tile.tileY,
+                affectsCurrentPresentation = viewportRect?.let { viewport ->
+                    RectF.intersects(viewport, tile.documentRect)
+                } == true,
+            ),
+        )
     }
 
     private fun obtainTileBitmap(

@@ -21,6 +21,8 @@ import com.lavacrafter.notes.canvas.render.PdfRenderParticipant
 import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdate
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
+import com.lavacrafter.notes.ink.HistorySnapshotUiUpdate
+import com.lavacrafter.notes.ink.HistorySnapshotUiUpdatePolicy
 
 /**
  * Owns the physical order of persistent document surfaces. All three children are dispatched by
@@ -48,6 +50,8 @@ internal class CanvasPersistentLayerHost(
     private var lastDispatchedScene: CanvasSceneSnapshot? = null
     private val pdfUpdateLock = Any()
     private var pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
+    private val historyUpdateLock = Any()
+    private var pendingHistoryUpdate = HistorySnapshotUiUpdatePolicy.NONE
     private val historyParticipant: CanvasRenderParticipant = HistoryRenderParticipant(
         onEvent = ::applyHistoryRenderContext,
         onCoveragePlanRequested = historyView::requestHistoryCoveragePlanFromCoordinator,
@@ -71,6 +75,7 @@ internal class CanvasPersistentLayerHost(
         addFullSize(historyView)
         backgroundView.requireCanvasRenderMotion()
         backgroundView.onPdfSnapshotUiUpdate = ::enqueuePdfSnapshotUiUpdate
+        historyView.onHistorySnapshotUiUpdate = ::enqueueHistorySnapshotUiUpdate
         renderCoordinator.register(historyParticipant)
         renderCoordinator.register(pdfParticipant)
     }
@@ -115,7 +120,14 @@ internal class CanvasPersistentLayerHost(
         event: CanvasRenderEvent,
     ): CanvasRenderUiUpdate {
         historyView.applyCanvasRenderContext(context)
-        return CanvasRenderUiUpdate()
+        val events = (event as? CanvasRenderEvent.Batch)?.events.orEmpty()
+        if (events.none { it is CanvasRenderEvent.ResourceReady }) return CanvasRenderUiUpdate()
+        val update = synchronized(historyUpdateLock) {
+            pendingHistoryUpdate.also { pendingHistoryUpdate = HistorySnapshotUiUpdatePolicy.NONE }
+        }
+        return CanvasRenderUiUpdate(
+            invalidateResources = if (update.invalidateCanvas) setOf(CanvasRenderResourceKind.InkHistory) else emptySet(),
+        )
     }
 
     private fun applyPdfRenderContext(
@@ -152,6 +164,19 @@ internal class CanvasPersistentLayerHost(
         renderCoordinator.dispatch(CanvasRenderEvent.ResourceReady(identity, CanvasRenderWorkClass.VisibleExact))
     }
 
+    private fun enqueueHistorySnapshotUiUpdate(update: HistorySnapshotUiUpdate) {
+        if (!update.hasWork) return
+        val identity = currentHistoryIdentity() ?: return
+        synchronized(historyUpdateLock) {
+            pendingHistoryUpdate = HistorySnapshotUiUpdate(
+                refreshCoverageReadiness = pendingHistoryUpdate.refreshCoverageReadiness || update.refreshCoverageReadiness,
+                scheduleCoveragePlan = pendingHistoryUpdate.scheduleCoveragePlan || update.scheduleCoveragePlan,
+                invalidateCanvas = pendingHistoryUpdate.invalidateCanvas || update.invalidateCanvas,
+            )
+        }
+        renderCoordinator.dispatch(CanvasRenderEvent.ResourceReady(identity, CanvasRenderWorkClass.VisibleExact))
+    }
+
     private fun currentPdfIdentity(): CanvasRenderIdentity? {
         val scene = lastDispatchedScene ?: return null
         val layer = scene.layers.firstOrNull { it.kind.name == "Pdf" } ?: return null
@@ -161,6 +186,20 @@ internal class CanvasPersistentLayerHost(
             sceneGeneration = scene.generation.value,
             anchorGeneration = renderCoordinator.currentAnchorGeneration(),
             resourceKind = CanvasRenderResourceKind.Pdf,
+            stableResourceId = layer.stableResourceId,
+            resourceRevision = layer.revision,
+        )
+    }
+
+    private fun currentHistoryIdentity(): CanvasRenderIdentity? {
+        val scene = lastDispatchedScene ?: return null
+        val layer = scene.layers.firstOrNull { it.kind.name == "InkHistory" } ?: return null
+        return CanvasRenderIdentity(
+            noteId = scene.noteId,
+            branchId = scene.branchId,
+            sceneGeneration = scene.generation.value,
+            anchorGeneration = renderCoordinator.currentAnchorGeneration(),
+            resourceKind = CanvasRenderResourceKind.InkHistory,
             stableResourceId = layer.stableResourceId,
             resourceRevision = layer.revision,
         )

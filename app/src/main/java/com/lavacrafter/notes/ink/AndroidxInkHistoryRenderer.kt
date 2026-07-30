@@ -90,6 +90,11 @@ data class InkHistoryRenderState(
     val onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     val historyTileInvalidation: HistoryTileInvalidation? = null,
     val historyTileAppendMutation: HistoryTileAppendMutation? = null,
+    /** Completion bridge for the persistent-layer coordinator; cache ownership remains renderer-local. */
+    val onHistoryTileCached: ((HistoryTileCachedEvent) -> Unit)? = null,
+    /** Emitted only when a building zoom-out core is atomically promoted to active coverage. */
+    val onHistoryCoverageCoreActivated: (() -> Unit)? = null,
+    val historyCoverageReuseContextSignature: String? = null,
     val immediateViewportCatchUp: Boolean = false,
     val settledIdleDurationMs: Long = Long.MAX_VALUE,
     val prefetchInteractionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle,
