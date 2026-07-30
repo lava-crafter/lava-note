@@ -63,6 +63,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
+import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.automation.AutomationTags
 

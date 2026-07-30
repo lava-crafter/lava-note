@@ -17,6 +17,7 @@ limitations under the License.
 */
 
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.library.SUPPORTED_FOLDER_ICON_NAMES
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,6 +31,11 @@ class FolderUiModelsTest {
         folder(id = 5, name = "Grandchild", parentId = 2),
         folder(id = 2, name = "Child A", parentId = 1),
     )
+
+    @Test
+    fun folderIconOptionsMatchRepositoryValidationRules() {
+        assertEquals(SUPPORTED_FOLDER_ICON_NAMES, FolderIconOptions.map { it.name }.toSet())
+    }
 
     @Test
     fun legacyTreeKeepsStableOrderAndDepth() {

@@ -4,6 +4,7 @@ import androidx.room.Room
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
+import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import java.io.File
 import java.nio.file.Files
@@ -119,5 +120,133 @@ class LibraryRepositoryTest {
         val folders = database.noteDao().getAllFoldersSnapshot()
         assertEquals(10, folders.size)
         assertFalse(folders.any { it.name == "Level 11" })
+    }
+
+    @Test
+    fun renameFolderUpdatesInPlaceAndPreservesNoteMembership() = runBlocking {
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Original"))
+        val noteId = repository.createNote("Inside", folderId)
+
+        repository.renameFolder(folderId, "  Renamed  ")
+
+        assertEquals("Renamed", database.noteDao().getFolderById(folderId)?.name)
+        assertEquals(folderId, database.noteDao().getNoteById(noteId)?.folderId)
+    }
+
+    @Test
+    fun renameFolderRejectsBlankAndOverlongNames() = runBlocking {
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Original"))
+
+        repository.renameFolder(folderId, "   ")
+        repository.renameFolder(folderId, "😀".repeat(31))
+
+        assertEquals("Original", database.noteDao().getFolderById(folderId)?.name)
+    }
+
+    @Test
+    fun updateFolderAppearancePreservesIdentityAndMembership() = runBlocking {
+        val parentId = database.noteDao().insertFolder(FolderEntity(name = "Parent"))
+        val folderId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = parentId)
+        )
+        val noteId = repository.createNote("Inside", folderId)
+
+        repository.updateFolderAppearance(folderId, "school", "#abcdef")
+
+        val updated = requireNotNull(database.noteDao().getFolderById(folderId))
+        assertEquals("Child", updated.name)
+        assertEquals(parentId, updated.parentId)
+        assertEquals("school", updated.iconName)
+        assertEquals("#abcdef", updated.iconColor)
+        assertEquals(folderId, database.noteDao().getNoteById(noteId)?.folderId)
+    }
+
+    @Test
+    fun invalidFolderAppearanceFallsBackToDefaults() = runBlocking {
+        val folderId = database.noteDao().insertFolder(
+            FolderEntity(name = "Folder", iconName = "school", iconColor = "#ABCDEF")
+        )
+
+        repository.updateFolderAppearance(folderId, "unsupported", "blue")
+
+        val updated = requireNotNull(database.noteDao().getFolderById(folderId))
+        assertEquals(DEFAULT_FOLDER_ICON_NAME, updated.iconName)
+        assertEquals(DEFAULT_FOLDER_ICON_COLOR, updated.iconColor)
+    }
+
+    @Test
+    fun moveFolderChangesOnlyTheMovedRootParent() = runBlocking {
+        val targetId = database.noteDao().insertFolder(FolderEntity(name = "Target"))
+        val sourceId = database.noteDao().insertFolder(FolderEntity(name = "Source"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = sourceId)
+        )
+
+        repository.moveFolder(sourceId, targetId)
+
+        assertEquals(targetId, database.noteDao().getFolderById(sourceId)?.parentId)
+        assertEquals(sourceId, database.noteDao().getFolderById(childId)?.parentId)
+    }
+
+    @Test
+    fun moveFolderSupportsTopLevelAndRejectsMissingParents() = runBlocking {
+        val parentId = database.noteDao().insertFolder(FolderEntity(name = "Parent"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = parentId)
+        )
+
+        repository.moveFolder(childId, null)
+        assertEquals(null, database.noteDao().getFolderById(childId)?.parentId)
+
+        repository.moveFolder(childId, 999_999L)
+        assertEquals(null, database.noteDao().getFolderById(childId)?.parentId)
+    }
+
+    @Test
+    fun moveFolderRejectsSelfAndDescendantTargets() = runBlocking {
+        val rootId = database.noteDao().insertFolder(FolderEntity(name = "Root"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = rootId)
+        )
+        val grandchildId = database.noteDao().insertFolder(
+            FolderEntity(name = "Grandchild", parentId = childId)
+        )
+
+        repository.moveFolder(childId, childId)
+        repository.moveFolder(rootId, grandchildId)
+
+        assertEquals(rootId, database.noteDao().getFolderById(childId)?.parentId)
+        assertEquals(null, database.noteDao().getFolderById(rootId)?.parentId)
+    }
+
+    @Test
+    fun moveFolderEnforcesDepthLimitForTheWholeSubtree() = runBlocking {
+        var targetParentId: Long? = null
+        repeat(9) { index ->
+            targetParentId = database.noteDao().insertFolder(
+                FolderEntity(name = "Target ${index + 1}", parentId = targetParentId)
+            )
+        }
+        val sourceId = database.noteDao().insertFolder(FolderEntity(name = "Source"))
+        database.noteDao().insertFolder(FolderEntity(name = "Source Child", parentId = sourceId))
+
+        repository.moveFolder(sourceId, targetParentId)
+
+        assertEquals(null, database.noteDao().getFolderById(sourceId)?.parentId)
+    }
+
+    @Test
+    fun moveFolderAllowsALeafAtExactlyTheDepthLimit() = runBlocking {
+        var targetParentId: Long? = null
+        repeat(9) { index ->
+            targetParentId = database.noteDao().insertFolder(
+                FolderEntity(name = "Target ${index + 1}", parentId = targetParentId)
+            )
+        }
+        val leafId = database.noteDao().insertFolder(FolderEntity(name = "Leaf"))
+
+        repository.moveFolder(leafId, targetParentId)
+
+        assertEquals(targetParentId, database.noteDao().getFolderById(leafId)?.parentId)
     }
 }

@@ -30,10 +30,9 @@ import androidx.compose.material.icons.filled.Work
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
+import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
 import com.lavacrafter.notes.library.FolderHierarchy
-
-internal const val DEFAULT_FOLDER_ICON_NAME = "folder"
-internal const val DEFAULT_FOLDER_ICON_COLOR = "#1976D2"
 
 internal val FolderIconColors = listOf(
     "#1976D2", "#0288D1", "#00897B", "#43A047",

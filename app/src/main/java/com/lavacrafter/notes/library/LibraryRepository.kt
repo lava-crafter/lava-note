@@ -39,20 +39,50 @@ class LibraryRepository(
     suspend fun addFolder(
         name: String,
         parentId: Long? = null,
-        iconName: String = "folder",
-        iconColor: String = "#1976D2",
+        iconName: String = DEFAULT_FOLDER_ICON_NAME,
+        iconColor: String = DEFAULT_FOLDER_ICON_COLOR,
     ) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank() || trimmedName.codePointCount() > MAX_FOLDER_NAME_CODE_POINTS) return
+        if (trimmedName.isBlank() || trimmedName.folderNameCodePointCount() > MAX_FOLDER_NAME_CODE_POINTS) return
         if (folderDepth(parentId) + 1 > MAX_FOLDER_DEPTH) return
         noteDao.insertFolder(
             FolderEntity(
                 name = trimmedName,
                 parentId = parentId,
-                iconName = iconName.takeIf { it.isNotBlank() } ?: "folder",
-                iconColor = iconColor.takeIf { it.matches(HEX_COLOR_PATTERN) } ?: "#1976D2",
+                iconName = normalizedFolderIconName(iconName),
+                iconColor = normalizedFolderIconColor(iconColor),
             )
         )
+    }
+
+    suspend fun renameFolder(folderId: Long, name: String) {
+        val trimmedName = name.trim()
+        if (trimmedName.isBlank() || trimmedName.folderNameCodePointCount() > MAX_FOLDER_NAME_CODE_POINTS) return
+        val folder = noteDao.getFolderById(folderId) ?: return
+        if (folder.name == trimmedName) return
+        noteDao.updateFolder(folder.copy(name = trimmedName))
+    }
+
+    suspend fun updateFolderAppearance(
+        folderId: Long,
+        iconName: String,
+        iconColor: String,
+    ) {
+        val folder = noteDao.getFolderById(folderId) ?: return
+        val updatedFolder = folder.copy(
+            iconName = normalizedFolderIconName(iconName),
+            iconColor = normalizedFolderIconColor(iconColor),
+        )
+        if (updatedFolder == folder) return
+        noteDao.updateFolder(updatedFolder)
+    }
+
+    suspend fun moveFolder(folderId: Long, targetParentId: Long?) {
+        val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
+        val folder = hierarchy.folder(folderId) ?: return
+        if (folder.parentId == targetParentId) return
+        if (hierarchy.wouldExceedDepthLimit(folderId, targetParentId, MAX_FOLDER_DEPTH)) return
+        noteDao.updateFolder(folder.copy(parentId = targetParentId))
     }
 
     suspend fun deleteFolder(folder: FolderEntity) {
@@ -156,9 +186,6 @@ class LibraryRepository(
     private companion object {
         const val RECENT_FOLDER_ID = -1L
         const val TRASH_FOLDER_ID = -2L
-        val HEX_COLOR_PATTERN = Regex("#[0-9A-Fa-f]{6}")
-        const val MAX_FOLDER_DEPTH = 10
-        const val MAX_FOLDER_NAME_CODE_POINTS = 30
     }
 
     private suspend fun folderDepth(parentId: Long?): Int {
@@ -173,5 +200,4 @@ class LibraryRepository(
         return depth
     }
 
-    private fun String.codePointCount(): Int = codePointCount(0, length)
 }

@@ -54,6 +54,9 @@ interface NoteDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFolder(folder: FolderEntity): Long
 
+    @Update
+    suspend fun updateFolder(folder: FolderEntity)
+
     @Delete
     suspend fun deleteFolder(folder: FolderEntity)
 
