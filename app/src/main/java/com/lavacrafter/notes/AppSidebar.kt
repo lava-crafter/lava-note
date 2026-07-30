@@ -15,11 +15,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,11 +36,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -55,18 +58,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
-import com.lavacrafter.notes.automation.automationTag
-import com.lavacrafter.notes.automation.AutomationTags
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,48 +84,59 @@ fun AppSidebar(
     isExpanded: Boolean,
     onFolderSelected: (Long?) -> Unit,
     onAddFolder: (String, Long?, String, String) -> Unit,
-    onSettingsClick: () -> Unit
+    onSettingsClick: () -> Unit,
+    onFolderLongClick: (FolderEntity) -> Unit = {},
 ) {
     var showAddFolderDialog by remember { mutableStateOf(false) }
     var addFolderParentId by remember { mutableStateOf<Long?>(null) }
+    var collapsedFolderIds by remember { mutableStateOf(emptySet<Long>()) }
+    val currentFolderIds = remember(folders) { folders.mapTo(hashSetOf(), FolderEntity::id) }
+
+    LaunchedEffect(currentFolderIds) {
+        collapsedFolderIds = collapsedFolderIds.intersect(currentFolderIds)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxHeight()
             .fillMaxWidth()
             .padding(vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 24.dp, start = if (isExpanded) 16.dp else 0.dp),
-            contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center
+            contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center,
         ) {
             if (isExpanded) {
                 Text(
                     text = "Lava Note",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             } else {
                 Icon(
                     Icons.AutoMirrored.Filled.Note,
                     contentDescription = null,
                     modifier = Modifier.size(28.dp),
-                    tint = MaterialTheme.colorScheme.onSurface
+                    tint = MaterialTheme.colorScheme.onSurface,
                 )
             }
         }
 
-        val itemsPadding = if (isExpanded) Modifier.padding(horizontal = 8.dp) else Modifier.padding(horizontal = 4.dp)
+        val itemsPadding = if (isExpanded) {
+            Modifier.padding(horizontal = 8.dp)
+        } else {
+            Modifier.padding(horizontal = 4.dp)
+        }
 
         NavigationDrawerItem(
             label = { if (isExpanded) Text("All Notes") },
             selected = selectedFolderId == null,
             onClick = { onFolderSelected(null) },
             icon = { Icon(Icons.AutoMirrored.Filled.Note, contentDescription = "All Notes") },
-            modifier = itemsPadding
+            modifier = itemsPadding,
         )
 
         NavigationDrawerItem(
@@ -125,7 +144,7 @@ fun AppSidebar(
             selected = selectedFolderId == -1L,
             onClick = { onFolderSelected(-1L) },
             icon = { Icon(Icons.Default.Schedule, contentDescription = "Recent") },
-            modifier = itemsPadding
+            modifier = itemsPadding,
         )
 
         NavigationDrawerItem(
@@ -133,7 +152,7 @@ fun AppSidebar(
             selected = selectedFolderId == -2L,
             onClick = { onFolderSelected(-2L) },
             icon = { Icon(Icons.Default.Delete, contentDescription = "Trash") },
-            modifier = itemsPadding
+            modifier = itemsPadding,
         )
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -143,62 +162,61 @@ fun AppSidebar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)
+                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             ) {
                 Text(
                     text = "Folders",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = {
                     addFolderParentId = null
                     showAddFolderDialog = true
                 }) {
-                    Icon(Icons.Default.Add, contentDescription = "Add Folder", modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = "Add Folder",
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
 
-        val folderTree = remember(folders) { buildFolderTree(folders) }
+        val folderTree = remember(folders, collapsedFolderIds) {
+            buildSidebarFolderTree(folders, collapsedFolderIds)
+        }
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                .horizontalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             items(folderTree, key = { it.folder.id }) { node ->
-                val folder = node.folder
-                NavigationDrawerItem(
-                    label = { if (isExpanded) Text(folder.name, maxLines = 1, softWrap = false) },
-                    selected = selectedFolderId == folder.id,
-                    onClick = { onFolderSelected(folder.id) },
-                    icon = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isExpanded && node.depth > 0) {
-                                Spacer(modifier = Modifier.width((node.depth * 14).dp))
-                            }
-                            Icon(
-                                folderIconOption(folder.iconName).icon,
-                                contentDescription = null,
-                                tint = folderIconColor(folder.iconColor),
-                            )
+                FolderTreeRow(
+                    node = node,
+                    isExpanded = isExpanded,
+                    isCollapsed = node.folder.id in collapsedFolderIds,
+                    selected = selectedFolderId == node.folder.id,
+                    onToggleExpanded = {
+                        collapsedFolderIds = if (node.folder.id in collapsedFolderIds) {
+                            collapsedFolderIds - node.folder.id
+                        } else {
+                            collapsedFolderIds + node.folder.id
                         }
                     },
-                    badge = {
-                        if (isExpanded && node.depth < 9) {
-                            IconButton(onClick = {
-                                addFolderParentId = folder.id
-                                showAddFolderDialog = true
-                            }) {
-                                Icon(Icons.Default.Add, contentDescription = "Add subfolder", modifier = Modifier.size(16.dp))
-                            }
+                    onClick = { onFolderSelected(node.folder.id) },
+                    onLongClick = { onFolderLongClick(node.folder) },
+                    onAddSubfolder = if (node.depth < 9) {
+                        {
+                            addFolderParentId = node.folder.id
+                            showAddFolderDialog = true
                         }
+                    } else {
+                        null
                     },
-                    modifier = itemsPadding.automationTag(AutomationTags.folderItem(folder.id))
                 )
             }
             if (!isExpanded) {
@@ -218,7 +236,7 @@ fun AppSidebar(
             selected = false,
             onClick = onSettingsClick,
             icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-            modifier = itemsPadding.padding(bottom = 8.dp)
+            modifier = itemsPadding.padding(bottom = 8.dp),
         )
     }
 
@@ -234,6 +252,185 @@ fun AppSidebar(
         )
     }
 }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderTreeRow(
+    node: SidebarFolderTreeNode,
+    isExpanded: Boolean,
+    isCollapsed: Boolean,
+    selected: Boolean,
+    onToggleExpanded: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onAddSubfolder: (() -> Unit)?,
+) {
+    val colors = MaterialTheme.colorScheme
+    val rowBackground = if (selected) colors.secondaryContainer else Color.Transparent
+    val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
+    val horizontalPadding = if (isExpanded) 8.dp else 4.dp
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding)
+            .clip(RoundedCornerShape(24.dp))
+            .background(rowBackground)
+            .automationTag(AutomationTags.folderItem(node.folder.id))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .heightIn(min = 48.dp)
+            .padding(horizontal = if (isExpanded) 6.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center,
+    ) {
+        if (isExpanded) {
+            FolderTreeGuide(
+                node = node,
+                isCollapsed = isCollapsed,
+                lineColor = colors.outlineVariant,
+                iconColor = contentColor,
+                onToggleExpanded = onToggleExpanded,
+            )
+        }
+        Icon(
+            folderIconOption(node.folder.iconName).icon,
+            contentDescription = if (isExpanded) null else node.folder.name,
+            modifier = Modifier.size(22.dp),
+            tint = folderIconColor(node.folder.iconColor),
+        )
+        if (isExpanded) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = node.folder.name,
+                modifier = Modifier.weight(1f),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (onAddSubfolder != null) {
+                IconButton(
+                    onClick = onAddSubfolder,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = "Add subfolder to ${node.folder.name}",
+                        modifier = Modifier.size(16.dp),
+                        tint = contentColor,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderTreeGuide(
+    node: SidebarFolderTreeNode,
+    isCollapsed: Boolean,
+    lineColor: Color,
+    iconColor: Color,
+    onToggleExpanded: () -> Unit,
+) {
+    val indent = 16.dp
+    val toggleSlot = 28.dp
+    val guideWidth = (node.depth * 16).dp + toggleSlot
+
+    Box(
+        modifier = Modifier
+            .width(guideWidth)
+            .height(48.dp)
+            .drawBehind {
+                val indentPx = indent.toPx()
+                val centerY = size.height / 2f
+                val strokeWidth = 1.dp.toPx()
+
+                node.ancestorGuideMask
+                    .forEachIndexed { index, continues ->
+                        if (continues) {
+                            val x = (index + 0.5f) * indentPx
+                            drawLine(
+                                color = lineColor,
+                                start = androidx.compose.ui.geometry.Offset(x, 0f),
+                                end = androidx.compose.ui.geometry.Offset(x, size.height),
+                                strokeWidth = strokeWidth,
+                            )
+                        }
+                    }
+
+                if (node.depth > 0) {
+                    val branchX = (node.depth + 0.5f) * indentPx
+                    drawLine(
+                        color = lineColor,
+                        start = androidx.compose.ui.geometry.Offset(branchX, 0f),
+                        end = androidx.compose.ui.geometry.Offset(branchX, centerY),
+                        strokeWidth = strokeWidth,
+                    )
+                    if (!node.isLastSibling) {
+                        drawLine(
+                            color = lineColor,
+                            start = androidx.compose.ui.geometry.Offset(branchX, centerY),
+                            end = androidx.compose.ui.geometry.Offset(branchX, size.height),
+                            strokeWidth = strokeWidth,
+                        )
+                    }
+                    drawLine(
+                        color = lineColor,
+                        start = androidx.compose.ui.geometry.Offset(branchX, centerY),
+                        end = androidx.compose.ui.geometry.Offset(
+                            node.depth * indentPx + toggleSlot.toPx() / 2f,
+                            centerY,
+                        ),
+                        strokeWidth = strokeWidth,
+                    )
+                }
+
+                if (node.hasChildren && !isCollapsed) {
+                    val toggleCenterX = node.depth * indentPx + toggleSlot.toPx() / 2f
+                    val childBranchX = (node.depth + 1.5f) * indentPx
+                    drawLine(
+                        color = lineColor,
+                        start = androidx.compose.ui.geometry.Offset(toggleCenterX, centerY),
+                        end = androidx.compose.ui.geometry.Offset(childBranchX, centerY),
+                        strokeWidth = strokeWidth,
+                    )
+                    drawLine(
+                        color = lineColor,
+                        start = androidx.compose.ui.geometry.Offset(childBranchX, centerY),
+                        end = androidx.compose.ui.geometry.Offset(childBranchX, size.height),
+                        strokeWidth = strokeWidth,
+                    )
+                }
+            },
+        contentAlignment = Alignment.CenterEnd,
+    ) {
+        if (node.hasChildren) {
+            IconButton(
+                onClick = onToggleExpanded,
+                modifier = Modifier.size(toggleSlot),
+            ) {
+                Icon(
+                    imageVector = if (isCollapsed) {
+                        Icons.Default.KeyboardArrowRight
+                    } else {
+                        Icons.Default.KeyboardArrowDown
+                    },
+                    contentDescription = if (isCollapsed) {
+                        "Expand ${node.folder.name}"
+                    } else {
+                        "Collapse ${node.folder.name}"
+                    },
+                    modifier = Modifier.size(20.dp),
+                    tint = iconColor,
+                )
+            }
+        }
+    }
+}
+
 
 @Composable
 private fun AddFolderDialog(
