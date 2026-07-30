@@ -197,6 +197,18 @@ data class HistoryTileFrameDiagnostics(
     val targetExactCandidateCount: Int = 0,
     val replacementCommitted: Boolean = false,
     val oldPresentationRetired: Boolean = false,
+    /** Dynamic zoom-out coverage state; history-only and independent of PDF diagnostics. */
+    val minimumReachableViewportScale: Float? = null,
+    val minimumLiveScaleRatio: Float? = null,
+    val minimumOverviewReady: Boolean = false,
+    val continuousGuaranteedMinimumLiveScaleRatio: Float = 1f,
+    val zoomOutCoverageLevels: List<String> = emptyList(),
+    val activeZoomOutCoverageGeneration: String? = null,
+    val buildingZoomOutCoverageGeneration: String? = null,
+    val protectedZoomOutCoreTileCount: Int = 0,
+    val protectedZoomOutCoreBytesKb: Int = 0,
+    val zoomOutCoverageBlockedByCacheAdmission: Boolean = false,
+    val zoomOutCoverageSuppressedByEnvironment: Boolean = false,
 )
 
 data class HistoryTileAppendMutation(

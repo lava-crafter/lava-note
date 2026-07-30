@@ -177,7 +177,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun sceneGenerationChangeRemovesOldSnapshotsFromCoverageReadiness() {
+    fun sceneGenerationChangeRetainsCleanSnapshotsInCoverageReadiness() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -197,7 +197,7 @@ class TiledInkHistoryRendererTest {
 
         renderer.render(canvas, state.copy(sceneGeneration = 1L))
 
-        assertEquals(1f, renderer.zoomOutCoverageGuaranteedMinimumLiveScaleRatioForTest(), 0f)
+        assertEquals(0.5f, renderer.zoomOutCoverageGuaranteedMinimumLiveScaleRatioForTest(), 0f)
     }
 
     @Test
