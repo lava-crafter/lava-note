@@ -24,7 +24,7 @@ class CanvasFastScrollInteractionTest {
     @Test
     fun startUsesCurrentProgressAndMoveUsesOnlyCapturedPointer() {
         val interaction = CanvasFastScrollInteraction()
-        val track = CanvasFastScrollTrack(left = 100f, top = 12f, right = 148f, bottom = 288f, thumbHeight = 42f)
+        val track = CanvasFastScrollTrack(left = 100f, top = 12f, right = 148f, bottom = 288f, thumbHeight = 42f, thumbVerticalHitSlop = 0f)
 
         assertEquals(0.75f, interaction.start(4, Offset(120f, 200f), track, 0.75f))
         assertEquals(4, interaction.activePointerId())
@@ -33,9 +33,28 @@ class CanvasFastScrollInteractionTest {
     }
 
     @Test
+    fun trackClicksOutsideCurrentThumbDoNotStartFastScroll() {
+        val interaction = CanvasFastScrollInteraction()
+        val track = CanvasFastScrollTrack(left = 100f, top = 0f, right = 148f, bottom = 300f, thumbHeight = 60f, thumbVerticalHitSlop = 0f)
+
+        assertEquals(null, interaction.start(4, Offset(120f, 20f), track, 0.5f))
+        assertEquals(null, interaction.activePointerId())
+        assertEquals(0.5f, interaction.start(4, Offset(120f, 130f), track, 0.5f))
+    }
+
+    @Test
+    fun thumbHeightReflectsVisibleDocumentRatio() {
+        val shortDocument = canvasFastScrollTrack(300f, 500f, Density(1f), visibleDocumentHeightPx = 400f, documentHeightPx = 800f)
+        val longDocument = canvasFastScrollTrack(300f, 500f, Density(1f), visibleDocumentHeightPx = 400f, documentHeightPx = 8_000f)
+
+        assertTrue(shortDocument.thumbHeight > longDocument.thumbHeight)
+        assertEquals(42f, longDocument.thumbHeight, 0.001f)
+    }
+
+    @Test
     fun finishOnlyReleasesTheCapturedPointer() {
         val interaction = CanvasFastScrollInteraction()
-        val track = CanvasFastScrollTrack(left = 100f, top = 12f, right = 148f, bottom = 288f, thumbHeight = 42f)
+        val track = CanvasFastScrollTrack(left = 100f, top = 12f, right = 148f, bottom = 288f, thumbHeight = 42f, thumbVerticalHitSlop = 0f)
         interaction.start(4, Offset(120f, 100f), track, 0.25f)
 
         assertFalse(interaction.finish(5))

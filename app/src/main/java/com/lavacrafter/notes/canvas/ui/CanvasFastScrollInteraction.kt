@@ -13,7 +13,7 @@ internal class CanvasFastScrollInteraction {
         track: CanvasFastScrollTrack,
         currentProgress: Float,
     ): Float? {
-        if (!track.contains(position)) return null
+        if (!track.containsThumb(position, currentProgress)) return null
         val thumbTop = track.top + currentProgress.coerceIn(0f, 1f) * track.thumbTravel
         activePointerId = pointerId
         dragAnchorOffsetPx = (position.y - thumbTop).coerceIn(0f, track.thumbHeight)

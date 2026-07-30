@@ -6,6 +6,7 @@ internal enum class CanvasInputOwner {
     Ink,
     Math,
     FastScroll,
+    Palm,
 }
 
 internal enum class CanvasPointerAction {
@@ -21,8 +22,10 @@ internal fun canvasInputOwnerForDown(
     isFastScrollGutterHit: Boolean,
     fastScrollInteractive: Boolean,
     mathOwnsDown: Boolean = false,
+    isPalmLikeTouch: Boolean = false,
 ): CanvasInputOwner {
     return when {
+        isPalmLikeTouch -> CanvasInputOwner.Palm
         isStylusOrEraser -> CanvasInputOwner.Ink
         isFastScrollGutterHit && fastScrollInteractive -> CanvasInputOwner.FastScroll
         mathOwnsDown -> CanvasInputOwner.Math
@@ -44,6 +47,7 @@ internal class CanvasInputOwnership {
         isFastScrollGutterHit: Boolean = false,
         fastScrollInteractive: Boolean = false,
         mathOwnsDown: Boolean = false,
+        isPalmLikeTouch: Boolean = false,
     ): CanvasInputOwner {
         val owner = when (action) {
             CanvasPointerAction.Down -> canvasInputOwnerForDown(
@@ -51,11 +55,16 @@ internal class CanvasInputOwnership {
                 isFastScrollGutterHit = isFastScrollGutterHit,
                 fastScrollInteractive = fastScrollInteractive,
                 mathOwnsDown = mathOwnsDown,
+                isPalmLikeTouch = isPalmLikeTouch,
             ).also {
                 activeOwner = it
                 activePointerId = pointerId
             }
-            else -> activeOwner
+            else -> if (isPalmLikeTouch && activeOwner != CanvasInputOwner.Ink) {
+                CanvasInputOwner.Palm.also { activeOwner = it }
+            } else {
+                activeOwner
+            }
         }
         if (action == CanvasPointerAction.Cancel ||
             (action == CanvasPointerAction.Up && pointerId == activePointerId)

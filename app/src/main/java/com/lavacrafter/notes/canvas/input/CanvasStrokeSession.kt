@@ -120,7 +120,7 @@ internal class CanvasStrokeSession(
         commitAndDrainFinishedSdkStrokes = { inkView, finishedStrokes ->
             commitAndDrainFinishedSdkStrokes(inkView, finishedStrokes)
         },
-        onUpdateTouchNavigationTracking = touchNavigationController::updateTouchNavigationTracking,
+        onUpdateTouchNavigationTracking = { touchNavigationController.cancelTouchNavigation() },
         onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
         onLowLatencyHostRender = onLowLatencyHostRender,
         onRealtimeInputStarted = onRealtimeInputStarted,
@@ -162,7 +162,7 @@ internal class CanvasStrokeSession(
     )
 
     init {
-        touchNavigationController.updateTouchNavigationTracking(emptyList())
+        touchNavigationController.cancelTouchNavigation()
     }
 
     val hasPendingAndroidxInkCompletion: Boolean
@@ -226,7 +226,7 @@ internal class CanvasStrokeSession(
         environment: CanvasInputEnvironment,
         isStylusLikeToolType: (Int) -> Boolean,
         isSamsungSpenLike: (MotionEvent) -> Boolean,
-        onApplyTouchNavigationGesture: (MotionEvent) -> Boolean,
+        onApplyTouchNavigationGesture: (MotionEvent) -> TouchNavigationMoveResult,
         cancelViewportFling: () -> Unit,
         onTouchNavigationInteractionStart: () -> Unit,
         onTouchNavigationInteractionEnd: () -> Unit,
