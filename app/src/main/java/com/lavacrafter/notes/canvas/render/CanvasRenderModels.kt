@@ -1,0 +1,94 @@
+package com.lavacrafter.notes.canvas.render
+
+import android.graphics.RectF
+import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
+
+internal enum class CanvasRenderResourceKind {
+    InkHistory,
+    Pdf,
+    Image,
+}
+
+internal enum class CanvasViewportMotionState {
+    Settled,
+    SmallMove,
+    MediumMove,
+    FarOrFastMove,
+    ZoomUnsettled,
+    RealtimeInk,
+}
+
+internal data class CanvasViewportMotionInput(
+    val viewportRect: RectF?,
+    val stableScale: Float,
+    val liveScale: Float,
+    val isMoving: Boolean,
+    val isFastScrolling: Boolean,
+    val zoomUnsettled: Boolean,
+    val realtimeInk: Boolean,
+    val documentVelocityX: Float = 0f,
+    val documentVelocityY: Float = 0f,
+)
+
+internal data class CanvasViewportMotionSnapshot(
+    val state: CanvasViewportMotionState,
+    val stableViewportRect: RectF?,
+    val currentViewportRect: RectF?,
+    val stableScale: Float,
+    val liveScale: Float,
+    val screenfulDistance: Float,
+    val documentVelocityX: Float,
+    val documentVelocityY: Float,
+    val anchorGeneration: Long,
+)
+
+internal enum class CanvasRenderWorkClass {
+    VisibleFallback,
+    VisibleExact,
+    GestureGuard,
+    MotionRefinement,
+    NearbyPrefetch,
+    Speculative,
+}
+
+internal data class CanvasRenderIdentity(
+    val noteId: Long,
+    val branchId: String,
+    val sceneGeneration: Long,
+    val anchorGeneration: Long,
+    val resourceKind: CanvasRenderResourceKind,
+    val stableResourceId: String,
+    val resourceRevision: Long,
+)
+
+internal sealed interface CanvasRenderEvent {
+    data class ScenePublished(val snapshot: CanvasSceneSnapshot) : CanvasRenderEvent
+    data class ViewportChanged(val snapshot: CanvasSceneSnapshot) : CanvasRenderEvent
+    data object InteractionStarted : CanvasRenderEvent
+    data object InteractionEnded : CanvasRenderEvent
+    data object RealtimeInkStarted : CanvasRenderEvent
+    data object RealtimeInkEnded : CanvasRenderEvent
+    data class ResourceReady(
+        val identity: CanvasRenderIdentity,
+        val workClass: CanvasRenderWorkClass,
+    ) : CanvasRenderEvent
+    data class MemoryPressure(val level: Int) : CanvasRenderEvent
+    data object Attached : CanvasRenderEvent
+    data object Detached : CanvasRenderEvent
+
+    /** Internal delivery form: one participant invocation represents one coalesced UI-loop cycle. */
+    data class Batch(val events: List<CanvasRenderEvent>) : CanvasRenderEvent
+}
+
+internal data class CanvasRenderUiUpdate(
+    val requestPlanCycle: Boolean = false,
+    val invalidateResources: Set<CanvasRenderResourceKind> = emptySet(),
+)
+
+internal data class CanvasRenderContext(
+    val sceneSnapshot: CanvasSceneSnapshot,
+    val motion: CanvasViewportMotionSnapshot,
+    val stableAnchorGeneration: Long,
+    val renderingActive: Boolean,
+    val planEpoch: Long,
+)

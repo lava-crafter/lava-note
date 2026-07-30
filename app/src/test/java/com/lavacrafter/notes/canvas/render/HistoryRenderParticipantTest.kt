@@ -1,0 +1,43 @@
+package com.lavacrafter.notes.canvas.render
+
+import android.graphics.RectF
+import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
+import com.lavacrafter.notes.canvas.scene.CanvasSceneInput
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class HistoryRenderParticipantTest {
+    @Test
+    fun historyAndPdfReceiveSameMotionSnapshot() {
+        var historyMotion: CanvasViewportMotionSnapshot? = null
+        var pdfMotion: CanvasViewportMotionSnapshot? = null
+        val motion = CanvasViewportMotionTracker().resolve(
+            CanvasViewportMotionInput(null, 1f, 1f, false, false, false, false),
+        )
+        val context = CanvasRenderContext(testScene(), motion, motion.anchorGeneration, true, 1L)
+        val event = CanvasRenderEvent.Batch(listOf(CanvasRenderEvent.Attached))
+        HistoryRenderParticipant(onEvent = { received, _ -> historyMotion = received.motion; CanvasRenderUiUpdate() })
+            .onRenderEvent(context, event)
+        PdfRenderParticipant(onEvent = { received, _ -> pdfMotion = received.motion; CanvasRenderUiUpdate() })
+            .onRenderEvent(context, event)
+
+        assertEquals(historyMotion, pdfMotion)
+    }
+
+    private fun testScene() = CanvasSceneCoordinator().snapshot(
+        CanvasSceneInput(
+            noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,
+            canvasConfig = CanvasConfig(), canvasDimensions = null, pageLayout = null, pageGapPx = 0f,
+            pageContents = emptyList(), imageObjects = emptyList(), mathWidgets = emptyList(), noteContentFileStore = null,
+            viewportTransform = CanvasViewportTransform(1f, 0f, 0f), viewportRect = RectF(0f, 0f, 1f, 1f), isInteracting = false,
+        ),
+    )
+}

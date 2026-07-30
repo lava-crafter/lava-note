@@ -1,0 +1,148 @@
+package com.lavacrafter.notes.canvas.render
+
+import android.util.Log
+import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.canvas.scene.CanvasSceneLayerKind
+import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
+
+/** Per-canvas-session event control plane; resource-specific request models never enter this type. */
+internal class CanvasRenderCoordinator(
+    private val postToUi: (Runnable) -> Unit,
+    postToFrame: (Runnable) -> Unit,
+    postFrameInvalidate: (Set<CanvasRenderResourceKind>) -> Unit,
+) {
+    private val motionTracker = CanvasViewportMotionTracker()
+    private val participants = linkedMapOf<CanvasRenderResourceKind, CanvasRenderParticipant>()
+    private val pendingEvents = mutableListOf<CanvasRenderEvent>()
+    private val invalidationBatcher = CanvasRenderInvalidationBatcher(postToFrame, postFrameInvalidate)
+    private var latestScene: CanvasSceneSnapshot? = null
+    private var latestMotion: CanvasViewportMotionSnapshot? = null
+    private var planPosted = false
+    private var detached = false
+    private var planEpoch = 0L
+    private var renderingActive = true
+    private var lastDiagnosticSignature: String? = null
+
+    fun register(participant: CanvasRenderParticipant) {
+        check(!detached) { "Cannot register a participant after coordinator detach" }
+        participants[participant.resourceKind] = participant
+    }
+
+    fun unregister(kind: CanvasRenderResourceKind) {
+        participants.remove(kind)?.onDetached()
+    }
+
+    fun dispatch(event: CanvasRenderEvent, motionInput: CanvasViewportMotionInput? = null) {
+        if (detached) return
+        when (event) {
+            is CanvasRenderEvent.ScenePublished -> latestScene = event.snapshot
+            is CanvasRenderEvent.ViewportChanged -> latestScene = event.snapshot
+            CanvasRenderEvent.Attached -> renderingActive = true
+            CanvasRenderEvent.Detached -> {
+                detach()
+                return
+            }
+            else -> Unit
+        }
+        motionInput?.let { latestMotion = motionTracker.resolve(it) }
+        if (event is CanvasRenderEvent.ResourceReady && !isCurrentIdentity(event.identity)) {
+            logDiagnostic("stale-ready:${event.identity.resourceKind}:${event.identity.sceneGeneration}:${event.identity.anchorGeneration}")
+            return
+        }
+        pendingEvents += event
+        schedulePlanCycle()
+    }
+
+    fun trimMemory(level: Int) {
+        if (detached) return
+        participants.values.forEach { it.trimMemory(level) }
+    }
+
+    fun setRenderingActive(active: Boolean) {
+        if (detached || renderingActive == active) return
+        renderingActive = active
+        if (!active) pendingEvents.clear()
+    }
+
+    fun currentAnchorGeneration(): Long = latestMotion?.anchorGeneration ?: 0L
+
+    fun detach() {
+        if (detached) return
+        detached = true
+        pendingEvents.clear()
+        planPosted = false
+        invalidationBatcher.detach()
+        participants.values.forEach { it.onDetached() }
+        participants.clear()
+        motionTracker.reset()
+        latestMotion = null
+        latestScene = null
+    }
+
+    private fun schedulePlanCycle() {
+        if (planPosted) return
+        planPosted = true
+        postToUi(Runnable(::runPlanCycle))
+    }
+
+    private fun runPlanCycle() {
+        planPosted = false
+        if (detached) return
+        val scene = latestScene ?: return
+        val motion = latestMotion ?: return
+        val events = pendingEvents.toList()
+        pendingEvents.clear()
+        if (events.isEmpty()) return
+        val context = CanvasRenderContext(
+            sceneSnapshot = scene,
+            motion = motion,
+            stableAnchorGeneration = motion.anchorGeneration,
+            renderingActive = renderingActive,
+            planEpoch = ++planEpoch,
+        )
+        var update = CanvasRenderUiUpdate()
+        participants.values.toList().forEach { participant ->
+            val participantEvents = events.filter { event ->
+                event !is CanvasRenderEvent.ResourceReady || event.identity.resourceKind == participant.resourceKind
+            }
+            if (participantEvents.isEmpty()) return@forEach
+            val participantUpdate = participant.onRenderEvent(context, CanvasRenderEvent.Batch(participantEvents))
+            update = CanvasRenderUiUpdate(
+                requestPlanCycle = update.requestPlanCycle || participantUpdate.requestPlanCycle,
+                invalidateResources = update.invalidateResources + participantUpdate.invalidateResources,
+            )
+        }
+        invalidationBatcher.request(update.invalidateResources)
+        val cycleSummary = "anchor=${context.stableAnchorGeneration} motion=${context.motion.state} " +
+            "events=${events.map { it::class.simpleName }} participants=${participants.keys} " +
+            "invalidate=${update.invalidateResources}"
+        logDiagnostic(
+            signature = cycleSummary,
+            message = "cycle=${context.planEpoch} $cycleSummary",
+        )
+        if (update.requestPlanCycle && !detached) schedulePlanCycle()
+    }
+
+    private fun isCurrentIdentity(identity: CanvasRenderIdentity): Boolean {
+        val scene = latestScene ?: return false
+        if (identity.noteId != scene.noteId || identity.branchId != scene.branchId ||
+            identity.sceneGeneration != scene.generation.value ||
+            identity.anchorGeneration != latestMotion?.anchorGeneration
+        ) return false
+        val layerKind = when (identity.resourceKind) {
+            CanvasRenderResourceKind.InkHistory -> CanvasSceneLayerKind.InkHistory
+            CanvasRenderResourceKind.Pdf -> CanvasSceneLayerKind.Pdf
+            CanvasRenderResourceKind.Image -> CanvasSceneLayerKind.Image
+        }
+        return scene.layers.any { layer ->
+            layer.kind == layerKind && layer.stableResourceId == identity.stableResourceId &&
+                layer.revision == identity.resourceRevision
+        }
+    }
+
+    private fun logDiagnostic(signature: String, message: String = signature) {
+        if (!BuildConfig.DEBUG || signature == lastDiagnosticSignature) return
+        lastDiagnosticSignature = signature
+        Log.d("CanvasRenderCoordinator", message)
+    }
+}

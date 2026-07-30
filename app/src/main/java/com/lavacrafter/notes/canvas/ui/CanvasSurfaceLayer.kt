@@ -241,6 +241,13 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 historyView.applyRenderInputs(
                     historyCanvasRenderInputs(contentState, renderState, liveViewport),
                 )
+                dispatchRenderState(
+                    snapshot = renderState.sceneSnapshot,
+                    liveViewport = liveViewport,
+                    isTransforming = renderState.isTransforming,
+                    zoomUnsettled = renderState.historyZoomGestureActive,
+                    renderingActive = renderState.runtimeActive,
+                )
                 callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
                 callbacks.onHistoryCanvasViewCreated(historyView)
             }
@@ -297,6 +304,13 @@ internal fun BoxScope.CanvasSurfaceLayer(
             historyView.setViewportTransformPresentation(null)
             val historyChanged = historyView.applyRenderInputs(
                 historyCanvasRenderInputs(contentState, renderState, liveViewport),
+            )
+            host.dispatchRenderState(
+                snapshot = renderState.sceneSnapshot,
+                liveViewport = liveViewport,
+                isTransforming = renderState.isTransforming,
+                zoomUnsettled = renderState.historyZoomGestureActive,
+                renderingActive = renderState.runtimeActive,
             )
             if (!renderState.runtimeActive) {
                 // Keep retained inputs current without scheduling work for a hidden tab.

@@ -55,6 +55,10 @@ import com.lavacrafter.notes.ink.pdf.PdfSnapshotCachedEvent
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdate
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionTracker
+import com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot
+import com.lavacrafter.notes.canvas.render.CanvasRenderContext
+import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
+import com.lavacrafter.notes.canvas.render.PdfRenderParticipant
 import com.lavacrafter.notes.ink.maySkipCacheMissHistoryTiles
 import com.lavacrafter.notes.ink.resolveVisibleHistoryContentRects
 import com.lavacrafter.notes.canvas.FORCE_HISTORY_CANVAS_SOFTWARE_LAYER_FOR_DEBUG
@@ -211,6 +215,9 @@ class HistoryCanvasView : View {
     private var pdfRenderRetryListenerRegistered: Boolean = false
     private val pdfViewportId: Long = NEXT_PDF_VIEWPORT_ID.getAndIncrement()
     private val pdfViewportMotionTracker = PdfViewportMotionTracker()
+    /** Installed by the per-session coordinator. Standalone views retain the legacy fallback. */
+    private var sharedViewportMotion: CanvasViewportMotionSnapshot? = null
+    private var sharedViewportMotionRequired: Boolean = false
     @Volatile
     private var pendingPdfViewportSchedule: Boolean = false
     private val pdfSnapshotBatchLock = Any()
@@ -328,6 +335,8 @@ class HistoryCanvasView : View {
     var pageContents: List<PageContentData> = emptyList()
     var noteContentFileStore: NoteContentFileStore? = null
     var renderPageBackgrounds: Boolean = true
+    /** Host bridge for coalescing PDF completion effects through CanvasRenderCoordinator. */
+    internal var onPdfSnapshotUiUpdate: ((PdfSnapshotUiUpdate) -> Unit)? = null
 
     var hiddenStrokeIds: Set<Int> = emptySet()
         set(value) {
@@ -417,7 +426,7 @@ class HistoryCanvasView : View {
             event = event,
             identityIsCurrentlyRelevant = isRelevantPdfIdentity(event.cacheKey.identity),
         )
-        enqueuePdfUiUpdate(update)
+        publishPdfUiUpdate(update)
     }
 
     private fun handlePdfSourceValidationChanged(
@@ -426,7 +435,7 @@ class HistoryCanvasView : View {
         if (!isRelevantPdfIdentity(identity)) {
             return
         }
-        enqueuePdfUiUpdate(
+        publishPdfUiUpdate(
             PdfSnapshotUiUpdate(
                 scheduleViewportPlan = true,
                 invalidateCanvas = true,
@@ -450,6 +459,15 @@ class HistoryCanvasView : View {
                 pendingPdfSnapshotBatch = true
                 postOnAnimation(pdfSnapshotBatchRunnable)
             }
+        }
+    }
+
+    private fun publishPdfUiUpdate(update: PdfSnapshotUiUpdate) {
+        val bridge = onPdfSnapshotUiUpdate
+        if (bridge != null) {
+            bridge(update)
+        } else {
+            enqueuePdfUiUpdate(update)
         }
     }
 
@@ -525,7 +543,9 @@ class HistoryCanvasView : View {
     }
 
     private fun schedulePdfViewportPlan() {
-        if (!renderingActive || !renderPageBackgrounds || pendingPdfViewportSchedule) return
+        if (!renderingActive || !renderPageBackgrounds || pendingPdfViewportSchedule ||
+            (sharedViewportMotionRequired && sharedViewportMotion == null)
+        ) return
         pendingPdfViewportSchedule = true
         post(pdfViewportScheduleRunnable)
     }
@@ -573,6 +593,11 @@ class HistoryCanvasView : View {
 
     fun applyRenderInputs(inputs: HistoryCanvasRenderInputs): Boolean {
         var changed = false
+        // The host installs the matching common snapshot after it has applied this complete input
+        // set. Do not let a queued PDF schedule consume the preceding scene's motion meanwhile.
+        if (sharedViewportMotionRequired) {
+            sharedViewportMotion = null
+        }
         applyingRenderInputs = true
         try {
             if (activeBranchId != inputs.activeBranchId) {
@@ -850,14 +875,10 @@ class HistoryCanvasView : View {
             )
         }
         val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages()
-        val pdfMotion = pdfViewportMotionTracker.resolve(
-            viewportRect = viewportRect,
-            pageLayout = pageLayout,
-            isMoving = effectiveInteracting || isFastScrolling,
-            isFastScrolling = isFastScrolling,
-            zoomUnsettled = pdfZoomingOutActive || viewportScaleUnsettled,
-            realtimeInk = isRealtimeInputActive(),
-            velocityDocumentUnitsPerSecond = scrollVelocityY,
+        val pdfMotion = resolvePdfViewportMotion(
+            effectiveInteracting = effectiveInteracting,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
         )
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
@@ -1108,14 +1129,10 @@ class HistoryCanvasView : View {
             viewportScaleUnsettled = viewportScaleUnsettled,
         )
         val pdfHighQualityAllowedPages = resolvePdfHighQualityAllowedPages()
-        val pdfMotion = pdfViewportMotionTracker.resolve(
-            viewportRect = viewportRect,
-            pageLayout = pageLayout,
-            isMoving = effectiveInteracting || isFastScrolling,
-            isFastScrolling = isFastScrolling,
-            zoomUnsettled = pdfZoomingOutActive || viewportScaleUnsettled,
-            realtimeInk = isRealtimeInputActive(),
-            velocityDocumentUnitsPerSecond = scrollVelocityY,
+        val pdfMotion = resolvePdfViewportMotion(
+            effectiveInteracting = effectiveInteracting,
+            pdfZoomingOutActive = pdfZoomingOutActive,
+            viewportScaleUnsettled = viewportScaleUnsettled,
         )
         val effectiveHistoryRenderScaleBucket = if (viewportInteraction == HistoryViewportInteraction.Zoom) {
             // Pinch zoom only reprojects snapshots from the last settled bucket. Pan may use its
@@ -1689,6 +1706,59 @@ class HistoryCanvasView : View {
         } else {
             (stableScale * HistoryTileQualityContract.EXACT_EFFECTIVE_DENSITY).coerceAtLeast(0.001f)
         }
+    }
+
+    /** Receives the session-wide motion value; it deliberately does not resample viewport movement. */
+    internal fun applyCanvasRenderContext(context: CanvasRenderContext) {
+        sharedViewportMotion = context.motion
+    }
+
+    /** Persistent-layer hosts enable this before scheduling PDF work through the public coordinator. */
+    internal fun requireCanvasRenderMotion() {
+        sharedViewportMotionRequired = true
+    }
+
+    /** Called only by the PDF participant after the public coordinator has coalesced a plan cycle. */
+    internal fun requestPdfViewportPlanFromCoordinator() {
+        schedulePdfViewportPlan()
+    }
+
+    private fun resolvePdfViewportMotion(
+        effectiveInteracting: Boolean,
+        pdfZoomingOutActive: Boolean,
+        viewportScaleUnsettled: Boolean,
+    ): PdfViewportMotionSnapshot {
+        val shared = sharedViewportMotion
+        if (shared == null) {
+            return pdfViewportMotionTracker.resolve(
+                viewportRect = viewportRect,
+                pageLayout = pageLayout,
+                isMoving = effectiveInteracting || isFastScrolling,
+                isFastScrolling = isFastScrolling,
+                zoomUnsettled = pdfZoomingOutActive || viewportScaleUnsettled,
+                realtimeInk = isRealtimeInputActive(),
+                velocityDocumentUnitsPerSecond = scrollVelocityY,
+            )
+        }
+        val currentViewport = shared.currentViewportRect ?: viewportRect
+        val stableViewport = shared.stableViewportRect ?: currentViewport
+        val currentPage = currentViewport?.let { pageLayout?.nearestPageSpecForCanvasY(it.centerY())?.index }
+        val anchorPage = stableViewport?.let { pageLayout?.nearestPageSpecForCanvasY(it.centerY())?.index }
+        val localPageHeight = currentPage?.let { pageIndex -> pageLayout?.pageSpec(pageIndex) }?.heightPx?.coerceAtLeast(1f)
+            ?: currentViewport?.height()?.coerceAtLeast(1f)
+            ?: 1f
+        return PdfViewportMotionSnapshot(
+            state = PdfRenderParticipant.mapMotionState(shared.state),
+            anchorPageIndex = anchorPage,
+            currentPageIndex = currentPage,
+            pageDistance = if (anchorPage != null && currentPage != null) {
+                kotlin.math.abs(currentPage - anchorPage)
+            } else {
+                0
+            },
+            screenfulDistance = shared.screenfulDistance,
+            pagesPerSecond = kotlin.math.abs(shared.documentVelocityY) / localPageHeight,
+        )
     }
 
     private fun resolvePdfHighQualityAllowedPages(): List<Int> {

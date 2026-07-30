@@ -6,7 +6,21 @@ import android.view.View
 import android.widget.FrameLayout
 import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
+import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
+import com.lavacrafter.notes.canvas.render.CanvasRenderContext
+import com.lavacrafter.notes.canvas.render.CanvasRenderCoordinator
+import com.lavacrafter.notes.canvas.render.CanvasRenderEvent
+import com.lavacrafter.notes.canvas.render.CanvasRenderIdentity
+import com.lavacrafter.notes.canvas.render.CanvasRenderParticipant
+import com.lavacrafter.notes.canvas.render.CanvasRenderResourceKind
+import com.lavacrafter.notes.canvas.render.CanvasRenderUiUpdate
+import com.lavacrafter.notes.canvas.render.CanvasRenderWorkClass
+import com.lavacrafter.notes.canvas.render.CanvasViewportMotionInput
+import com.lavacrafter.notes.canvas.render.HistoryRenderParticipant
+import com.lavacrafter.notes.canvas.render.PdfRenderParticipant
 import com.lavacrafter.notes.ink.InkBackendFactory
+import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdate
+import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
 
 /**
  * Owns the physical order of persistent document surfaces. All three children are dispatched by
@@ -31,12 +45,129 @@ internal class CanvasPersistentLayerHost(
         configurePassiveLayer()
     }
 
+    private var lastDispatchedScene: CanvasSceneSnapshot? = null
+    private val pdfUpdateLock = Any()
+    private var pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
+    private val historyParticipant: CanvasRenderParticipant = HistoryRenderParticipant(
+        onEvent = ::applyHistoryRenderContext,
+        onTrimMemory = historyView::trimMemory,
+    )
+    private val pdfParticipant: CanvasRenderParticipant = PdfRenderParticipant(
+        onEvent = ::applyPdfRenderContext,
+        onTrimMemory = backgroundView::trimMemory,
+    )
+    internal val renderCoordinator = CanvasRenderCoordinator(
+        postToUi = ::post,
+        postToFrame = ::postOnAnimation,
+        postFrameInvalidate = ::invalidatePersistentLayers,
+    )
+
     init {
         clipChildren = true
         clipToPadding = true
         addFullSize(backgroundView)
         addFullSize(contentView)
         addFullSize(historyView)
+        backgroundView.requireCanvasRenderMotion()
+        backgroundView.onPdfSnapshotUiUpdate = ::enqueuePdfSnapshotUiUpdate
+        renderCoordinator.register(historyParticipant)
+        renderCoordinator.register(pdfParticipant)
+    }
+
+    /** Supplies both persistent renderers with one common viewport-motion snapshot per session. */
+    fun dispatchRenderState(
+        snapshot: CanvasSceneSnapshot,
+        liveViewport: CanvasLiveViewport,
+        isTransforming: Boolean,
+        zoomUnsettled: Boolean,
+        renderingActive: Boolean,
+    ) {
+        renderCoordinator.setRenderingActive(renderingActive)
+        if (!renderingActive) return
+        val event = if (lastDispatchedScene?.generation == snapshot.generation) {
+            CanvasRenderEvent.ViewportChanged(snapshot)
+        } else {
+            CanvasRenderEvent.ScenePublished(snapshot)
+        }
+        lastDispatchedScene = snapshot
+        renderCoordinator.dispatch(
+            event = event,
+            motionInput = CanvasViewportMotionInput(
+                viewportRect = liveViewport.documentRect,
+                stableScale = snapshot.viewport.transform.safeScale,
+                liveScale = liveViewport.transform.safeScale,
+                isMoving = isTransforming,
+                isFastScrolling = false,
+                zoomUnsettled = zoomUnsettled,
+                realtimeInk = false,
+            ),
+        )
+    }
+
+    override fun onDetachedFromWindow() {
+        renderCoordinator.detach()
+        super.onDetachedFromWindow()
+    }
+
+    private fun applyHistoryRenderContext(
+        context: CanvasRenderContext,
+        event: CanvasRenderEvent,
+    ): CanvasRenderUiUpdate {
+        historyView.applyCanvasRenderContext(context)
+        return CanvasRenderUiUpdate()
+    }
+
+    private fun applyPdfRenderContext(
+        context: CanvasRenderContext,
+        event: CanvasRenderEvent,
+    ): CanvasRenderUiUpdate {
+        backgroundView.applyCanvasRenderContext(context)
+        val events = (event as? CanvasRenderEvent.Batch)?.events.orEmpty()
+        if (events.any {
+                it is CanvasRenderEvent.ScenePublished || it is CanvasRenderEvent.ViewportChanged ||
+                    it is CanvasRenderEvent.InteractionEnded
+            }) {
+            backgroundView.requestPdfViewportPlanFromCoordinator()
+        }
+        if (events.none { it is CanvasRenderEvent.ResourceReady }) return CanvasRenderUiUpdate()
+        val update = synchronized(pdfUpdateLock) {
+            pendingPdfUpdate.also { pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE }
+        }
+        if (update.scheduleViewportPlan) backgroundView.requestPdfViewportPlanFromCoordinator()
+        return CanvasRenderUiUpdate(
+            invalidateResources = if (update.invalidateCanvas) setOf(CanvasRenderResourceKind.Pdf) else emptySet(),
+        )
+    }
+
+    private fun enqueuePdfSnapshotUiUpdate(update: PdfSnapshotUiUpdate) {
+        if (!update.hasWork) return
+        val identity = currentPdfIdentity() ?: return
+        synchronized(pdfUpdateLock) {
+            pendingPdfUpdate = PdfSnapshotUiUpdate(
+                scheduleViewportPlan = pendingPdfUpdate.scheduleViewportPlan || update.scheduleViewportPlan,
+                invalidateCanvas = pendingPdfUpdate.invalidateCanvas || update.invalidateCanvas,
+            )
+        }
+        renderCoordinator.dispatch(CanvasRenderEvent.ResourceReady(identity, CanvasRenderWorkClass.VisibleExact))
+    }
+
+    private fun currentPdfIdentity(): CanvasRenderIdentity? {
+        val scene = lastDispatchedScene ?: return null
+        val layer = scene.layers.firstOrNull { it.kind.name == "Pdf" } ?: return null
+        return CanvasRenderIdentity(
+            noteId = scene.noteId,
+            branchId = scene.branchId,
+            sceneGeneration = scene.generation.value,
+            anchorGeneration = renderCoordinator.currentAnchorGeneration(),
+            resourceKind = CanvasRenderResourceKind.Pdf,
+            stableResourceId = layer.stableResourceId,
+            resourceRevision = layer.revision,
+        )
+    }
+
+    private fun invalidatePersistentLayers(resources: Set<CanvasRenderResourceKind>) {
+        if (CanvasRenderResourceKind.Pdf in resources) backgroundView.postInvalidateOnAnimation()
+        if (CanvasRenderResourceKind.InkHistory in resources) historyView.postInvalidateOnAnimation()
     }
 
     private fun addFullSize(view: View) {
