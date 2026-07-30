@@ -151,7 +151,7 @@ class HistoryZoomOutCoveragePolicyTest {
     }
 
     @Test
-    fun dynamicLevelsAreNestedAndGapFree() {
+    fun allProgressiveLevelsAreContinuousWithoutGeometryGap() {
         val viewport = HistoryPrefetchRect(300f, 300f, 700f, 700f)
         val plan = HistoryZoomOutCoveragePolicy.buildDynamicPlan(2f, 0.56f, viewport, bounds, ::bucketScale)
 
@@ -164,7 +164,7 @@ class HistoryZoomOutCoveragePolicyTest {
     }
 
     @Test
-    fun dynamicLevelsFitAllNineFocalPointsAndMinimumOverviewMeetsDensityFloor() {
+    fun minimumOverviewCoversMinimumReachableViewportEnvelope() {
         val viewport = HistoryPrefetchRect(300f, 300f, 700f, 700f)
         val plan = HistoryZoomOutCoveragePolicy.buildDynamicPlan(
             stableViewportScale = 9.052759f,

@@ -2704,7 +2704,6 @@ class TiledInkHistoryRenderer(
             HistoryPrefetchPriority.ZoomOutNearCoverage,
             HistoryPrefetchPriority.ZoomOutMinimumOverview,
             HistoryPrefetchPriority.ZoomOutProgressiveCoverage,
-            HistoryPrefetchPriority.ZoomOutPrimaryCoverage,
             HistoryPrefetchPriority.CurrentScaleCoverage,
             HistoryPrefetchPriority.DirectionalHigh -> P1_PREFETCH_DELAY_MS
             HistoryPrefetchPriority.ZoomSafetyVisible -> P2_PREFETCH_DELAY_MS
@@ -2854,8 +2853,7 @@ class TiledInkHistoryRenderer(
         HistoryPrefetchPriority.VisibleExact -> HistoryPrefetchTier.VisibleExact
         HistoryPrefetchPriority.ZoomOutNearCoverage,
         HistoryPrefetchPriority.ZoomOutMinimumOverview,
-        HistoryPrefetchPriority.ZoomOutProgressiveCoverage,
-        HistoryPrefetchPriority.ZoomOutPrimaryCoverage -> HistoryPrefetchTier.ZoomOutCoverage
+        HistoryPrefetchPriority.ZoomOutProgressiveCoverage -> HistoryPrefetchTier.ZoomOutCoverage
         HistoryPrefetchPriority.CurrentScaleCoverage -> HistoryPrefetchTier.CurrentScaleCoverage
         HistoryPrefetchPriority.DirectionalHigh -> HistoryPrefetchTier.DirectionalHigh
         HistoryPrefetchPriority.ZoomSafetyVisible -> HistoryPrefetchTier.ZoomSafetyHigh
@@ -2867,8 +2865,7 @@ class TiledInkHistoryRenderer(
     private fun HistoryPrefetchPriority.isRequiredZoomOutCoverage(): Boolean =
         this == HistoryPrefetchPriority.ZoomOutNearCoverage ||
             this == HistoryPrefetchPriority.ZoomOutMinimumOverview ||
-            this == HistoryPrefetchPriority.ZoomOutProgressiveCoverage ||
-            this == HistoryPrefetchPriority.ZoomOutPrimaryCoverage
+            this == HistoryPrefetchPriority.ZoomOutProgressiveCoverage
 
     /** Required zoom-out coverage gets one bounded tile attempt per slice despite an over-budget estimate. */
     internal fun shouldDeferPrefetchStartForBudget(

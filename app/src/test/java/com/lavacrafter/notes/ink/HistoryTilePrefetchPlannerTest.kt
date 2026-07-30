@@ -145,29 +145,31 @@ class HistoryTilePrefetchPlannerTest {
     }
 
     @Test
-    fun sessionDefaultWorkLimitIncludesAllCandidates() {
+    fun dynamicCoreRequiredSetIsNotTruncatedByLegacyZoomSafetyLimit() {
         val values = (0 until 200).map { "tile-$it" }
         val session = HistoryTilePrefetchSession(
             key = sessionKey(1L),
-            candidatesByPriority = mapOf(HistoryPrefetchPriority.ZoomOutPrimaryCoverage to values),
+            candidatesByPriority = mapOf(HistoryPrefetchPriority.ZoomOutProgressiveCoverage to values),
             idOf = { value -> HistoryPrefetchTileId(0L, 1, value.hashCode(), 0) },
             startedUptimeMs = 0L,
         )
 
-        while (session.nextCandidate(HistoryPrefetchPriority.ZoomOutPrimaryCoverage) { true } != null) {
-            // Consume every candidate without relying on the old fixed session cap.
+        while (session.nextCandidate(HistoryPrefetchPriority.ZoomOutProgressiveCoverage) { true } != null) {
+            // Dynamic coverage retains the complete required set rather than the legacy 24-tile
+            // ZoomSafety candidate cap.
         }
 
         assertEquals(200, session.visitedCount())
     }
 
     @Test
-    fun zoomOutCoveragePrioritiesBlockOptionalWork() {
+    fun progressiveDoesNotRunWhileCorePending() {
         val session = HistoryTilePrefetchSession(
             key = sessionKey(1L),
             candidatesByPriority = mapOf(
                 HistoryPrefetchPriority.ZoomOutNearCoverage to listOf("near"),
-                HistoryPrefetchPriority.ZoomOutPrimaryCoverage to listOf("primary"),
+                HistoryPrefetchPriority.ZoomOutMinimumOverview to listOf("overview"),
+                HistoryPrefetchPriority.ZoomOutProgressiveCoverage to listOf("progressive"),
                 HistoryPrefetchPriority.ZoomSafetyVisible to listOf("optional"),
             ),
             idOf = { value -> HistoryPrefetchTileId(0L, 1, value.hashCode(), 0) },
@@ -175,12 +177,18 @@ class HistoryTilePrefetchPlannerTest {
         )
 
         assertEquals(
-            HistoryPrefetchPriority.ZoomOutNearCoverage,
-            session.orderedNonVisiblePriorities(HistoryPrefetchPriority.ZoomSafetyVisible).first(),
+            listOf(
+                HistoryPrefetchPriority.ZoomOutNearCoverage,
+                HistoryPrefetchPriority.ZoomOutMinimumOverview,
+                HistoryPrefetchPriority.ZoomOutProgressiveCoverage,
+            ),
+            session.orderedNonVisiblePriorities(HistoryPrefetchPriority.ZoomSafetyVisible).take(3),
         )
         session.stopPriority(HistoryPrefetchPriority.ZoomOutNearCoverage)
+        session.stopPriority(HistoryPrefetchPriority.ZoomOutMinimumOverview)
+        session.stopPriority(HistoryPrefetchPriority.ZoomOutProgressiveCoverage)
         assertEquals(
-            HistoryPrefetchPriority.ZoomOutPrimaryCoverage,
+            HistoryPrefetchPriority.ZoomSafetyVisible,
             session.orderedNonVisiblePriorities(HistoryPrefetchPriority.ZoomSafetyVisible).first(),
         )
     }

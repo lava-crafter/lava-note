@@ -81,8 +81,6 @@ internal enum class HistoryPrefetchPriority {
     ZoomOutNearCoverage,
     ZoomOutMinimumOverview,
     ZoomOutProgressiveCoverage,
-    /** Compatibility-only legacy priority; new sessions use minimum overview/progressive priorities. */
-    ZoomOutPrimaryCoverage,
     CurrentScaleCoverage,
     DirectionalHigh,
     ZoomSafetyVisible,
@@ -391,7 +389,6 @@ internal class HistoryTilePrefetchSession<T>(
             HistoryPrefetchPriority.ZoomOutNearCoverage,
             HistoryPrefetchPriority.ZoomOutMinimumOverview,
             HistoryPrefetchPriority.ZoomOutProgressiveCoverage,
-            HistoryPrefetchPriority.ZoomOutPrimaryCoverage,
             HistoryPrefetchPriority.CurrentScaleCoverage,
         ).filter(::hasRemaining)
         return coveragePriorities + p1Priorities + listOf(

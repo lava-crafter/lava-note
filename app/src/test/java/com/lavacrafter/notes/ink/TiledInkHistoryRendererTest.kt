@@ -246,7 +246,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun environmentSuppressionPreservesCoverageSessionUntilNormalPolicyResumes() {
+    fun powerSavePausesCoverageWithoutStoppingSession() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -2077,7 +2077,7 @@ class TiledInkHistoryRendererTest {
         )
         assertFalse(
             renderer.shouldDeferPrefetchStartForBudget(
-                priority = HistoryPrefetchPriority.ZoomOutPrimaryCoverage,
+                priority = HistoryPrefetchPriority.ZoomOutProgressiveCoverage,
                 remainingNanos = 2_000_000L,
                 averageTileRenderNanos = 3_000_000L,
             ),
@@ -3359,7 +3359,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun visibleExactPrefetchBlocksLowerPrioritiesUntilVisibleMissesAreHandled() {
+    fun visibleExactAlwaysPreemptsCoverage() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -3379,6 +3379,41 @@ class TiledInkHistoryRendererTest {
         assertEquals(HistoryPrefetchPriority.VisibleExact, renderer.lastPrefetchPriorityForTest())
         assertTrue((renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.VisibleExact.label] ?: 0) > 0)
         assertEquals(0, renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.DirectionalHigh.label] ?: 0)
+    }
+
+    @Test
+    fun nearAndMinimumOverviewAlternateUntilCoreComplete() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+            nanoTime = { 0L },
+        )
+        val state = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(300, 100),
+            viewportRect = RectF(100f, 0f, 200f, 100f),
+            minimumReachableViewportScale = 0.25f,
+        )
+
+        renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), state)
+        val priorities = buildList {
+            repeat(4) {
+                renderer.prefetch(state)
+                renderer.lastPrefetchPriorityForTest()?.let(::add)
+            }
+        }
+
+        assertEquals(
+            listOf(
+                HistoryPrefetchPriority.ZoomOutNearCoverage,
+                HistoryPrefetchPriority.ZoomOutMinimumOverview,
+                HistoryPrefetchPriority.ZoomOutNearCoverage,
+            ),
+            priorities.take(3),
+        )
+        assertFalse(HistoryPrefetchPriority.ZoomOutProgressiveCoverage in priorities)
     }
 
     @Test
@@ -3437,7 +3472,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun rejectedPrefetchAdmissionDoesNotInvokeDelegateRaster() {
+    fun optionalWorkDoesNotRunWhenCoreAdmissionBlocked() {
         val delegate = CountingHistoryRenderer()
         val renderer = TiledInkHistoryRenderer(
             delegate = delegate,
@@ -3445,22 +3480,31 @@ class TiledInkHistoryRendererTest {
             maxCacheSizeKb = 50,
             nanoTime = { 0L },
         )
+        val drawingData = DrawingData().apply {
+            strokes.add(testStroke(id = 1, bounds = RectF(150f, 25f, 160f, 35f)))
+            strokes.add(testStroke(id = 2, bounds = RectF(250f, 25f, 260f, 35f)))
+            strokes.add(testStroke(id = 3, bounds = RectF(50f, 25f, 60f, 35f)))
+        }
         val state = renderState(
-            contentRevision = 0L,
+            contentRevision = drawingData.contentRevision,
             tracker = HistoryDirtyRegionTracker(),
-            canvasDimensions = Size(100, 100),
-            viewportRect = RectF(0f, 0f, 100f, 100f),
+            drawingData = drawingData,
+            canvasDimensions = Size(300, 100),
+            viewportRect = RectF(100f, 0f, 300f, 100f),
+            minimumReachableViewportScale = 0.25f,
             prefetchInteractionHint = HistoryPrefetchInteractionHint.PostZoom,
             settledIdleDurationMs = 100L,
         )
-        renderer.render(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)), state)
+        renderer.render(Canvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)), state)
         delegate.renderedViewportRects.clear()
 
         renderer.prefetch(state)
 
         assertTrue(delegate.renderedViewportRects.isEmpty())
-        assertTrue(renderer.prefetchAdmissionRejectedCountForTest() > 0L)
         assertEquals(0, renderer.lastPrefetchSliceResultForTest()?.renderedCount)
+        assertEquals(HistoryPrefetchPriority.ZoomOutNearCoverage, renderer.lastPrefetchPriorityForTest())
+        assertTrue(renderer.lastPrefetchSliceResultForTest()?.blockedByCacheProtection == true)
+        assertEquals(0, renderer.cacheTierSummaryForTest()[TiledInkHistoryRenderer.HistoryPrefetchTier.DirectionalHigh.label] ?: 0)
     }
 
     @Test
