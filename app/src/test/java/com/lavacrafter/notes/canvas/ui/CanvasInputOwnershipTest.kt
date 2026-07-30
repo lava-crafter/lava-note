@@ -18,6 +18,15 @@ class CanvasInputOwnershipTest {
     }
 
     @Test
+    fun palmTouchCannotOwnFastScrollOrMath() {
+        assertEquals(CanvasInputOwner.Palm, canvasInputOwnerForDown(false, true, true, mathOwnsDown = true, isPalmLikeTouch = true))
+        val ownership = CanvasInputOwnership()
+        assertEquals(CanvasInputOwner.FastScroll, ownership.route(CanvasPointerAction.Down, 1, false, true, true))
+        assertEquals(CanvasInputOwner.Palm, ownership.route(CanvasPointerAction.Move, 1, isPalmLikeTouch = true))
+        assertEquals(CanvasInputOwner.Palm, ownership.route(CanvasPointerAction.Up, 1))
+    }
+
+    @Test
     fun mathOwnershipIsBelowStylusAndFastScrollAndPersists() {
         assertEquals(CanvasInputOwner.Ink, canvasInputOwnerForDown(true, false, false, mathOwnsDown = true))
         assertEquals(CanvasInputOwner.FastScroll, canvasInputOwnerForDown(false, true, true, mathOwnsDown = true))

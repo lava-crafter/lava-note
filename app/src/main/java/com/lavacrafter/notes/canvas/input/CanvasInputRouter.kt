@@ -21,9 +21,7 @@ import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.SelectionBounds
 import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.SelectionTransform
-import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.selection.SelectionSessionController
-import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.data.ImageObjectData
 
 internal data class CanvasSelectionOverlayInput(
@@ -54,24 +52,14 @@ internal data class CanvasSelectionOverlayInput(
 )
 
 internal class CanvasInputRouter(
-    private val state: CanvasUiState,
     private val selectionSessionController: SelectionSessionController,
 ) {
-    private val touchNavigationHandler = TouchNavigationHandler(state)
     private val lassoInputHandler = LassoInputHandler(selectionSessionController)
 
     fun isStylusLikeToolType(toolType: Int): Boolean {
         return toolType == MotionEvent.TOOL_TYPE_STYLUS ||
             toolType == MotionEvent.TOOL_TYPE_ERASER ||
             toolType == MotionEvent.TOOL_TYPE_MOUSE
-    }
-
-    fun touchNavigationPoints(event: MotionEvent, excludeActionIndex: Boolean = false): List<Offset> {
-        return touchNavigationHandler.touchNavigationPoints(event, excludeActionIndex)
-    }
-
-    fun updateTouchNavigationTracking(points: List<Offset>) {
-        touchNavigationHandler.updateTouchNavigationTracking(points)
     }
 
     fun isAllowedLassoInput(
@@ -241,25 +229,4 @@ internal class CanvasInputRouter(
         )
     }
 
-    fun applyTouchNavigationGesture(
-        event: MotionEvent,
-        currentViewportPosition: PreciseViewportPosition,
-        minCanvasScale: Float,
-        viewportWidth: Float,
-        viewportHeight: Float,
-        normalizeViewportOffsets: (Float, Float, Float, Float, Float) -> Offset,
-        normalizeViewportPosition: (Double, Double, Float, Float, Float) -> PreciseViewportPosition,
-        applyViewportPosition: (PreciseViewportPosition) -> Unit,
-    ): Boolean {
-        return touchNavigationHandler.applyTouchNavigationGesture(
-            event = event,
-            currentViewportPosition = currentViewportPosition,
-            minCanvasScale = minCanvasScale,
-            viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight,
-            normalizeViewportOffsets = normalizeViewportOffsets,
-            normalizeViewportPosition = normalizeViewportPosition,
-            applyViewportPosition = applyViewportPosition,
-        )
-    }
 }

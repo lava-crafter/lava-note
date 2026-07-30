@@ -277,7 +277,7 @@ internal fun rememberCanvasSession(
         )
     }
     val canvasInputRouter = remember(noteId, canvasUiState, selectionSessionController) {
-        CanvasInputRouter(canvasUiState, selectionSessionController)
+        CanvasInputRouter(selectionSessionController)
     }
     val pdfExportController = remember(noteId, scope, noteDao, notePdfExporter, viewportController, canvasConfig, noteContentFileStore, persistenceController) {
         CanvasPdfExportController(
