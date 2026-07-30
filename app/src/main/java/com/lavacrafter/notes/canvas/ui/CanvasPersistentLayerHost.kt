@@ -50,6 +50,7 @@ internal class CanvasPersistentLayerHost(
     private var pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
     private val historyParticipant: CanvasRenderParticipant = HistoryRenderParticipant(
         onEvent = ::applyHistoryRenderContext,
+        onCoveragePlanRequested = historyView::requestHistoryCoveragePlanFromCoordinator,
         onTrimMemory = historyView::trimMemory,
     )
     private val pdfParticipant: CanvasRenderParticipant = PdfRenderParticipant(

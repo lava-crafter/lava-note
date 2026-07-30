@@ -59,6 +59,8 @@ import com.lavacrafter.notes.ink.pdf.PdfSnapshotUiUpdatePolicy
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionTracker
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot
 import com.lavacrafter.notes.canvas.render.CanvasRenderContext
+import com.lavacrafter.notes.canvas.render.CanvasRenderEvent
+import com.lavacrafter.notes.canvas.render.CanvasRenderUiUpdate
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionState
 import com.lavacrafter.notes.canvas.render.PdfRenderParticipant
@@ -203,7 +205,7 @@ class HistoryCanvasView : View {
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
     private var historyCoverageAnchor: HistoryCoverageAnchor? = null
     private var nextHistoryCoverageAnchorGeneration: Long = 0L
-    private var lastZoomSafetyPrefetchSignature: String? = null
+    private var lastHistoryCoveragePrefetchSignature: String? = null
     private val idleHistoryPrefetchScaleQueue = ArrayDeque<Float>()
     private var idleHistoryPrefetchBaseState: InkHistoryRenderState? = null
     private var applyingRenderInputs: Boolean = false
@@ -811,7 +813,7 @@ class HistoryCanvasView : View {
         this.isInteracting = interacting
         if (interacting) {
             forceViewportCatchUpAfterInteraction = false
-            lastZoomSafetyPrefetchSignature = null
+            lastHistoryCoveragePrefetchSignature = null
             settledPrefetchMotionHint = HistoryViewportMotion.Unreliable
             settledPrefetchMotionGeneration = Long.MIN_VALUE
             lastViewportTransformUpdateUptimeMs = SystemClock.uptimeMillis()
@@ -1249,13 +1251,6 @@ class HistoryCanvasView : View {
         ) {
             forceViewportCatchUpAfterInteraction = false
         }
-        scheduleHistoryCoveragePrefetchAfterExactCoverage(
-            state = historyRenderState,
-            diagnostics = diagnostics,
-            effectiveInteracting = effectiveInteracting,
-            pdfZoomingOutActive = pdfZoomingOutActive,
-            viewportScaleUnsettled = viewportScaleUnsettled,
-        )
         drawHistoryDebugOverlay(
             canvas = canvas,
             interacting = effectiveInteracting,
@@ -1295,25 +1290,36 @@ class HistoryCanvasView : View {
         clearRect(canvas, 0f, 0f, width.toFloat(), height.toFloat())
     }
 
-    private fun scheduleHistoryCoveragePrefetchAfterExactCoverage(
-        state: InkHistoryRenderState,
-        diagnostics: HistoryTileFrameDiagnostics?,
-        effectiveInteracting: Boolean,
-        pdfZoomingOutActive: Boolean,
-        viewportScaleUnsettled: Boolean,
-    ) {
-        if (diagnostics == null || diagnostics.visibleExactMissTileCount != 0 ||
-            effectiveInteracting || isFastScrolling || pdfZoomingOutActive || viewportScaleUnsettled ||
-            isRealtimeInputActive() || !renderingActive
-        ) {
-            return
-        }
+    /**
+     * Called by [HistoryRenderParticipant] after a coordinator plan cycle. This deliberately
+     * creates coverage from settled input without waiting for onDraw diagnostics; renderer task
+     * priority still keeps visible exact work ahead of coverage work.
+     */
+    internal fun requestHistoryCoveragePlanFromCoordinator(
+        context: CanvasRenderContext,
+        @Suppress("UNUSED_PARAMETER") event: CanvasRenderEvent,
+    ): CanvasRenderUiUpdate {
+        if (!context.renderingActive || !renderingActive) return CanvasRenderUiUpdate()
+        val state = snapshotRenderState() ?: return CanvasRenderUiUpdate()
         val prefetchEnvironment = resolveHistoryPrefetchEnvironment()
-        val signature = "${state.viewportGeneration}:${state.contentRevision}:${state.renderScaleBucket?.toBits()}:" +
-            "${state.minimumReachableViewportScale.toBits()}:${state.viewportRect}:$prefetchEnvironment"
-        if (lastZoomSafetyPrefetchSignature == signature) return
-        lastZoomSafetyPrefetchSignature = signature
-        logDebug("historyPrefetch: schedule history-coverage signature=$signature")
+        val triggerPlan = HistoryCoverageTriggerPolicy.resolve(
+            motion = context.motion,
+            renderingActive = context.renderingActive,
+            environment = prefetchEnvironment,
+            deferCacheMisses = isRealtimeInputActive(),
+        )
+        if (triggerPlan.suspendParticipantCallbacks) {
+            // Gesture/runtime pauses stop pending View callbacks but retain renderer coverage.
+            suspendIdleHistoryPrefetchScheduling("coordinator-motion-${context.motion.state}")
+            return CanvasRenderUiUpdate()
+        }
+        if (!triggerPlan.scheduleCoreCoverage) return CanvasRenderUiUpdate()
+        val signature = "${state.historyCoverageAnchorGeneration}:${state.contentRevision}:" +
+            "${state.historyCoverageAnchorScale.toBits()}:${state.minimumReachableViewportScale.toBits()}:" +
+            "${state.historyCoverageAnchorViewportRect}:$prefetchEnvironment"
+        if (lastHistoryCoveragePrefetchSignature == signature) return CanvasRenderUiUpdate()
+        lastHistoryCoveragePrefetchSignature = signature
+        logDebug("historyPrefetch: schedule coordinator-coverage signature=$signature")
         prefetchHistoryCache(
             state = state.copy(
                 viewportMotion = resolveHistoryPrefetchMotion(),
@@ -1322,6 +1328,7 @@ class HistoryCanvasView : View {
             ),
             renderScaleBuckets = listOf(state.renderScaleBucket ?: viewportTransform.safeScale),
         )
+        return CanvasRenderUiUpdate()
     }
 
     private fun clearBeforeHistoryRender(canvas: android.graphics.Canvas, state: InkHistoryRenderState) {

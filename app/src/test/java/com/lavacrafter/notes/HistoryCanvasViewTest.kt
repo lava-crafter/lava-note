@@ -23,6 +23,12 @@ import com.lavacrafter.notes.ink.pdf.PdfRenderRequestClass
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotCachedEvent
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.isSpeculative
+import com.lavacrafter.notes.canvas.render.CanvasRenderContext
+import com.lavacrafter.notes.canvas.render.CanvasRenderEvent
+import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
+import com.lavacrafter.notes.canvas.render.CanvasViewportMotionState
+import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
+import com.lavacrafter.notes.canvas.scene.CanvasSceneInput
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.CanvasConfig
@@ -984,8 +990,8 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun exactCoverageSchedulesOneImmediateZoomSafetyPrefetch() {
-        val historyRenderer = RecordingPrefetchHistoryRenderer(reportExactCoverage = true)
+    fun stableAnchorSchedulesCoverageWithoutOnDrawExactGate() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
         val drawingData = DrawingData().apply {
             strokes += testStroke(id = 72, bounds = RectF(0f, 0f, 10f, 10f))
@@ -997,49 +1003,80 @@ class HistoryCanvasViewTest {
         setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", settledAt)
         setPrivateLong(view, "lastViewportSettledUptimeMs", settledAt)
 
-        invokePrivate(
-            view,
-            "onDraw",
-            Canvas::class.java,
-            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
-        )
-        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
-
-        assertEquals(1, historyRenderer.prefetchStates.size)
-
-        invokePrivate(
-            view,
-            "onDraw",
-            Canvas::class.java,
-            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
-        )
+        val context = coordinatorRenderContext()
+        view.applyCanvasRenderContext(context)
+        view.requestHistoryCoveragePlanFromCoordinator(context, CanvasRenderEvent.ViewportChanged(context.sceneSnapshot))
         runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
 
         assertEquals(1, historyRenderer.prefetchStates.size)
     }
 
     @Test
-    fun minimumScaleChangeReschedulesCoveragePrefetch() {
-        val historyRenderer = RecordingPrefetchHistoryRenderer(reportExactCoverage = true)
+    fun visibleExactMissDoesNotPreventCoverageSessionCreation() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer()
         val view = testHistoryCanvasView(historyRenderer = historyRenderer)
         val drawingData = DrawingData().apply {
             strokes += testStroke(id = 73, bounds = RectF(0f, 0f, 10f, 10f))
         }
+        view.applyRenderInputs(renderInputs(drawingData))
+        view.layout(0, 0, 100, 100)
+        markViewportSettled(view)
+        val context = coordinatorRenderContext()
+        view.applyCanvasRenderContext(context)
+
+        view.requestHistoryCoveragePlanFromCoordinator(context, CanvasRenderEvent.ViewportChanged(context.sceneSnapshot))
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertEquals(1, historyRenderer.prefetchStates.size)
+    }
+
+    @Test
+    fun minimumScaleChangeSchedulesExactlyOneReplacementPlan() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        val drawingData = DrawingData().apply {
+            strokes += testStroke(id = 74, bounds = RectF(0f, 0f, 10f, 10f))
+        }
         view.applyRenderInputs(renderInputs(drawingData).copy(minimumReachableViewportScale = 0.5f))
         view.layout(0, 0, 100, 100)
-        val settledAt = SystemClock.uptimeMillis() - 1_000L
-        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", settledAt)
-        setPrivateLong(view, "lastViewportSettledUptimeMs", settledAt)
-        val canvas = Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))
+        markViewportSettled(view)
+        val context = coordinatorRenderContext()
+        view.applyCanvasRenderContext(context)
 
-        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+        view.requestHistoryCoveragePlanFromCoordinator(context, CanvasRenderEvent.ViewportChanged(context.sceneSnapshot))
         runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
         view.applyRenderInputs(renderInputs(drawingData).copy(minimumReachableViewportScale = 0.28f))
-        invokePrivate(view, "onDraw", Canvas::class.java, canvas)
+        view.requestHistoryCoveragePlanFromCoordinator(context, CanvasRenderEvent.ViewportChanged(context.sceneSnapshot))
         runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
 
         assertEquals(2, historyRenderer.prefetchStates.size)
         assertEquals(0.28f, historyRenderer.prefetchStates.last().minimumReachableViewportScale, 0f)
+    }
+
+    @Test
+    fun onDrawDoesNotCreateDuplicateCoverageSchedule() {
+        val historyRenderer = RecordingPrefetchHistoryRenderer()
+        val view = testHistoryCanvasView(historyRenderer = historyRenderer)
+        val drawingData = DrawingData().apply {
+            strokes += testStroke(id = 75, bounds = RectF(0f, 0f, 10f, 10f))
+        }
+        view.applyRenderInputs(renderInputs(drawingData))
+        view.layout(0, 0, 100, 100)
+        markViewportSettled(view)
+        val context = coordinatorRenderContext()
+        view.applyCanvasRenderContext(context)
+
+        view.requestHistoryCoveragePlanFromCoordinator(context, CanvasRenderEvent.ViewportChanged(context.sceneSnapshot))
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+        invokePrivate(
+            view,
+            "onDraw",
+            Canvas::class.java,
+            Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)),
+        )
+        runPrivateRunnable(view, "idleHistoryPrefetchRunnable")
+
+        assertEquals(1, historyRenderer.prefetchStates.size)
     }
 
     @Test
@@ -1265,6 +1302,40 @@ class HistoryCanvasViewTest {
             pageContents = emptyList(),
             noteContentFileStore = null,
         )
+    }
+
+    private fun coordinatorRenderContext(): CanvasRenderContext {
+        val scene = CanvasSceneCoordinator().snapshot(
+            CanvasSceneInput(
+                noteId = 1L,
+                branchId = "main",
+                drawingData = DrawingData(),
+                layoutRevision = 0L,
+                canvasConfig = CanvasConfig(),
+                canvasDimensions = null,
+                pageLayout = null,
+                pageGapPx = 0f,
+                pageContents = emptyList(),
+                imageObjects = emptyList(),
+                mathWidgets = emptyList(),
+                noteContentFileStore = null,
+                viewportTransform = CanvasViewportTransform(1f, 0f, 0f),
+                viewportRect = RectF(0f, 0f, 100f, 100f),
+                isInteracting = false,
+            ),
+        )
+        val motion = CanvasViewportMotionSnapshot(
+            state = CanvasViewportMotionState.Settled,
+            stableViewportRect = RectF(0f, 0f, 100f, 100f),
+            currentViewportRect = RectF(0f, 0f, 100f, 100f),
+            stableScale = 1f,
+            liveScale = 1f,
+            screenfulDistance = 0f,
+            documentVelocityX = 0f,
+            documentVelocityY = 0f,
+            anchorGeneration = 1L,
+        )
+        return CanvasRenderContext(scene, motion, motion.anchorGeneration, true, 1L)
     }
 
     private fun testHistoryCanvasView(historyRenderer: InkHistoryRenderer = FakeHistoryRenderer()): HistoryCanvasView {

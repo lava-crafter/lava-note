@@ -32,6 +32,33 @@ class HistoryRenderParticipantTest {
         assertEquals(historyMotion, pdfMotion)
     }
 
+    @Test
+    fun stableCoverageScheduleIsCoalesced() {
+        var coverageRequests = 0
+        val motion = CanvasViewportMotionTracker().resolve(
+            CanvasViewportMotionInput(RectF(0f, 0f, 100f, 100f), 1f, 1f, false, false, false, false),
+        )
+        val context = CanvasRenderContext(testScene(), motion, motion.anchorGeneration, true, 1L)
+        val participant = HistoryRenderParticipant(
+            onCoveragePlanRequested = { _, _ ->
+                coverageRequests += 1
+                CanvasRenderUiUpdate()
+            },
+        )
+
+        participant.onRenderEvent(
+            context,
+            CanvasRenderEvent.Batch(
+                listOf(
+                    CanvasRenderEvent.ScenePublished(context.sceneSnapshot),
+                    CanvasRenderEvent.ViewportChanged(context.sceneSnapshot),
+                ),
+            ),
+        )
+
+        assertEquals(1, coverageRequests)
+    }
+
     private fun testScene() = CanvasSceneCoordinator().snapshot(
         CanvasSceneInput(
             noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,
