@@ -3,10 +3,12 @@ package com.lavacrafter.notes.library
 import androidx.room.Room
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.AssetCopyMode
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -14,6 +16,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -249,4 +252,209 @@ class LibraryRepositoryTest {
 
         assertEquals(targetParentId, database.noteDao().getFolderById(leafId)?.parentId)
     }
+
+    @Test
+    fun duplicateFolderCopiesSubtreeActiveNotesAndIndependentMutableState() = runBlocking {
+        val outsideParentId = database.noteDao().insertFolder(FolderEntity(name = "Outside"))
+        val sourceRootName = "😀".repeat(30)
+        val sourceRootId = database.noteDao().insertFolder(
+            FolderEntity(
+                name = sourceRootName,
+                parentId = outsideParentId,
+                iconName = "school",
+                iconColor = "#123456",
+            )
+        )
+        val sourceChildId = database.noteDao().insertFolder(
+            FolderEntity(
+                name = "Child",
+                parentId = sourceRootId,
+                iconName = "palette",
+                iconColor = "#654321",
+            )
+        )
+        database.noteDao().insertFolder(
+            FolderEntity(name = "Grandchild", parentId = sourceChildId)
+        )
+
+        val rootNoteId = repository.createNote("Root note", sourceRootId)
+        val childNoteId = repository.createNote("Child note", sourceChildId)
+        val trashedNoteId = repository.createNote("Trashed note", sourceChildId)
+        repository.deleteNote(requireNotNull(database.noteDao().getNoteById(trashedNoteId)))
+        repository.createNote("Outside note", outsideParentId)
+
+        val previewBytes = byteArrayOf(9, 7, 5, 3)
+        fileStore.previewFile(rootNoteId).writeBytes(previewBytes)
+        fileStore.branchSnapshotFile(rootNoteId, DEFAULT_NOTE_BRANCH_ID).writeText("source-state")
+        File(fileStore.ensurePdfAssetsDir(rootNoteId), "document.pdf").writeText("pdf")
+        File(fileStore.ensureImageAssetsDir(childNoteId), "image.png").writeText("image")
+
+        val copiedImmutableAssets = mutableListOf<String>()
+        val copyingStore = NoteContentFileStore(
+            context = context,
+            notesRootOverride = notesRoot,
+            immutableAssetCopier = { source, target ->
+                copiedImmutableAssets += source.relativeTo(notesRoot).invariantSeparatorsPath
+                target.parentFile?.mkdirs()
+                source.copyTo(target, overwrite = false)
+                AssetCopyMode.COPY
+            },
+        )
+        val copyingRepository = LibraryRepository(
+            noteDao = database.noteDao(),
+            contentFileStore = copyingStore,
+            appPreferences = AppPreferences(context),
+        )
+
+        val duplicatedRootId = requireNotNull(copyingRepository.duplicateFolder(sourceRootId))
+
+        val folders = database.noteDao().getAllFoldersSnapshot()
+        val duplicatedRoot = requireNotNull(database.noteDao().getFolderById(duplicatedRootId))
+        assertEquals("😀".repeat(23) + " (Copy)", duplicatedRoot.name)
+        assertEquals(outsideParentId, duplicatedRoot.parentId)
+        assertEquals("school", duplicatedRoot.iconName)
+        assertEquals("#123456", duplicatedRoot.iconColor)
+
+        val duplicatedChild = folders.single {
+            it.parentId == duplicatedRootId && it.name == "Child"
+        }
+        assertEquals("palette", duplicatedChild.iconName)
+        assertEquals("#654321", duplicatedChild.iconColor)
+        val duplicatedGrandchild = folders.single {
+            it.parentId == duplicatedChild.id && it.name == "Grandchild"
+        }
+
+        val duplicatedFolderIds = setOf(
+            duplicatedRootId,
+            duplicatedChild.id,
+            duplicatedGrandchild.id,
+        )
+        val allNotes = database.noteDao().getAllNotesSnapshot()
+        val duplicatedNotes = allNotes.filter { it.folderId in duplicatedFolderIds }
+        assertEquals(2, duplicatedNotes.size)
+        val duplicatedRootNote = duplicatedNotes.single { it.title == "Root note" }
+        val duplicatedChildNote = duplicatedNotes.single { it.title == "Child note" }
+        assertEquals(duplicatedRootId, duplicatedRootNote.folderId)
+        assertEquals(duplicatedChild.id, duplicatedChildNote.folderId)
+        assertEquals(null, duplicatedRootNote.deletedAt)
+        assertEquals(
+            copyingStore.previewFile(duplicatedRootNote.id).absolutePath,
+            duplicatedRootNote.previewPath,
+        )
+        assertArrayEquals(previewBytes, copyingStore.previewFile(duplicatedRootNote.id).readBytes())
+        assertEquals(
+            "source-state",
+            copyingStore.branchSnapshotFile(duplicatedRootNote.id, DEFAULT_NOTE_BRANCH_ID).readText(),
+        )
+
+        copyingStore.branchSnapshotFile(duplicatedRootNote.id, DEFAULT_NOTE_BRANCH_ID)
+            .writeText("target-only-change")
+        assertEquals(
+            "source-state",
+            fileStore.branchSnapshotFile(rootNoteId, DEFAULT_NOTE_BRANCH_ID).readText(),
+        )
+        assertEquals(
+            "pdf",
+            File(copyingStore.pdfAssetsDir(duplicatedRootNote.id), "document.pdf").readText(),
+        )
+        assertEquals(
+            "image",
+            File(copyingStore.imageAssetsDir(duplicatedChildNote.id), "image.png").readText(),
+        )
+        assertEquals(
+            setOf(
+                "$rootNoteId/pdf/document.pdf",
+                "$childNoteId/images/image.png",
+            ),
+            copiedImmutableAssets.toSet(),
+        )
+        assertEquals(1, allNotes.count { it.title == "Trashed note" })
+    }
+
+    @Test
+    fun duplicateFolderRollsBackFoldersNotesAndFilesWhenALaterNoteCopyFails() = runBlocking {
+        val sourceRootId = database.noteDao().insertFolder(FolderEntity(name = "Source"))
+        val sourceChildId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = sourceRootId)
+        )
+        val firstNoteId = repository.createNote("First", sourceRootId)
+        val failingNoteId = repository.createNote("Second", sourceChildId)
+        File(fileStore.ensurePdfAssetsDir(failingNoteId), "failure.pdf").writeText("pdf")
+
+        val foldersBefore = database.noteDao().getAllFoldersSnapshot()
+        val notesBefore = database.noteDao().getAllNotesSnapshot()
+        val noteDirectoriesBefore = notesRoot.noteDirectoryIds()
+        val failingStore = NoteContentFileStore(
+            context = context,
+            notesRootOverride = notesRoot,
+            immutableAssetCopier = { _, _ -> throw IOException("copy failed") },
+        )
+        val failingRepository = LibraryRepository(
+            noteDao = database.noteDao(),
+            contentFileStore = failingStore,
+            appPreferences = AppPreferences(context),
+        )
+
+        var failure: IOException? = null
+        try {
+            failingRepository.duplicateFolder(sourceRootId)
+        } catch (caught: IOException) {
+            failure = caught
+        }
+
+        assertNotNull(failure)
+        assertEquals(foldersBefore, database.noteDao().getAllFoldersSnapshot())
+        assertEquals(notesBefore, database.noteDao().getAllNotesSnapshot())
+        assertEquals(noteDirectoriesBefore, notesRoot.noteDirectoryIds())
+        assertTrue(fileStore.noteDir(firstNoteId).isDirectory)
+        assertTrue(fileStore.noteDir(failingNoteId).isDirectory)
+    }
+
+    @Test
+    fun duplicateNoteRemovesPartialDatabaseAndFilesWhenCopyFails() = runBlocking {
+        val sourceId = repository.createNote("Source", folderId = null)
+        File(fileStore.ensurePdfAssetsDir(sourceId), "failure.pdf").writeText("pdf")
+        val source = requireNotNull(database.noteDao().getNoteById(sourceId))
+        val failingStore = NoteContentFileStore(
+            context = context,
+            notesRootOverride = notesRoot,
+            immutableAssetCopier = { _, _ -> throw IOException("copy failed") },
+        )
+        val failingRepository = LibraryRepository(
+            noteDao = database.noteDao(),
+            contentFileStore = failingStore,
+            appPreferences = AppPreferences(context),
+        )
+
+        var failure: IOException? = null
+        try {
+            failingRepository.duplicateNote(source)
+        } catch (caught: IOException) {
+            failure = caught
+        }
+
+        assertNotNull(failure)
+        assertEquals(listOf(source), database.noteDao().getAllNotesSnapshot())
+        assertEquals(setOf(sourceId), notesRoot.noteDirectoryIds())
+    }
+
+    @Test
+    fun duplicateFolderReturnsNullForMissingSourceWithoutChangingData() = runBlocking {
+        val foldersBefore = database.noteDao().getAllFoldersSnapshot()
+        val notesBefore = database.noteDao().getAllNotesSnapshot()
+
+        val duplicatedId = repository.duplicateFolder(999_999L)
+
+        assertEquals(null, duplicatedId)
+        assertEquals(foldersBefore, database.noteDao().getAllFoldersSnapshot())
+        assertEquals(notesBefore, database.noteDao().getAllNotesSnapshot())
+    }
+
+    private fun File.noteDirectoryIds(): Set<Long> {
+        return listFiles().orEmpty()
+            .filter(File::isDirectory)
+            .mapNotNull { directory -> directory.name.toLongOrNull() }
+            .toSet()
+    }
+
 }

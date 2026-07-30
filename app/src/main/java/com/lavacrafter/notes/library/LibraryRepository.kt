@@ -11,8 +11,10 @@ import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageSizeData
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -83,6 +85,70 @@ class LibraryRepository(
         if (folder.parentId == targetParentId) return
         if (hierarchy.wouldExceedDepthLimit(folderId, targetParentId, MAX_FOLDER_DEPTH)) return
         noteDao.updateFolder(folder.copy(parentId = targetParentId))
+    }
+
+    suspend fun duplicateFolder(folderId: Long): Long? {
+        val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
+        val sourceFolders = hierarchy.subtree(folderId)
+        if (sourceFolders.isEmpty()) return null
+
+        val sourceRoot = sourceFolders.first()
+        val sourceFolderIds = sourceFolders.map(FolderEntity::id)
+        val sourceNotes = noteDao.getActiveNotesInFolders(sourceFolderIds)
+        val targetFolderIdsBySource = linkedMapOf<Long, Long>()
+        val createdFolderIds = mutableListOf<Long>()
+        val createdNoteIds = mutableListOf<Long>()
+
+        try {
+            sourceFolders.forEach { sourceFolder ->
+                val targetParentId = if (sourceFolder.id == sourceRoot.id) {
+                    sourceRoot.parentId
+                } else {
+                    targetFolderIdsBySource[sourceFolder.parentId]
+                        ?: error("Missing duplicated parent for folder ${sourceFolder.id}")
+                }
+                val targetFolderId = noteDao.insertFolder(
+                    sourceFolder.copy(
+                        id = 0,
+                        name = if (sourceFolder.id == sourceRoot.id) {
+                            sourceRoot.name.folderCopyName()
+                        } else {
+                            sourceFolder.name
+                        },
+                        parentId = targetParentId,
+                    )
+                )
+                targetFolderIdsBySource[sourceFolder.id] = targetFolderId
+                createdFolderIds += targetFolderId
+            }
+
+            sourceNotes.forEach { sourceNote ->
+                val targetFolderId = sourceNote.folderId?.let(targetFolderIdsBySource::get)
+                    ?: error("Missing duplicated folder for note ${sourceNote.id}")
+                copyNote(
+                    note = sourceNote,
+                    targetFolderId = targetFolderId,
+                    title = sourceNote.title,
+                    onTargetCreated = createdNoteIds::add,
+                )
+            }
+
+            return targetFolderIdsBySource[sourceRoot.id]
+        } catch (cancellation: CancellationException) {
+            attachRollbackFailure(
+                originalFailure = cancellation,
+                createdNoteIds = createdNoteIds,
+                createdFolderIds = createdFolderIds,
+            )
+            throw cancellation
+        } catch (failure: Exception) {
+            attachRollbackFailure(
+                originalFailure = failure,
+                createdNoteIds = createdNoteIds,
+                createdFolderIds = createdFolderIds,
+            )
+            throw failure
+        }
     }
 
     suspend fun deleteFolder(folder: FolderEntity) {
@@ -161,7 +227,12 @@ class LibraryRepository(
 
     suspend fun noteTitle(noteId: Long): String? = noteDao.getNoteById(noteId)?.title
 
-    private suspend fun copyNote(note: NoteEntity, targetFolderId: Long?, title: String) {
+    private suspend fun copyNote(
+        note: NoteEntity,
+        targetFolderId: Long?,
+        title: String,
+        onTargetCreated: (Long) -> Unit = {},
+    ): Long {
         val draftNote = note.copy(
             id = 0,
             title = title,
@@ -174,18 +245,95 @@ class LibraryRepository(
             canvasPageHeight = note.canvasPageHeight ?: note.canvasHeight,
         )
         val newId = noteDao.insertNote(draftNote)
-        val previewPath = withContext(ioDispatcher) {
-            contentFileStore.copyNoteFiles(note.id, newId)
-            contentFileStore.previewFile(newId).takeIf { it.exists() }?.absolutePath
-        }
-        noteDao.getNoteById(newId)?.let { insertedNote ->
+        try {
+            onTargetCreated(newId)
+            val previewPath = withContext(ioDispatcher) {
+                contentFileStore.copyNoteFiles(note.id, newId)
+                contentFileStore.previewFile(newId).takeIf { it.exists() }?.absolutePath
+            }
+            val insertedNote = requireNotNull(noteDao.getNoteById(newId)) {
+                "Inserted note $newId disappeared before its copy completed."
+            }
             noteDao.updateNote(insertedNote.copy(previewPath = previewPath))
+            return newId
+        } catch (cancellation: CancellationException) {
+            attachRollbackFailure(cancellation, listOf(newId), emptyList())
+            throw cancellation
+        } catch (failure: Exception) {
+            attachRollbackFailure(failure, listOf(newId), emptyList())
+            throw failure
         }
+    }
+
+    private suspend fun attachRollbackFailure(
+        originalFailure: Throwable,
+        createdNoteIds: List<Long>,
+        createdFolderIds: List<Long>,
+    ) {
+        runCatching {
+            rollbackCopiedLibraryItems(createdNoteIds, createdFolderIds)
+        }.exceptionOrNull()?.let(originalFailure::addSuppressed)
+    }
+
+    private suspend fun rollbackCopiedLibraryItems(
+        createdNoteIds: List<Long>,
+        createdFolderIds: List<Long>,
+    ) = withContext(NonCancellable) {
+        var cleanupFailure: Throwable? = null
+
+        fun recordFailure(failure: Throwable) {
+            cleanupFailure?.addSuppressed(failure) ?: run { cleanupFailure = failure }
+        }
+
+        suspend fun attempt(block: suspend () -> Unit) {
+            try {
+                block()
+            } catch (failure: Exception) {
+                recordFailure(failure)
+            }
+        }
+
+        if (createdNoteIds.isNotEmpty()) {
+            attempt { noteDao.deleteNotesByIds(createdNoteIds) }
+        }
+        if (createdFolderIds.isNotEmpty()) {
+            attempt { noteDao.deleteFoldersByIds(createdFolderIds.asReversed()) }
+        }
+        if (createdNoteIds.isNotEmpty()) {
+            withContext(ioDispatcher) {
+                createdNoteIds.asReversed().forEach { noteId ->
+                    try {
+                        contentFileStore.deleteNoteFiles(noteId)
+                    } catch (failure: Exception) {
+                        recordFailure(failure)
+                    }
+                    try {
+                        clearPdfOverviewCache(noteId)
+                    } catch (failure: Exception) {
+                        recordFailure(failure)
+                    }
+                }
+            }
+        }
+
+        cleanupFailure?.let { throw it }
     }
 
     private companion object {
         const val RECENT_FOLDER_ID = -1L
         const val TRASH_FOLDER_ID = -2L
+    }
+
+    private fun String.folderCopyName(): String {
+        val suffix = " (Copy)"
+        val availableCodePoints = MAX_FOLDER_NAME_CODE_POINTS - suffix.codePointCount(0, suffix.length)
+        val sourceCodePoints = codePointCount(0, length)
+        val prefix = if (sourceCodePoints <= availableCodePoints) {
+            this
+        } else {
+            substring(0, offsetByCodePoints(0, availableCodePoints)).trimEnd()
+        }
+        return prefix + suffix
     }
 
     private suspend fun folderDepth(parentId: Long?): Int {

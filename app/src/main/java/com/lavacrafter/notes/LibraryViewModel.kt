@@ -58,6 +58,10 @@ class LibraryViewModel(
         viewModelScope.launch { repository.moveFolder(folderId, targetParentId) }
     }
 
+    fun duplicateFolder(folderId: Long) {
+        viewModelScope.launch { repository.duplicateFolder(folderId) }
+    }
+
     fun deleteFolder(folder: FolderEntity) {
         viewModelScope.launch {
             repository.deleteFolder(folder)

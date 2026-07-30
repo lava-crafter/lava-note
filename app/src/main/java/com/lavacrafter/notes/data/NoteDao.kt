@@ -51,6 +51,9 @@ interface NoteDao {
     @Query("SELECT * FROM notes ORDER BY id ASC")
     suspend fun getAllNotesSnapshot(): List<NoteEntity>
 
+    @Query("SELECT * FROM notes WHERE deletedAt IS NULL AND folderId IN (:folderIds) ORDER BY id ASC")
+    suspend fun getActiveNotesInFolders(folderIds: List<Long>): List<NoteEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFolder(folder: FolderEntity): Long
 
@@ -60,11 +63,17 @@ interface NoteDao {
     @Delete
     suspend fun deleteFolder(folder: FolderEntity)
 
+    @Query("DELETE FROM folders WHERE id IN (:folderIds)")
+    suspend fun deleteFoldersByIds(folderIds: List<Long>)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNote(note: NoteEntity): Long
 
     @Delete
     suspend fun deleteNote(note: NoteEntity)
+
+    @Query("DELETE FROM notes WHERE id IN (:noteIds)")
+    suspend fun deleteNotesByIds(noteIds: List<Long>)
 
     @Update
     suspend fun updateNote(note: NoteEntity)
