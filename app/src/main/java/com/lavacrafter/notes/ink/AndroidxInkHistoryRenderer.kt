@@ -64,6 +64,10 @@ data class InkHistoryRenderState(
     /** Callers without a route-level limit cannot zoom out beyond their current viewport scale. */
     val minimumReachableViewportScale: Float = viewportTransform.safeScale,
     val viewportGeneration: Long = 0L,
+    /** Frozen geometry identity used for zoom-out coverage; it is independent of live viewport changes. */
+    val historyCoverageAnchorGeneration: Long = viewportGeneration,
+    val historyCoverageAnchorViewportRect: RectF? = viewportRect,
+    val historyCoverageAnchorScale: Float = stableRenderScale,
     val sceneGeneration: Long = 0L,
     val contentRevision: Long,
     val noteId: Long? = null,

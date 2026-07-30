@@ -47,6 +47,8 @@ import com.lavacrafter.notes.ink.HistoryTileQualityContract
 import com.lavacrafter.notes.ink.HistoryPrefetchEnvironment
 import com.lavacrafter.notes.ink.HistoryPrefetchInteractionHint
 import com.lavacrafter.notes.ink.HistoryPrefetchThermalLevel
+import com.lavacrafter.notes.ink.HistoryCoverageAnchor
+import com.lavacrafter.notes.ink.HistoryCoverageTriggerPolicy
 import com.lavacrafter.notes.ink.HistoryViewportMotion
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
@@ -58,6 +60,7 @@ import com.lavacrafter.notes.ink.pdf.PdfViewportMotionTracker
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot
 import com.lavacrafter.notes.canvas.render.CanvasRenderContext
 import com.lavacrafter.notes.canvas.render.CanvasViewportMotionSnapshot
+import com.lavacrafter.notes.canvas.render.CanvasViewportMotionState
 import com.lavacrafter.notes.canvas.render.PdfRenderParticipant
 import com.lavacrafter.notes.ink.maySkipCacheMissHistoryTiles
 import com.lavacrafter.notes.ink.resolveVisibleHistoryContentRects
@@ -198,6 +201,8 @@ class HistoryCanvasView : View {
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
+    private var historyCoverageAnchor: HistoryCoverageAnchor? = null
+    private var nextHistoryCoverageAnchorGeneration: Long = 0L
     private var lastZoomSafetyPrefetchSignature: String? = null
     private val idleHistoryPrefetchScaleQueue = ArrayDeque<Float>()
     private var idleHistoryPrefetchBaseState: InkHistoryRenderState? = null
@@ -880,6 +885,7 @@ class HistoryCanvasView : View {
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
         )
+        val coverageAnchor = resolveHistoryCoverageAnchor(viewportInteraction)
         return InkHistoryRenderState(
             drawingData = currentDrawingData,
             hiddenStrokeIds = hiddenStrokeIds.toSet(),
@@ -903,6 +909,9 @@ class HistoryCanvasView : View {
             isFastScrolling = isFastScrolling,
             stableRenderScale = this.renderScaleBucket,
             minimumReachableViewportScale = minimumReachableViewportScale,
+            historyCoverageAnchorGeneration = coverageAnchor?.generation ?: viewportGeneration,
+            historyCoverageAnchorViewportRect = coverageAnchor?.viewportRect?.let(::RectF) ?: viewportRect?.let(::RectF),
+            historyCoverageAnchorScale = coverageAnchor?.scale ?: this.renderScaleBucket,
             viewportGeneration = viewportGeneration,
             sceneGeneration = sceneGeneration,
             contentRevision = currentDrawingData.contentRevision,
@@ -1134,6 +1143,7 @@ class HistoryCanvasView : View {
             pdfZoomingOutActive = pdfZoomingOutActive,
             viewportScaleUnsettled = viewportScaleUnsettled,
         )
+        val coverageAnchor = resolveHistoryCoverageAnchor(viewportInteraction)
         val effectiveHistoryRenderScaleBucket = if (viewportInteraction == HistoryViewportInteraction.Zoom) {
             // Pinch zoom only reprojects snapshots from the last settled bucket. Pan may use its
             // independently bounded raster budget to fill newly visible tiles.
@@ -1180,6 +1190,9 @@ class HistoryCanvasView : View {
             isFastScrolling = isFastScrolling,
             stableRenderScale = renderScaleBucket,
             minimumReachableViewportScale = minimumReachableViewportScale,
+            historyCoverageAnchorGeneration = coverageAnchor?.generation ?: viewportGeneration,
+            historyCoverageAnchorViewportRect = coverageAnchor?.viewportRect?.let(::RectF) ?: viewportRect?.let(::RectF),
+            historyCoverageAnchorScale = coverageAnchor?.scale ?: renderScaleBucket,
             viewportGeneration = viewportGeneration,
             sceneGeneration = sceneGeneration,
             contentRevision = currentRevision,
@@ -1706,6 +1719,93 @@ class HistoryCanvasView : View {
         } else {
             (stableScale * HistoryTileQualityContract.EXACT_EFFECTIVE_DENSITY).coerceAtLeast(0.001f)
         }
+    }
+
+    /**
+     * Publishes history's coverage geometry only from a settled common-motion snapshot. During a
+     * zoom, the prior anchor remains intact even as the live viewport generation advances.
+     */
+    private fun resolveHistoryCoverageAnchor(
+        viewportInteraction: HistoryViewportInteraction,
+    ): HistoryCoverageAnchor? {
+        val motion = resolveHistoryCoverageMotion(viewportInteraction)
+        val triggerPlan = HistoryCoverageTriggerPolicy.resolve(
+            motion = motion,
+            renderingActive = renderingActive,
+            environment = resolveHistoryPrefetchEnvironment(),
+            deferCacheMisses = isRealtimeInputActive(),
+        )
+        if (!triggerPlan.updateStableAnchor) {
+            return historyCoverageAnchor
+        }
+        val anchorRect = motion.stableViewportRect ?: viewportRect ?: return historyCoverageAnchor
+        if (!anchorRect.isUsableCoverageRect()) {
+            return historyCoverageAnchor
+        }
+        val anchorScale = motion.stableScale.takeIf { it.isFinite() && it > 0f } ?: renderScaleBucket
+        val minimumScale = minimumReachableViewportScale.takeIf { it.isFinite() && it > 0f } ?: anchorScale
+        val reuseContextSignature = historyCoverageReuseContextSignature()
+        val existing = historyCoverageAnchor
+        if (existing != null &&
+            sameRectF(existing.viewportRect, anchorRect) &&
+            existing.scale == anchorScale &&
+            existing.minimumReachableScale == minimumScale &&
+            existing.reuseContextSignature == reuseContextSignature
+        ) {
+            return existing
+        }
+        return HistoryCoverageAnchor(
+            generation = ++nextHistoryCoverageAnchorGeneration,
+            viewportRect = RectF(anchorRect),
+            scale = anchorScale,
+            minimumReachableScale = minimumScale,
+            reuseContextSignature = reuseContextSignature,
+        ).also { historyCoverageAnchor = it }
+    }
+
+    /** Uses the phase-1 snapshot when hosted; standalone views only map existing local state. */
+    private fun resolveHistoryCoverageMotion(
+        viewportInteraction: HistoryViewportInteraction,
+    ): CanvasViewportMotionSnapshot {
+        sharedViewportMotion?.let { return it }
+        val existingAnchor = historyCoverageAnchor
+        val state = when {
+            isRealtimeInputActive() -> CanvasViewportMotionState.RealtimeInk
+            viewportInteraction == HistoryViewportInteraction.Zoom -> CanvasViewportMotionState.ZoomUnsettled
+            viewportInteraction == HistoryViewportInteraction.FastPanOrFling -> CanvasViewportMotionState.FarOrFastMove
+            viewportInteraction == HistoryViewportInteraction.Pan -> CanvasViewportMotionState.SmallMove
+            else -> CanvasViewportMotionState.Settled
+        }
+        return CanvasViewportMotionSnapshot(
+            state = state,
+            stableViewportRect = if (state == CanvasViewportMotionState.Settled) {
+                viewportRect?.let(::RectF)
+            } else {
+                existingAnchor?.viewportRect?.let(::RectF) ?: viewportRect?.let(::RectF)
+            },
+            currentViewportRect = viewportRect?.let(::RectF),
+            stableScale = if (state == CanvasViewportMotionState.Settled) {
+                renderScaleBucket
+            } else {
+                existingAnchor?.scale ?: renderScaleBucket
+            },
+            liveScale = viewportTransform.safeScale,
+            screenfulDistance = 0f,
+            documentVelocityX = smoothedViewportVelocityX,
+            documentVelocityY = smoothedViewportVelocityY,
+            anchorGeneration = existingAnchor?.generation ?: 0L,
+        )
+    }
+
+    private fun historyCoverageReuseContextSignature(): String {
+        // CanvasScene generation also advances for an ink append. Geometry-affecting layout and
+        // reuse inputs are represented directly so a content-only publication retains coverage.
+        return "$noteId:$activeBranchId:${pageLayout?.renderSignature}:$canvasDimensions"
+    }
+
+    private fun RectF.isUsableCoverageRect(): Boolean {
+        return left.isFinite() && top.isFinite() && right.isFinite() && bottom.isFinite() &&
+            width() > 0f && height() > 0f
     }
 
     /** Receives the session-wide motion value; it deliberately does not resample viewport movement. */

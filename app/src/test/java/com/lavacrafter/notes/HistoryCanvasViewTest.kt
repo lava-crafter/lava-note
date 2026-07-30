@@ -1141,6 +1141,112 @@ class HistoryCanvasViewTest {
         assertEquals(2f, view.snapshotRenderState()!!.minimumReachableViewportScale)
     }
 
+    @Test
+    fun sameSettledInputsDoNotAdvanceAnchorGeneration() {
+        val view = testHistoryCanvasView()
+        view.applyRenderInputs(renderInputs(DrawingData()))
+        markViewportSettled(view)
+
+        val initialAnchorGeneration = view.snapshotRenderState()!!.historyCoverageAnchorGeneration
+        val repeatedAnchorGeneration = view.snapshotRenderState()!!.historyCoverageAnchorGeneration
+
+        assertEquals(initialAnchorGeneration, repeatedAnchorGeneration)
+    }
+
+    @Test
+    fun liveZoomViewportGenerationDoesNotAdvanceCoverageAnchorGeneration() {
+        val view = testHistoryCanvasView()
+        val drawingData = DrawingData()
+        view.applyRenderInputs(renderInputs(drawingData))
+        markViewportSettled(view)
+        val initial = view.snapshotRenderState()!!
+
+        view.setInteracting(true)
+        view.applyRenderInputs(
+            renderInputs(drawingData).copy(
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
+                viewportRect = RectF(-50f, -50f, 150f, 150f),
+            ),
+        )
+        val zoomState = view.snapshotRenderState()!!
+
+        assertTrue(zoomState.viewportGeneration > initial.viewportGeneration)
+        assertEquals(initial.historyCoverageAnchorGeneration, zoomState.historyCoverageAnchorGeneration)
+        assertEquals(initial.historyCoverageAnchorViewportRect, zoomState.historyCoverageAnchorViewportRect)
+        assertEquals(initial.historyCoverageAnchorScale, zoomState.historyCoverageAnchorScale, 0f)
+    }
+
+    @Test
+    fun settledViewportChangeAdvancesCoverageAnchorGeneration() {
+        val view = testHistoryCanvasView()
+        val drawingData = DrawingData()
+        view.applyRenderInputs(renderInputs(drawingData))
+        markViewportSettled(view)
+        val initialAnchorGeneration = view.snapshotRenderState()!!.historyCoverageAnchorGeneration
+
+        view.applyRenderInputs(renderInputs(drawingData).copy(viewportRect = RectF(100f, 0f, 200f, 100f)))
+        markViewportSettled(view)
+        val changed = view.snapshotRenderState()!!
+
+        assertEquals(initialAnchorGeneration + 1L, changed.historyCoverageAnchorGeneration)
+        assertEquals(RectF(100f, 0f, 200f, 100f), changed.historyCoverageAnchorViewportRect)
+    }
+
+    @Test
+    fun minimumReachableScaleChangeAdvancesCoverageAnchorGeneration() {
+        val view = testHistoryCanvasView()
+        val drawingData = DrawingData()
+        view.applyRenderInputs(renderInputs(drawingData))
+        markViewportSettled(view)
+        val initialAnchorGeneration = view.snapshotRenderState()!!.historyCoverageAnchorGeneration
+
+        view.applyRenderInputs(renderInputs(drawingData).copy(minimumReachableViewportScale = 0.5f))
+        val changed = view.snapshotRenderState()!!
+
+        assertEquals(initialAnchorGeneration + 1L, changed.historyCoverageAnchorGeneration)
+    }
+
+    @Test
+    fun snapshotRenderStateCarriesFrozenCoverageAnchorDuringZoom() {
+        val view = testHistoryCanvasView()
+        val drawingData = DrawingData()
+        view.applyRenderInputs(renderInputs(drawingData))
+        markViewportSettled(view)
+        val settled = view.snapshotRenderState()!!
+
+        view.setInteracting(true)
+        view.applyRenderInputs(
+            renderInputs(drawingData).copy(
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
+                viewportRect = RectF(-50f, -50f, 150f, 150f),
+            ),
+        )
+
+        val zoom = view.snapshotRenderState()!!
+        assertEquals(settled.historyCoverageAnchorGeneration, zoom.historyCoverageAnchorGeneration)
+        assertEquals(settled.historyCoverageAnchorViewportRect, zoom.historyCoverageAnchorViewportRect)
+        assertEquals(settled.historyCoverageAnchorScale, zoom.historyCoverageAnchorScale, 0f)
+    }
+
+    @Test
+    fun pureAppendDoesNotChangeCoverageGeometryAnchor() {
+        val view = testHistoryCanvasView()
+        val drawingData = DrawingData()
+        view.applyRenderInputs(renderInputs(drawingData))
+        markViewportSettled(view)
+        val initial = view.snapshotRenderState()!!
+
+        drawingData.strokes += testStroke(id = 91, bounds = RectF(10f, 10f, 20f, 20f))
+        view.applyRenderInputs(renderInputs(drawingData).copy(sceneGeneration = 2L))
+        val appended = view.snapshotRenderState()!!
+
+        assertTrue(appended.contentRevision > initial.contentRevision)
+        assertEquals(initial.historyCoverageAnchorGeneration, appended.historyCoverageAnchorGeneration)
+        assertEquals(initial.historyCoverageAnchorViewportRect, appended.historyCoverageAnchorViewportRect)
+    }
+
     private fun renderInputs(drawingData: DrawingData): HistoryCanvasRenderInputs {
         return HistoryCanvasRenderInputs(
             drawingData = drawingData,
@@ -1166,6 +1272,12 @@ class HistoryCanvasViewTest {
             context = RuntimeEnvironment.getApplication(),
             historyRenderer = historyRenderer,
         )
+    }
+
+    private fun markViewportSettled(view: HistoryCanvasView) {
+        val settledAt = SystemClock.uptimeMillis() - 1_000L
+        setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", settledAt)
+        setPrivateLong(view, "lastViewportSettledUptimeMs", settledAt)
     }
 
     private fun invokePrivate(target: Any, methodName: String) {
