@@ -64,8 +64,11 @@ class LibraryViewModel(
 
     fun deleteFolder(folder: FolderEntity) {
         viewModelScope.launch {
-            repository.deleteFolder(folder)
-            if (_selectedFolderId.value == folder.id) _selectedFolderId.value = null
+            val deletedFolderIds = repository.deleteFolderSubtree(folder.id)
+            _selectedFolderId.value = selectedFolderAfterDeletion(
+                selectedFolderId = _selectedFolderId.value,
+                deletedFolderIds = deletedFolderIds,
+            )
         }
     }
 
@@ -97,3 +100,8 @@ class LibraryViewModel(
         viewModelScope.launch { repository.copyNoteToFolder(note, targetFolderId) }
     }
 }
+
+internal fun selectedFolderAfterDeletion(
+    selectedFolderId: Long?,
+    deletedFolderIds: Set<Long>,
+): Long? = selectedFolderId?.takeUnless(deletedFolderIds::contains)

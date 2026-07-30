@@ -42,12 +42,6 @@ interface NoteDao {
     @Query("SELECT * FROM folders WHERE id = :id")
     suspend fun getFolderById(id: Long): FolderEntity?
 
-    @Query("UPDATE folders SET parentId = NULL WHERE parentId = :folderId")
-    suspend fun detachChildFolders(folderId: Long)
-
-    @Query("UPDATE notes SET folderId = NULL WHERE folderId = :folderId")
-    suspend fun detachNotesFromFolder(folderId: Long)
-
     @Query("SELECT * FROM notes ORDER BY id ASC")
     suspend fun getAllNotesSnapshot(): List<NoteEntity>
 
@@ -60,11 +54,29 @@ interface NoteDao {
     @Update
     suspend fun updateFolder(folder: FolderEntity)
 
-    @Delete
-    suspend fun deleteFolder(folder: FolderEntity)
-
     @Query("DELETE FROM folders WHERE id IN (:folderIds)")
     suspend fun deleteFoldersByIds(folderIds: List<Long>)
+
+    @Query(
+        """UPDATE notes
+           SET folderId = NULL,
+               deletedAt = COALESCE(deletedAt, :deletedAt)
+           WHERE folderId IN (:folderIds)"""
+    )
+    suspend fun moveNotesToTrashAndDetachFolders(
+        folderIds: List<Long>,
+        deletedAt: Long,
+    )
+
+    @Transaction
+    suspend fun moveNotesToTrashAndDeleteFolders(
+        folderIds: List<Long>,
+        deletedAt: Long,
+    ) {
+        if (folderIds.isEmpty()) return
+        moveNotesToTrashAndDetachFolders(folderIds, deletedAt)
+        deleteFoldersByIds(folderIds)
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNote(note: NoteEntity): Long

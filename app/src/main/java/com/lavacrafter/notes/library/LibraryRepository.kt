@@ -151,10 +151,17 @@ class LibraryRepository(
         }
     }
 
-    suspend fun deleteFolder(folder: FolderEntity) {
-        noteDao.detachChildFolders(folder.id)
-        noteDao.detachNotesFromFolder(folder.id)
-        noteDao.deleteFolder(folder)
+    suspend fun deleteFolderSubtree(folderId: Long): Set<Long> {
+        val folderIds = FolderHierarchy(noteDao.getAllFoldersSnapshot())
+            .subtree(folderId)
+            .map(FolderEntity::id)
+        if (folderIds.isEmpty()) return emptySet()
+
+        noteDao.moveNotesToTrashAndDeleteFolders(
+            folderIds = folderIds,
+            deletedAt = System.currentTimeMillis(),
+        )
+        return folderIds.toSet()
     }
 
     suspend fun createNote(title: String, folderId: Long?): Long {

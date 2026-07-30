@@ -450,6 +450,85 @@ class LibraryRepositoryTest {
         assertEquals(notesBefore, database.noteDao().getAllNotesSnapshot())
     }
 
+    @Test
+    fun deleteFolderSubtreeDeletesAllFoldersAndMovesActiveNotesToTrash() = runBlocking {
+        val outsideFolderId = database.noteDao().insertFolder(FolderEntity(name = "Outside"))
+        val rootId = database.noteDao().insertFolder(FolderEntity(name = "Root"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = rootId)
+        )
+        val grandchildId = database.noteDao().insertFolder(
+            FolderEntity(name = "Grandchild", parentId = childId)
+        )
+        val rootNoteId = repository.createNote("Root note", rootId)
+        val childNoteId = repository.createNote("Child note", childId)
+        val grandchildNoteId = repository.createNote("Grandchild note", grandchildId)
+        val outsideNoteId = repository.createNote("Outside note", outsideFolderId)
+        val deletedAtLowerBound = System.currentTimeMillis()
+
+        val deletedFolderIds = repository.deleteFolderSubtree(rootId)
+
+        val deletedAtUpperBound = System.currentTimeMillis()
+        assertEquals(setOf(rootId, childId, grandchildId), deletedFolderIds)
+        assertEquals(
+            listOf(outsideFolderId),
+            database.noteDao().getAllFoldersSnapshot().map(FolderEntity::id),
+        )
+        listOf(rootNoteId, childNoteId, grandchildNoteId).forEach { noteId ->
+            val trashed = requireNotNull(database.noteDao().getNoteById(noteId))
+            assertEquals(null, trashed.folderId)
+            assertTrue(requireNotNull(trashed.deletedAt) in deletedAtLowerBound..deletedAtUpperBound)
+            assertTrue(fileStore.noteDir(noteId).isDirectory)
+        }
+        val outside = requireNotNull(database.noteDao().getNoteById(outsideNoteId))
+        assertEquals(outsideFolderId, outside.folderId)
+        assertEquals(null, outside.deletedAt)
+        assertTrue(fileStore.noteDir(outsideNoteId).isDirectory)
+    }
+
+    @Test
+    fun deleteFolderSubtreePreservesExistingTrashTimestampAndFiles() = runBlocking {
+        val rootId = database.noteDao().insertFolder(FolderEntity(name = "Root"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = rootId)
+        )
+        val activeNoteId = repository.createNote("Active", rootId)
+        val alreadyTrashedNoteId = repository.createNote("Already trashed", childId)
+        repository.deleteNote(requireNotNull(database.noteDao().getNoteById(alreadyTrashedNoteId)))
+        val trashedBefore = requireNotNull(database.noteDao().getNoteById(alreadyTrashedNoteId))
+        val marker = File(fileStore.noteDir(alreadyTrashedNoteId), "keep-me").apply {
+            writeText("preserved")
+        }
+
+        repository.deleteFolderSubtree(rootId)
+
+        val activeAfter = requireNotNull(database.noteDao().getNoteById(activeNoteId))
+        assertEquals(null, activeAfter.folderId)
+        assertNotNull(activeAfter.deletedAt)
+        assertTrue(fileStore.noteDir(activeNoteId).isDirectory)
+
+        val trashedAfter = requireNotNull(database.noteDao().getNoteById(alreadyTrashedNoteId))
+        assertEquals(null, trashedAfter.folderId)
+        assertEquals(trashedBefore.deletedAt, trashedAfter.deletedAt)
+        assertEquals("preserved", marker.readText())
+        assertTrue(fileStore.noteDir(alreadyTrashedNoteId).isDirectory)
+    }
+
+    @Test
+    fun deleteFolderSubtreeReturnsEmptyForMissingFolderWithoutChangingData() = runBlocking {
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Existing"))
+        val noteId = repository.createNote("Existing note", folderId)
+        val foldersBefore = database.noteDao().getAllFoldersSnapshot()
+        val notesBefore = database.noteDao().getAllNotesSnapshot()
+
+        val deletedFolderIds = repository.deleteFolderSubtree(999_999L)
+
+        assertTrue(deletedFolderIds.isEmpty())
+        assertEquals(foldersBefore, database.noteDao().getAllFoldersSnapshot())
+        assertEquals(notesBefore, database.noteDao().getAllNotesSnapshot())
+        assertTrue(fileStore.noteDir(noteId).isDirectory)
+    }
+
     private fun File.noteDirectoryIds(): Set<Long> {
         return listFiles().orEmpty()
             .filter(File::isDirectory)
