@@ -320,11 +320,10 @@ class TiledInkHistoryRenderer(
      * geometry that is still safe to draw.
      */
     internal data class HistoryZoomOutCoverageGenerationKey(
-        val viewportGeneration: Long,
-        val sceneGeneration: Long,
-        val contentRevision: Long,
-        val stableViewportScaleBits: Int,
+        val coverageAnchorGeneration: Long,
+        val coverageAnchorScaleBits: Int,
         val minimumReachableScaleBits: Int,
+        val reuseContextKey: TileReuseContextKey,
     )
 
     private data class HistoryZoomOutCoveragePlan(
@@ -1208,13 +1207,25 @@ class TiledInkHistoryRenderer(
         )
         val (protectedVisibleTileCount, protectedVisibleBytesKb) = protectedVisibleCacheStats()
         val cacheOverBudgetKb = (cache.size() - cache.maxSize()).coerceAtLeast(0)
-        updateZoomOutCoverageReadiness(
-            state = renderState,
-            visibleDocumentRect = clippedVisibleDocumentRect,
-            documentBounds = documentBounds,
-            currentScaleBucket = scaleBucket,
-            stableScaleBucket = stableScaleBucket,
-        )
+        if (renderState.viewportInteraction == HistoryViewportInteraction.Zoom ||
+            renderState.cacheOnlyComposition
+        ) {
+            refreshActiveZoomOutCoverageReadiness(
+                state = renderState,
+                visibleDocumentRect = clippedVisibleDocumentRect,
+                documentBounds = documentBounds,
+                currentScaleBucket = scaleBucket,
+                stableScaleBucket = stableScaleBucket,
+            )
+        } else {
+            updateZoomOutCoverageReadinessForPreload(
+                state = renderState,
+                visibleDocumentRect = clippedVisibleDocumentRect,
+                documentBounds = documentBounds,
+                currentScaleBucket = scaleBucket,
+                stableScaleBucket = stableScaleBucket,
+            )
+        }
         val zoomOutReadiness = currentZoomOutCoverageReadiness
         val (protectedZoomOutCoreTileCount, protectedZoomOutCoreBytesKb) = protectedZoomOutCoreCacheStats()
         state.onHistoryTileFrameDiagnostics?.invoke(
@@ -1782,7 +1793,8 @@ class TiledInkHistoryRenderer(
         )
         val currentPageId = selectPrefetchCurrentPage(prefetchState, clippedVisibleDocumentRect, documentBounds)
         val sessionKey = HistoryPrefetchSessionKey(
-            viewportGeneration = prefetchState.viewportGeneration,
+            // A prefetch session is anchored to settled coverage geometry, not every live frame.
+            viewportGeneration = prefetchState.historyCoverageAnchorGeneration,
             sceneGeneration = prefetchState.sceneGeneration,
             contentRevision = prefetchState.contentRevision,
             settledScaleBucketBits = stableViewportScale.toBits(),
@@ -1837,7 +1849,7 @@ class TiledInkHistoryRenderer(
         lastPrefetchSliceResult = result
         session.stopIfNoRemainingWork()
         pendingPrefetchWork = session.hasPendingWork(allowedPriorities)
-        updateZoomOutCoverageReadiness(
+        updateZoomOutCoverageReadinessForPreload(
             state = prefetchState,
             visibleDocumentRect = clippedVisibleDocumentRect,
             documentBounds = documentBounds,
@@ -2073,12 +2085,23 @@ class TiledInkHistoryRenderer(
         stableScaleBucket: Float,
         stableViewportScale: Float,
     ): HistoryZoomOutCoveragePlan {
+        val anchorViewportRect = state.historyCoverageAnchorViewportRect
+            ?.takeIf { it.width() > 0f && it.height() > 0f }
+            ?: visibleDocumentRect
+        val anchorViewportScale = state.historyCoverageAnchorScale
+            .takeIf { it.isFinite() && it > 0f }
+            ?: stableViewportScale
+        val reuseContextKey = buildTileReuseContextKey(
+            state = state,
+            documentWidthPx = resolveTileDocumentDimensions(state, anchorViewportRect).first,
+            documentHeightPx = resolveTileDocumentDimensions(state, anchorViewportRect).second,
+        )
         val geometry = HistoryZoomOutCoveragePolicy.buildDynamicPlan(
-            stableViewportScale = stableViewportScale,
+            stableViewportScale = anchorViewportScale,
             minimumReachableViewportScale = state.minimumReachableViewportScale
                 .takeIf { it.isFinite() && it > 0f }
                 ?: stableScaleBucket * HistoryZoomOutCoveragePolicy.PRIMARY_LOWER_LIVE_SCALE_RATIO,
-            viewport = visibleDocumentRect.toPrefetchRect(),
+            viewport = anchorViewportRect.toPrefetchRect(),
             documentBounds = documentBounds.toPrefetchRect(),
             bucketScale = ::bucketScale,
         )
@@ -2129,20 +2152,15 @@ class TiledInkHistoryRenderer(
         return HistoryZoomOutCoveragePlan(
             sessionKey = sessionKey,
             generationKey = HistoryZoomOutCoverageGenerationKey(
-                viewportGeneration = state.viewportGeneration,
-                sceneGeneration = state.sceneGeneration,
-                contentRevision = state.contentRevision,
-                stableViewportScaleBits = stableViewportScale.toBits(),
+                coverageAnchorGeneration = state.historyCoverageAnchorGeneration,
+                coverageAnchorScaleBits = anchorViewportScale.toBits(),
                 minimumReachableScaleBits = (state.minimumReachableViewportScale
                     .takeIf { it.isFinite() && it > 0f }
                     ?: stableScaleBucket).toBits(),
+                reuseContextKey = reuseContextKey,
             ),
-            anchorViewportRect = visibleDocumentRect.toPrefetchRect(),
-            reuseContextKey = buildTileReuseContextKey(
-                state = state,
-                documentWidthPx = resolveTileDocumentDimensions(state, visibleDocumentRect).first,
-                documentHeightPx = resolveTileDocumentDimensions(state, visibleDocumentRect).second,
-            ),
+            anchorViewportRect = anchorViewportRect.toPrefetchRect(),
+            reuseContextKey = reuseContextKey,
             itemsByRequirement = itemsByRequirement,
             levelRequirements = levelRequirements,
         )
@@ -2253,7 +2271,8 @@ class TiledInkHistoryRenderer(
             .toList()
     }
 
-    private fun updateZoomOutCoverageReadiness(
+    /** Settled preload may build and install a replacement coverage plan. */
+    private fun updateZoomOutCoverageReadinessForPreload(
         state: InkHistoryRenderState,
         visibleDocumentRect: RectF,
         documentBounds: RectF,
@@ -2271,10 +2290,10 @@ class TiledInkHistoryRenderer(
         zoomOutCoverageReadinessStableScale = stableScaleBucket
         updatingZoomOutCoverageReadiness = true
         try {
-        val candidatePlan = buildZoomOutCoveragePlan(
+            val candidatePlan = buildZoomOutCoveragePlan(
             state = state,
             sessionKey = HistoryPrefetchSessionKey(
-                viewportGeneration = state.viewportGeneration,
+                viewportGeneration = state.historyCoverageAnchorGeneration,
                 contentRevision = state.contentRevision,
                 settledScaleBucketBits = stableViewportScale.toBits(),
                 minimumReachableScaleBits = state.minimumReachableViewportScale
@@ -2289,8 +2308,81 @@ class TiledInkHistoryRenderer(
             stableScaleBucket = stableScaleBucket,
             stableViewportScale = stableViewportScale,
         )
-        val plan = installZoomOutCoveragePlan(candidatePlan)
+            val plan = installZoomOutCoveragePlan(candidatePlan)
+            updateZoomOutCoverageReadinessForPlan(
+                state = state,
+                visibleDocumentRect = visibleDocumentRect,
+                documentBounds = documentBounds,
+                currentScaleBucket = currentScaleBucket,
+                stableScaleBucket = stableScaleBucket,
+                plan = plan,
+            )
+        } finally {
+            updatingZoomOutCoverageReadiness = false
+        }
+    }
 
+    /** Zoom/cache-only rendering only observes active coverage and cannot churn replacement plans. */
+    private fun refreshActiveZoomOutCoverageReadiness(
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+        documentBounds: RectF,
+        currentScaleBucket: Float,
+        stableScaleBucket: Float,
+    ) {
+        val plan = activeZoomOutCoveragePlan ?: return
+        refreshZoomOutCoverageReadinessForExistingPlan(
+            state = state,
+            visibleDocumentRect = visibleDocumentRect,
+            documentBounds = documentBounds,
+            currentScaleBucket = currentScaleBucket,
+            stableScaleBucket = stableScaleBucket,
+            plan = plan,
+        )
+    }
+
+    /** Cache mutations may update readiness for existing plans, but never create geometry. */
+    private fun refreshZoomOutCoverageReadinessForExistingPlan(
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+        documentBounds: RectF,
+        currentScaleBucket: Float,
+        stableScaleBucket: Float,
+        plan: HistoryZoomOutCoveragePlan,
+    ) {
+        if (updatingZoomOutCoverageReadiness) return
+        zoomOutCoverageReadinessState = state
+        zoomOutCoverageReadinessViewport = RectF(visibleDocumentRect)
+        zoomOutCoverageReadinessBounds = RectF(documentBounds)
+        zoomOutCoverageReadinessCurrentScale = currentScaleBucket
+        zoomOutCoverageReadinessStableScale = stableScaleBucket
+        updatingZoomOutCoverageReadiness = true
+        try {
+            updateZoomOutCoverageReadinessForPlan(
+                state = state,
+                visibleDocumentRect = visibleDocumentRect,
+                documentBounds = documentBounds,
+                currentScaleBucket = currentScaleBucket,
+                stableScaleBucket = stableScaleBucket,
+                plan = plan,
+            )
+        } finally {
+            updatingZoomOutCoverageReadiness = false
+        }
+    }
+
+    private fun updateZoomOutCoverageReadinessForPlan(
+        state: InkHistoryRenderState,
+        visibleDocumentRect: RectF,
+        documentBounds: RectF,
+        currentScaleBucket: Float,
+        stableScaleBucket: Float,
+        plan: HistoryZoomOutCoveragePlan,
+    ) {
+        val stableViewportScale = state.historyCoverageAnchorScale
+            .takeIf { it.isFinite() && it > 0f }
+            ?: state.stableRenderScale.takeIf { it.isFinite() && it > 0f }
+            ?: state.viewportTransform.safeScale
         fun isReady(item: HistoryPrefetchWorkItem): Boolean {
             val snapshot = currentExactTileSnapshot(
                 state = state,
@@ -2378,21 +2470,20 @@ class TiledInkHistoryRenderer(
                 "active=${activeZoomOutCoveragePlan?.generationKey} building=${buildingZoomOutCoveragePlan?.generationKey} " +
                 "blocked=$zoomOutCoverageAdmissionBlocked suppressed=${currentZoomOutCoverageReadiness?.suppressedByEnvironment}"
         }
-        } finally {
-            updatingZoomOutCoverageReadiness = false
-        }
     }
 
     private fun refreshZoomOutCoverageReadiness() {
         val state = zoomOutCoverageReadinessState ?: return
         val viewport = zoomOutCoverageReadinessViewport ?: return
         val bounds = zoomOutCoverageReadinessBounds ?: return
-        updateZoomOutCoverageReadiness(
+        val plan = buildingZoomOutCoveragePlan ?: activeZoomOutCoveragePlan ?: return
+        refreshZoomOutCoverageReadinessForExistingPlan(
             state = state,
             visibleDocumentRect = viewport,
             documentBounds = bounds,
             currentScaleBucket = zoomOutCoverageReadinessCurrentScale,
             stableScaleBucket = zoomOutCoverageReadinessStableScale,
+            plan = plan,
         )
     }
 
@@ -5669,6 +5760,15 @@ class TiledInkHistoryRenderer(
 
     internal fun zoomOutCoverageGuaranteedMinimumLiveScaleRatioForTest(): Float =
         currentZoomOutCoverageReadiness?.guaranteedMinimumLiveScaleRatio ?: 1f
+
+    internal fun activeZoomOutCoverageGenerationForTest(): Long? =
+        activeZoomOutCoveragePlan?.generationKey?.coverageAnchorGeneration
+
+    internal fun buildingZoomOutCoverageGenerationForTest(): Long? =
+        buildingZoomOutCoveragePlan?.generationKey?.coverageAnchorGeneration
+
+    internal fun activeZoomOutCoverageAnchorForTest(): RectF? =
+        activeZoomOutCoveragePlan?.anchorViewportRect?.toRectF()
 
     private fun cacheTierBytesSummary(): Map<String, Long> {
         return synchronized(cache) {

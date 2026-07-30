@@ -122,6 +122,130 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun zoomRenderDoesNotInstallPlanFromLiveViewport() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 4096,
+        )
+        val stable = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(600, 600),
+            viewportRect = RectF(200f, 200f, 400f, 400f),
+            viewportGeneration = 10L,
+            historyCoverageAnchorGeneration = 7L,
+            historyCoverageAnchorViewportRect = RectF(200f, 200f, 400f, 400f),
+        )
+
+        renderer.render(Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)), stable)
+        assertEquals(7L, renderer.buildingZoomOutCoverageGenerationForTest())
+
+        renderer.render(
+            Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)),
+            stable.copy(
+                isInteracting = true,
+                cacheOnlyComposition = true,
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                viewportScaleUnsettled = true,
+                viewportGeneration = 11L,
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = -50f, offsetY = -50f),
+                viewportRect = RectF(100f, 100f, 500f, 500f),
+            ),
+        )
+
+        assertEquals(7L, renderer.buildingZoomOutCoverageGenerationForTest())
+        assertNull(renderer.activeZoomOutCoverageGenerationForTest())
+    }
+
+    @Test
+    fun liveViewportGenerationChangeKeepsActiveCoverageGeneration() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 16 * 1024,
+            nanoTime = { 0L },
+        )
+        val stable = renderState(
+            contentRevision = 0L,
+            tracker = HistoryDirtyRegionTracker(),
+            canvasDimensions = Size(600, 600),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -200f, offsetY = -200f),
+            viewportRect = RectF(200f, 200f, 400f, 400f),
+            viewportGeneration = 10L,
+            historyCoverageAnchorGeneration = 7L,
+            historyCoverageAnchorViewportRect = RectF(200f, 200f, 400f, 400f),
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)), stable)
+        repeat(512) {
+            renderer.prefetch(stable)
+            if (!renderer.hasPendingPrefetchWork()) return@repeat
+        }
+        assertEquals(7L, renderer.activeZoomOutCoverageGenerationForTest())
+        val activeAnchor = renderer.activeZoomOutCoverageAnchorForTest()
+
+        renderer.render(
+            Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)),
+            stable.copy(
+                isInteracting = true,
+                cacheOnlyComposition = true,
+                viewportInteraction = HistoryViewportInteraction.Zoom,
+                viewportScaleUnsettled = true,
+                viewportGeneration = 99L,
+                viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = -50f, offsetY = -50f),
+                viewportRect = RectF(100f, 100f, 500f, 500f),
+            ),
+        )
+
+        assertEquals(7L, renderer.activeZoomOutCoverageGenerationForTest())
+        assertEquals(activeAnchor, renderer.activeZoomOutCoverageAnchorForTest())
+    }
+
+    @Test
+    fun newSettledAnchorCreatesBuildingPlanButKeepsOldActivePlan() {
+        val renderer = TiledInkHistoryRenderer(
+            delegate = CountingHistoryRenderer(),
+            tileSizePx = 100,
+            maxCacheSizeKb = 16 * 1024,
+            nanoTime = { 0L },
+        )
+        val drawingData = DrawingData().apply {
+            strokes.add(testStroke(id = 1, bounds = RectF(600f, 250f, 610f, 260f)))
+        }
+        val stable = renderState(
+            contentRevision = drawingData.contentRevision,
+            tracker = HistoryDirtyRegionTracker(),
+            drawingData = drawingData,
+            canvasDimensions = Size(800, 600),
+            viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -200f, offsetY = -200f),
+            viewportRect = RectF(200f, 200f, 400f, 400f),
+            historyCoverageAnchorGeneration = 7L,
+            historyCoverageAnchorViewportRect = RectF(200f, 200f, 400f, 400f),
+        )
+        renderer.render(Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)), stable)
+        repeat(512) {
+            renderer.prefetch(stable)
+            if (!renderer.hasPendingPrefetchWork()) return@repeat
+        }
+        assertEquals(7L, renderer.activeZoomOutCoverageGenerationForTest())
+
+        renderer.render(
+            Canvas(Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)),
+            stable.copy(
+                viewportGeneration = 2L,
+                historyCoverageAnchorGeneration = 8L,
+                historyCoverageAnchorViewportRect = RectF(500f, 200f, 700f, 400f),
+                minimumReachableViewportScale = 0.25f,
+                viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = -500f, offsetY = -200f),
+                viewportRect = RectF(500f, 200f, 700f, 400f),
+            ),
+        )
+
+        assertEquals(7L, renderer.activeZoomOutCoverageGenerationForTest())
+        assertEquals(8L, renderer.buildingZoomOutCoverageGenerationForTest())
+    }
+
+    @Test
     fun environmentSuppressionPreservesCoverageSessionUntilNormalPolicyResumes() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
@@ -3534,7 +3658,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun viewportGenerationChangeRebuildsPrefetchSession() {
+    fun sameAnchorResumesExistingCoverageSessionCursor() {
         val renderer = TiledInkHistoryRenderer(
             delegate = CountingHistoryRenderer(),
             tileSizePx = 100,
@@ -3554,8 +3678,8 @@ class TiledInkHistoryRendererTest {
 
         renderer.prefetch(state.copy(viewportGeneration = 2L))
 
-        assertNotEquals(firstKey, renderer.prefetchSessionKeyForTest())
-        assertEquals(2L, renderer.prefetchSessionKeyForTest()?.viewportGeneration)
+        assertEquals(firstKey, renderer.prefetchSessionKeyForTest())
+        assertEquals(1L, renderer.prefetchSessionKeyForTest()?.viewportGeneration)
     }
 
     @Test
@@ -3646,6 +3770,9 @@ class TiledInkHistoryRendererTest {
         pageContents: List<PageContentData> = emptyList(),
         pageLayout: PageLayout? = null,
         viewportGeneration: Long = 0L,
+        historyCoverageAnchorGeneration: Long = viewportGeneration,
+        historyCoverageAnchorViewportRect: RectF = viewportRect,
+        historyCoverageAnchorScale: Float = renderScaleBucket,
         sceneGeneration: Long = 0L,
         viewportMotion: HistoryViewportMotion = HistoryViewportMotion.Unreliable,
         settledIdleDurationMs: Long = Long.MAX_VALUE,
@@ -3674,6 +3801,9 @@ class TiledInkHistoryRendererTest {
             viewportInteraction = viewportInteraction,
             viewportMotion = viewportMotion,
             viewportGeneration = viewportGeneration,
+            historyCoverageAnchorGeneration = historyCoverageAnchorGeneration,
+            historyCoverageAnchorViewportRect = RectF(historyCoverageAnchorViewportRect),
+            historyCoverageAnchorScale = historyCoverageAnchorScale,
             sceneGeneration = sceneGeneration,
             contentRevision = contentRevision,
             pageContents = pageContents,

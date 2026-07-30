@@ -1018,13 +1018,15 @@ class HistoryCanvasView : View {
         val baseState = synchronized(idleHistoryPrefetchScaleQueue) { idleHistoryPrefetchBaseState }
         val currentState = snapshotRenderState()
         if (baseState != null && currentState != null &&
-            (currentState.viewportGeneration != baseState.viewportGeneration ||
+            (currentState.historyCoverageAnchorGeneration != baseState.historyCoverageAnchorGeneration ||
                 currentState.contentRevision != baseState.contentRevision)
         ) {
             logDebug(
-                "historyPrefetch: cancelProgressive reason=stale_generation requestedGeneration=${baseState.viewportGeneration} currentGeneration=${currentState.viewportGeneration} requestedRevision=${baseState.contentRevision} currentRevision=${currentState.contentRevision}"
+                "historyPrefetch: suspendProgressive reason=stale_anchor requestedAnchor=${baseState.historyCoverageAnchorGeneration} currentAnchor=${currentState.historyCoverageAnchorGeneration} requestedRevision=${baseState.contentRevision} currentRevision=${currentState.contentRevision}"
             )
-            cancelIdleHistoryPrefetch("stale-generation")
+            // Live viewport generations advance throughout a zoom. They do not invalidate the
+            // settled coverage session or its active core.
+            suspendIdleHistoryPrefetchScheduling("stale-anchor")
             return
         }
         val state = currentState ?: baseState
@@ -1040,7 +1042,9 @@ class HistoryCanvasView : View {
             logDebug(
                 "historyPrefetch: cancelProgressive reason=unstable scaleBucket=$scaleBucket viewportScale=${state.viewportTransform.safeScale} renderScaleBucket=${state.renderScaleBucket} historyRenderScaleBucket=${state.historyRenderScaleBucket} interacting=${state.isInteracting} fastScroll=${state.isFastScrolling} zoomOut=${state.pdfZoomingOutActive} scaleUnsettled=${state.viewportScaleUnsettled} viewportGeneration=${state.viewportGeneration}"
             )
-            cancelIdleHistoryPrefetch("unstable")
+            // Gesture transitions only suspend View callbacks; renderer-owned active coverage
+            // remains available for cache-only zoom composition.
+            suspendIdleHistoryPrefetchScheduling("unstable")
             return
         }
         val remaining = synchronized(idleHistoryPrefetchScaleQueue) { idleHistoryPrefetchScaleQueue.size }
