@@ -36,6 +36,19 @@ internal data class HistoryTileRasterBudget(
     }
 }
 
+/** A separate, deliberately tiny budget for the one conditional zoom-out hole repair. */
+internal data class HistoryZoomGapRasterBudget(
+    val maxTiles: Int,
+    val timeBudgetNanos: Long,
+) {
+    val allowsRasterization: Boolean
+        get() = maxTiles > 0 && timeBudgetNanos > 0L
+
+    companion object {
+        val None = HistoryZoomGapRasterBudget(maxTiles = 0, timeBudgetNanos = 0L)
+    }
+}
+
 /** Explains a visible-tile raster admission decision in diagnostics and experiment logs. */
 internal enum class HistoryTileRasterAdmissionReason {
     AllowedWithinBudget,
@@ -50,6 +63,7 @@ internal enum class HistoryTileRasterAdmissionReason {
 /** Central raster permission and per-frame budget policy for history tiles. */
 internal object HistoryTileRasterPolicy {
     private const val NANOS_PER_MILLISECOND = 1_000_000L
+    private const val ZOOM_GAP_RASTER_BUDGET_NANOS = 1L * NANOS_PER_MILLISECOND
 
     fun resolve(state: InkHistoryRenderState): HistoryTileRasterBudget {
         if (state.deferCacheMisses || state.shouldSuppressNewHistoryTileRenders()) {
@@ -89,5 +103,15 @@ internal object HistoryTileRasterPolicy {
                 interactive = false,
             )
         }
+    }
+
+    fun resolveZoomGap(state: InkHistoryRenderState): HistoryZoomGapRasterBudget {
+        if (state.deferCacheMisses || !HistoryZoomGapPolicy.isZoomOutGap(state)) {
+            return HistoryZoomGapRasterBudget.None
+        }
+        return HistoryZoomGapRasterBudget(
+            maxTiles = 1,
+            timeBudgetNanos = ZOOM_GAP_RASTER_BUDGET_NANOS,
+        )
     }
 }

@@ -163,6 +163,7 @@ internal class PriorityTileSnapshotCache(
         snapshot: TileSnapshot,
         tier: TiledInkHistoryRenderer.HistoryPrefetchTier,
         admission: CacheAdmissionResult? = null,
+        trimToBudget: Boolean = true,
     ): CachePutResult {
         require(admission?.accepted != false) { "Rejected cache admission cannot be inserted" }
         admission?.plannedVictimKeys?.forEach { victimKey ->
@@ -179,7 +180,17 @@ internal class PriorityTileSnapshotCache(
         currentSizeKb += snapshotSizeKb(snapshot)
         return CachePutResult(
             replacedSnapshot = oldEntry?.snapshot,
-            trimResult = trimToSize(maxSizeKb, "put"),
+            trimResult = if (trimToBudget) {
+                trimToSize(maxSizeKb, "put")
+            } else {
+                CacheTrimResult(
+                    evictedCount = 0,
+                    sizeKbAfter = currentSizeKb,
+                    targetSizeKb = maxSizeKb,
+                    remainingOverBudgetKb = (currentSizeKb - maxSizeKb).coerceAtLeast(0),
+                    blockedByProtectedEntries = currentSizeKb > maxSizeKb,
+                )
+            },
         )
     }
 

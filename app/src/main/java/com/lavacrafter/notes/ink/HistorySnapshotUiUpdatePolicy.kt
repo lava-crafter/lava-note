@@ -21,6 +21,8 @@ enum class HistoryRenderRequestClass {
     ViewportCatchUp,
     ZoomOutNear,
     ZoomOutMinimumOverview,
+    ZoomSafety,
+    ZoomGapRecovery,
     ZoomOutProgressive,
     DirectionalPrefetch,
     OtherPrefetch,
@@ -67,6 +69,8 @@ internal object HistorySnapshotUiUpdatePolicy {
             )
 
             HistoryRenderRequestClass.ZoomOutProgressive,
+            HistoryRenderRequestClass.ZoomSafety,
+            HistoryRenderRequestClass.ZoomGapRecovery,
             HistoryRenderRequestClass.DirectionalPrefetch,
             HistoryRenderRequestClass.OtherPrefetch,
             -> NONE

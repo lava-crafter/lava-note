@@ -92,6 +92,8 @@ data class InkHistoryRenderState(
     val historyTileAppendMutation: HistoryTileAppendMutation? = null,
     /** Completion bridge for the persistent-layer coordinator; cache ownership remains renderer-local. */
     val onHistoryTileCached: ((HistoryTileCachedEvent) -> Unit)? = null,
+    /** Requests one more frame only after a bounded zoom-gap raster made progress. */
+    val onHistoryGapRecoveryProgress: (() -> Unit)? = null,
     /** Emitted only when a building zoom-out core is atomically promoted to active coverage. */
     val onHistoryCoverageCoreActivated: (() -> Unit)? = null,
     val historyCoverageReuseContextSignature: String? = null,
@@ -188,6 +190,30 @@ data class HistoryTileFrameDiagnostics(
     val coverageCriticalPanRenderCount: Int = 0,
     /** Visible priority candidates deferred because their estimated tile cost exceeded the frame budget. */
     val rasterDeferredByEstimatedCostCount: Int = 0,
+    /** Live zoom direction relative to the settled/history scale: zoomIn, zoomOut, or none. */
+    val zoomDirection: String = "none",
+    /** Visible tiles with no exact/reusable/fallback source during zoom-out. */
+    val zoomGapCandidateCount: Int = 0,
+    /** Visible tiles covered by a current-revision reusable composition. */
+    val reusableCoverageCount: Int = 0,
+    /** Visible tiles drawn from a current-revision fallback snapshot. */
+    val fallbackCoverageCount: Int = 0,
+    /** Visible tiles for which no content-safe display candidate existed. */
+    val noDisplayCandidateCount: Int = 0,
+    /** Tiles rendered by the bounded zoom gap recovery exception. */
+    val zoomGapRecoveryCount: Int = 0,
+    /** Number of controlled zoom-gap recovery attempts made in this frame. */
+    val zoomGapRecoveryAttemptedCount: Int = 0,
+    /** Why a zoom-gap recovery candidate was not attempted, when applicable. */
+    val zoomGapRecoverySkippedReason: String? = null,
+    /** Number of controlled zoom-gap recovery attempts that produced a current snapshot. */
+    val zoomGapRecoveryRenderedCount: Int = 0,
+    /** The bucket used by the bounded recovery render, when one was produced. */
+    val zoomGapRecoveryScaleBucket: Float? = null,
+    /** Recovery snapshots rejected by cache lifecycle policy after rasterization. */
+    val zoomGapRecoveryCacheRejectedCount: Int = 0,
+    /** Recovery snapshots removed by cache lifecycle cleanup in this frame. */
+    val zoomGapRecoveryCacheCleanedCount: Int = 0,
     /** Cumulative non-visible history rasters rejected before bitmap generation by cache admission. */
     val prefetchAdmissionRejectedCount: Long = 0L,
     /** Cumulative anomaly count where a completed prefetch raster failed to add net coverage. */

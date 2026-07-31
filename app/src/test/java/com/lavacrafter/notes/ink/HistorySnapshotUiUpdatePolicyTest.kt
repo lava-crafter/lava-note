@@ -29,6 +29,16 @@ class HistorySnapshotUiUpdatePolicyTest {
     }
 
     @Test
+    fun gapRecoveryCompletionDoesNotUsePrefetchUiInvalidationPath() {
+        val update = HistorySnapshotUiUpdatePolicy.resolve(
+            event(HistoryRenderRequestClass.ZoomGapRecovery).copy(affectsCurrentPresentation = true),
+            context(),
+        )
+
+        assertFalse(update.hasWork)
+    }
+
+    @Test
     fun unrelatedAnchorCompletionIsIgnored() {
         val update = HistorySnapshotUiUpdatePolicy.resolve(event(HistoryRenderRequestClass.VisibleExact).copy(anchorGeneration = 2L), context())
 

@@ -92,6 +92,41 @@ class HistoryTileCacheMissPolicyTest {
     }
 
     @Test
+    fun zoomInIsNotClassifiedAsZoomOutGap() {
+        val state = renderState(
+            isInteracting = true,
+            cacheOnlyComposition = true,
+            viewportInteraction = HistoryViewportInteraction.Zoom,
+        ).copy(
+            viewportTransform = CanvasViewportTransform(scale = 2f, offsetX = 0f, offsetY = 0f),
+            historyCoverageAnchorScale = 1f,
+        )
+
+        assertEquals(HistoryZoomDirection.ZoomIn, HistoryZoomGapPolicy.direction(state))
+        assertFalse(HistoryZoomGapPolicy.isZoomOutGap(state))
+        assertFalse(HistoryTileRasterPolicy.resolveZoomGap(state).allowsRasterization)
+    }
+
+    @Test
+    fun zoomGapBudgetIsIndependentOfPowerSaveMode() {
+        val normal = renderState(
+            isInteracting = true,
+            cacheOnlyComposition = true,
+            viewportInteraction = HistoryViewportInteraction.Zoom,
+        ).copy(
+            viewportTransform = CanvasViewportTransform(scale = 0.5f, offsetX = 0f, offsetY = 0f),
+            historyCoverageAnchorScale = 1f,
+            prefetchEnvironment = HistoryPrefetchEnvironment(powerSaveMode = false),
+        )
+        val powerSave = normal.copy(
+            prefetchEnvironment = HistoryPrefetchEnvironment(powerSaveMode = true),
+        )
+
+        assertEquals(HistoryTileRasterPolicy.resolveZoomGap(normal), HistoryTileRasterPolicy.resolveZoomGap(powerSave))
+        assertEquals(1, HistoryTileRasterPolicy.resolveZoomGap(normal).maxTiles)
+    }
+
+    @Test
     fun fastPanAndSettledBudgetsAreBounded() {
         val fastPan = renderState(
             isInteracting = true,

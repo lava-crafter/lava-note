@@ -967,6 +967,7 @@ class HistoryCanvasView : View {
             historyTileInvalidation = historyDirtyRegionTracker,
             historyTileAppendMutation = resolveHistoryTileAppendMutation(currentDrawingData.contentRevision),
             onHistoryTileCached = ::handleHistoryTileCached,
+            onHistoryGapRecoveryProgress = ::scheduleHistoryGapRecoveryProgress,
             onHistoryCoverageCoreActivated = {
                 publishHistoryUiUpdate(HistorySnapshotUiUpdatePolicy.coverageCoreActivated(historySnapshotUiUpdateContext()))
             },
@@ -1248,6 +1249,7 @@ class HistoryCanvasView : View {
             pdfMotion = pdfMotion,
             deferCacheMisses = isRealtimeInputActive(),
             onCacheMissDeferred = ::scheduleDeferredHistoryCatchUp,
+            onHistoryGapRecoveryProgress = ::scheduleHistoryGapRecoveryProgress,
             onPdfHighQualityCatchUpNeeded = ::schedulePdfHighQualityCatchUp,
             onRenderedStrokeIds = onRenderedStrokeIds,
             historyFrameId = historyFrameId,
@@ -1499,6 +1501,11 @@ class HistoryCanvasView : View {
         pendingDeferredHistoryCatchUp = true
         logDebug("historyCatchUp: cacheMissDeferred active=${isRealtimeInputActive()} delay=$delayMs")
         postDelayed(deferredHistoryCatchUpRunnable, delayMs)
+    }
+
+    private fun scheduleHistoryGapRecoveryProgress() {
+        if (!renderingActive) return
+        postInvalidateOnAnimation()
     }
 
     private fun schedulePdfHighQualityCatchUp() {
