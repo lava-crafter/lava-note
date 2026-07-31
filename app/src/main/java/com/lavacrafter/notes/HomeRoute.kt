@@ -71,6 +71,7 @@ fun HomeRoute(
         windowWidthSizeClass = windowWidthSizeClass,
         onFolderSelected = viewModel::selectFolder,
         onAddFolder = viewModel::addFolder,
+        onFolderLongClick = {},
         onSettingsClick = onNavigateToSettings,
     ) { onToggleSidebar ->
         Scaffold(

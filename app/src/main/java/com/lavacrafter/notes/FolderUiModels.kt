@@ -30,9 +30,9 @@ import androidx.compose.material.icons.filled.Work
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import com.lavacrafter.notes.data.FolderEntity
-
-internal const val DEFAULT_FOLDER_ICON_NAME = "folder"
-internal const val DEFAULT_FOLDER_ICON_COLOR = "#1976D2"
+import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
+import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
+import com.lavacrafter.notes.library.FolderHierarchy
 
 internal val FolderIconColors = listOf(
     "#1976D2", "#0288D1", "#00897B", "#43A047",
@@ -71,37 +71,37 @@ internal data class FolderTreeNode(
     val depth: Int,
 )
 
+internal data class SidebarFolderTreeNode(
+    val folder: FolderEntity,
+    val depth: Int,
+    val hasChildren: Boolean,
+    val ancestorIds: List<Long>,
+    val ancestorGuideMask: List<Boolean>,
+    val isLastSibling: Boolean,
+)
+
 internal fun buildFolderTree(folders: List<FolderEntity>): List<FolderTreeNode> {
-    if (folders.isEmpty()) {
-        return emptyList()
+    return FolderHierarchy(folders).orderedTree().map { node ->
+        FolderTreeNode(folder = node.folder, depth = node.depth)
     }
-    val childrenByParent = folders.groupBy { folder ->
-        folder.parentId?.takeIf { parentId -> folders.any { it.id == parentId } }
-    }
-    val visited = linkedSetOf<Long>()
-    val result = ArrayList<FolderTreeNode>(folders.size)
+}
 
-    fun appendChildren(parentId: Long?, depth: Int) {
-        childrenByParent[parentId]
-            .orEmpty()
-            .sortedWith(compareBy<FolderEntity> { it.name.lowercase() }.thenBy { it.id })
-            .forEach { folder ->
-                if (!visited.add(folder.id)) {
-                    return@forEach
-                }
-                result += FolderTreeNode(folder = folder, depth = depth)
-                appendChildren(folder.id, depth + 1)
-            }
-    }
-
-    appendChildren(parentId = null, depth = 0)
-    folders
-        .sortedWith(compareBy<FolderEntity> { it.name.lowercase() }.thenBy { it.id })
-        .forEach { folder ->
-            if (visited.add(folder.id)) {
-                result += FolderTreeNode(folder = folder, depth = 0)
-                appendChildren(folder.id, depth = 1)
-            }
+internal fun buildSidebarFolderTree(
+    folders: List<FolderEntity>,
+    collapsedFolderIds: Set<Long> = emptySet(),
+): List<SidebarFolderTreeNode> {
+    return FolderHierarchy(folders).orderedTree()
+        .asSequence()
+        .filter { node -> node.ancestorIds.none(collapsedFolderIds::contains) }
+        .map { node ->
+            SidebarFolderTreeNode(
+                folder = node.folder,
+                depth = node.depth,
+                hasChildren = node.hasChildren,
+                ancestorIds = node.ancestorIds,
+                ancestorGuideMask = node.ancestorGuideMask,
+                isLastSibling = node.isLastSibling,
+            )
         }
-    return result
+        .toList()
 }
