@@ -27,3 +27,15 @@ internal object PdfVisibleHighDemandPolicy {
             .any { requestKey -> !resolveCoverage(requestKey).isComplete }
     }
 }
+
+/** Speculative work is allowed only after the current settled HIGH pass made no pending work. */
+internal object PdfVisibleHighQualityBarrierPolicy {
+    fun allowsSpeculativeWork(
+        scheduleStats: PdfTileScheduleStats,
+        hasOutstandingDemand: Boolean,
+    ): Boolean = !hasOutstandingDemand &&
+        scheduleStats.enqueued == 0 &&
+        scheduleStats.inFlight == 0 &&
+        scheduleStats.cooldown == 0 &&
+        scheduleStats.rejected == 0
+}

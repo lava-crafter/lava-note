@@ -238,6 +238,7 @@ class HistoryCanvasView : View {
     private var pendingPdfSnapshotInvalidate: Boolean = false
     private var pendingPdfRetry: Boolean = false
     private var pdfRetryAtUptimeMs: Long = Long.MAX_VALUE
+    private var pdfRetryGeneration: Long = Long.MIN_VALUE
     private val settleInvalidateRunnable = Runnable {
         pendingSettleInvalidate = false
         if (!isInteracting) {
@@ -331,8 +332,15 @@ class HistoryCanvasView : View {
         }
     }
     private val pdfRetryRunnable = Runnable {
+        val retryGeneration = pdfRetryGeneration
         pendingPdfRetry = false
         pdfRetryAtUptimeMs = Long.MAX_VALUE
+        pdfRetryGeneration = Long.MIN_VALUE
+        if (retryGeneration != Long.MIN_VALUE && retryGeneration != viewportGeneration) {
+            logDebug("pdfSettleRefresh: skipped retry reason=generation_changed retryGeneration=$retryGeneration currentGeneration=$viewportGeneration")
+            return@Runnable
+        }
+        schedulePdfViewportPlan()
         scheduleSnapshotInvalidate()
     }
     private val pdfViewportScheduleRunnable = Runnable {
@@ -407,6 +415,7 @@ class HistoryCanvasView : View {
             updateViewportMotion(copiedValue)
             updateScrollState(copiedValue)
             viewportGeneration += 1L
+            cancelPdfRetry()
             requestLegacyInvalidate("viewport-rect")
             if (!applyingRenderInputs) schedulePdfViewportPlan()
         }
@@ -740,6 +749,7 @@ class HistoryCanvasView : View {
         pendingHistoryInvalidationScope = HistoryInvalidationScope.Full
         pendingHistoryInvalidationBaseContentRevision = null
         viewportGeneration += 1L
+        cancelPdfRetry()
         cancelIdleHistoryPrefetch("branch-change")
     }
 
@@ -841,6 +851,7 @@ class HistoryCanvasView : View {
         }
         renderScaleBucket = normalizedScale
         viewportGeneration += 1L
+        cancelPdfRetry()
         if (onCoordinatedPdfViewportTrigger == null) schedulePdfViewportPlan()
         if (requestInvalidate) {
             postInvalidateOnAnimation()
@@ -1521,16 +1532,17 @@ class HistoryCanvasView : View {
 
     private fun schedulePdfHighQualityCatchUp(delayMs: Long) {
         if (!renderingActive) return
-        schedulePdfViewportPlan()
         if (delayMs > 0L) {
             val retryAt = SystemClock.uptimeMillis() + delayMs
             if (pendingPdfRetry && retryAt >= pdfRetryAtUptimeMs) return
             cancelPdfRetry()
             pendingPdfRetry = true
             pdfRetryAtUptimeMs = retryAt
+            pdfRetryGeneration = viewportGeneration
             postDelayed(pdfRetryRunnable, delayMs)
             return
         }
+        schedulePdfViewportPlan()
         when {
             isRealtimeInputActive() -> {
                 logDebug("pdfSettleRefresh: scheduled reason=realtime_defer")
@@ -1565,6 +1577,7 @@ class HistoryCanvasView : View {
         removeCallbacks(pdfRetryRunnable)
         pendingPdfRetry = false
         pdfRetryAtUptimeMs = Long.MAX_VALUE
+        pdfRetryGeneration = Long.MIN_VALUE
     }
 
     private fun cancelDeferredHistoryCatchUp() {

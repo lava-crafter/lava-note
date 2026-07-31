@@ -126,6 +126,27 @@ class PdfRenderQueuePolicyTest {
     }
 
     @Test
+    fun queueTrimmingNeverPrefersSpeculativeHighOverVisibleForegroundHigh() {
+        val foreground = job(
+            quality = PdfRenderQuality.HIGH,
+            priority = 1,
+            visible = true,
+            requestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+        )
+        val speculative = job(
+            quality = PdfRenderQuality.HIGH,
+            priority = 200,
+            visible = false,
+            requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
+        )
+
+        val dropped = PdfRenderQueuePolicy.jobsToDrop(listOf(foreground, speculative), maximumRetained = 1)
+
+        assertTrue(speculative in dropped)
+        assertFalse(foreground in dropped)
+    }
+
+    @Test
     fun onlyOneSpeculativeJobMayUseTheTwoRenderSlots() {
         assertTrue(PdfRenderRequestClass.IDLE_GUARD_BAND.isSpeculative)
         assertTrue(PdfRenderRequestClass.NEARBY_PREFETCH.isSpeculative)

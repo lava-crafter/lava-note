@@ -15,17 +15,42 @@ internal object PdfRenderRetryPolicy {
     private const val BASE_DELAY_MS = 2_000L
     private const val MAX_DELAY_MS = 30_000L
     private val tileSizeSteps = intArrayOf(1024, 768, 512, 384, 256, 192, 128)
+    private const val MAX_RETRY_ATTEMPTS = 5
 
-    fun directive(reason: PdfRenderFailureReason, attempt: Int): PdfRenderRetryDirective = when (reason) {
-        PdfRenderFailureReason.OUT_OF_MEMORY -> PdfRenderRetryDirective.RetryWithSmallerTilesNow
-        PdfRenderFailureReason.CACHE_PROTECTED_BUDGET -> PdfRenderRetryDirective.RecomputeWorkingSetNow
-        PdfRenderFailureReason.RENDER_ERROR,
-        PdfRenderFailureReason.CACHE_HARD_CEILING,
-        PdfRenderFailureReason.CACHE_NO_SPACE,
-        PdfRenderFailureReason.CACHE_TOO_LARGE -> PdfRenderRetryDirective.RetryAfter(backoffDelayMs(attempt))
-        PdfRenderFailureReason.INVALID_SOURCE_OR_PAGE,
-        PdfRenderFailureReason.STALE_OR_CANCELED,
-        PdfRenderFailureReason.CACHE_SPECULATIVE_NO_SPACE -> PdfRenderRetryDirective.DoNotRetry
+    fun isExhausted(attempt: Int): Boolean = attempt >= MAX_RETRY_ATTEMPTS
+
+    fun directive(reason: PdfRenderFailureReason, attempt: Int): PdfRenderRetryDirective {
+        return when (reason) {
+            PdfRenderFailureReason.OUT_OF_MEMORY -> PdfRenderRetryDirective.RetryWithSmallerTilesNow
+            PdfRenderFailureReason.CACHE_PROTECTED_BUDGET -> PdfRenderRetryDirective.RecomputeWorkingSetNow
+            PdfRenderFailureReason.RENDER_ERROR,
+            PdfRenderFailureReason.CACHE_HARD_CEILING,
+            PdfRenderFailureReason.CACHE_NO_SPACE,
+            PdfRenderFailureReason.CACHE_TOO_LARGE -> PdfRenderRetryDirective.RetryAfter(backoffDelayMs(attempt))
+            PdfRenderFailureReason.INVALID_SOURCE_OR_PAGE,
+            PdfRenderFailureReason.STALE_OR_CANCELED,
+            PdfRenderFailureReason.CACHE_SPECULATIVE_NO_SPACE -> PdfRenderRetryDirective.DoNotRetry
+        }
+    }
+
+    fun directive(
+        reason: PdfSnapshotRejectionReason,
+        attempt: Int,
+    ): PdfRenderRetryDirective = when (reason) {
+        PdfSnapshotRejectionReason.QUEUE_PRUNED,
+        PdfSnapshotRejectionReason.CACHE_BUDGET,
+        PdfSnapshotRejectionReason.HARD_CEILING -> if (attempt >= MAX_RETRY_ATTEMPTS) {
+            PdfRenderRetryDirective.DoNotRetry
+        } else {
+            PdfRenderRetryDirective.RetryAfter(backoffDelayMs(attempt))
+        }
+
+        PdfSnapshotRejectionReason.BITMAP_TOO_LARGE -> PdfRenderRetryDirective.DoNotRetry
+        PdfSnapshotRejectionReason.BACKEND_DISABLED,
+        PdfSnapshotRejectionReason.SOURCE_MISSING,
+        PdfSnapshotRejectionReason.SOURCE_REVISION_CHANGED,
+        PdfSnapshotRejectionReason.STALE_GENERATION,
+        PdfSnapshotRejectionReason.SOURCE_INVALID -> PdfRenderRetryDirective.DoNotRetry
     }
 
     fun backoffDelayMs(attempt: Int): Long {

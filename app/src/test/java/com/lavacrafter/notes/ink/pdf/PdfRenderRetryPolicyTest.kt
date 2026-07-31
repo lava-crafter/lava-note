@@ -43,6 +43,19 @@ class PdfRenderRetryPolicyTest {
     }
 
     @Test
+    fun requestRejectionPolicyRetriesQueuePressureButNotPermanentOversize() {
+        assertEquals(
+            PdfRenderRetryDirective.RetryAfter(2_000L),
+            PdfRenderRetryPolicy.directive(PdfSnapshotRejectionReason.QUEUE_PRUNED, 0),
+        )
+        assertEquals(
+            PdfRenderRetryDirective.DoNotRetry,
+            PdfRenderRetryPolicy.directive(PdfSnapshotRejectionReason.BITMAP_TOO_LARGE, 0),
+        )
+        assertTrue(PdfRenderRetryPolicy.isExhausted(5))
+    }
+
+    @Test
     fun viewportGenerationChangeCancelsRetryEligibility() {
         val request = request(width = 256, height = 256, actualScale = 4f, requiredScale = 4f)
             .copy(viewportId = 8L)

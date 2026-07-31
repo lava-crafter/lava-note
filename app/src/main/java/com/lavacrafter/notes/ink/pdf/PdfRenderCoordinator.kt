@@ -53,6 +53,30 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private fun PdfSnapshotRejectionReason.toFailureReason(): PdfRenderFailureReason = when (this) {
+    PdfSnapshotRejectionReason.CACHE_BUDGET -> PdfRenderFailureReason.CACHE_PROTECTED_BUDGET
+    PdfSnapshotRejectionReason.HARD_CEILING -> PdfRenderFailureReason.CACHE_HARD_CEILING
+    PdfSnapshotRejectionReason.BITMAP_TOO_LARGE -> PdfRenderFailureReason.CACHE_TOO_LARGE
+    PdfSnapshotRejectionReason.SOURCE_INVALID -> PdfRenderFailureReason.INVALID_SOURCE_OR_PAGE
+    PdfSnapshotRejectionReason.BACKEND_DISABLED,
+    PdfSnapshotRejectionReason.SOURCE_MISSING,
+    PdfSnapshotRejectionReason.SOURCE_REVISION_CHANGED,
+    PdfSnapshotRejectionReason.STALE_GENERATION,
+    PdfSnapshotRejectionReason.QUEUE_PRUNED -> PdfRenderFailureReason.STALE_OR_CANCELED
+}
+
+private fun PdfRenderFailureReason.toRejectionReason(): PdfSnapshotRejectionReason = when (this) {
+    PdfRenderFailureReason.OUT_OF_MEMORY -> PdfSnapshotRejectionReason.HARD_CEILING
+    PdfRenderFailureReason.RENDER_ERROR -> PdfSnapshotRejectionReason.HARD_CEILING
+    PdfRenderFailureReason.INVALID_SOURCE_OR_PAGE -> PdfSnapshotRejectionReason.SOURCE_INVALID
+    PdfRenderFailureReason.STALE_OR_CANCELED -> PdfSnapshotRejectionReason.STALE_GENERATION
+    PdfRenderFailureReason.CACHE_TOO_LARGE -> PdfSnapshotRejectionReason.BITMAP_TOO_LARGE
+    PdfRenderFailureReason.CACHE_PROTECTED_BUDGET -> PdfSnapshotRejectionReason.CACHE_BUDGET
+    PdfRenderFailureReason.CACHE_SPECULATIVE_NO_SPACE -> PdfSnapshotRejectionReason.CACHE_BUDGET
+    PdfRenderFailureReason.CACHE_HARD_CEILING -> PdfSnapshotRejectionReason.HARD_CEILING
+    PdfRenderFailureReason.CACHE_NO_SPACE -> PdfSnapshotRejectionReason.CACHE_BUDGET
+}
+
 internal class PdfRenderCoordinator private constructor(
     private val applicationContext: Context,
 ) {
@@ -111,6 +135,13 @@ internal class PdfRenderCoordinator private constructor(
     private val retryJobs: ConcurrentHashMap<PdfBitmapCacheKey, Job> = ConcurrentHashMap()
     private val retryStates: ConcurrentHashMap<PdfBitmapCacheKey, PdfPendingRetry> = ConcurrentHashMap()
     private val retryAttempts: ConcurrentHashMap<PdfBitmapCacheKey, Int> = ConcurrentHashMap()
+    private data class PdfVisibleHighQualityRejection(
+        val viewportId: Long,
+        val generation: Long,
+        val reason: PdfSnapshotRejectionReason,
+    )
+    private val visibleHighQualityRejections =
+        ConcurrentHashMap<PdfBitmapCacheKey, PdfVisibleHighQualityRejection>()
     /** Temporary OOM/protected-budget state for the final visible HIGH tile grid. */
     private val highQualityTilePressureStates:
         ConcurrentHashMap<Long, PdfHighQualityTilePressureState> = ConcurrentHashMap()
@@ -169,6 +200,11 @@ internal class PdfRenderCoordinator private constructor(
     private data class PdfPendingRetry(
         val request: PdfRenderRequest,
         val generation: Long,
+    )
+
+    private data class PdfScheduleResult(
+        val status: PdfSnapshotRequestStatus,
+        val rejectionReason: PdfSnapshotRejectionReason? = null,
     )
 
     init {
@@ -405,6 +441,10 @@ internal class PdfRenderCoordinator private constructor(
                 retainedPresentedKeys = filteredRetainedPresentedKeys,
             )
         }
+        visibleHighQualityRejections.entries.removeIf { (key, rejection) ->
+            rejection.viewportId == viewportId &&
+                (key !in requestKeys || rejection.generation != generation)
+        }
     }
 
     fun hasOutstandingVisibleHighQualityDemand(viewportId: Long): Boolean {
@@ -421,8 +461,62 @@ internal class PdfRenderCoordinator private constructor(
             }
     }
 
+    fun hasCompletePublishedVisibleHighQualityDemand(viewportId: Long): Boolean {
+        val requestKeys = protectedViewports[viewportId]?.currentRequestKeys.orEmpty()
+        return requestKeys.isNotEmpty() && !hasOutstandingVisibleHighQualityDemand(viewportId)
+    }
+
+    /**
+     * Returns whether the current viewport still has foreground HIGH work actively queued or
+     * rendering.  Coverage alone cannot answer this: a settled viewport may need many bounded
+     * batches, and the next batch should only be requested after the current one has drained.
+     */
+    fun hasOutstandingVisibleHighQualityWork(viewportId: Long): Boolean {
+        val currentGeneration = viewportContexts[viewportId]?.generation ?: return false
+        fun isCurrentForegroundHigh(job: PdfRenderJob): Boolean {
+            val request = job.request
+            return job.generation == currentGeneration &&
+                request.viewportId == viewportId &&
+                request.quality == PdfRenderQuality.HIGH &&
+                !request.isWholePage &&
+                request.visible &&
+                request.requestClass == PdfRenderRequestClass.VISIBLE_FOREGROUND
+        }
+        synchronized(queueLock) {
+            return queuedJobs.any(::isCurrentForegroundHigh) ||
+                inFlightJobsByKey.values.any(::isCurrentForegroundHigh)
+        }
+    }
+
+    /** Includes delayed retry and permanent blocks, so a missing tile cannot drive a hot loop. */
+    fun hasPendingVisibleHighQualityWork(viewportId: Long): Boolean {
+        if (hasOutstandingVisibleHighQualityWork(viewportId)) return true
+        val generation = viewportContexts[viewportId]?.generation ?: return false
+        if (retryStates.values.any {
+                it.request.viewportId == viewportId &&
+                    it.generation == generation &&
+                    it.request.quality == PdfRenderQuality.HIGH &&
+                    it.request.requestClass == PdfRenderRequestClass.VISIBLE_FOREGROUND
+            }
+        ) return true
+        return protectedViewports[viewportId]?.currentRequestKeys.orEmpty().any { key ->
+            val rejection = visibleHighQualityRejections[key]
+            rejection?.viewportId == viewportId && rejection.generation == generation
+        }
+    }
+
+    /** Clears retry/cooldown state only after the published visible HIGH demand is complete. */
+    fun clearVisibleHighQualityRetriesIfComplete(viewportId: Long): Boolean {
+        val requestKeys = protectedViewports[viewportId]?.currentRequestKeys.orEmpty()
+        if (requestKeys.isEmpty() || hasOutstandingVisibleHighQualityDemand(viewportId)) return false
+        cancelRetriesForViewport(viewportId)
+        visibleHighQualityRejections.entries.removeIf { it.value.viewportId == viewportId }
+        return true
+    }
+
     fun clearViewport(viewportId: Long) {
         protectedViewports.remove(viewportId)
+        visibleHighQualityRejections.entries.removeIf { it.value.viewportId == viewportId }
         synchronized(memoryAdmissionLock) {
             viewportContexts.remove(viewportId)
         }
@@ -740,10 +834,10 @@ internal class PdfRenderCoordinator private constructor(
     fun requestSnapshot(request: PdfRenderRequest): PdfSnapshotRequestResult {
         snapshotRequestCounter.incrementAndGet()
         if (!BuildConfig.ENABLE_PDF_BACKEND) {
-            return PdfSnapshotRequestResult(PdfSnapshotRequestStatus.REJECTED)
+            return rejectedResult(request, PdfSnapshotRejectionReason.BACKEND_DISABLED)
         }
         if (!request.sourceFile.exists()) {
-            return PdfSnapshotRequestResult(PdfSnapshotRequestStatus.REJECTED)
+            return rejectedResult(request, PdfSnapshotRejectionReason.SOURCE_MISSING)
         }
 
         val normalizedRequest: PdfRenderRequest = request.normalizeViewportRequest()
@@ -754,25 +848,35 @@ internal class PdfRenderCoordinator private constructor(
         }
         
         if (exactSnapshot != null) {
+            visibleHighQualityRejections.remove(exactKey)
             snapshotCacheHitCounter.incrementAndGet()
             return PdfSnapshotRequestResult(PdfSnapshotRequestStatus.CACHE_HIT, exactSnapshot)
         }
         reusableLowWholePageSnapshot(normalizedRequest)?.let { snapshot ->
+            visibleHighQualityRejections.remove(exactKey)
             snapshotCacheHitCounter.incrementAndGet()
             return PdfSnapshotRequestResult(PdfSnapshotRequestStatus.CACHE_HIT, snapshot)
         }
-        val status = schedule(normalizedRequest, cacheMissKnown = true)
-        if (status == PdfSnapshotRequestStatus.CACHE_HIT) snapshotCacheHitCounter.incrementAndGet()
+        val scheduled = schedule(normalizedRequest, cacheMissKnown = true)
+        if (scheduled.status == PdfSnapshotRequestStatus.CACHE_HIT) {
+            visibleHighQualityRejections.remove(exactKey)
+            snapshotCacheHitCounter.incrementAndGet()
+        }
         val failureAt = failureCooldowns[exactKey]
-        return PdfSnapshotRequestResult(
-            status = status,
-            retryAtUptimeMs = if (status == PdfSnapshotRequestStatus.COOLDOWN && failureAt != null) {
+        val result = PdfSnapshotRequestResult(
+            status = scheduled.status,
+            retryAtUptimeMs = if (scheduled.status == PdfSnapshotRequestStatus.COOLDOWN && failureAt != null) {
                 val remainingMs = (FAILURE_COOLDOWN_MS - (SystemClock.elapsedRealtime() - failureAt)).coerceAtLeast(1L)
                 SystemClock.uptimeMillis() + remainingMs
             } else {
                 null
             },
+            rejectionReason = scheduled.rejectionReason,
         )
+        if (result.status == PdfSnapshotRequestStatus.REJECTED) {
+            handleRequestRejection(normalizedRequest, result)
+        }
+        return result
     }
 
     suspend fun awaitSnapshot(request: PdfRenderRequest): PdfBitmapSnapshot? {
@@ -808,7 +912,7 @@ internal class PdfRenderCoordinator private constructor(
 
     fun prefetchIfAccepted(request: PdfRenderRequest): Boolean {
         if (!BuildConfig.ENABLE_PDF_BACKEND || !request.sourceFile.exists()) return false
-        return schedule(request.normalizeViewportRequest()) == PdfSnapshotRequestStatus.ENQUEUED
+        return schedule(request.normalizeViewportRequest()).status == PdfSnapshotRequestStatus.ENQUEUED
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -880,6 +984,7 @@ internal class PdfRenderCoordinator private constructor(
             retryJobs.clear()
             retryStates.clear()
             retryAttempts.clear()
+            visibleHighQualityRejections.clear()
             synchronized(highQualityTilePressureLock) {
                 highQualityTilePressureStates.clear()
                 highQualityTileGridStabilizer.clear()
@@ -920,6 +1025,7 @@ internal class PdfRenderCoordinator private constructor(
                 retryAttempts.remove(key)
             }
         }
+        visibleHighQualityRejections.keys.removeIf { it.identity.noteId == noteId }
         val removedViewportIds = synchronized(memoryAdmissionLock) {
             viewportContexts.entries.filter { it.value.noteId == noteId }.map { it.key }.also {
             viewportContexts.entries.removeIf { it.value.noteId == noteId }
@@ -1056,35 +1162,41 @@ internal class PdfRenderCoordinator private constructor(
     private fun schedule(
         request: PdfRenderRequest,
         cacheMissKnown: Boolean = false,
-    ): PdfSnapshotRequestStatus {
+    ): PdfScheduleResult {
         if (PdfSourceRevision.from(request.sourceFile) != request.sourceRevision) {
-            return PdfSnapshotRequestStatus.REJECTED
+            return PdfScheduleResult(
+                PdfSnapshotRequestStatus.REJECTED,
+                PdfSnapshotRejectionReason.SOURCE_REVISION_CHANGED,
+            )
         }
         observeSourceRevision(request.sourceRevision)
         val cacheKey: PdfBitmapCacheKey = request.cacheKey()
         val cache: LruCache<PdfBitmapCacheKey, PdfBitmapSnapshot> = cacheFor(request.quality)
         if (!PdfRenderQueuePolicy.canAdmitSnapshot(request.widthPx, request.heightPx, cache.maxSize())) {
-            return PdfSnapshotRequestStatus.REJECTED
+            return PdfScheduleResult(
+                PdfSnapshotRequestStatus.REJECTED,
+                PdfSnapshotRejectionReason.BITMAP_TOO_LARGE,
+            )
         }
         if (!cacheMissKnown) {
             synchronized(cache) {
                 if (cache.get(cacheKey) != null) {
-                    return PdfSnapshotRequestStatus.CACHE_HIT
+                    return PdfScheduleResult(PdfSnapshotRequestStatus.CACHE_HIT)
                 }
             }
         }
         if (hasReusableLowWholePageSnapshot(request)) {
-            return PdfSnapshotRequestStatus.CACHE_HIT
+            return PdfScheduleResult(PdfSnapshotRequestStatus.CACHE_HIT)
         }
         if (request.quality == PdfRenderQuality.HIGH && !request.isWholePage &&
             resolveHighQualityCoverage(request).isComplete
         ) {
-            return PdfSnapshotRequestStatus.CACHE_HIT
+            return PdfScheduleResult(PdfSnapshotRequestStatus.CACHE_HIT)
         }
 
         val failureAt: Long? = failureCooldowns[cacheKey]
         if (failureAt != null && SystemClock.elapsedRealtime() - failureAt < FAILURE_COOLDOWN_MS) {
-            return PdfSnapshotRequestStatus.COOLDOWN
+            return PdfScheduleResult(PdfSnapshotRequestStatus.COOLDOWN)
         }
 
         synchronized(queueLock) {
@@ -1101,7 +1213,7 @@ internal class PdfRenderCoordinator private constructor(
             if (inFlight != null) {
                 val inFlightJob = inFlightJobsByKey[cacheKey]
                 if (inFlightJob == null || !PdfRenderQueuePolicy.shouldSupersedeInFlightJob(inFlightJob, job)) {
-                    return PdfSnapshotRequestStatus.IN_FLIGHT
+                    return PdfScheduleResult(PdfSnapshotRequestStatus.IN_FLIGHT)
                 }
                 // Invalidate before cancellation so the backend's non-suspending callback
                 // can stop Pdfium even if cancellation is observed between queue operations.
@@ -1112,7 +1224,7 @@ internal class PdfRenderCoordinator private constructor(
             }
             val existing = queuedJobsByKey[cacheKey]
             if (existing != null && !PdfRenderQueuePolicy.shouldReplaceQueuedJob(existing, job)) {
-                return PdfSnapshotRequestStatus.IN_FLIGHT
+                return PdfScheduleResult(PdfSnapshotRequestStatus.IN_FLIGHT)
             }
             if (existing != null) {
                 queuedJobs.remove(existing)
@@ -1122,9 +1234,12 @@ internal class PdfRenderCoordinator private constructor(
             pruneQueuedJobsLocked(request.identity.noteId)
             pumpQueueLocked()
             return if (queuedJobsByKey.containsKey(cacheKey) || inFlightRequests.containsKey(cacheKey)) {
-                PdfSnapshotRequestStatus.ENQUEUED
+                PdfScheduleResult(PdfSnapshotRequestStatus.ENQUEUED)
             } else {
-                PdfSnapshotRequestStatus.REJECTED
+                PdfScheduleResult(
+                    PdfSnapshotRequestStatus.REJECTED,
+                    PdfSnapshotRejectionReason.QUEUE_PRUNED,
+                )
             }
         }
     }
@@ -1390,7 +1505,7 @@ internal class PdfRenderCoordinator private constructor(
             .forEach { jobsForPage ->
                 if (jobsForPage.size > MAX_IN_FLIGHT_VIEWPORT_REQUESTS_PER_PAGE) {
                     PdfRenderQueuePolicy.jobsToDrop(jobsForPage, MAX_IN_FLIGHT_VIEWPORT_REQUESTS_PER_PAGE)
-                        .forEach { removeQueuedJobLocked(it) }
+                        .forEach { removeQueuedJobLocked(it, reason = "page_limit") }
                 }
             }
 
@@ -1398,11 +1513,13 @@ internal class PdfRenderCoordinator private constructor(
 
         if (removableViewportJobs.size > MAX_IN_FLIGHT_VIEWPORT_REQUESTS_TOTAL) {
             PdfRenderQueuePolicy.jobsToDrop(removableViewportJobs, MAX_IN_FLIGHT_VIEWPORT_REQUESTS_TOTAL)
-                .forEach { removeQueuedJobLocked(it) }
+                .forEach { removeQueuedJobLocked(it, reason = "viewport_limit") }
         }
 
         if (hasViewportContext) {
-            queuedForNote.filter { shouldDropJobLocked(it) }.forEach { removeQueuedJobLocked(it) }
+            queuedForNote.filter { shouldDropJobLocked(it) }.forEach { job ->
+                removeQueuedJobLocked(job, reason = dropReasonForJobLocked(job) ?: "irrelevant")
+            }
         }
     }
 
@@ -1422,13 +1539,20 @@ internal class PdfRenderCoordinator private constructor(
         }
     }
 
-    private fun removeQueuedJobLocked(job: PdfRenderJob) {
+    private fun removeQueuedJobLocked(job: PdfRenderJob, reason: String? = null) {
         val key = job.request.cacheKey()
         val tracked = queuedJobsByKey[key]
         if (tracked === job) {
             queuedJobsByKey.remove(key)
         }
         queuedJobs.remove(job)
+        if (reason != null) {
+            debugRenderLog {
+                "queuePruned noteId=${job.request.identity.noteId} page=${job.request.identity.pageIndex} " +
+                    "viewportId=${job.request.viewportId} generation=${job.generation} quality=${job.request.quality} " +
+                    "requestClass=${job.request.requestClass} reason=$reason"
+            }
+        }
     }
 
     private fun viewportDistanceScore(first: PdfBitmapCacheKey, second: PdfBitmapCacheKey): Float {
@@ -2059,6 +2183,7 @@ internal class PdfRenderCoordinator private constructor(
         val key = job.request.cacheKey()
         when (result) {
             is PdfRenderTaskResult.Cached -> {
+                visibleHighQualityRejections.remove(key)
                 failureCooldowns.remove(key)
                 retryAttempts.remove(key)
                 retryJobs.remove(key)?.cancel()
@@ -2070,12 +2195,73 @@ internal class PdfRenderCoordinator private constructor(
         }
     }
 
+    private fun rejectedResult(
+        request: PdfRenderRequest,
+        reason: PdfSnapshotRejectionReason,
+    ): PdfSnapshotRequestResult {
+        val result = PdfSnapshotRequestResult(
+            status = PdfSnapshotRequestStatus.REJECTED,
+            rejectionReason = reason,
+        )
+        handleRequestRejection(request.normalizeViewportRequest(), result)
+        return result
+    }
+
+    private fun handleRequestRejection(
+        request: PdfRenderRequest,
+        result: PdfSnapshotRequestResult,
+    ) {
+        val reason = result.rejectionReason ?: return
+        val generation = viewportContexts[request.viewportId]?.generation ?: return
+        if (!isCurrentVisibleDemand(request, generation) ||
+            request.quality != PdfRenderQuality.HIGH ||
+            request.requestClass != PdfRenderRequestClass.VISIBLE_FOREGROUND
+        ) {
+            return
+        }
+        val key = request.cacheKey()
+        if (retryJobs.containsKey(key)) return
+        when (val directive = PdfRenderRetryPolicy.directive(reason, retryAttempts[key] ?: 0)) {
+            PdfRenderRetryDirective.DoNotRetry,
+            PdfRenderRetryDirective.RetryWithSmallerTilesNow,
+            PdfRenderRetryDirective.RecomputeWorkingSetNow -> {
+                visibleHighQualityRejections[key] = PdfVisibleHighQualityRejection(
+                    viewportId = request.viewportId,
+                    generation = generation,
+                    reason = reason,
+                )
+                debugRenderLog {
+                    "requestRejected viewportId=${request.viewportId} generation=$generation " +
+                        "page=${request.identity.pageIndex} quality=${request.quality} reason=$reason retry=false"
+                }
+            }
+
+            is PdfRenderRetryDirective.RetryAfter -> {
+                retryAttempts.merge(key, 1, Int::plus)
+                scheduleDelayedRetry(
+                    request = request,
+                    generation = generation,
+                    delayMs = directive.delayMs,
+                    reason = reason.toFailureReason(),
+                )
+                debugRenderLog {
+                    "requestRejected viewportId=${request.viewportId} generation=$generation " +
+                        "page=${request.identity.pageIndex} quality=${request.quality} reason=$reason retry=true delayMs=${directive.delayMs}"
+                }
+            }
+        }
+    }
+
     private fun scheduleRetryForFailure(
         request: PdfRenderRequest,
         generation: Long,
         reason: PdfRenderFailureReason,
     ) {
         if (!isCurrentVisibleDemand(request, generation)) return
+        debugRenderLog {
+            "renderFailure viewportId=${request.viewportId} generation=$generation page=${request.identity.pageIndex} " +
+                "quality=${request.quality} requestClass=${request.requestClass} reason=$reason"
+        }
         // NEAR_HIGH is an optional motion refinement. A protected-budget rejection must not
         // split it and lower the viewport-wide HIGH tile ceiling used by the final renderer.
         // Cool it down instead of repeatedly rasterizing bitmaps that cannot be admitted.
@@ -2087,8 +2273,15 @@ internal class PdfRenderCoordinator private constructor(
         }
         val key = request.cacheKey()
         val attempt = retryAttempts.merge(key, 1, Int::plus)?.minus(1) ?: 0
+        if (PdfRenderRetryPolicy.isExhausted(attempt) && reason != PdfRenderFailureReason.OUT_OF_MEMORY) {
+            markVisibleHighQualityBlocked(request, generation, reason.toRejectionReason())
+            retryAttempts.remove(key)
+            failureCooldowns.remove(key)
+            return
+        }
         when (val directive = PdfRenderRetryPolicy.directive(reason, attempt)) {
             PdfRenderRetryDirective.DoNotRetry -> {
+                markVisibleHighQualityBlocked(request, generation, reason.toRejectionReason())
                 failureCooldowns.remove(key)
                 retryAttempts.remove(key)
             }
@@ -2097,7 +2290,11 @@ internal class PdfRenderCoordinator private constructor(
                 prepareForOomRecovery()
                 failureCooldowns.remove(key)
                 if (!scheduleSmallerVisibleRetries(request, generation)) {
-                    scheduleDelayedRetry(request, generation, PdfRenderRetryPolicy.backoffDelayMs(attempt), reason)
+                    if (PdfRenderRetryPolicy.splitForRetry(request).isEmpty()) {
+                        markVisibleHighQualityBlocked(request, generation, PdfSnapshotRejectionReason.HARD_CEILING)
+                    } else {
+                        scheduleDelayedRetry(request, generation, PdfRenderRetryPolicy.backoffDelayMs(attempt), reason)
+                    }
                 } else {
                     notifyRetry(request, generation, 0L, reason)
                 }
@@ -2132,7 +2329,16 @@ internal class PdfRenderCoordinator private constructor(
             if (!isCurrentVisibleDemand(request, generation) || isRequestSatisfied(request)) return@launch
             failureCooldowns.remove(key)
             retryCounter.incrementAndGet()
-            schedule(request)
+            val scheduled = schedule(request)
+            if (scheduled.status == PdfSnapshotRequestStatus.REJECTED) {
+                handleRequestRejection(
+                    request,
+                    PdfSnapshotRequestResult(
+                        status = scheduled.status,
+                        rejectionReason = scheduled.rejectionReason,
+                    ),
+                )
+            }
         }
         if (retryJobs.putIfAbsent(key, retryJob) == null) {
             retryStates[key] = PdfPendingRetry(request, generation)
@@ -2168,7 +2374,7 @@ internal class PdfRenderCoordinator private constructor(
         retryCounter.incrementAndGet()
         var accepted = false
         children.forEach { child ->
-            val status = schedule(child)
+            val status = schedule(child).status
             accepted = accepted || status == PdfSnapshotRequestStatus.ENQUEUED || status == PdfSnapshotRequestStatus.IN_FLIGHT
         }
         return accepted
@@ -2189,6 +2395,23 @@ internal class PdfRenderCoordinator private constructor(
                     requiredScale = request.requiredScaleBucket,
                 )
             }
+        }
+    }
+
+    private fun markVisibleHighQualityBlocked(
+        request: PdfRenderRequest,
+        generation: Long,
+        reason: PdfSnapshotRejectionReason,
+    ) {
+        if (request.quality == PdfRenderQuality.HIGH &&
+            request.visible &&
+            request.requestClass == PdfRenderRequestClass.VISIBLE_FOREGROUND
+        ) {
+            visibleHighQualityRejections[request.cacheKey()] = PdfVisibleHighQualityRejection(
+                viewportId = request.viewportId,
+                generation = generation,
+                reason = reason,
+            )
         }
     }
 
