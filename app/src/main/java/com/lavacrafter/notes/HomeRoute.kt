@@ -1,5 +1,6 @@
 package com.lavacrafter.notes
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Menu
@@ -34,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.workspace.WorkspaceId
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
@@ -43,7 +46,7 @@ import kotlinx.coroutines.launch
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeRoute(
     onNavigateToCanvas: (Long) -> Unit,
@@ -56,6 +59,7 @@ fun HomeRoute(
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
+    val duplicatingFolderIds by viewModel.duplicatingFolderIds.collectAsState()
     val workspaceManager by workspaceViewModel.managerState.collectAsState()
     val scope = rememberCoroutineScope()
     var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
@@ -64,6 +68,11 @@ fun HomeRoute(
     var showFolderPicker by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf(PickerMode.Move) }
     var workspaceForRename by remember { mutableStateOf<com.lavacrafter.notes.workspace.WorkspaceState?>(null) }
+    var folderForOptions by remember { mutableStateOf<FolderEntity?>(null) }
+    var folderForRename by remember { mutableStateOf<FolderEntity?>(null) }
+    var folderForAppearance by remember { mutableStateOf<FolderEntity?>(null) }
+    var folderForMove by remember { mutableStateOf<FolderEntity?>(null) }
+    var folderForDelete by remember { mutableStateOf<FolderEntity?>(null) }
 
     HomeSidebar(
         folders = folders,
@@ -71,7 +80,7 @@ fun HomeRoute(
         windowWidthSizeClass = windowWidthSizeClass,
         onFolderSelected = viewModel::selectFolder,
         onAddFolder = viewModel::addFolder,
-        onFolderLongClick = {},
+        onFolderLongClick = { folderForOptions = it },
         onSettingsClick = onNavigateToSettings,
     ) { onToggleSidebar ->
         Scaffold(
@@ -149,7 +158,12 @@ fun HomeRoute(
                         ) {
                             items(childFolders, key = { it.id }) { folder ->
                                 Card(
-                                    modifier = Modifier.padding(end = 8.dp).clickable { viewModel.selectFolder(folder.id) },
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .combinedClickable(
+                                            onClick = { viewModel.selectFolder(folder.id) },
+                                            onLongClick = { folderForOptions = folder },
+                                        ),
                                 ) {
                                     Text(folder.name, modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp), maxLines = 1)
                                 }
@@ -168,6 +182,84 @@ fun HomeRoute(
                 }
             }
         }
+    }
+
+    folderForOptions?.let { pendingFolder ->
+        val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
+        FolderOptionsDialog(
+            folder = folder,
+            duplicateInProgress = folder.id in duplicatingFolderIds,
+            onDismiss = { folderForOptions = null },
+            onRename = {
+                folderForRename = folder
+                folderForOptions = null
+            },
+            onChangeAppearance = {
+                folderForAppearance = folder
+                folderForOptions = null
+            },
+            onMove = {
+                folderForMove = folder
+                folderForOptions = null
+            },
+            onDuplicate = {
+                viewModel.duplicateFolder(folder.id)
+                folderForOptions = null
+            },
+            onDelete = {
+                folderForDelete = folder
+                folderForOptions = null
+            },
+        )
+    }
+
+    folderForRename?.let { pendingFolder ->
+        val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
+        FolderNameDialog(
+            folder = folder,
+            onDismiss = { folderForRename = null },
+            onConfirm = { name ->
+                viewModel.renameFolder(folder.id, name)
+                folderForRename = null
+            },
+        )
+    }
+
+    folderForAppearance?.let { pendingFolder ->
+        val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
+        FolderAppearanceDialog(
+            folder = folder,
+            onDismiss = { folderForAppearance = null },
+            onConfirm = { iconName, iconColor ->
+                viewModel.updateFolderAppearance(folder.id, iconName, iconColor)
+                folderForAppearance = null
+            },
+        )
+    }
+
+    folderForMove?.let { pendingFolder ->
+        val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
+        MoveFolderDialog(
+            folder = folder,
+            folders = folders,
+            onDismiss = { folderForMove = null },
+            onConfirm = { targetParentId ->
+                viewModel.moveFolder(folder.id, targetParentId)
+                folderForMove = null
+            },
+        )
+    }
+
+    folderForDelete?.let { pendingFolder ->
+        val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
+        DeleteFolderConfirmationDialog(
+            folder = folder,
+            onDismiss = { folderForDelete = null },
+            onConfirm = {
+                viewModel.deleteFolder(folder)
+                folderForDelete = null
+            },
+        )
     }
 
     noteForOptions?.let { note ->

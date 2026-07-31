@@ -33,6 +33,7 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
 import com.lavacrafter.notes.library.FolderHierarchy
+import com.lavacrafter.notes.library.MAX_FOLDER_DEPTH
 
 internal val FolderIconColors = listOf(
     "#1976D2", "#0288D1", "#00897B", "#43A047",
@@ -84,6 +85,26 @@ internal fun buildFolderTree(folders: List<FolderEntity>): List<FolderTreeNode> 
     return FolderHierarchy(folders).orderedTree().map { node ->
         FolderTreeNode(folder = node.folder, depth = node.depth)
     }
+}
+
+
+internal fun buildMoveFolderTargets(
+    folders: List<FolderEntity>,
+    sourceFolderId: Long,
+): List<FolderTreeNode> {
+    val hierarchy = FolderHierarchy(folders)
+    return hierarchy.orderedTree()
+        .asSequence()
+        .filter { node ->
+            !hierarchy.isSelfOrDescendant(sourceFolderId, node.folder.id) &&
+                !hierarchy.wouldExceedDepthLimit(
+                    folderId = sourceFolderId,
+                    targetParentId = node.folder.id,
+                    maxDepth = MAX_FOLDER_DEPTH,
+                )
+        }
+        .map { node -> FolderTreeNode(folder = node.folder, depth = node.depth) }
+        .toList()
 }
 
 internal fun buildSidebarFolderTree(

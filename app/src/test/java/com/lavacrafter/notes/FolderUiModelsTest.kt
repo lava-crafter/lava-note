@@ -75,6 +75,30 @@ class FolderUiModelsTest {
     }
 
     @Test
+    fun moveTargetsExcludeSourceDescendantsAndDepthOverflow() {
+        val deepFolders = buildList {
+            add(folder(id = 10, name = "Source"))
+            add(folder(id = 11, name = "Source Child", parentId = 10))
+            add(folder(id = 20, name = "Allowed"))
+            var parentId = 30L
+            add(folder(id = parentId, name = "Deep 1"))
+            for (level in 2..9) {
+                val id = 29L + level
+                add(folder(id = id, name = "Deep $level", parentId = parentId))
+                parentId = id
+            }
+        }
+
+        val targetIds = buildMoveFolderTargets(deepFolders, sourceFolderId = 10L)
+            .map { it.folder.id }
+
+        assertFalse(10L in targetIds)
+        assertFalse(11L in targetIds)
+        assertTrue(20L in targetIds)
+        assertFalse(38L in targetIds)
+    }
+
+    @Test
     fun collapsedFolderOnlyHidesItsOwnDescendants() {
         assertEquals(
             listOf(1L, 2L, 3L, 4L),

@@ -26,6 +26,9 @@ class LibraryViewModel(
     private val _selectedFolderId = MutableStateFlow<Long?>(null)
     val selectedFolderId: StateFlow<Long?> = _selectedFolderId.asStateFlow()
 
+    private val _duplicatingFolderIds = MutableStateFlow<Set<Long>>(emptySet())
+    val duplicatingFolderIds: StateFlow<Set<Long>> = _duplicatingFolderIds.asStateFlow()
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val notes: StateFlow<List<NoteEntity>> = _selectedFolderId
         .flatMapLatest(repository::notesForSelection)
@@ -59,7 +62,15 @@ class LibraryViewModel(
     }
 
     fun duplicateFolder(folderId: Long) {
-        viewModelScope.launch { repository.duplicateFolder(folderId) }
+        if (folderId in _duplicatingFolderIds.value) return
+        _duplicatingFolderIds.value = _duplicatingFolderIds.value + folderId
+        viewModelScope.launch {
+            try {
+                repository.duplicateFolder(folderId)
+            } finally {
+                _duplicatingFolderIds.value = _duplicatingFolderIds.value - folderId
+            }
+        }
     }
 
     fun deleteFolder(folder: FolderEntity) {

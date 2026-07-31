@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -48,7 +47,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -500,49 +498,12 @@ private fun AddFolderDialog(
                         Text(node.folder.name)
                     }
                 }
-                Text("Icon", style = MaterialTheme.typography.labelMedium)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FolderIconOptions.chunked(2).forEach { rowOptions ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            rowOptions.forEach { option ->
-                                FilterChip(
-                                    selected = selectedIconName == option.name,
-                                    onClick = { selectedIconName = option.name },
-                                    label = {},
-                                    leadingIcon = {
-                                        Icon(
-                                            option.icon,
-                                            contentDescription = option.label,
-                                            modifier = Modifier.size(22.dp),
-                                            tint = folderIconColor(selectedIconColor),
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                Text("Color", style = MaterialTheme.typography.labelMedium)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FolderIconColors.chunked(4).forEach { colors ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            colors.forEach { colorValue ->
-                                FilterChip(
-                                    selected = selectedIconColor == colorValue,
-                                    onClick = { selectedIconColor = colorValue },
-                                    label = {},
-                                    leadingIcon = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .background(folderIconColor(colorValue), CircleShape),
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
+                FolderAppearancePicker(
+                    selectedIconName = selectedIconName,
+                    selectedIconColor = selectedIconColor,
+                    onIconSelected = { selectedIconName = it },
+                    onColorSelected = { selectedIconColor = it },
+                )
             }
         },
         confirmButton = {

@@ -59,7 +59,10 @@ fun HomeSidebar(
                         },
                         onAddFolder = onAddFolder,
                         onSettingsClick = onSettingsClick,
-                        onFolderLongClick = onFolderLongClick,
+                        onFolderLongClick = { folder ->
+                            onFolderLongClick(folder)
+                            scope.launch { drawerState.close() }
+                        },
                     )
                 }
             },
