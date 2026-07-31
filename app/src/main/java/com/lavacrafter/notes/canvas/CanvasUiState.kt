@@ -62,6 +62,7 @@ internal class CanvasViewportState(private val state: CanvasUiState) {
     var viewportFlingJob by state::viewportFlingJob
     var initialViewportSet by state::initialViewportSet
     var lastViewportSize by state::lastViewportSize
+    var hasUserInteractedWithViewport by state::hasUserInteractedWithViewport
 }
 
 @Stable
@@ -205,6 +206,7 @@ internal class CanvasUiState(
     var initialViewportSet by mutableStateOf(false)
     var lastViewportSize by mutableStateOf<Size?>(null)
     var lastViewportGeometry by mutableStateOf<CanvasViewportGeometry?>(null)
+    var hasUserInteractedWithViewport by mutableStateOf(false)
 
     val viewport = CanvasViewportState(this)
     val tool = CanvasToolState(this)

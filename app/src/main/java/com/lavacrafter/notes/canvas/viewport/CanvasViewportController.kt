@@ -81,7 +81,16 @@ internal class CanvasViewportController(
 
     /** Queues a persisted viewport until the first valid page/toolbar geometry is available. */
     fun requestInitialViewport(position: PreciseViewportPosition?) {
-        if (position == null || state.initialViewportSet) return
+        if (position == null) return
+        if (state.initialViewportSet) {
+            if (state.hasUserInteractedWithViewport) return
+            state.lastViewportGeometry?.let { geometry ->
+                CanvasViewportGeometryCalculator.restore(position, geometry)?.let { restored ->
+                    state.updateViewport(restored)
+                }
+            }
+            return
+        }
         if (pendingInitialViewport == position) return
         pendingInitialViewport = position
         state.lastViewportGeometry?.let { geometry ->
@@ -91,6 +100,10 @@ internal class CanvasViewportController(
                 pendingInitialViewport = null
             }
         }
+    }
+
+    fun markUserViewportInteraction() {
+        state.hasUserInteractedWithViewport = true
     }
 
     fun canvasTopInsetPx(toolbarHeightPx: Float, canvasTopGapPx: Float): Float {

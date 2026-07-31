@@ -45,6 +45,9 @@ internal class WorkspaceRetainedPaneState {
     var readingEntryViewport: PreciseViewportPosition? = null
     private val mathViewports = mutableMapOf<Triple<Long, Long, Long>, MathPaneViewportState>()
 
+    fun canvasViewportPositionForPersistence(): PreciseViewportPosition =
+        readingEntryViewport ?: canvasUiState.preciseViewportPosition()
+
     fun mathViewport(noteId: Long, workspaceId: Long, pageId: Long): MathPaneViewportState =
         mathViewports.getOrPut(Triple(noteId, workspaceId, pageId)) { MathPaneViewportState() }
 }

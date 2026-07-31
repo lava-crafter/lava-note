@@ -27,6 +27,11 @@ class WorkspaceViewModel(
     private val appPreferences: AppPreferences,
     private val workspaceRepository: WorkspaceRepository,
 ) : ViewModel() {
+    private data class RuntimeViewportCapture(
+        val workspace: WorkspaceState,
+        val noteSessions: List<Pair<Long, PaneDocumentViewState>>,
+    )
+
     private var controller = WorkspaceController()
     internal val sessionRegistry = WorkspaceSessionRegistry()
     private val _state = MutableStateFlow(controller.state)
@@ -154,6 +159,7 @@ class WorkspaceViewModel(
         val tab = sourceWorkspace.tabs[source.tabId] ?: return null
         val targetController = WorkspaceController(targetWorkspace)
         val newPaneId = targetController.splitPaneWithExistingTab(targetPaneId, direction, tab) ?: return null
+        val sourceCapture = captureRuntimeViewports(sourceWorkspace)
         val updatedTarget = targetController.state
         val updatedWorkspaces = (manager.workspaces - source.workspaceId) + (targetWorkspaceId to updatedTarget)
         controller = WorkspaceController(updatedTarget)
@@ -161,6 +167,7 @@ class WorkspaceViewModel(
         _managerState.value = WorkspaceManagerState(targetWorkspaceId, updatedWorkspaces)
         sessionRegistry.prune(_managerState.value)
         viewModelScope.launch {
+            persistCapturedNoteSessions(sourceCapture.noteSessions)
             workspaceRepository.save(updatedTarget, foregroundDirty)
             workspaceRepository.delete(source.workspaceId)
         }
@@ -198,7 +205,9 @@ class WorkspaceViewModel(
                 noteViewportRestoreStarted.add(tabId)
             }
             if (!shouldLoad) return@launch
-            val restoredViewport = workspaceRepository.loadNoteLastSession(noteId)?.canvasViewport ?: return@launch
+            val restoredViewport = persistedNoteViewports[noteId]
+                ?: workspaceRepository.loadNoteLastSession(noteId)?.canvasViewport
+                ?: return@launch
             persistedNoteViewports[noteId] = restoredViewport
             val tab = controller.state.tabs[tabId] ?: return@launch
             if (retainedRuntimeHasViewport() || tab.noteId != noteId || tab.persistedViewState.canvasViewport != null) return@launch
@@ -239,11 +248,12 @@ class WorkspaceViewModel(
     fun activateWorkspace(workspaceId: WorkspaceId): Boolean {
         val workspace = _managerState.value.workspaces[workspaceId] ?: return false
         if (workspaceId == controller.state.workspaceId) return false
-        viewModelScope.launch { workspaceRepository.save(controller.state, foregroundDirty) }
+        captureCurrentWorkspaceBeforeSwitch()
         controller = WorkspaceController(workspace)
         _state.value = workspace
         _managerState.value = _managerState.value.copy(activeWorkspaceId = workspaceId)
         sessionRegistry.workspaceRuntime(workspaceId)
+        sessionRegistry.prune(_managerState.value)
         return true
     }
     fun resolveRecovery(restore: Boolean) {
@@ -459,23 +469,10 @@ class WorkspaceViewModel(
     }
 
     private suspend fun flushRuntimeViewports() {
-        var updated = controller.state
-        updated.tabs.values.forEach { tab ->
-            val viewport = runtimeCanvasViewport(tab.tabId) ?: return@forEach
-            val currentViewState = updated.tabs.getValue(tab.tabId).persistedViewState
-            val nextViewState = currentViewState.copy(canvasViewport = viewport)
-            if (nextViewState != currentViewState) {
-                updated = updated.copy(
-                    tabs = updated.tabs + (tab.tabId to updated.tabs.getValue(tab.tabId).copy(persistedViewState = nextViewState)),
-                )
-            }
-            if (persistedNoteViewports[tab.noteId] != viewport) {
-                workspaceRepository.saveNoteLastSession(tab.noteId, nextViewState)
-                persistedNoteViewports[tab.noteId] = viewport
-            }
-        }
-        if (updated != controller.state) {
-            controller = WorkspaceController(updated)
+        val capture = captureRuntimeViewports(controller.state)
+        persistCapturedNoteSessions(capture.noteSessions)
+        if (capture.workspace != controller.state) {
+            controller = WorkspaceController(capture.workspace)
             publish(schedule = false)
         }
     }
@@ -483,11 +480,55 @@ class WorkspaceViewModel(
     private fun runtimeCanvasViewport(tabId: TabId): CanvasViewportSnapshot? {
         val runtime = sessionRegistry.tabRuntime(tabId)
         if (!runtime.canvasUiState.initialViewportSet) return null
-        val position = runtime.canvasUiState.preciseViewportPosition()
+        val position = runtime.canvasViewportPositionForPersistence()
         if (!position.scale.isFinite() || position.scale <= 0f ||
             !position.screenOriginDocumentX.isFinite() || !position.screenOriginDocumentY.isFinite()
         ) return null
         return CanvasViewportSnapshot(position.scale, position.screenOriginDocumentX, position.screenOriginDocumentY)
+    }
+
+    private fun captureRuntimeViewports(workspace: WorkspaceState): RuntimeViewportCapture {
+        var updated = workspace
+        val noteSessions = mutableListOf<Pair<Long, PaneDocumentViewState>>()
+        workspace.tabs.values.forEach { tab ->
+            val viewport = runtimeCanvasViewport(tab.tabId) ?: return@forEach
+            val currentViewState = updated.tabs.getValue(tab.tabId).persistedViewState
+            val nextViewState = currentViewState.copy(canvasViewport = viewport)
+            if (nextViewState != currentViewState) {
+                updated = updated.copy(
+                    tabs = updated.tabs + (
+                        tab.tabId to updated.tabs.getValue(tab.tabId).copy(persistedViewState = nextViewState)
+                    ),
+                )
+            }
+            persistedNoteViewports[tab.noteId] = viewport
+            noteSessions += tab.noteId to nextViewState
+        }
+        return RuntimeViewportCapture(updated, noteSessions)
+    }
+
+    private fun captureCurrentWorkspaceBeforeSwitch() {
+        val current = controller.state
+        val capture = captureRuntimeViewports(current)
+        saveJob?.cancel()
+        saveJob = null
+        val foregroundState = foregroundDirty
+        _managerState.value = WorkspaceManagerState(
+            _managerState.value.activeWorkspaceId,
+            _managerState.value.workspaces + (current.workspaceId to capture.workspace),
+        )
+        viewModelScope.launch {
+            persistCapturedNoteSessions(capture.noteSessions)
+            workspaceRepository.save(capture.workspace, foregroundState)
+        }
+    }
+
+    private suspend fun persistCapturedNoteSessions(
+        noteSessions: List<Pair<Long, PaneDocumentViewState>>,
+    ) {
+        noteSessions.forEach { (noteId, viewState) ->
+            workspaceRepository.saveNoteLastSession(noteId, viewState)
+        }
     }
 
     private suspend fun reconcileNotes(restored: WorkspaceState): WorkspaceState {

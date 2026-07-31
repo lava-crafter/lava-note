@@ -508,6 +508,7 @@ internal fun CanvasScreen(
     }
 
     fun beginViewportTouchInteraction() {
+        canvasUiState.hasUserInteractedWithViewport = true
         viewportPersistenceCoordinator.onInteractionStarted()
         isTransforming = true
         setHistoryCanvasInteracting(true)
@@ -1006,6 +1007,7 @@ internal fun CanvasScreen(
             onReadingEntryViewportChanged(null)
         }
         readingMode = enabled
+        if (!enabled) viewportPersistenceCoordinator.onSettled()
         onReadingModeChanged(enabled)
     }
 
@@ -1630,6 +1632,7 @@ internal fun CanvasScreen(
                                         currentProgress = scrollProgress,
                                     )?.let { progress ->
                                         Log.d("CanvasInput", "route=fast-scroll note=$noteId")
+                                        viewportController.markUserViewportInteraction()
                                         fastScrollState.onDragStateChange(
                                             dragging = true,
                                             cancelViewportFling = viewportController::cancelFling,
@@ -1777,6 +1780,7 @@ internal fun CanvasScreen(
                     else toolbarRouteBindings.sidebarVisible = visible
                 },
                 onPageSelected = { index ->
+                    viewportController.markUserViewportInteraction()
                     fastScrollState.applyPageSelection(
                         pageIndex = index,
                         currentScale = currentScale,

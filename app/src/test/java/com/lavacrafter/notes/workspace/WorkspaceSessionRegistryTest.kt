@@ -1,7 +1,9 @@
 package com.lavacrafter.notes.workspace
 
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class WorkspaceSessionRegistryTest {
@@ -59,5 +61,18 @@ class WorkspaceSessionRegistryTest {
 
         assertSame(first, second)
         assertNotSame(first, otherBranch)
+    }
+
+    @Test
+    fun `reading mode persistence keeps the canvas viewport from before reading`() {
+        val pane = WorkspaceRetainedPaneState()
+        val canvasPosition = PreciseViewportPosition(1.25f, 12.5, 24.5)
+        val readingPosition = PreciseViewportPosition(2.0f, 100.0, 200.0)
+
+        pane.canvasUiState.updateViewport(canvasPosition)
+        pane.readingEntryViewport = canvasPosition
+        pane.canvasUiState.updateViewport(readingPosition)
+
+        assertEquals(canvasPosition, pane.canvasViewportPositionForPersistence())
     }
 }
