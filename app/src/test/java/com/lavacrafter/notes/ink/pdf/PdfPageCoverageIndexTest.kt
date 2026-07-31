@@ -160,6 +160,22 @@ class PdfPageCoverageIndexTest {
     }
 
     @Test
+    fun finalHighCoverageFixtureIsCompleteAcrossAllVisibleTileRegions() {
+        val left = snapshot(key(width = 500, height = 1_000, leftPx = 0))
+        val right = snapshot(key(width = 500, height = 1_000, leftPx = 500))
+        val coverage = index(high = listOf(left, right)).resolveHighQuality(
+            request(width = 1_000, height = 1_000),
+        )
+
+        assertTrue(coverage.isComplete)
+        assertTrue(coverage.uncoveredRegions.isEmpty())
+        assertEquals(
+            setOf(left.cacheKey, right.cacheKey),
+            coverage.coveredRegions.map { it.snapshot.cacheKey }.toSet(),
+        )
+    }
+
+    @Test
     fun spatialIndexLimitsEachRequestToNearbyCandidates() {
         val snapshots = (0 until 20).map { index ->
             snapshot(key(width = 100, height = 100, leftPx = index * 500))

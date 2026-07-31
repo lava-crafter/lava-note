@@ -243,7 +243,7 @@ class HistoryCanvasView : View {
         if (!isInteracting) {
             logDebug("pdfSettleRefresh: fired reason=settled")
             cancelSnapshotInvalidate()
-            schedulePdfViewportPlan()
+            if (onCoordinatedPdfViewportTrigger == null) schedulePdfViewportPlan()
             postInvalidateOnAnimation()
         } else {
             logDebug("pdfSettleRefresh: skipped reason=interacting")
@@ -413,6 +413,12 @@ class HistoryCanvasView : View {
 
     var onRenderedStrokeIds: ((RenderedStrokeConfirmation) -> Unit)? = null
 
+    /** Replaces legacy PDF plan wake-ups when this view is owned by the canvas coordinator. */
+    internal var onCoordinatedPdfViewportTrigger: (() -> Unit)? = null
+
+    /** Lets the owning canvas session publish realtime-ink motion through the shared tracker. */
+    internal var onRealtimeInputActivity: (() -> Unit)? = null
+
     private val historyDebugTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 28f
@@ -581,10 +587,12 @@ class HistoryCanvasView : View {
         }
     }
 
-    private fun schedulePdfViewportPlan() {
-        if (!renderingActive || !renderPageBackgrounds || pendingPdfViewportSchedule ||
-            (sharedViewportMotionRequired && sharedViewportMotion == null)
-        ) return
+    private fun schedulePdfViewportPlan(forceStandalone: Boolean = false) {
+        if (!renderingActive || !renderPageBackgrounds || pendingPdfViewportSchedule) return
+        if (sharedViewportMotionRequired && !forceStandalone) {
+            onCoordinatedPdfViewportTrigger?.invoke()
+            if (onCoordinatedPdfViewportTrigger != null || sharedViewportMotion == null) return
+        }
         pendingPdfViewportSchedule = true
         post(pdfViewportScheduleRunnable)
     }
@@ -720,7 +728,7 @@ class HistoryCanvasView : View {
             applyingRenderInputs = false
         }
         registerSnapshotListeners()
-        if (changed) schedulePdfViewportPlan()
+        if (changed && onCoordinatedPdfViewportTrigger == null) schedulePdfViewportPlan()
         return changed
     }
 
@@ -833,7 +841,7 @@ class HistoryCanvasView : View {
         }
         renderScaleBucket = normalizedScale
         viewportGeneration += 1L
-        schedulePdfViewportPlan()
+        if (onCoordinatedPdfViewportTrigger == null) schedulePdfViewportPlan()
         if (requestInvalidate) {
             postInvalidateOnAnimation()
         }
@@ -864,7 +872,7 @@ class HistoryCanvasView : View {
             postInvalidateOnAnimation()
         }
         requestLegacyInvalidate("interacting")
-        schedulePdfViewportPlan()
+        if (onCoordinatedPdfViewportTrigger == null) schedulePdfViewportPlan()
     }
 
     /** Starts bounded visible-tile high-quality catch-up after a pan ends. */
@@ -878,8 +886,14 @@ class HistoryCanvasView : View {
     fun markRealtimeInputActive() {
         realtimeInputActiveUntilUptimeMs = SystemClock.uptimeMillis() + REALTIME_INPUT_HISTORY_DEFER_WINDOW_MS
         cancelIdleHistoryPrefetch("realtime-input")
-        schedulePdfViewportPlan()
+        if (onRealtimeInputActivity == null) {
+            schedulePdfViewportPlan()
+        } else {
+            onRealtimeInputActivity?.invoke()
+        }
     }
+
+    internal fun isRealtimeInputActiveForCanvasRender(): Boolean = isRealtimeInputActive()
 
     fun clearCache() {
         cancelIdleHistoryPrefetch("clear-cache")
@@ -1864,7 +1878,7 @@ class HistoryCanvasView : View {
 
     /** Called only by the PDF participant after the public coordinator has coalesced a plan cycle. */
     internal fun requestPdfViewportPlanFromCoordinator() {
-        schedulePdfViewportPlan()
+        schedulePdfViewportPlan(forceStandalone = true)
     }
 
     private fun resolvePdfViewportMotion(

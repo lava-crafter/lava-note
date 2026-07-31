@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.ink.pdf
 
+import android.graphics.Bitmap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -8,6 +9,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -163,6 +166,79 @@ class PdfRenderCoordinatorBudgetTest {
     }
 
     @Test
+    fun snapshotListenerRunsOutsideMemoryAdmissionLock() {
+        val source = File.createTempFile("pdf-listener-lock", ".pdf")
+        val coordinator = coordinator()
+        val listenerEntered = CountDownLatch(1)
+        val releaseListener = CountDownLatch(1)
+        val updateCompleted = CountDownLatch(1)
+        val revision = PdfSourceRevision.from(source)
+        val request = PdfRenderRequest(
+            identity = PdfPageIdentity(7L, source.absolutePath, 0),
+            sourceFile = source,
+            sourceRevision = revision,
+            widthPx = 8,
+            heightPx = 8,
+            quality = PdfRenderQuality.HIGH,
+            scaleBucket = 1f,
+            visible = true,
+            nearVisible = true,
+            viewportId = 17L,
+            requestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+        )
+        val snapshot = PdfBitmapSnapshot(
+            cacheKey = request.cacheKey(),
+            bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888),
+            renderWidthPx = 8,
+            renderHeightPx = 8,
+            createdAtUptimeMs = 1L,
+        )
+        coordinator.updateViewportContext(
+            noteId = 7L,
+            currentCanvasPageIndex = 0,
+            scrollDirection = com.lavacrafter.notes.ink.ScrollDirection.None,
+            isFastScrolling = false,
+            isInteracting = false,
+            stableRenderScale = 1f,
+            generation = 1L,
+            viewportId = 17L,
+        )
+        coordinator.addOnSnapshotCachedListener {
+            listenerEntered.countDown()
+            releaseListener.await(2, TimeUnit.SECONDS)
+        }
+
+        val putThread = Thread {
+            invokePutSnapshot(coordinator, snapshot, 1L, request)
+        }
+        try {
+            putThread.start()
+            assertTrue(listenerEntered.await(2, TimeUnit.SECONDS))
+
+            Thread {
+                coordinator.updateViewportContext(
+                    noteId = 7L,
+                    currentCanvasPageIndex = 0,
+                    scrollDirection = com.lavacrafter.notes.ink.ScrollDirection.None,
+                    isFastScrolling = false,
+                    isInteracting = false,
+                    stableRenderScale = 1f,
+                    generation = 2L,
+                    viewportId = 17L,
+                )
+                updateCompleted.countDown()
+            }.start()
+
+            assertTrue(updateCompleted.await(1, TimeUnit.SECONDS))
+        } finally {
+            releaseListener.countDown()
+            putThread.join(2_000L)
+            source.delete()
+            coordinator.shutdown()
+        }
+    }
+
+    @Test
     fun cacheBudgetBucketsSumToTotalBudget() {
         val coordinator = coordinator()
         val budget = coordinator.resolveCacheBudgetConfig(memoryClassMb = 512)
@@ -309,5 +385,20 @@ class PdfRenderCoordinatorBudgetTest {
         val constructor = PdfRenderCoordinator::class.java.getDeclaredConstructor(android.content.Context::class.java)
         constructor.isAccessible = true
         return constructor.newInstance(RuntimeEnvironment.getApplication())
+    }
+
+    private fun invokePutSnapshot(
+        coordinator: PdfRenderCoordinator,
+        snapshot: PdfBitmapSnapshot,
+        generation: Long,
+        request: PdfRenderRequest,
+    ) {
+        coordinator.javaClass.getDeclaredMethod(
+            "putSnapshot",
+            PdfBitmapSnapshot::class.java,
+            java.lang.Long.TYPE,
+            PdfRenderRequest::class.java,
+        ).apply { isAccessible = true }
+            .invoke(coordinator, snapshot, generation, request)
     }
 }
