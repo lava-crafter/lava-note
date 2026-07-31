@@ -67,11 +67,26 @@ internal object CanvasViewportGeometryCalculator {
         )
     }
 
+    fun restore(
+        persisted: PreciseViewportPosition,
+        geometry: CanvasViewportGeometry,
+    ): PreciseViewportPosition? {
+        if (
+            !persisted.scale.isFinite() ||
+            !persisted.screenOriginDocumentX.isFinite() ||
+            !persisted.screenOriginDocumentY.isFinite() ||
+            persisted.scale <= 0f
+        ) {
+            return null
+        }
+        return normalize(persisted, geometry)
+    }
+
     fun normalize(
         position: PreciseViewportPosition,
         geometry: CanvasViewportGeometry,
     ): PreciseViewportPosition {
-        val scale = position.scale.coerceAtLeast(MIN_SCALE)
+        val scale = position.scale.coerceIn(boundedMinScale(geometry), MAX_SCALE)
         val visibleHeight = (geometry.viewportHeight - geometry.topAnchorY).coerceAtLeast(1f)
         val minDocumentLeft = if (geometry.documentWidth * scale <= geometry.viewportWidth) {
             -((geometry.viewportWidth - geometry.documentWidth * scale) / (2f * scale)).toDouble()
@@ -90,7 +105,7 @@ internal object CanvasViewportGeometryCalculator {
             geometry.documentHeight.toDouble() - geometry.viewportHeight.toDouble() / scale.toDouble()
         }
         return PreciseViewportPosition(
-            scale = position.scale,
+            scale = scale,
             screenOriginDocumentX = position.screenOriginDocumentX.coerceIn(minDocumentLeft, maxDocumentLeft),
             screenOriginDocumentY = position.screenOriginDocumentY.coerceIn(minDocumentTop, maxDocumentTop),
         )

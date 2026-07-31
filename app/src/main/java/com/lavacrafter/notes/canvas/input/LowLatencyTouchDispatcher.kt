@@ -46,6 +46,8 @@ internal class LowLatencyTouchDispatcher(
     private val onRealtimeInkInputActivity: () -> Unit,
     private val strokeInputController: CanvasStrokeInputController,
     private val eraserController: CanvasEraserController,
+    private val springBackViewportIfNeeded: () -> Boolean = { false },
+    private val onViewportSettled: () -> Unit = {},
 ) {
     fun onTouch(inkView: InProgressStrokesView, rawEvent: MotionEvent): Boolean {
         val event = rawEvent
@@ -78,21 +80,22 @@ internal class LowLatencyTouchDispatcher(
         }
 
         if (isStylusLikeTool && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
-            cancelViewportFling()
             val wasDragging = touchNavigationController.isDragging()
+            cancelViewportFling()
             touchNavigationController.cancelTouchNavigation()
             if (wasDragging) {
                 onTouchNavigationInteractionEnd()
+                settleTouchNavigation()
             }
         }
 
         if (isTouchNavigationCandidate && !isStylusLikeTool && !isActivePointerStylus) {
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN,
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    logInputRoute("touch-navigation")
-                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                        cancelViewportFling()
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                logInputRoute("touch-navigation")
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    cancelViewportFling()
                     }
                     val wasDragging = touchNavigationController.isDragging()
                     touchNavigationController.onNavigationPointersChanged(
@@ -113,6 +116,7 @@ internal class LowLatencyTouchDispatcher(
                     }
                     if (result.cancelledDragging) {
                         onTouchNavigationInteractionEnd()
+                        settleTouchNavigation()
                     }
                     if (!result.handled) {
                         val wasDragging = touchNavigationController.isDragging()
@@ -144,6 +148,7 @@ internal class LowLatencyTouchDispatcher(
                     touchNavigationController.cancelTouchNavigation()
                     if (wasDragging) {
                         onTouchNavigationInteractionEnd()
+                        settleTouchNavigation()
                     }
                     return true
                 }
@@ -420,6 +425,10 @@ internal class LowLatencyTouchDispatcher(
         onTouchNavigationInteractionEnd()
         if (flingVelocity != null && canStartViewportFling()) {
             startViewportFling(flingVelocity.x, flingVelocity.y)
-        }
+        } else settleTouchNavigation()
+    }
+
+    private fun settleTouchNavigation() {
+        if (!springBackViewportIfNeeded()) onViewportSettled()
     }
 }

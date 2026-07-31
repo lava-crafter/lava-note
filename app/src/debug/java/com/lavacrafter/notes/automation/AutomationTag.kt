@@ -15,6 +15,7 @@ internal object AutomationTags {
     const val readingNext = "reading-next"
     const val readingEnter = "reading-enter"
     const val workspaceRoot = "workspace-root"
+    const val canvasSurface = "canvas-surface"
 
     fun workspaceTab(id: String): String = "workspace-tab:$id"
     fun workspaceTabClose(id: String): String = "workspace-tab-close:$id"

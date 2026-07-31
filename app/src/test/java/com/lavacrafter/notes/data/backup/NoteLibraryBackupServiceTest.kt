@@ -9,6 +9,7 @@ import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.WorkspaceEntity
 import com.lavacrafter.notes.workspace.PaneDocumentViewState
+import com.lavacrafter.notes.workspace.CanvasViewportSnapshot
 import com.lavacrafter.notes.workspace.ReadingPageViewportState
 import com.lavacrafter.notes.workspace.ROOT_PANE_ID
 import com.lavacrafter.notes.workspace.TabId
@@ -273,9 +274,11 @@ class NoteLibraryBackupServiceTest {
         val sourceTabId = TabId("source-tab")
         val viewState = PaneDocumentViewState(
             branchInitialized = true,
+            destination = com.lavacrafter.notes.workspace.PaneDestination.MathPage(7L, 8L, null),
             readingViewports = mapOf(
                 5L to ReadingPageViewportState(5L, 2.25f, 11.0, 22.0, fitMode = false)
             ),
+            canvasViewport = CanvasViewportSnapshot(1.375f, 11.125, 22.875),
         )
         val workspace = WorkspaceState(
             workspaceId = sourceWorkspaceId,
@@ -329,6 +332,9 @@ class NoteLibraryBackupServiceTest {
         assertEquals(importedNote.id, importedTab.noteId)
         assertTrue(importedEntity.isPinned)
         assertEquals(viewState.readingViewports, importedTab.persistedViewState.readingViewports)
+        assertEquals(viewState.canvasViewport, importedTab.persistedViewState.canvasViewport)
+        assertEquals(viewState.destination, importedTab.persistedViewState.destination)
+        assertEquals(viewState.activeBranchId, importedTab.persistedViewState.activeBranchId)
         assertEquals(viewState, WorkspaceSnapshotCodec.decodeTabViewState(importedSession.stateBlob))
     }
 

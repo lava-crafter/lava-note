@@ -24,6 +24,7 @@ class WorkspaceSnapshotCodecTest {
                         readingViewports = mapOf(
                             17L to ReadingPageViewportState(17L, 2.5f, 12.0, 24.0, fitMode = false)
                         ),
+                        canvasViewport = CanvasViewportSnapshot(1.75f, 123.125, 456.875),
                     ),
                     tabOrderKey = 4L,
                 )
@@ -44,7 +45,21 @@ class WorkspaceSnapshotCodecTest {
             ReadingPageViewportState(17L, 2.5f, 12.0, 24.0, fitMode = false),
             restored.tabs.getValue(tabId).persistedViewState.readingViewports[17L],
         )
+        assertEquals(
+            CanvasViewportSnapshot(1.75f, 123.125, 456.875),
+            restored.tabs.getValue(tabId).persistedViewState.canvasViewport,
+        )
         assertEquals(true, restored.metadata.isPinned)
         assertFalse(restored.isTabBarCollapsed)
+    }
+
+    @Test
+    fun missingAndInvalidCanvasViewportDecodeAsAbsent() {
+        val state = PaneDocumentViewState(
+            canvasViewport = CanvasViewportSnapshot(Float.NaN, Double.POSITIVE_INFINITY, 1.0),
+        )
+
+        assertEquals(null, WorkspaceSnapshotCodec.decodeTabViewState(WorkspaceSnapshotCodec.encodeTabViewState(state))?.canvasViewport)
+        assertEquals(null, WorkspaceSnapshotCodec.decodeTabViewState(WorkspaceSnapshotCodec.encodeTabViewState(PaneDocumentViewState()))?.canvasViewport)
     }
 }

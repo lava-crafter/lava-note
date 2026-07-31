@@ -84,6 +84,7 @@ internal fun rememberCanvasSession(
     branchDocumentStateProvider: ((String) -> CanvasDocumentState)? = null,
     onBranchActivated: (String) -> Unit = {},
     onBranchDeleted: (String, String) -> Unit = { _, _ -> },
+    onViewportSettled: () -> Unit = {},
 ): CanvasSession {
     val rememberedDocumentState = rememberCanvasDocumentState(noteId)
     val documentState = retainedDocumentState ?: rememberedDocumentState
@@ -223,7 +224,9 @@ internal fun rememberCanvasSession(
                         historyView.prefetchHistoryCache(listOf(snapshot.viewportTransform.safeScale))
                     }
                 }
+                onViewportSettled()
             },
+            onViewportSpringBackFinished = onViewportSettled,
         )
     }
     val pageController = remember(noteId, documentState, viewportController, contentRepository, persistenceController) {

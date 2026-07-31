@@ -100,6 +100,7 @@ internal fun WorkspacePaneHost(
             val viewState = tabState.persistedViewState
             val document = state.documents[noteId]
             if (document != null) {
+                val retainedPane = workspaceViewModel.paneSession(PaneDocumentKey(paneId, tabId, noteId))
                 if (tabState.availability == WorkspaceTabAvailability.InTrash) {
                     Column(
                         modifier = Modifier.fillMaxSize(),
@@ -120,10 +121,14 @@ internal fun WorkspacePaneHost(
                             ?: viewState.activeBranchId
                         workspaceViewModel.initializePaneBranch(paneId, noteId, branchId)
                     }
+                    workspaceViewModel.restoreNoteCanvasViewportIfNeeded(
+                        tabId = tabId,
+                        noteId = noteId,
+                        retainedRuntimeHasViewport = { retainedPane.canvasUiState.initialViewportSet },
+                    )
                 }
-                    if (viewState.branchInitialized) {
+                if (viewState.branchInitialized) {
                     val retainedDocument = workspaceViewModel.documentSession(noteId)
-                    val retainedPane = workspaceViewModel.paneSession(PaneDocumentKey(paneId, tabId, noteId))
                     CanvasScreen(
                         noteId = noteId,
                         strokeManager = strokeManager,
@@ -134,7 +139,11 @@ internal fun WorkspacePaneHost(
                         onConsumePendingMathEmbedInsert = { workspaceViewModel.consumeMathEmbed(paneId, noteId) },
                         mathRefreshToken = viewState.mathRefreshToken,
                         onNavigateToMathPage = { workspaceViewModel.openMath(paneId, noteId, it) },
-                        onNavigateBack = { workspaceViewModel.close(WorkspaceTabRef(state.workspaceId, paneId, tabId, noteId)) },
+                        onNavigateBack = {
+                            workspaceViewModel.closeAfterViewportFlush(
+                                WorkspaceTabRef(state.workspaceId, paneId, tabId, noteId),
+                            )
+                        },
                         onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
                         handleSystemBack = false,
                         notesSidebarContent = if (viewState.destination is PaneDestination.Canvas) {
@@ -160,6 +169,10 @@ internal fun WorkspacePaneHost(
                         } else null,
                         retainedDocumentState = retainedDocument.branchDocumentState(viewState.activeBranchId),
                         retainedCanvasUiState = retainedPane.canvasUiState,
+                        initialCanvasViewport = viewState.canvasViewport,
+                        onCanvasViewportPersisted = { viewport ->
+                            workspaceViewModel.persistCanvasViewport(tabId, noteId, viewport)
+                        },
                         retainedLoadCoordinator = retainedDocument.loadCoordinator(viewState.activeBranchId),
                         retainedHistoryStateProvider = { branchId ->
                             retainedDocument.historyState(branchId)

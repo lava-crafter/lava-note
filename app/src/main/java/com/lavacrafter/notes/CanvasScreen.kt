@@ -109,6 +109,7 @@ import com.lavacrafter.notes.canvas.rememberCanvasSession
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
+import com.lavacrafter.notes.canvas.viewport.CanvasViewportPersistenceCoordinator
 import com.lavacrafter.notes.canvas.page.CanvasNextPageRequest
 import com.lavacrafter.notes.canvas.page.rememberCanvasRoutePageActions
 import com.lavacrafter.notes.data.*
@@ -148,6 +149,8 @@ internal fun CanvasScreen(
     notesSidebarContent: (@Composable () -> Unit)? = null,
     retainedDocumentState: com.lavacrafter.notes.canvas.CanvasDocumentState? = null,
     retainedCanvasUiState: com.lavacrafter.notes.canvas.CanvasUiState? = null,
+    initialCanvasViewport: com.lavacrafter.notes.workspace.CanvasViewportSnapshot? = null,
+    onCanvasViewportPersisted: suspend (com.lavacrafter.notes.workspace.CanvasViewportSnapshot) -> Unit = {},
     retainedLoadCoordinator: com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator? = null,
     retainedHistoryStateProvider: ((String) -> com.lavacrafter.notes.canvas.history.CanvasHistoryState)? = null,
     retainedHistoryCoordinator: com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator? = null,
@@ -207,6 +210,32 @@ internal fun CanvasScreen(
         initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
     )
     val canvasUiState = retainedCanvasUiState ?: rememberedCanvasUiState
+    var readingMode by remember(noteId) { mutableStateOf(readingModeActive) }
+    val latestViewportPersistence = rememberUpdatedState(onCanvasViewportPersisted)
+    val viewportPersistenceCoordinator = remember(noteId, canvasUiState) {
+        CanvasViewportPersistenceCoordinator(
+            scope = scope,
+            currentViewport = {
+                if (readingMode) {
+                    null
+                } else {
+                    canvasUiState.preciseViewportPosition().let { position ->
+                        position.takeIf { it.scale.isFinite() && it.scale > 0f &&
+                            it.screenOriginDocumentX.isFinite() && it.screenOriginDocumentY.isFinite() }
+                            ?.let { valid ->
+                                com.lavacrafter.notes.workspace.CanvasViewportSnapshot(
+                                    scale = valid.scale,
+                                    originX = valid.screenOriginDocumentX,
+                                    originY = valid.screenOriginDocumentY,
+                                )
+                            }
+                    }
+                }
+            },
+            persist = { latestViewportPersistence.value(it) },
+            isEnabled = { !readingMode },
+        )
+    }
     val effectiveToolbarConfig = toolbarConfig
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
@@ -236,6 +265,7 @@ internal fun CanvasScreen(
         branchDocumentStateProvider = branchDocumentStateProvider,
         onBranchActivated = onBranchActivated,
         onBranchDeleted = onBranchDeleted,
+        onViewportSettled = viewportPersistenceCoordinator::onSettled,
     )
     CanvasHistoryRuntimeEffect(
         retainedHistoryCoordinator = retainedHistoryCoordinator,
@@ -478,6 +508,7 @@ internal fun CanvasScreen(
     }
 
     fun beginViewportTouchInteraction() {
+        viewportPersistenceCoordinator.onInteractionStarted()
         isTransforming = true
         setHistoryCanvasInteracting(true)
         cancelHistoryPrefetch()
@@ -600,6 +631,18 @@ internal fun CanvasScreen(
     var selectedMathWidgetIndex by mathState::selectedMathWidgetIndex
 
     val viewportController = session.viewportController
+
+    LaunchedEffect(noteId, initialCanvasViewport) {
+        initialCanvasViewport?.let { persisted ->
+            viewportController.requestInitialViewport(
+                com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition(
+                    scale = persisted.scale,
+                    screenOriginDocumentX = persisted.originX,
+                    screenOriginDocumentY = persisted.originY,
+                ),
+            )
+        }
+    }
 
     val pageController = session.pageController
     val pageDefaultsState = rememberCanvasPageDefaultsState(noteId, contentRepository)
@@ -912,6 +955,7 @@ internal fun CanvasScreen(
         exitNavigationInProgress = exitNavigationInProgress,
         persistenceScope = persistenceScope,
         compactNow = ::compactNow,
+        flushViewport = viewportPersistenceCoordinator::flush,
         flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
         onNavigateBack = onNavigateBack,
         backHandlerEnabled = handleSystemBack,
@@ -939,7 +983,6 @@ internal fun CanvasScreen(
 
     val drawingSurfaceModifier = Modifier.fillMaxSize()
     val historySurfaceModifier = drawingSurfaceModifier
-    var readingMode by remember(noteId) { mutableStateOf(readingModeActive) }
     var readingPageIndex by remember(noteId) { mutableIntStateOf(0) }
     var readingControlsVisible by remember(noteId) { mutableStateOf(true) }
     var readingEdgeDragPx by remember(noteId) { mutableFloatStateOf(0f) }
@@ -1392,8 +1435,9 @@ internal fun CanvasScreen(
             onTouchNavigationInteractionStart = ::beginViewportTouchInteraction,
             onTouchNavigationInteractionEnd = {
                 endViewportTouchInteraction()
-                viewportController.springBackIfNeeded()
             },
+            springBackViewportIfNeeded = viewportController::springBackIfNeeded,
+            onViewportSettled = viewportPersistenceCoordinator::onSettled,
             canStartViewportFling = {
                 canvasDimensions != null && pageLayout != null && !viewportController.hasDirectTouchOverscroll()
             },
@@ -1448,7 +1492,7 @@ internal fun CanvasScreen(
                 historyZoomGestureActive = historyZoomPresentationActive,
             )
             CanvasSurfaceLayer(
-                modifier = drawingSurfaceModifier,
+                modifier = drawingSurfaceModifier.automationTag(AutomationTags.canvasSurface),
                 contentState = surfaceLayerState.content,
                 mathState = surfaceLayerState.math,
                 renderState = surfaceLayerState.render,
