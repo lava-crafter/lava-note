@@ -27,6 +27,8 @@ internal fun WorkspaceBackHandler(
     workspaceViewModel: WorkspaceViewModel,
     resetSignal: Int,
     onShowChoiceDialog: () -> Unit,
+    onCloseTab: (WorkspaceTabRef) -> Unit = workspaceViewModel::close,
+    onCloseWorkspace: () -> Unit = workspaceViewModel::closeWorkspace,
 ) {
     val context = LocalContext.current
     val stateMachine = remember { WorkspaceBackStateMachine() }
@@ -36,7 +38,7 @@ internal fun WorkspaceBackHandler(
         if (globalTabCount == 1) {
             val now = SystemClock.uptimeMillis()
             if (now - singleTabFirstBackAt <= 2_000L) {
-                workspaceViewModel.close(requireNotNull(focusedTab))
+                onCloseTab(requireNotNull(focusedTab))
                 singleTabFirstBackAt = Long.MIN_VALUE
             } else {
                 singleTabFirstBackAt = now
@@ -53,6 +55,8 @@ internal fun WorkspaceBackHandler(
                 WorkspaceBackResult.ShowChoiceDialog -> onShowChoiceDialog()
                 is WorkspaceBackResult.Execute -> executeWorkspaceBackAction(
                     result.action, focusedTab, workspaceViewModel,
+                    closeTab = onCloseTab,
+                    closeWorkspace = onCloseWorkspace,
                 )
             }
         }
@@ -63,9 +67,11 @@ internal fun executeWorkspaceBackAction(
     action: WorkspaceBackAction,
     focusedTab: WorkspaceTabRef?,
     workspaceViewModel: WorkspaceViewModel,
+    closeTab: (WorkspaceTabRef) -> Unit = workspaceViewModel::close,
+    closeWorkspace: () -> Unit = workspaceViewModel::closeWorkspace,
 ) {
     when (action) {
-        WorkspaceBackAction.CloseFocusedTab -> focusedTab?.let(workspaceViewModel::close)
-        WorkspaceBackAction.CloseWorkspace -> workspaceViewModel.closeWorkspace()
+        WorkspaceBackAction.CloseFocusedTab -> focusedTab?.let(closeTab)
+        WorkspaceBackAction.CloseWorkspace -> closeWorkspace()
     }
 }

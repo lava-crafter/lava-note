@@ -233,6 +233,8 @@ internal class CanvasStrokeSession(
         canStartViewportFling: () -> Boolean,
         startViewportFling: (Float, Float) -> Unit,
         onRealtimeInkInputActivity: () -> Unit,
+        springBackViewportIfNeeded: () -> Boolean = { false },
+        onViewportSettled: () -> Unit = {},
     ): LowLatencyTouchDispatcher {
         return LowLatencyTouchDispatcher(
             state = strokeInputState,
@@ -249,6 +251,8 @@ internal class CanvasStrokeSession(
             onRealtimeInkInputActivity = onRealtimeInkInputActivity,
             strokeInputController = strokeInputController,
             eraserController = eraserController,
+            springBackViewportIfNeeded = springBackViewportIfNeeded,
+            onViewportSettled = onViewportSettled,
         )
     }
 }

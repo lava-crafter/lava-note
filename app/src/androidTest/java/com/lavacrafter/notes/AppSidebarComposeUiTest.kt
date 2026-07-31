@@ -8,13 +8,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertDoesNotExist
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -44,8 +45,8 @@ class AppSidebarComposeUiTest {
 
         composeRule.onNodeWithContentDescription("Collapse Root A").performClick()
 
-        composeRule.onNodeWithText("Child A").assertDoesNotExist()
-        composeRule.onNodeWithText("Grandchild").assertDoesNotExist()
+        composeRule.onAllNodesWithText("Child A").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Grandchild").assertCountEquals(0)
         composeRule.onNodeWithText("Root B").assertIsDisplayed()
         composeRule.runOnIdle { assertNull(selectedFolderId) }
 

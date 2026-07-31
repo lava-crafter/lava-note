@@ -34,6 +34,7 @@ internal fun CanvasLifecyclePersistenceBridge(
     exitNavigationInProgress: AtomicBoolean,
     persistenceScope: CoroutineScope,
     compactNow: () -> Job?,
+    flushViewport: suspend () -> Unit = {},
     flushPendingShapeStrokes: (String) -> Unit,
     onNavigateBack: () -> Unit,
     backHandlerEnabled: Boolean = true,
@@ -44,6 +45,7 @@ internal fun CanvasLifecyclePersistenceBridge(
         }
         persistenceScope.launch {
             try {
+                flushViewport()
                 compactNow()?.join()
             } finally {
                 onNavigateBack()
@@ -55,7 +57,10 @@ internal fun CanvasLifecyclePersistenceBridge(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 flushPendingShapeStrokes("lifecycle-${event.name}")
-                compactNow()
+                persistenceScope.launch {
+                    flushViewport()
+                    compactNow()?.join()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -63,7 +68,10 @@ internal fun CanvasLifecyclePersistenceBridge(
             lifecycleOwner.lifecycle.removeObserver(observer)
             if (!exitNavigationInProgress.get()) {
                 flushPendingShapeStrokes("dispose")
-                compactNow()
+                persistenceScope.launch {
+                    flushViewport()
+                    compactNow()?.join()
+                }
             }
         }
     }

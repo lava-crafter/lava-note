@@ -57,6 +57,7 @@ internal class CanvasViewportController(
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val onViewportFlingFinished: () -> Unit,
     private val bottomEdgePullReleaseListener: BottomEdgePullReleaseListener = BottomEdgePullReleaseListener {},
+    private val onViewportSpringBackFinished: () -> Unit = {},
 ) {
     private data class PageLayoutCacheKey(
         val pageWidthPx: Float,
@@ -76,6 +77,34 @@ internal class CanvasViewportController(
     private var springBackJob: Job? = null
     private var springBackOwnsTransforming = false
     private var verticalOverscroll: VerticalDragBoundaryResult? = null
+    private var pendingInitialViewport: PreciseViewportPosition? = null
+
+    /** Queues a persisted viewport until the first valid page/toolbar geometry is available. */
+    fun requestInitialViewport(position: PreciseViewportPosition?) {
+        if (position == null) return
+        if (state.initialViewportSet) {
+            if (state.hasUserInteractedWithViewport) return
+            state.lastViewportGeometry?.let { geometry ->
+                CanvasViewportGeometryCalculator.restore(position, geometry)?.let { restored ->
+                    state.updateViewport(restored)
+                }
+            }
+            return
+        }
+        if (pendingInitialViewport == position) return
+        pendingInitialViewport = position
+        state.lastViewportGeometry?.let { geometry ->
+            CanvasViewportGeometryCalculator.restore(position, geometry)?.let { restored ->
+                state.updateViewport(restored)
+                state.initialViewportSet = true
+                pendingInitialViewport = null
+            }
+        }
+    }
+
+    fun markUserViewportInteraction() {
+        state.hasUserInteractedWithViewport = true
+    }
 
     fun canvasTopInsetPx(toolbarHeightPx: Float, canvasTopGapPx: Float): Float {
         val bounds = state.toolbarBoundsPx ?: return state.statusBarHeightPx + toolbarHeightPx + canvasTopGapPx
@@ -338,8 +367,8 @@ internal class CanvasViewportController(
 
     fun hasDirectTouchOverscroll(): Boolean = verticalOverscroll?.edge != null
 
-    fun springBackIfNeeded() {
-        val overscroll = verticalOverscroll ?: return
+    fun springBackIfNeeded(): Boolean {
+        val overscroll = verticalOverscroll ?: return false
         if (overscroll.edge == ViewportEdge.Bottom) {
             bottomEdgePullReleaseListener.onBottomEdgePullReleased(
                 BottomEdgePullRelease(
@@ -362,7 +391,7 @@ internal class CanvasViewportController(
         )
         if (startPosition == targetPosition) {
             verticalOverscroll = null
-            return
+            return false
         }
         flingLifecycle.invalidate()
         springBackJob?.cancel()
@@ -393,11 +422,13 @@ internal class CanvasViewportController(
                     springBackOwnsTransforming = false
                     state.isTransforming = false
                     springBackJob = null
+                    onViewportSpringBackFinished()
                 }
             }
         }
         springBackJob = job
         job.start()
+        return true
     }
 
     private var lastViewportWidth = 0f
@@ -601,8 +632,12 @@ internal class CanvasViewportController(
         }
 
         if (!state.initialViewportSet && geometry != null) {
-            state.updateViewport(CanvasViewportGeometryCalculator.initialFit(geometry))
+            val restored = pendingInitialViewport?.let {
+                CanvasViewportGeometryCalculator.restore(it, geometry)
+            }
+            state.updateViewport(restored ?: CanvasViewportGeometryCalculator.initialFit(geometry))
             state.initialViewportSet = true
+            pendingInitialViewport = null
             state.lastViewportSize = currentViewportSize
             state.lastViewportGeometry = geometry
             return

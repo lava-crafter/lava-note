@@ -66,6 +66,13 @@ data class PaneDocumentViewState(
     val pendingMathEmbedInsert: MathEmbedInsertPayload? = null,
     val mathRefreshToken: Long = 0L,
     val readingViewports: Map<Long, ReadingPageViewportState> = emptyMap(),
+    val canvasViewport: CanvasViewportSnapshot? = null,
+)
+
+data class CanvasViewportSnapshot(
+    val scale: Float,
+    val originX: Double,
+    val originY: Double,
 )
 
 data class ReadingPageViewportState(
