@@ -37,13 +37,17 @@ internal object PdfRenderRetryPolicy {
         reason: PdfSnapshotRejectionReason,
         attempt: Int,
     ): PdfRenderRetryDirective = when (reason) {
-        PdfSnapshotRejectionReason.QUEUE_PRUNED,
         PdfSnapshotRejectionReason.CACHE_BUDGET,
         PdfSnapshotRejectionReason.HARD_CEILING -> if (attempt >= MAX_RETRY_ATTEMPTS) {
             PdfRenderRetryDirective.DoNotRetry
         } else {
             PdfRenderRetryDirective.RetryAfter(backoffDelayMs(attempt))
         }
+
+        // Queue pruning is backpressure, not a render failure.  The next completion/UI planning
+        // pass will retry the still-missing visible demand; scheduling a timer for every pruned
+        // candidate only recreates the same queue storm.
+        PdfSnapshotRejectionReason.QUEUE_PRUNED -> PdfRenderRetryDirective.DoNotRetry
 
         PdfSnapshotRejectionReason.BITMAP_TOO_LARGE -> PdfRenderRetryDirective.DoNotRetry
         PdfSnapshotRejectionReason.BACKEND_DISABLED,

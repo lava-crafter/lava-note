@@ -9,17 +9,17 @@ import org.junit.Test
 class PdfVisibleHighQualityBatchProgressTest {
     @Test
     fun cachedFirstBatchLeavesAcceptedQuotaForTheNextTile() {
-        val firstPass = PdfTileSubmissionBudget(maxAccepted = 6, maxAttempts = 6, stopOnRejected = false)
-        repeat(6) { firstPass.record(PdfSnapshotRequestStatus.ENQUEUED) }
-        assertEquals(6, firstPass.snapshot().enqueued)
+        val firstPass = PdfTileSubmissionBudget(maxAccepted = 4, maxAttempts = 4, stopOnRejected = true)
+        repeat(4) { firstPass.record(PdfSnapshotRequestStatus.ENQUEUED) }
+        assertEquals(4, firstPass.snapshot().enqueued)
 
         // This is the next scheduling pass, after the coordinator has completed the first batch.
-        // CACHE_HIT is stable cache state and must not consume the six accepted submissions.
-        val secondPass = PdfTileSubmissionBudget(maxAccepted = 6, maxAttempts = 14, stopOnRejected = false)
-        repeat(6) { secondPass.record(PdfSnapshotRequestStatus.CACHE_HIT) }
+        // CACHE_HIT is stable cache state and must not consume the four accepted submissions.
+        val secondPass = PdfTileSubmissionBudget(maxAccepted = 4, maxAttempts = 12, stopOnRejected = true)
+        repeat(4) { secondPass.record(PdfSnapshotRequestStatus.CACHE_HIT) }
         secondPass.record(PdfSnapshotRequestStatus.ENQUEUED)
 
-        assertEquals(6, secondPass.snapshot().cacheHits)
+        assertEquals(4, secondPass.snapshot().cacheHits)
         assertEquals(1, secondPass.snapshot().enqueued)
         assertTrue(secondPass.canAttempt())
     }
@@ -38,7 +38,7 @@ class PdfVisibleHighQualityBatchProgressTest {
         var next = 0
         var passes = 0
         while (completed.any { !it } && passes++ < 20) {
-            val budget = PdfTileSubmissionBudget(maxAccepted = 6, maxAttempts = 77, stopOnRejected = false)
+            val budget = PdfTileSubmissionBudget(maxAccepted = 4, maxAttempts = 77, stopOnRejected = true)
             completed.forEachIndexed { index, isComplete ->
                 if (!budget.canAttempt()) return@forEachIndexed
                 budget.record(

@@ -250,6 +250,22 @@ internal object PdfRenderQueuePolicy {
         return !requestClass.isSpeculative || activeSpeculativeCount == 0
     }
 
+    /**
+     * HIGH's soft cache budget is an admission target, not a raster concurrency limit.  Visible
+     * HIGH admission can evict an older tile, while the hard process ceiling and in-flight bitmap
+     * budget still protect allocations.  Only an already-over-budget cache keeps the emergency
+     * single-render fallback.
+     */
+    fun maxActiveRendersForHighBudget(
+        processLimit: Int,
+        highCacheBytes: Long,
+        highBudgetBytes: Int,
+    ): Int = if (highCacheBytes > highBudgetBytes) {
+        1
+    } else {
+        processLimit.coerceAtLeast(1)
+    }
+
     /** A bitmap that cannot fit in its own cache bucket must never be rendered. */
     fun canAdmitSnapshot(widthPx: Int, heightPx: Int, bucketMaxSizeBytes: Int): Boolean {
         if (widthPx <= 0 || heightPx <= 0 || bucketMaxSizeBytes <= 0) return false

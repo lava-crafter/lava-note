@@ -10,6 +10,12 @@ import java.io.File
 
 class PdfRenderQueuePolicyTest {
     @Test
+    fun highSoftBudgetDoesNotSerializeAtExactBudget() {
+        assertEquals(2, PdfRenderQueuePolicy.maxActiveRendersForHighBudget(2, 100L, 100))
+        assertEquals(1, PdfRenderQueuePolicy.maxActiveRendersForHighBudget(2, 101L, 100))
+    }
+
+    @Test
     fun comparatorUsesPriorityThenGenerationThenDistanceThenDirection() {
         val jobs = listOf(job(priority = 10, generation = 1, distance = 2f, directionBias = 0), job(priority = 10, generation = 2, distance = 9f, directionBias = -1), job(priority = 10, generation = 2, distance = 1f, directionBias = 1))
         assertEquals(1f, jobs.sortedWith(PdfRenderQueuePolicy.comparator).first().distanceToViewport)

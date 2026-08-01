@@ -43,9 +43,9 @@ class PdfRenderRetryPolicyTest {
     }
 
     @Test
-    fun requestRejectionPolicyRetriesQueuePressureButNotPermanentOversize() {
+    fun requestRejectionPolicyTreatsQueuePressureAsBackpressure() {
         assertEquals(
-            PdfRenderRetryDirective.RetryAfter(2_000L),
+            PdfRenderRetryDirective.DoNotRetry,
             PdfRenderRetryPolicy.directive(PdfSnapshotRejectionReason.QUEUE_PRUNED, 0),
         )
         assertEquals(

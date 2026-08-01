@@ -272,6 +272,8 @@ class PageBackgroundRenderer(context: Context) {
                     scheduleVisibleTiles(
                         state, coordinator, refinementPages,
                         motionPlan.refinementQuality ?: return, motionPlan.visibleRefinementLimit,
+                        maxScheduleAttemptsPerPage = motionPlan.visibleRefinementLimit * 8,
+                        stopOnRejected = true,
                     )
                 }
                 // A settled viewport owns the foreground HIGH barrier.  Do not let guard-band or
@@ -294,6 +296,8 @@ class PageBackgroundRenderer(context: Context) {
                 scheduleVisibleTiles(
                     state, coordinator, refinementPages,
                     motionPlan.refinementQuality ?: return, motionPlan.visibleRefinementLimit,
+                    maxScheduleAttemptsPerPage = motionPlan.visibleRefinementLimit * 8,
+                    stopOnRejected = true,
                 )
             }
             PdfViewportMotionState.FAR_OR_FAST_MOVE -> Unit
@@ -794,6 +798,7 @@ class PageBackgroundRenderer(context: Context) {
         val pageCoverageIndex = coordinator.capturePageCoverageIndex(
             identity = identity,
             sourceRevision = sourceRevision,
+            targetRegion = visiblePageLocal,
         )
         val currentHighQualityCoverage = highQualityRequests.map(pageCoverageIndex::resolveHighQuality)
         val leaseKey = PdfDisplayLeaseKey(viewportId, identity)
