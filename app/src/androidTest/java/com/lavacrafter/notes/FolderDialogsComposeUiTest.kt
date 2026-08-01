@@ -8,12 +8,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertDoesNotExist
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -155,8 +156,8 @@ class FolderDialogsComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Source").assertDoesNotExist()
-        composeRule.onNodeWithText("Source Child").assertDoesNotExist()
+        composeRule.onAllNodesWithText("Source").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Source Child").assertCountEquals(0)
         composeRule.onNodeWithText("Allowed").assertIsDisplayed()
 
         composeRule.onNodeWithText("Allowed").performClick()
