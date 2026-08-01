@@ -10,6 +10,12 @@ import java.io.File
 
 class PdfRenderQueuePolicyTest {
     @Test
+    fun highSoftBudgetDoesNotSerializeAtExactBudget() {
+        assertEquals(2, PdfRenderQueuePolicy.maxActiveRendersForHighBudget(2, 100L, 100))
+        assertEquals(1, PdfRenderQueuePolicy.maxActiveRendersForHighBudget(2, 101L, 100))
+    }
+
+    @Test
     fun comparatorUsesPriorityThenGenerationThenDistanceThenDirection() {
         val jobs = listOf(job(priority = 10, generation = 1, distance = 2f, directionBias = 0), job(priority = 10, generation = 2, distance = 9f, directionBias = -1), job(priority = 10, generation = 2, distance = 1f, directionBias = 1))
         assertEquals(1f, jobs.sortedWith(PdfRenderQueuePolicy.comparator).first().distanceToViewport)
@@ -123,6 +129,27 @@ class PdfRenderQueuePolicyTest {
         assertEquals(2, dropped.size)
         assertFalse(jobs.first() in dropped)
         assertEquals(setOf(12f, 13f), dropped.map { it.distanceToViewport }.toSet())
+    }
+
+    @Test
+    fun queueTrimmingNeverPrefersSpeculativeHighOverVisibleForegroundHigh() {
+        val foreground = job(
+            quality = PdfRenderQuality.HIGH,
+            priority = 1,
+            visible = true,
+            requestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+        )
+        val speculative = job(
+            quality = PdfRenderQuality.HIGH,
+            priority = 200,
+            visible = false,
+            requestClass = PdfRenderRequestClass.NEARBY_PREFETCH,
+        )
+
+        val dropped = PdfRenderQueuePolicy.jobsToDrop(listOf(foreground, speculative), maximumRetained = 1)
+
+        assertTrue(speculative in dropped)
+        assertFalse(foreground in dropped)
     }
 
     @Test

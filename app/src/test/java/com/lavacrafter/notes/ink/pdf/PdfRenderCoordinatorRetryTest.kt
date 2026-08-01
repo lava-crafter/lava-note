@@ -93,6 +93,33 @@ class PdfRenderCoordinatorRetryTest {
     }
 
     @Test
+    fun invalidVisibleHighFailureIsBlockedWithoutSchedulingAnInfiniteRetry() {
+        val source = File.createTempFile("pdf-invalid-visible-high", ".pdf")
+        val coordinator = coordinator()
+        try {
+            val viewportId = 941L
+            val generation = 11L
+            val request = request(source, viewportId)
+            coordinator.updateViewportContext(1L, 0, ScrollDirection.None, false, false, 4f, generation, viewportId)
+            coordinator.protectVisibleHighQualityRequests(
+                viewportId = viewportId,
+                noteId = 1L,
+                generation = generation,
+                frameId = 1L,
+                requests = listOf(request),
+            )
+
+            invokeScheduleRetryForFailure(coordinator, request, generation, PdfRenderFailureReason.INVALID_SOURCE_OR_PAGE)
+
+            assertTrue(retryStates(coordinator).isEmpty())
+            assertTrue(coordinator.hasPendingVisibleHighQualityWork(viewportId))
+        } finally {
+            coordinator.clear()
+            source.delete()
+        }
+    }
+
+    @Test
     fun onlyVisibleForegroundHighRequestsCanCreateFinalGridPressure() {
         val source = File.createTempFile("pdf-pressure-scope", ".pdf")
         val coordinator = coordinator()

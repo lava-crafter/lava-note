@@ -48,6 +48,8 @@ internal class CanvasPersistentLayerHost(
     }
 
     private var lastDispatchedScene: CanvasSceneSnapshot? = null
+    private var lastDispatchedInteracting: Boolean? = null
+    private var lastMotionInput: CanvasViewportMotionInput? = null
     private val pdfUpdateLock = Any()
     private var pendingPdfUpdate = PdfSnapshotUiUpdatePolicy.NONE
     private val historyUpdateLock = Any()
@@ -74,6 +76,10 @@ internal class CanvasPersistentLayerHost(
         addFullSize(contentView)
         addFullSize(historyView)
         backgroundView.requireCanvasRenderMotion()
+        historyView.requireCanvasRenderMotion()
+        backgroundView.onCoordinatedPdfViewportTrigger = ::requestCoordinatedPdfViewportPlan
+        historyView.onCoordinatedPdfViewportTrigger = ::requestCoordinatedPdfViewportPlan
+        historyView.onRealtimeInputActivity = ::dispatchRealtimeInkMotion
         backgroundView.onPdfSnapshotUiUpdate = ::enqueuePdfSnapshotUiUpdate
         historyView.onHistorySnapshotUiUpdate = ::enqueueHistorySnapshotUiUpdate
         renderCoordinator.register(historyParticipant)
@@ -89,30 +95,55 @@ internal class CanvasPersistentLayerHost(
         renderingActive: Boolean,
     ) {
         renderCoordinator.setRenderingActive(renderingActive)
-        if (!renderingActive) return
+        if (!renderingActive) {
+            lastDispatchedInteracting = isTransforming
+            return
+        }
         val event = if (lastDispatchedScene?.generation == snapshot.generation) {
             CanvasRenderEvent.ViewportChanged(snapshot)
         } else {
             CanvasRenderEvent.ScenePublished(snapshot)
         }
         lastDispatchedScene = snapshot
-        renderCoordinator.dispatch(
-            event = event,
-            motionInput = CanvasViewportMotionInput(
-                viewportRect = liveViewport.documentRect,
-                stableScale = snapshot.viewport.transform.safeScale,
-                liveScale = liveViewport.transform.safeScale,
-                isMoving = isTransforming,
-                isFastScrolling = false,
-                zoomUnsettled = zoomUnsettled,
-                realtimeInk = false,
-            ),
+        val historyState = historyView.snapshotRenderState()
+        val motionInput = CanvasViewportMotionInput(
+            viewportRect = liveViewport.documentRect,
+            stableScale = snapshot.viewport.transform.safeScale,
+            liveScale = liveViewport.transform.safeScale,
+            isMoving = isTransforming || historyState?.isInteracting == true,
+            isFastScrolling = historyState?.isFastScrolling == true,
+            zoomUnsettled = zoomUnsettled || historyState?.pdfZoomingOutActive == true ||
+                historyState?.viewportScaleUnsettled == true,
+            realtimeInk = historyView.isRealtimeInputActiveForCanvasRender(),
+            documentVelocityX = historyState?.viewportMotion?.velocityX ?: 0f,
+            documentVelocityY = historyState?.viewportMotion?.velocityY ?: 0f,
         )
+        lastMotionInput = motionInput
+        renderCoordinator.dispatch(event = event, motionInput = motionInput)
+        if (lastDispatchedInteracting == true && !isTransforming) {
+            renderCoordinator.dispatch(CanvasRenderEvent.InteractionEnded, motionInput)
+        }
+        lastDispatchedInteracting = isTransforming
     }
 
     override fun onDetachedFromWindow() {
         renderCoordinator.detach()
+        lastDispatchedInteracting = null
+        lastMotionInput = null
         super.onDetachedFromWindow()
+    }
+
+    private fun requestCoordinatedPdfViewportPlan() {
+        val scene = lastDispatchedScene ?: return
+        val motionInput = lastMotionInput ?: return
+        renderCoordinator.dispatch(CanvasRenderEvent.ViewportChanged(scene), motionInput)
+    }
+
+    private fun dispatchRealtimeInkMotion() {
+        val scene = lastDispatchedScene ?: return
+        val motionInput = lastMotionInput?.copy(realtimeInk = true) ?: return
+        lastMotionInput = motionInput
+        renderCoordinator.dispatch(CanvasRenderEvent.ViewportChanged(scene), motionInput)
     }
 
     private fun applyHistoryRenderContext(

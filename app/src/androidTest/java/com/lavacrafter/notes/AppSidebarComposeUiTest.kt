@@ -13,6 +13,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -101,11 +103,11 @@ class AppSidebarComposeUiTest {
         composeRule.runOnIdle { expanded = false }
 
         composeRule.onNodeWithTag("folder-item:1").assertIsDisplayed()
-        composeRule.onNodeWithTag("folder-item:2").assertDoesNotExist()
+        composeRule.onAllNodesWithTag("folder-item:2").assertCountEquals(0)
 
         composeRule.runOnIdle { expanded = true }
         composeRule.onNodeWithContentDescription("Expand Root A").assertIsDisplayed()
-        composeRule.onNodeWithText("Child A").assertDoesNotExist()
+        composeRule.onAllNodesWithText("Child A").assertCountEquals(0)
     }
 
     private fun setSidebarContent(

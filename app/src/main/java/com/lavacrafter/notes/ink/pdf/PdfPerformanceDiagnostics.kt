@@ -92,5 +92,6 @@ internal object PdfTileScheduleDiagnostics {
         stats.inFlight,
         stats.cooldown,
         stats.rejected,
+        stats.rejectedReasons.toSortedMap().entries.joinToString(",") { (reason, count) -> "$reason=$count" },
     ).joinToString("|")
 }

@@ -41,6 +41,32 @@ class PdfVisibleHighDemandPolicyTest {
         )
     }
 
+    @Test
+    fun settledHighPassBlocksSpeculativeWorkWhileEnqueued() {
+        assertFalse(
+            PdfVisibleHighQualityBarrierPolicy.allowsSpeculativeWork(
+                scheduleStats = PdfTileScheduleStats(enqueued = 1),
+                hasOutstandingDemand = false,
+            ),
+        )
+    }
+
+    @Test
+    fun settledHighPassAllowsSpeculativeWorkOnlyAfterCompletePass() {
+        assertTrue(
+            PdfVisibleHighQualityBarrierPolicy.allowsSpeculativeWork(
+                scheduleStats = PdfTileScheduleStats(cacheHits = 6),
+                hasOutstandingDemand = false,
+            ),
+        )
+        assertFalse(
+            PdfVisibleHighQualityBarrierPolicy.allowsSpeculativeWork(
+                scheduleStats = PdfTileScheduleStats(cacheHits = 6),
+                hasOutstandingDemand = true,
+            ),
+        )
+    }
+
     private fun completeCoverage() = PdfResolvedHighQualityCoverage(
         coveredRegions = emptyList(),
         uncoveredRegions = emptyList(),

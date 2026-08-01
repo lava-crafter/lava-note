@@ -21,7 +21,16 @@ class PdfRenderPolicyTest {
         assertFalse(policy.preferWholePageFallback)
         assertTrue(policy.mayRequestHighQualityViewportTiles)
         assertFalse(policy.shouldOnlyPeekHighQualityCache)
-        assertEquals(null, policy.followUpCatchUpReason(1, 0, 2))
+        assertEquals("visible_high_quality_incomplete", policy.followUpCatchUpReason(1, 0, 2))
+        assertEquals(
+            null,
+            policy.followUpCatchUpReason(
+                missingHighQualityTiles = 1,
+                requestedHighQualityTiles = 8,
+                maxHighQualityRequestsPerDraw = 2,
+                hasOutstandingVisibleHighQualityWork = true,
+            ),
+        )
     }
 
     @Test
@@ -97,7 +106,7 @@ class PdfRenderPolicyTest {
     }
 
     @Test
-    fun throttledHighQualityRequestsWaitForSnapshotCompletion() {
+    fun incompleteHighQualityRequestsKeepSettledRefinementAlive() {
         val policy = PdfRenderPolicy.resolve(
             isInteracting = false,
             isFastScrolling = false,
@@ -108,6 +117,6 @@ class PdfRenderPolicyTest {
             deferCacheMisses = false,
         )
 
-        assertEquals(null, policy.followUpCatchUpReason(2, 2, 2))
+        assertEquals("visible_high_quality_incomplete", policy.followUpCatchUpReason(2, 2, 2))
     }
 }

@@ -54,7 +54,9 @@ internal object PdfViewportMotionQualityPolicy {
     ): PdfMotionQualityPlan = when (state) {
         PdfViewportMotionState.SETTLED -> PdfMotionQualityPlan(
             refinementQuality = PdfRenderQuality.HIGH,
-            visibleRefinementLimit = 6,
+            // The coordinator retains four viewport jobs per page.  Keep the settled producer
+            // aligned with that capacity so a pass does not submit work only to prune it again.
+            visibleRefinementLimit = 4,
             preferredVisibleFallback = PdfRenderQuality.MEDIUM,
             mediumNearbyRadius = 3,
             lowNearbyRadius = 4,

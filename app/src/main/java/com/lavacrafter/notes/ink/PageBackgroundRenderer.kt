@@ -53,9 +53,13 @@ import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionQualityPolicy
 import com.lavacrafter.notes.ink.pdf.PdfVisibleFallbackPlanPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSnapshotRequestStatus
+import com.lavacrafter.notes.ink.pdf.PdfSnapshotRequestResult
+import com.lavacrafter.notes.ink.pdf.PdfPrefetchEnvironmentPolicy
+import com.lavacrafter.notes.ink.pdf.PdfPrefetchEnvironmentPlan
 import com.lavacrafter.notes.ink.pdf.PdfTileScheduleDiagnostics
 import com.lavacrafter.notes.ink.pdf.PdfTileScheduleStats
 import com.lavacrafter.notes.ink.pdf.PdfTileSubmissionBudget
+import com.lavacrafter.notes.ink.pdf.PdfVisibleHighQualityBarrierPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSourceValidationStatus
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.PdfViewportWorkingSetPolicy
@@ -114,6 +118,7 @@ class PageBackgroundRenderer(context: Context) {
         val mediumRadius: Int,
         val lowRadius: Int,
         val stableRenderScaleBits: Int,
+        val allowedSpeculativeQualities: Set<PdfRenderQuality>,
     )
 
     private val applicationContext: Context = context.applicationContext
@@ -159,7 +164,6 @@ class PageBackgroundRenderer(context: Context) {
     private var lastPdfScheduleSignature: String? = null
     private val pdfDisplayLeaseManager = PdfDisplayLeaseManager()
     private val pdfPresentedHighQualityRegistry = PdfPresentedHighQualityRegistry()
-
     val cacheRevision: Long
         get() = PdfRenderCoordinator.shared(applicationContext)?.snapshotRevision ?: 0L
 
@@ -181,6 +185,7 @@ class PageBackgroundRenderer(context: Context) {
     fun scheduleViewport(state: InkHistoryRenderState) {
         if (!state.renderPageBackgrounds) return
         val coordinator = PdfRenderCoordinator.shared(applicationContext) ?: return
+        val prefetchEnvironment = PdfPrefetchEnvironmentPolicy.resolve(state.prefetchEnvironment)
         if (state.deferCacheMisses) {
             coordinator.cancelNearHighWork(state.pdfViewportId)
             return
@@ -242,7 +247,7 @@ class PageBackgroundRenderer(context: Context) {
                     mediumMotionFallbackAdmitted = mediumMotionFallbackAdmitted,
                 )
                 PdfVisibleFallbackPlanPolicy.qualitiesFor(fallbackPlan.preferredVisibleFallback).forEach { quality ->
-                    coordinator.requestSnapshot(if (quality == PdfRenderQuality.LOW) low else medium)
+                    requestPdfSnapshot(coordinator, if (quality == PdfRenderQuality.LOW) low else medium)
                 }
             }
         }
@@ -256,27 +261,55 @@ class PageBackgroundRenderer(context: Context) {
             coordinator.cancelNearHighWork(state.pdfViewportId, includeVisible = false)
         }
 
+        var settledHighQualityBarrierOpen = state.pdfMotion.state != PdfViewportMotionState.SETTLED
         when (state.pdfMotion.state) {
             PdfViewportMotionState.SETTLED -> {
-                scheduleVisibleTiles(
-                    state, coordinator, refinementPages,
-                    motionPlan.refinementQuality ?: return, motionPlan.visibleRefinementLimit,
+                val highScheduleStats = if (coordinator.hasCompletePublishedVisibleHighQualityDemand(state.pdfViewportId)) {
+                    // The draw pass already published complete current HIGH coverage. Avoid
+                    // issuing cache-hit requests merely because another UI event woke planning.
+                    PdfTileScheduleStats()
+                } else {
+                    scheduleVisibleTiles(
+                        state, coordinator, refinementPages,
+                        motionPlan.refinementQuality ?: return, motionPlan.visibleRefinementLimit,
+                        maxScheduleAttemptsPerPage = motionPlan.visibleRefinementLimit * 8,
+                        stopOnRejected = true,
+                    )
+                }
+                // A settled viewport owns the foreground HIGH barrier.  Do not let guard-band or
+                // nearby work compete with it when this pass made no final coverage progress.
+                val highQualityBarrierOpen = PdfVisibleHighQualityBarrierPolicy.allowsSpeculativeWork(
+                    scheduleStats = highScheduleStats,
+                    hasOutstandingDemand = coordinator.hasOutstandingVisibleHighQualityDemand(state.pdfViewportId),
                 )
-                scheduleIdleGuardBand(state, coordinator)
-                scheduleNearbyNearHighBands(state, coordinator, centerPageIndex)
+                settledHighQualityBarrierOpen = highQualityBarrierOpen
+                if (highQualityBarrierOpen) {
+                    coordinator.clearVisibleHighQualityRetriesIfComplete(state.pdfViewportId)
+                    scheduleIdleGuardBand(state, coordinator, prefetchEnvironment)
+                    if (prefetchEnvironment.allowsSpeculative(PdfRenderQuality.NEAR_HIGH)) {
+                        scheduleNearbyNearHighBands(state, coordinator, centerPageIndex)
+                    }
+                }
             }
             PdfViewportMotionState.SMALL_MOVE,
             PdfViewportMotionState.MEDIUM_MOVE -> {
                 scheduleVisibleTiles(
                     state, coordinator, refinementPages,
                     motionPlan.refinementQuality ?: return, motionPlan.visibleRefinementLimit,
+                    maxScheduleAttemptsPerPage = motionPlan.visibleRefinementLimit * 8,
+                    stopOnRejected = true,
                 )
             }
             PdfViewportMotionState.FAR_OR_FAST_MOVE -> Unit
             PdfViewportMotionState.ZOOM_UNSETTLED,
             PdfViewportMotionState.REALTIME_INK -> Unit
         }
-        prefetchNearbyWholePages(state, coordinator, noteId, centerPageIndex, motionPlan)
+        // On a settled viewport, lower-priority whole-page prefetch starts only after the visible
+        // HIGH barrier opens. Moving viewports retain their motion policy and may use the bounded
+        // nearby fallback path.
+        if (settledHighQualityBarrierOpen) {
+            prefetchNearbyWholePages(state, coordinator, noteId, centerPageIndex, motionPlan, prefetchEnvironment)
+        }
     }
 
     private data class PdfPageRequestData(
@@ -409,9 +442,9 @@ class PageBackgroundRenderer(context: Context) {
                 ) {
                     continue
                 }
-                val status = coordinator.requestSnapshot(request).status
-                budget.record(status)
-                if (status == PdfSnapshotRequestStatus.ENQUEUED) {
+                val result = requestPdfSnapshot(coordinator, request)
+                budget.record(result)
+                if (result.status == PdfSnapshotRequestStatus.ENQUEUED) {
                     submitted++
                 }
             }
@@ -422,11 +455,27 @@ class PageBackgroundRenderer(context: Context) {
             quality = quality,
             pageCount = pageIndices.size,
             stats = totalStats,
+            viewportGeneration = state.viewportGeneration,
+            historyFrameId = state.historyFrameId,
         )
         return totalStats
     }
 
-    private fun scheduleIdleGuardBand(state: InkHistoryRenderState, coordinator: PdfRenderCoordinator) {
+    private fun requestPdfSnapshot(
+        coordinator: PdfRenderCoordinator,
+        request: PdfRenderRequest,
+    ): PdfSnapshotRequestResult {
+        // Coordinator owns exact-cache, queued, and in-flight de-duplication.  Never memoize an
+        // ENQUEUED/IN_FLIGHT/COOLDOWN/REJECTED result here: those statuses are observations of a
+        // changing scheduler, not stable properties of this history frame.
+        return coordinator.requestSnapshot(request)
+    }
+
+    private fun scheduleIdleGuardBand(
+        state: InkHistoryRenderState,
+        coordinator: PdfRenderCoordinator,
+        environment: PdfPrefetchEnvironmentPlan,
+    ) {
         val viewport = state.viewportRect ?: return
         if (coordinator.hasOutstandingVisibleHighQualityDemand(state.pdfViewportId)) return
         val layout = state.pageLayout ?: return
@@ -437,6 +486,7 @@ class PageBackgroundRenderer(context: Context) {
             viewport.bottom + viewport.height() * 0.55f,
         )
         val guardPlan = PdfIdleGuardBandPolicy.resolve(state.viewportTransform.safeScale)
+        if (!environment.allowsSpeculative(guardPlan.quality)) return
         val guardPages = if (guardPlan.quality == PdfRenderQuality.HIGH) {
             // Keep HIGH guard keys on the same per-page grid as the current onDraw viewport.
             layout.visiblePageSpecs(viewport).map { it.index }
@@ -748,6 +798,7 @@ class PageBackgroundRenderer(context: Context) {
         val pageCoverageIndex = coordinator.capturePageCoverageIndex(
             identity = identity,
             sourceRevision = sourceRevision,
+            targetRegion = visiblePageLocal,
         )
         val currentHighQualityCoverage = highQualityRequests.map(pageCoverageIndex::resolveHighQuality)
         val leaseKey = PdfDisplayLeaseKey(viewportId, identity)
@@ -866,6 +917,7 @@ class PageBackgroundRenderer(context: Context) {
                 missingHighQualityTiles = overlayResult.missingTileCount,
                 requestedHighQualityTiles = requestedHighQualityTiles,
                 maxHighQualityRequestsPerDraw = policy.maxHighQualityRequestsPerDraw,
+                hasOutstandingVisibleHighQualityWork = coordinator.hasPendingVisibleHighQualityWork(viewportId),
             )
             if (catchUpReason != null) {
                 onPdfHighQualityCatchUpNeeded?.invoke(0L)
@@ -1001,6 +1053,7 @@ class PageBackgroundRenderer(context: Context) {
             missingHighQualityTiles = missingHighQualityTiles,
             requestedHighQualityTiles = requestedHighQualityTiles,
             maxHighQualityRequestsPerDraw = policy.maxHighQualityRequestsPerDraw,
+            hasOutstandingVisibleHighQualityWork = coordinator.hasPendingVisibleHighQualityWork(viewportId),
         )
         if (catchUpReason != null) {
             onPdfHighQualityCatchUpNeeded?.invoke(0L)
@@ -1402,6 +1455,7 @@ class PageBackgroundRenderer(context: Context) {
         noteId: Long,
         centerPageIndex: Int,
         motionPlan: PdfMotionQualityPlan,
+        environment: PdfPrefetchEnvironmentPlan,
     ) {
         val plan = PdfNearbyWholePagePlanPolicy.plan(
             pageCount = state.pageLayout?.pageCount ?: return,
@@ -1410,12 +1464,13 @@ class PageBackgroundRenderer(context: Context) {
             mediumRadius = motionPlan.mediumNearbyRadius,
             lowRadius = motionPlan.lowNearbyRadius,
         )
-        val signature = nearbyPrefetchSignature(state, centerPageIndex, motionPlan)
+        val signature = nearbyPrefetchSignature(state, centerPageIndex, motionPlan, environment)
         if (plan.isEmpty() || lastNearbyWholePagePrefetchSignature == signature) {
             return
         }
         plan.forEach { planned ->
             val data = resolvePageRequestData(state, planned.canvasPageIndex) ?: return@forEach
+            if (!environment.allowsSpeculative(planned.quality)) return@forEach
             val scale = PdfQualityScalePolicy.scaleFor(planned.quality, state.stableRenderScale)
             val request = when (planned.quality) {
                 PdfRenderQuality.LOW -> buildLowQualityWholePageRequest(
@@ -1439,6 +1494,7 @@ class PageBackgroundRenderer(context: Context) {
         state: InkHistoryRenderState,
         centerPageIndex: Int,
         motionPlan: PdfMotionQualityPlan,
+        environment: PdfPrefetchEnvironmentPlan,
     ): NearbyPrefetchSignature {
         return NearbyPrefetchSignature(
             noteId = state.noteId ?: -1L,
@@ -1450,6 +1506,7 @@ class PageBackgroundRenderer(context: Context) {
             mediumRadius = motionPlan.mediumNearbyRadius,
             lowRadius = motionPlan.lowNearbyRadius,
             stableRenderScaleBits = state.stableRenderScale.toBits(),
+            allowedSpeculativeQualities = environment.allowedSpeculativeQualities,
         )
     }
 
@@ -1885,6 +1942,8 @@ class PageBackgroundRenderer(context: Context) {
         quality: PdfRenderQuality,
         pageCount: Int,
         stats: PdfTileScheduleStats,
+        viewportGeneration: Long,
+        historyFrameId: Long,
     ) {
         if (!isPdfPerformanceDiagnosticsEnabled()) return
         val key = "${requestClass.name}|${quality.name}"
@@ -1898,7 +1957,7 @@ class PageBackgroundRenderer(context: Context) {
         lastPdfTileScheduleSignatureByKey[key] = signature
         Log.d(
             TAG,
-            "pdfTileSchedule requestClass=$requestClass quality=$quality pageCount=$pageCount attempted=${stats.attempted} enqueued=${stats.enqueued} cacheHits=${stats.cacheHits} inFlight=${stats.inFlight} cooldown=${stats.cooldown} rejected=${stats.rejected}",
+            "pdfTileSchedule generation=$viewportGeneration historyFrameId=$historyFrameId requestClass=$requestClass quality=$quality pageCount=$pageCount attempted=${stats.attempted} enqueued=${stats.enqueued} cacheHits=${stats.cacheHits} inFlight=${stats.inFlight} cooldown=${stats.cooldown} rejected=${stats.rejected} rejectedReasons=${stats.rejectedReasons}",
         )
     }
 

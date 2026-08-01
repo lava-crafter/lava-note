@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.ink.pdf
 
+import android.graphics.Bitmap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -8,6 +9,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -163,6 +166,188 @@ class PdfRenderCoordinatorBudgetTest {
     }
 
     @Test
+    fun currentForegroundHighWorkIsDetectedUntilQueuedBatchDrains() {
+        val source = File.createTempFile("pdf-visible-high-work", ".pdf")
+        val coordinator = coordinator()
+        val revision = PdfSourceRevision.from(source)
+        val request = PdfRenderRequest(
+            identity = PdfPageIdentity(2L, source.absolutePath, 0),
+            sourceFile = source,
+            sourceRevision = revision,
+            widthPx = 128,
+            heightPx = 128,
+            quality = PdfRenderQuality.HIGH,
+            scaleBucket = 4f,
+            requiredScaleBucket = 4f,
+            visible = true,
+            nearVisible = true,
+            viewportId = 21L,
+            requestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+        )
+        coordinator.updateViewportContext(
+            noteId = 2L,
+            currentCanvasPageIndex = 0,
+            scrollDirection = com.lavacrafter.notes.ink.ScrollDirection.None,
+            isFastScrolling = false,
+            isInteracting = false,
+            stableRenderScale = 4f,
+            generation = 3L,
+            viewportId = 21L,
+        )
+        val job = PdfRenderJob(
+            request = request,
+            priority = 120,
+            generation = 3L,
+            distanceToViewport = 0f,
+            directionBias = 0,
+            enqueuedAtUptimeMs = 1L,
+        )
+        val queueLock = coordinator.javaClass.getDeclaredField("queueLock").apply { isAccessible = true }
+            .get(coordinator)!!
+        synchronized(queueLock) {
+            @Suppress("UNCHECKED_CAST")
+            val jobsByKey = coordinator.javaClass.getDeclaredField("queuedJobsByKey")
+                .apply { isAccessible = true }
+                .get(coordinator) as MutableMap<PdfBitmapCacheKey, PdfRenderJob>
+            @Suppress("UNCHECKED_CAST")
+            val jobs = coordinator.javaClass.getDeclaredField("queuedJobs")
+                .apply { isAccessible = true }
+                .get(coordinator) as java.util.PriorityQueue<PdfRenderJob>
+            jobsByKey[request.cacheKey()] = job
+            jobs.add(job)
+        }
+
+        assertTrue(coordinator.hasOutstandingVisibleHighQualityWork(21L))
+
+        coordinator.clearViewport(21L)
+        assertTrue(!coordinator.hasOutstandingVisibleHighQualityWork(21L))
+        source.delete()
+        coordinator.shutdown()
+    }
+
+    @Test
+    fun oversizeVisibleHighRequestReportsPermanentReasonAndStopsPendingWork() {
+        val source = File.createTempFile("pdf-visible-high-oversize", ".pdf")
+        val coordinator = coordinator()
+        try {
+            val revision = PdfSourceRevision.from(source)
+            val request = PdfRenderRequest(
+                identity = PdfPageIdentity(3L, source.absolutePath, 0),
+                sourceFile = source,
+                sourceRevision = revision,
+                widthPx = PdfRenderScalePolicy.MAX_RENDER_DIMENSION,
+                heightPx = PdfRenderScalePolicy.MAX_RENDER_DIMENSION,
+                quality = PdfRenderQuality.HIGH,
+                scaleBucket = 4f,
+                requiredScaleBucket = 4f,
+                visible = true,
+                nearVisible = true,
+                viewportId = 31L,
+                requestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+            )
+            coordinator.updateViewportContext(
+                noteId = 3L,
+                currentCanvasPageIndex = 0,
+                scrollDirection = com.lavacrafter.notes.ink.ScrollDirection.None,
+                isFastScrolling = false,
+                isInteracting = false,
+                stableRenderScale = 4f,
+                generation = 4L,
+                viewportId = 31L,
+            )
+            coordinator.protectVisibleHighQualityRequests(
+                viewportId = 31L,
+                noteId = 3L,
+                generation = 4L,
+                frameId = 1L,
+                requests = listOf(request),
+            )
+
+            val result = coordinator.requestSnapshot(request)
+
+            assertEquals(PdfSnapshotRequestStatus.REJECTED, result.status)
+            assertEquals(PdfSnapshotRejectionReason.BITMAP_TOO_LARGE, result.rejectionReason)
+            assertTrue(coordinator.hasPendingVisibleHighQualityWork(31L))
+        } finally {
+            coordinator.clear()
+            source.delete()
+        }
+    }
+
+    @Test
+    fun snapshotListenerRunsOutsideMemoryAdmissionLock() {
+        val source = File.createTempFile("pdf-listener-lock", ".pdf")
+        val coordinator = coordinator()
+        val listenerEntered = CountDownLatch(1)
+        val releaseListener = CountDownLatch(1)
+        val updateCompleted = CountDownLatch(1)
+        val revision = PdfSourceRevision.from(source)
+        val request = PdfRenderRequest(
+            identity = PdfPageIdentity(7L, source.absolutePath, 0),
+            sourceFile = source,
+            sourceRevision = revision,
+            widthPx = 8,
+            heightPx = 8,
+            quality = PdfRenderQuality.HIGH,
+            scaleBucket = 1f,
+            visible = true,
+            nearVisible = true,
+            viewportId = 17L,
+            requestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
+        )
+        val snapshot = PdfBitmapSnapshot(
+            cacheKey = request.cacheKey(),
+            bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888),
+            renderWidthPx = 8,
+            renderHeightPx = 8,
+            createdAtUptimeMs = 1L,
+        )
+        coordinator.updateViewportContext(
+            noteId = 7L,
+            currentCanvasPageIndex = 0,
+            scrollDirection = com.lavacrafter.notes.ink.ScrollDirection.None,
+            isFastScrolling = false,
+            isInteracting = false,
+            stableRenderScale = 1f,
+            generation = 1L,
+            viewportId = 17L,
+        )
+        coordinator.addOnSnapshotCachedListener {
+            listenerEntered.countDown()
+            releaseListener.await(2, TimeUnit.SECONDS)
+        }
+
+        val putThread = Thread {
+            invokePutSnapshot(coordinator, snapshot, 1L, request)
+        }
+        try {
+            putThread.start()
+            assertTrue(listenerEntered.await(2, TimeUnit.SECONDS))
+
+            Thread {
+                coordinator.updateViewportContext(
+                    noteId = 7L,
+                    currentCanvasPageIndex = 0,
+                    scrollDirection = com.lavacrafter.notes.ink.ScrollDirection.None,
+                    isFastScrolling = false,
+                    isInteracting = false,
+                    stableRenderScale = 1f,
+                    generation = 2L,
+                    viewportId = 17L,
+                )
+                updateCompleted.countDown()
+            }.start()
+
+            assertTrue(updateCompleted.await(1, TimeUnit.SECONDS))
+        } finally {
+            releaseListener.countDown()
+            putThread.join(2_000L)
+            source.delete()
+            coordinator.shutdown()
+        }
+    }
+
+    @Test
     fun cacheBudgetBucketsSumToTotalBudget() {
         val coordinator = coordinator()
         val budget = coordinator.resolveCacheBudgetConfig(memoryClassMb = 512)
@@ -309,5 +494,20 @@ class PdfRenderCoordinatorBudgetTest {
         val constructor = PdfRenderCoordinator::class.java.getDeclaredConstructor(android.content.Context::class.java)
         constructor.isAccessible = true
         return constructor.newInstance(RuntimeEnvironment.getApplication())
+    }
+
+    private fun invokePutSnapshot(
+        coordinator: PdfRenderCoordinator,
+        snapshot: PdfBitmapSnapshot,
+        generation: Long,
+        request: PdfRenderRequest,
+    ) {
+        coordinator.javaClass.getDeclaredMethod(
+            "putSnapshot",
+            PdfBitmapSnapshot::class.java,
+            java.lang.Long.TYPE,
+            PdfRenderRequest::class.java,
+        ).apply { isAccessible = true }
+            .invoke(coordinator, snapshot, generation, request)
     }
 }

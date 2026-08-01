@@ -154,6 +154,17 @@ internal class PdfPageCoverageIndex private constructor(
         if (targetKey.identity != identity || targetKey.sourceRevision != sourceRevision) {
             return uncovered(targetRegion)
         }
+        // The exact-key hit is the common case while a visible HIGH grid is converging. Avoid a
+        // spatial query and region subtraction when the captured cache already contains the exact
+        // requested tile.
+        snapshotsByKey[targetKey]
+            ?.takeIf { targetKey.actualScaleBucket >= requiredScaleBucket }
+            ?.let { snapshot ->
+                return PdfResolvedHighQualityCoverage(
+                    coveredRegions = listOf(PdfResolvedSnapshotCoverage(snapshot, targetRegion)),
+                    uncoveredRegions = emptyList(),
+                )
+            }
         return resolve(
             targetRegion = targetRegion,
             candidates = highCandidates.candidatesForRegion(
@@ -169,6 +180,12 @@ internal class PdfPageCoverageIndex private constructor(
         val targetRegion = PdfPageTileCoverageResolver.rectFor(targetKey)
         if (targetKey.identity != identity || targetKey.sourceRevision != sourceRevision) {
             return uncovered(targetRegion)
+        }
+        snapshotsByKey[targetKey]?.let { snapshot ->
+            return PdfResolvedHighQualityCoverage(
+                coveredRegions = listOf(PdfResolvedSnapshotCoverage(snapshot, targetRegion)),
+                uncoveredRegions = emptyList(),
+            )
         }
         return resolve(
             targetRegion = targetRegion,
@@ -244,9 +261,14 @@ internal class PdfPageCoverageIndex private constructor(
             sourceRevision: PdfSourceRevision,
             highSnapshots: Collection<PdfBitmapSnapshot>,
             nearHighSnapshots: Collection<PdfBitmapSnapshot>,
+            targetRegion: PdfPageTileRect? = null,
         ): PdfPageCoverageIndex {
-            val validHighSnapshots = highSnapshots.filterValid(identity, sourceRevision, PdfRenderQuality.HIGH)
-            val validNearHighSnapshots = nearHighSnapshots.filterValid(identity, sourceRevision, PdfRenderQuality.NEAR_HIGH)
+            val validHighSnapshots = highSnapshots
+                .filterValid(identity, sourceRevision, PdfRenderQuality.HIGH)
+                .filterForRegion(targetRegion)
+            val validNearHighSnapshots = nearHighSnapshots
+                .filterValid(identity, sourceRevision, PdfRenderQuality.NEAR_HIGH)
+                .filterForRegion(targetRegion)
             val snapshotsByKey = LinkedHashMap<PdfBitmapCacheKey, PdfBitmapSnapshot>(
                 validHighSnapshots.size + validNearHighSnapshots.size,
             )
@@ -302,6 +324,16 @@ internal class PdfPageCoverageIndex private constructor(
                     key.sourceRevision == sourceRevision &&
                     key.quality == quality &&
                     !key.isWholePage
+            }
+        }
+
+        private fun Collection<PdfBitmapSnapshot>.filterForRegion(
+            targetRegion: PdfPageTileRect?,
+        ): List<PdfBitmapSnapshot> = if (targetRegion == null) {
+            toList()
+        } else {
+            filter { snapshot ->
+                PdfPageTileCoverageResolver.rectFor(snapshot.cacheKey).intersection(targetRegion) != null
             }
         }
     }

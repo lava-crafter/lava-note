@@ -73,10 +73,24 @@ internal enum class PdfSnapshotRequestStatus {
     REJECTED,
 }
 
+/** Why a request could not be admitted. Transient values must not be cached by callers. */
+internal enum class PdfSnapshotRejectionReason {
+    BACKEND_DISABLED,
+    SOURCE_MISSING,
+    SOURCE_REVISION_CHANGED,
+    STALE_GENERATION,
+    QUEUE_PRUNED,
+    CACHE_BUDGET,
+    HARD_CEILING,
+    BITMAP_TOO_LARGE,
+    SOURCE_INVALID,
+}
+
 internal data class PdfSnapshotRequestResult(
     val status: PdfSnapshotRequestStatus,
     val snapshot: PdfBitmapSnapshot? = null,
     val retryAtUptimeMs: Long? = null,
+    val rejectionReason: PdfSnapshotRejectionReason? = null,
 )
 
 /** Result of one native raster attempt. Failures remain classifiable across the backend boundary. */

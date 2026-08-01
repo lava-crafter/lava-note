@@ -24,6 +24,7 @@ internal data class PdfTileScheduleStats(
     val inFlight: Int = 0,
     val cooldown: Int = 0,
     val rejected: Int = 0,
+    val rejectedReasons: Map<PdfSnapshotRejectionReason, Int> = emptyMap(),
 ) {
     operator fun plus(other: PdfTileScheduleStats): PdfTileScheduleStats = PdfTileScheduleStats(
         attempted = attempted + other.attempted,
@@ -32,6 +33,9 @@ internal data class PdfTileScheduleStats(
         inFlight = inFlight + other.inFlight,
         cooldown = cooldown + other.cooldown,
         rejected = rejected + other.rejected,
+        rejectedReasons = (rejectedReasons.keys + other.rejectedReasons.keys).associateWith { reason ->
+            (rejectedReasons[reason] ?: 0) + (other.rejectedReasons[reason] ?: 0)
+        }.filterValues { it > 0 },
     )
 }
 
@@ -56,6 +60,11 @@ internal class PdfTileSubmissionBudget(
     }
 
     fun record(status: PdfSnapshotRequestStatus) {
+        record(PdfSnapshotRequestResult(status = status))
+    }
+
+    fun record(result: PdfSnapshotRequestResult) {
+        val status = result.status
         check(canAttempt()) { "Cannot record a request after the submission budget is exhausted" }
         stats = when (status) {
             PdfSnapshotRequestStatus.CACHE_HIT -> stats.copy(
@@ -77,6 +86,9 @@ internal class PdfTileSubmissionBudget(
             PdfSnapshotRequestStatus.REJECTED -> stats.copy(
                 attempted = stats.attempted + 1,
                 rejected = stats.rejected + 1,
+                rejectedReasons = result.rejectionReason?.let { reason ->
+                    stats.rejectedReasons + (reason to ((stats.rejectedReasons[reason] ?: 0) + 1))
+                } ?: stats.rejectedReasons,
             )
         }
     }

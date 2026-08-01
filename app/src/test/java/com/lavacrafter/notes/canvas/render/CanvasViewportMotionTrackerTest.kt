@@ -49,6 +49,17 @@ class CanvasViewportMotionTrackerTest {
     }
 
     @Test
+    fun fastScrollingInputClassifiesAsFarOrFastMove() {
+        val tracker = CanvasViewportMotionTracker()
+        tracker.resolve(input())
+
+        assertEquals(
+            CanvasViewportMotionState.FarOrFastMove,
+            tracker.resolve(input(moving = true, fastScrolling = true)).state,
+        )
+    }
+
+    @Test
     fun liveZoomDoesNotAdvanceStableAnchorGeneration() {
         val tracker = CanvasViewportMotionTracker()
         val settled = tracker.resolve(input())
@@ -56,6 +67,16 @@ class CanvasViewportMotionTrackerTest {
 
         assertEquals(settled.anchorGeneration, zoom.anchorGeneration)
         assertEquals(settled.stableViewportRect, zoom.stableViewportRect)
+    }
+
+    @Test
+    fun realtimeInkDoesNotAdvanceStableAnchorGeneration() {
+        val tracker = CanvasViewportMotionTracker()
+        val settled = tracker.resolve(input())
+        val realtime = tracker.resolve(input(rect = RectF(40f, 40f, 140f, 140f), moving = true, realtime = true))
+
+        assertEquals(settled.anchorGeneration, realtime.anchorGeneration)
+        assertEquals(settled.stableViewportRect, realtime.stableViewportRect)
     }
 
     @Test
@@ -73,6 +94,7 @@ class CanvasViewportMotionTrackerTest {
     private fun input(
         rect: RectF = RectF(0f, 0f, 100f, 100f),
         moving: Boolean = false,
+        fastScrolling: Boolean = false,
         zoom: Boolean = false,
         realtime: Boolean = false,
         liveScale: Float = 1f,
@@ -81,7 +103,7 @@ class CanvasViewportMotionTrackerTest {
         stableScale = 1f,
         liveScale = liveScale,
         isMoving = moving,
-        isFastScrolling = false,
+        isFastScrolling = fastScrolling,
         zoomUnsettled = zoom,
         realtimeInk = realtime,
     )

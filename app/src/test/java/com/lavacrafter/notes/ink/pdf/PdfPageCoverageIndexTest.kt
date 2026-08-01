@@ -51,6 +51,17 @@ class PdfPageCoverageIndexTest {
     }
 
     @Test
+    fun exactCacheKeyCoverageUsesTheCapturedSnapshotDirectly() {
+        val exact = snapshot(key(width = 1_000, height = 1_000, scale = 1f))
+        val index = index(high = listOf(exact))
+
+        val coverage = index.resolveHighQuality(key(width = 1_000, height = 1_000, scale = 1f))
+
+        assertTrue(coverage.isComplete)
+        assertEquals(listOf(exact.cacheKey), coverage.coveredRegions.map { it.snapshot.cacheKey })
+    }
+
+    @Test
     fun highCoverageRejectsDifferentSourceRevision() {
         val staleRevision = revision.copy(lastModified = revision.lastModified - 1L)
         val stale = snapshot(key(sourceRevision = staleRevision))
@@ -160,6 +171,22 @@ class PdfPageCoverageIndexTest {
     }
 
     @Test
+    fun finalHighCoverageFixtureIsCompleteAcrossAllVisibleTileRegions() {
+        val left = snapshot(key(width = 500, height = 1_000, leftPx = 0))
+        val right = snapshot(key(width = 500, height = 1_000, leftPx = 500))
+        val coverage = index(high = listOf(left, right)).resolveHighQuality(
+            request(width = 1_000, height = 1_000),
+        )
+
+        assertTrue(coverage.isComplete)
+        assertTrue(coverage.uncoveredRegions.isEmpty())
+        assertEquals(
+            setOf(left.cacheKey, right.cacheKey),
+            coverage.coveredRegions.map { it.snapshot.cacheKey }.toSet(),
+        )
+    }
+
+    @Test
     fun spatialIndexLimitsEachRequestToNearbyCandidates() {
         val snapshots = (0 until 20).map { index ->
             snapshot(key(width = 100, height = 100, leftPx = index * 500))
@@ -195,6 +222,22 @@ class PdfPageCoverageIndexTest {
         assertEquals(listOf(left.cacheKey), second.coveredRegions.map { it.snapshot.cacheKey })
         assertSame(left, index.snapshotsForKeys(listOf(left.cacheKey)).single())
         assertTrue(index.snapshotsForKeys(listOf(right.cacheKey)).isEmpty())
+    }
+
+    @Test
+    fun targetRegionExcludesOffscreenCandidatesFromTheCapturedIndex() {
+        val visible = snapshot(key(width = 500, height = 1_000, leftPx = 0))
+        val offscreen = snapshot(key(width = 500, height = 1_000, leftPx = 500))
+        val index = PdfPageCoverageIndex.create(
+            identity = identity,
+            sourceRevision = revision,
+            highSnapshots = listOf(visible, offscreen),
+            nearHighSnapshots = emptyList(),
+            targetRegion = PdfPageTileRect(0f, 0f, 500f, 1_000f),
+        )
+
+        assertEquals(1, index.snapshotCount)
+        assertEquals(1, index.highCandidateCount)
     }
 
     private fun index(

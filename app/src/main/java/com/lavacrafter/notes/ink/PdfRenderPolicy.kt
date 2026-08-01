@@ -18,12 +18,21 @@ internal data class PdfRenderPolicy(
         missingHighQualityTiles: Int,
         requestedHighQualityTiles: Int,
         maxHighQualityRequestsPerDraw: Int,
+        hasOutstandingVisibleHighQualityWork: Boolean = false,
     ): String? {
         if (needsPostSettleCatchUpEvenWhenCovered()) {
             return highQualitySkipReason
         }
         if (missingHighQualityTiles <= 0) {
             return null
+        }
+        // A settled viewport must keep advancing through bounded HIGH batches until the
+        // current target scale is fully covered.  Presentation may already be complete through
+        // retained/NEAR_HIGH coverage, but that is not a reason to stop final HIGH refinement.
+        if (mayRequestHighQualityViewportTiles) {
+            return "visible_high_quality_incomplete".takeUnless {
+                hasOutstandingVisibleHighQualityWork
+            }
         }
         if (shouldSchedulePostSettleCatchUp) {
             return highQualitySkipReason ?: "deferred"

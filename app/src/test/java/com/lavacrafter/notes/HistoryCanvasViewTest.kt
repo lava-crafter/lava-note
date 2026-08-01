@@ -547,6 +547,41 @@ class HistoryCanvasViewTest {
     }
 
     @Test
+    fun standalonePdfViewportFallbackRemainsAvailableWithoutSharedMotion() {
+        val view = pdfConfiguredHistoryCanvasView()
+        view.setInteracting(true)
+        view.setInteracting(false)
+
+        assertTrue(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+    }
+
+    @Test
+    fun coordinatorOwnedPdfDoesNotScheduleLegacyViewportWakeups() {
+        val view = pdfConfiguredHistoryCanvasView()
+        var triggerCount = 0
+        view.requireCanvasRenderMotion()
+        view.onCoordinatedPdfViewportTrigger = { triggerCount++ }
+
+        view.setInteracting(true)
+        view.setInteracting(false)
+
+        assertEquals(0, triggerCount)
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+    }
+
+    @Test
+    fun realtimeInputUsesCoordinatorTriggerWhenAvailable() {
+        val view = pdfConfiguredHistoryCanvasView()
+        var triggerCount = 0
+        view.onRealtimeInputActivity = { triggerCount++ }
+
+        view.markRealtimeInputActive()
+
+        assertEquals(1, triggerCount)
+        assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
+    }
+
+    @Test
     fun pdfFailureCooldownSchedulesOneDelayedRetryWithoutImmediateInvalidate() {
         val view = testHistoryCanvasView()
         setPrivateLong(view, "lastViewportTransformUpdateUptimeMs", -1_000L)

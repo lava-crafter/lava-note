@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.SettingsUiState
@@ -54,8 +55,8 @@ class WorkspaceChromeHostComposeUiTest {
 
         composeRule.runOnIdle { focusedPane = "second" }
 
-        composeRule.onNodeWithText("sidebar-first").assertDoesNotExist()
-        composeRule.onNodeWithText("chrome-first").assertDoesNotExist()
+        composeRule.onAllNodesWithText("sidebar-first").assertCountEquals(0)
+        composeRule.onAllNodesWithText("chrome-first").assertCountEquals(0)
         composeRule.onNodeWithText("sidebar-second").assertIsDisplayed()
         composeRule.onNodeWithText("chrome-second").assertIsDisplayed()
         composeRule.onAllNodesWithContentDescription("More options").assertCountEquals(1)

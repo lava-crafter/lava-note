@@ -55,4 +55,18 @@ class PdfTileSubmissionBudgetTest {
         assertEquals(1, budget.snapshot().cacheHits)
         assertEquals(1, budget.snapshot().enqueued)
     }
+
+    @Test
+    fun rejectedReasonIsRetainedForDiagnostics() {
+        val budget = PdfTileSubmissionBudget(maxAccepted = 2, maxAttempts = 2, stopOnRejected = false)
+
+        budget.record(
+            PdfSnapshotRequestResult(
+                status = PdfSnapshotRequestStatus.REJECTED,
+                rejectionReason = PdfSnapshotRejectionReason.QUEUE_PRUNED,
+            ),
+        )
+
+        assertEquals(1, budget.snapshot().rejectedReasons[PdfSnapshotRejectionReason.QUEUE_PRUNED])
+    }
 }
