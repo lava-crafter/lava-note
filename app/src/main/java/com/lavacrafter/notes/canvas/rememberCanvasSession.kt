@@ -35,6 +35,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryRedrawBridge
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.input.CanvasInputRouter
+import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import com.lavacrafter.notes.canvas.math.CanvasMathController
 import com.lavacrafter.notes.canvas.math.rememberCanvasMathState
 import com.lavacrafter.notes.canvas.page.CanvasPageController
@@ -73,15 +74,17 @@ internal fun rememberCanvasSession(
     canvasPageGapPx: Float,
     noteContentFileStore: NoteContentFileStore?,
     historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
-    finishActiveStrokeForCompaction: () -> Stroke?,
+    completionTracker: AndroidxInkCompletionTracker,
     onPreviewPathUpdated: (String?) -> Unit,
     scope: CoroutineScope,
+    historyRuntimeId: Any,
     retainedDocumentState: CanvasDocumentState? = null,
     retainedHistoryStateProvider: ((String) -> CanvasHistoryState)? = null,
     retainedHistoryCoordinator: CanvasHistoryCoordinator? = null,
     branchDocumentStateProvider: ((String) -> CanvasDocumentState)? = null,
     onBranchActivated: (String) -> Unit = {},
     onBranchDeleted: (String, String) -> Unit = { _, _ -> },
+    onViewportSettled: () -> Unit = {},
 ): CanvasSession {
     val rememberedDocumentState = rememberCanvasDocumentState(noteId)
     val documentState = retainedDocumentState ?: rememberedDocumentState
@@ -95,13 +98,21 @@ internal fun rememberCanvasSession(
             historyCoordinator.register(branchId, CanvasHistoryState())
         }
     }
-    val historyController = remember(noteId, documentState.drawingData, documentState.imageObjects, historyStateProvider, historyCoordinator) {
+    val historyController = remember(
+        noteId,
+        documentState.drawingData,
+        documentState.imageObjects,
+        historyStateProvider,
+        historyCoordinator,
+        historyRuntimeId,
+    ) {
         CanvasHistoryController(
             drawingData = documentState.drawingData,
             imageObjects = documentState.imageObjects,
             historyStateProvider = { historyStateProvider(documentState.activeNoteBranchId) },
             currentBranchId = { documentState.activeNoteBranchId },
             coordinator = historyCoordinator,
+            sourceRuntimeId = historyRuntimeId,
         )
     }
     val historyRedrawBridge = remember(noteId, historyCanvasViewProvider) {
@@ -126,15 +137,23 @@ internal fun rememberCanvasSession(
     val imageSelectionController = remember(noteId, documentState.imageObjects) {
         ImageSelectionController(imageObjects = documentState.imageObjects)
     }
-    val selectionSessionController = remember(noteId, documentState.drawingData, selectionController, strokeSelectionState, historyController) {
+    val selectionSessionController = remember(
+        noteId,
+        documentState.drawingData,
+        documentState.imageObjects,
+        selectionController,
+        strokeSelectionState,
+        historyController,
+    ) {
         SelectionSessionController(
             drawingData = documentState.drawingData,
+            imageObjects = documentState.imageObjects,
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             historyController = historyController,
         )
     }
-    val persistenceController = remember(noteId, documentState, scope, contentRepository, finishActiveStrokeForCompaction, onPreviewPathUpdated) {
+    val persistenceController = remember(noteId, documentState, scope, contentRepository, completionTracker, onPreviewPathUpdated) {
         CanvasPersistenceController(
             noteId = noteId,
             persistenceScope = scope,
@@ -142,8 +161,8 @@ internal fun rememberCanvasSession(
             onPreviewPathUpdated = onPreviewPathUpdated,
             currentBranchId = { documentState.activeNoteBranchId },
             currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
-            finishActiveStrokeForCompaction = finishActiveStrokeForCompaction,
             snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
+            completionTracker = completionTracker,
         )
     }
     val pdfImportController = remember(noteId, contentRepository, persistenceController, scope) {
@@ -205,7 +224,9 @@ internal fun rememberCanvasSession(
                         historyView.prefetchHistoryCache(listOf(snapshot.viewportTransform.safeScale))
                     }
                 }
+                onViewportSettled()
             },
+            onViewportSpringBackFinished = onViewportSettled,
         )
     }
     val pageController = remember(noteId, documentState, viewportController, contentRepository, persistenceController) {
@@ -215,7 +236,7 @@ internal fun rememberCanvasSession(
             viewportController = viewportController,
             contentRepository = contentRepository,
             currentBranchId = { documentState.activeNoteBranchId },
-            persistChanges = persistenceController::persistChanges,
+            persistChanges = persistenceController::persistChangesAfterAndroidxInkCompletion,
         )
     }
     val noteBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider) {
@@ -259,7 +280,7 @@ internal fun rememberCanvasSession(
         )
     }
     val canvasInputRouter = remember(noteId, canvasUiState, selectionSessionController) {
-        CanvasInputRouter(canvasUiState, selectionSessionController)
+        CanvasInputRouter(selectionSessionController)
     }
     val pdfExportController = remember(noteId, scope, noteDao, notePdfExporter, viewportController, canvasConfig, noteContentFileStore, persistenceController) {
         CanvasPdfExportController(

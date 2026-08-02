@@ -105,6 +105,10 @@ class DeviceTestFixture(
         noteId
     }
 
+    fun pageCount(noteId: Long): Int = runBlocking {
+        branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).size
+    }
+
     fun seedWorkspace(
         runId: String,
         testId: String,

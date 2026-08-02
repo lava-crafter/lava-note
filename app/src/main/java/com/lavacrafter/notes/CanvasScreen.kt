@@ -18,7 +18,9 @@ limitations under the License.
 
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import android.widget.OverScroller
 import android.widget.Toast
@@ -64,14 +66,17 @@ import com.lavacrafter.notes.canvas.rememberCanvasController
 import com.lavacrafter.notes.canvas.CanvasImportExportUiState
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportLaunchActions
 import com.lavacrafter.notes.canvas.rememberCanvasToolChangeActions
-import com.lavacrafter.notes.canvas.input.CanvasInputRouter
 import com.lavacrafter.notes.canvas.input.CanvasRouteInputEnvironmentFactory
-import com.lavacrafter.notes.canvas.input.handleViewportGestures
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
+import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
 import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
+import com.lavacrafter.notes.canvas.input.TouchNavigationConfiguration
+import com.lavacrafter.notes.canvas.input.StylusInputPolicy
+import com.lavacrafter.notes.canvas.input.PalmInputPolicy
+import com.lavacrafter.notes.canvas.input.PalmInputDiagnostics
 import com.lavacrafter.notes.canvas.input.rememberStrokeInputState
 import com.lavacrafter.notes.canvas.rememberCanvasToolbarActions
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportActions
@@ -92,7 +97,6 @@ import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceLayer
 import com.lavacrafter.notes.canvas.ui.CanvasFastScrollInteraction
 import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
-import com.lavacrafter.notes.canvas.ui.isFastScrollGutterHit
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwner
 import com.lavacrafter.notes.canvas.ui.CanvasPointerAction
@@ -105,6 +109,7 @@ import com.lavacrafter.notes.canvas.rememberCanvasSession
 import com.lavacrafter.notes.canvas.history.CanvasHistoryActions
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.canvas.viewport.rememberCanvasFastScrollState
+import com.lavacrafter.notes.canvas.viewport.CanvasViewportPersistenceCoordinator
 import com.lavacrafter.notes.canvas.page.CanvasNextPageRequest
 import com.lavacrafter.notes.canvas.page.rememberCanvasRoutePageActions
 import com.lavacrafter.notes.data.*
@@ -144,6 +149,8 @@ internal fun CanvasScreen(
     notesSidebarContent: (@Composable () -> Unit)? = null,
     retainedDocumentState: com.lavacrafter.notes.canvas.CanvasDocumentState? = null,
     retainedCanvasUiState: com.lavacrafter.notes.canvas.CanvasUiState? = null,
+    initialCanvasViewport: com.lavacrafter.notes.workspace.CanvasViewportSnapshot? = null,
+    onCanvasViewportPersisted: suspend (com.lavacrafter.notes.workspace.CanvasViewportSnapshot) -> Unit = {},
     retainedLoadCoordinator: com.lavacrafter.notes.canvas.session.CanvasDocumentLoadCoordinator? = null,
     retainedHistoryStateProvider: ((String) -> com.lavacrafter.notes.canvas.history.CanvasHistoryState)? = null,
     retainedHistoryCoordinator: com.lavacrafter.notes.canvas.history.CanvasHistoryCoordinator? = null,
@@ -188,6 +195,8 @@ internal fun CanvasScreen(
     val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
     val strokeSessionRef = remember { AtomicReference<CanvasStrokeSession?>(null) }
+    val androidxInkCompletionTracker = remember(noteId) { AndroidxInkCompletionTracker() }
+    val historyRuntimeId = remember(noteId) { Any() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -196,13 +205,37 @@ internal fun CanvasScreen(
     )
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
-    val postStrokeCorrectionEnabled by appPreferences.postStrokeCorrectionEnabled.collectAsState(initial = false)
-    val currentPostStrokeCorrectionEnabled = rememberUpdatedState(postStrokeCorrectionEnabled)
     val rememberedCanvasUiState = rememberCanvasUiState(
         noteId = noteId,
         initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
     )
     val canvasUiState = retainedCanvasUiState ?: rememberedCanvasUiState
+    var readingMode by remember(noteId) { mutableStateOf(readingModeActive) }
+    val latestViewportPersistence = rememberUpdatedState(onCanvasViewportPersisted)
+    val viewportPersistenceCoordinator = remember(noteId, canvasUiState) {
+        CanvasViewportPersistenceCoordinator(
+            scope = scope,
+            currentViewport = {
+                if (readingMode) {
+                    null
+                } else {
+                    canvasUiState.preciseViewportPosition().let { position ->
+                        position.takeIf { it.scale.isFinite() && it.scale > 0f &&
+                            it.screenOriginDocumentX.isFinite() && it.screenOriginDocumentY.isFinite() }
+                            ?.let { valid ->
+                                com.lavacrafter.notes.workspace.CanvasViewportSnapshot(
+                                    scale = valid.scale,
+                                    originX = valid.screenOriginDocumentX,
+                                    originY = valid.screenOriginDocumentY,
+                                )
+                            }
+                    }
+                }
+            },
+            persist = { latestViewportPersistence.value(it) },
+            isEnabled = { !readingMode },
+        )
+    }
     val effectiveToolbarConfig = toolbarConfig
     val viewportScroller = remember(context.applicationContext) { OverScroller(context.applicationContext) }
     val notePdfExporter = remember(context.applicationContext) { NotePdfExporter(context.applicationContext) }
@@ -222,20 +255,23 @@ internal fun CanvasScreen(
         canvasPageGapPx = canvasPageGapPx,
         noteContentFileStore = noteContentFileStore,
         historyCanvasViewProvider = { historyCanvasViewRef.value },
-        finishActiveStrokeForCompaction = { strokeSessionRef.get()?.finishActiveStrokeForCompaction() },
+        completionTracker = androidxInkCompletionTracker,
         onPreviewPathUpdated = onPreviewPathUpdated,
         scope = scope,
+        historyRuntimeId = historyRuntimeId,
         retainedDocumentState = retainedDocumentState,
         retainedHistoryStateProvider = retainedHistoryStateProvider,
         retainedHistoryCoordinator = retainedHistoryCoordinator,
         branchDocumentStateProvider = branchDocumentStateProvider,
         onBranchActivated = onBranchActivated,
         onBranchDeleted = onBranchDeleted,
+        onViewportSettled = viewportPersistenceCoordinator::onSettled,
     )
     CanvasHistoryRuntimeEffect(
         retainedHistoryCoordinator = retainedHistoryCoordinator,
         activeBranchId = session.documentState.activeNoteBranchId,
         historyRedrawScheduler = session.historyRedrawScheduler,
+        runtimeId = historyRuntimeId,
     )
     val documentState = session.documentState
     val sceneCoordinator = remember(noteId, documentState) {
@@ -282,7 +318,19 @@ internal fun CanvasScreen(
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
     var activeLassoPageIndex by selectionState::activeLassoPageIndex
     val strokeInputState = rememberStrokeInputState(noteId, canvasUiState)
-    val touchNavigationController = remember(noteId, strokeInputState) { TouchNavigationController(strokeInputState) }
+    val touchNavigationConfiguration = remember(context) {
+        ViewConfiguration.get(context).let { viewConfiguration ->
+            TouchNavigationConfiguration(
+                touchSlopPx = viewConfiguration.scaledTouchSlop.toFloat(),
+                minimumFlingVelocityPxPerSecond = viewConfiguration.scaledMinimumFlingVelocity.toFloat(),
+                maximumFlingVelocityPxPerSecond = viewConfiguration.scaledMaximumFlingVelocity.toFloat(),
+                releaseIdleTimeoutMs = 100L,
+            )
+        }
+    }
+    val touchNavigationController = remember(noteId, strokeInputState, touchNavigationConfiguration) {
+        TouchNavigationController(strokeInputState, touchNavigationConfiguration)
+    }
     val mathState = session.mathState
     var selectedImageObjectId by selectionState::selectedImageObjectId
     var imageTransformStartObject by selectionState::imageTransformStartObject
@@ -384,6 +432,7 @@ internal fun CanvasScreen(
 
     fun markHistoryZoomObserved() {
         historyZoomPresentationActive = true
+        historyCanvasViewRef.value?.setViewportInteraction(HistoryViewportInteraction.Zoom)
         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
             Log.d(
                 "CanvasScreen",
@@ -428,7 +477,10 @@ internal fun CanvasScreen(
                         )
                     }
                     view.prefetchHistoryCache(listOf(targetScale))
-                    session.historyRedrawScheduler.requestRedraw("history-viewport-prefetch")
+                    session.historyRedrawScheduler.requestRedraw(
+                        "history-viewport-prefetch",
+                        HistoryInvalidationScope.None,
+                    )
                     return@launch
                 }
                 if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
@@ -456,6 +508,8 @@ internal fun CanvasScreen(
     }
 
     fun beginViewportTouchInteraction() {
+        canvasUiState.hasUserInteractedWithViewport = true
+        viewportPersistenceCoordinator.onInteractionStarted()
         isTransforming = true
         setHistoryCanvasInteracting(true)
         cancelHistoryPrefetch()
@@ -472,10 +526,13 @@ internal fun CanvasScreen(
     }
 
     fun notifyIfDocumentMutationBlocked(): Boolean {
-        if (!documentMutationBlocked) {
-            return false
+        val currentMessage = when {
+            noteLoading -> "笔记还没加载好，请稍候。"
+            pdfImport.inFlight -> "PDF 正在导入，请稍候。"
+            else -> null
         }
-        Toast.makeText(context, documentMutationBlockedMessage, Toast.LENGTH_SHORT).show()
+        if (currentMessage == null) return false
+        Toast.makeText(context, currentMessage, Toast.LENGTH_SHORT).show()
         return true
     }
 
@@ -522,7 +579,6 @@ internal fun CanvasScreen(
         drawingData = drawingData,
         historyRedrawScheduler = session.historyRedrawScheduler,
         currentBrushProvider = { brushController.currentBrush(selectedToolType) },
-        postStrokeCorrectionEnabledProvider = { currentPostStrokeCorrectionEnabled.value },
         eraserSizeProvider = { brushState.eraserSize },
         currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, session.viewportController.currentCanvasScale()) },
         currentBranchIdProvider = { documentState.activeNoteBranchId },
@@ -563,10 +619,12 @@ internal fun CanvasScreen(
         inkBackend = inkBackend,
         touchNavigationController = touchNavigationController,
         shapeRecognitionScope = scope,
+        completionTracker = androidxInkCompletionTracker,
     )
     CanvasStrokeSessionReferenceEffect(
         strokeSessionRef = strokeSessionRef,
         strokeSession = strokeSession,
+        inProgressInkViewProvider = { inProgressViewRef.value },
     )
 
     val mathController = session.mathController
@@ -574,6 +632,18 @@ internal fun CanvasScreen(
     var selectedMathWidgetIndex by mathState::selectedMathWidgetIndex
 
     val viewportController = session.viewportController
+
+    LaunchedEffect(noteId, initialCanvasViewport) {
+        initialCanvasViewport?.let { persisted ->
+            viewportController.requestInitialViewport(
+                com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition(
+                    scale = persisted.scale,
+                    screenOriginDocumentX = persisted.originX,
+                    screenOriginDocumentY = persisted.originY,
+                ),
+            )
+        }
+    }
 
     val pageController = session.pageController
     val pageDefaultsState = rememberCanvasPageDefaultsState(noteId, contentRepository)
@@ -636,7 +706,6 @@ internal fun CanvasScreen(
     var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
 
     val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
-    val canvasInputRouter = remember(noteId, selectionSessionController) { CanvasInputRouter(canvasUiState, selectionSessionController) }
     val canvasInputOwnership = remember(noteId) { CanvasInputOwnership() }
     val canvasFastScrollInteraction = remember(noteId) { CanvasFastScrollInteraction() }
 
@@ -813,7 +882,11 @@ internal fun CanvasScreen(
         pdfExportController = pdfExportController,
         resolvePdfImportInsertAtPageIndex = ::resolvePdfImportInsertAtPageIndex,
         onImageImported = { imageObject ->
-            selectionUiController.selectImageObject(imageObject, showMenu = true)
+            com.lavacrafter.notes.canvas.activateImportedImageInteraction(
+                imageObject = imageObject,
+                selectTool = { selectedToolType = it },
+                selectImageObject = { selectionUiController.selectImageObject(it, showMenu = true) },
+            )
         },
         showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
         pendingPdfExportOptionsProvider = { pendingPdfExportOptions },
@@ -883,6 +956,7 @@ internal fun CanvasScreen(
         exitNavigationInProgress = exitNavigationInProgress,
         persistenceScope = persistenceScope,
         compactNow = ::compactNow,
+        flushViewport = viewportPersistenceCoordinator::flush,
         flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
         onNavigateBack = onNavigateBack,
         backHandlerEnabled = handleSystemBack,
@@ -910,7 +984,6 @@ internal fun CanvasScreen(
 
     val drawingSurfaceModifier = Modifier.fillMaxSize()
     val historySurfaceModifier = drawingSurfaceModifier
-    var readingMode by remember(noteId) { mutableStateOf(readingModeActive) }
     var readingPageIndex by remember(noteId) { mutableIntStateOf(0) }
     var readingControlsVisible by remember(noteId) { mutableStateOf(true) }
     var readingEdgeDragPx by remember(noteId) { mutableFloatStateOf(0f) }
@@ -934,6 +1007,7 @@ internal fun CanvasScreen(
             onReadingEntryViewportChanged(null)
         }
         readingMode = enabled
+        if (!enabled) viewportPersistenceCoordinator.onSettled()
         onReadingModeChanged(enabled)
     }
 
@@ -998,23 +1072,47 @@ internal fun CanvasScreen(
         val fastScrollState = rememberCanvasFastScrollState()
         val fastScrollDraggingState = rememberUpdatedState(fastScrollState.dragging)
         val currentScale = routeMetrics.currentScale
+        val fastScrollDocumentHeightPx = viewportController.currentDocumentHeightPx()
+        val fastScrollTopAnchorPx = viewportController.canvasTopInsetPx(
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )
+        val visibleDocumentHeightPx = (maxHeight - fastScrollTopAnchorPx).coerceAtLeast(1f) /
+            currentScale.coerceAtLeast(0.001f)
+        val fastScrollCanScroll = (fastScrollDocumentHeightPx ?: 0f) > visibleDocumentHeightPx
+        val fastScrollTrack = canvasFastScrollTrack(
+            viewportWidth = maxWidth,
+            viewportHeight = maxHeight,
+            density = density,
+            visibleDocumentHeightPx = visibleDocumentHeightPx,
+            documentHeightPx = fastScrollDocumentHeightPx,
+        )
         val scrollProgress = fastScrollState.scrollProgress(
             viewportTopDocument = preciseScreenOriginDocumentY,
-            documentHeightPx = viewportController.currentDocumentHeightPx(),
+            documentHeightPx = fastScrollDocumentHeightPx,
             currentScale = currentScale,
             viewportHeight = maxHeight,
-            topAnchorY = viewportController.canvasTopInsetPx(
-                toolbarHeightPx = toolbarHeightPx,
-                canvasTopGapPx = canvasTopGapPx,
-            ),
+            topAnchorY = fastScrollTopAnchorPx,
         )
 
         LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null) {
-            fastScrollState.updateScrollState(
-                offsetY = offsetY,
-                isTransforming = isTransforming,
-                flingActive = viewportFlingJob != null,
-            )
+            fun updateFastScrollVisibility() {
+                fastScrollState.updateScrollState(
+                    offsetY = offsetY,
+                    isTransforming = isTransforming,
+                    flingActive = viewportFlingJob != null,
+                    canScroll = fastScrollCanScroll,
+                    nowUptimeMs = SystemClock.uptimeMillis(),
+                    minimumFlingVelocityPxPerSecond = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat(),
+                )
+            }
+            updateFastScrollVisibility()
+            if (!isTransforming && viewportFlingJob == null && !fastScrollState.dragging) {
+                delay(500L)
+                updateFastScrollVisibility()
+                delay(220L)
+                updateFastScrollVisibility()
+            }
         }
 
         LaunchedEffect(inputRouteState.touchNavigationActive, inputState.touchNavigationPointerCount) {
@@ -1285,10 +1383,10 @@ internal fun CanvasScreen(
 
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
             environment = inputEnvironment,
-            isStylusLikeToolType = canvasInputRouter::isStylusLikeToolType,
+            isStylusLikeToolType = StylusInputPolicy::isStylusLike,
             isSamsungSpenLike = ::isSamsungSpenLike,
             onApplyTouchNavigationGesture = { event ->
-                canvasInputRouter.applyTouchNavigationGesture(
+                touchNavigationController.applyTouchNavigationGesture(
                     event = event,
                     currentViewportPosition = viewportController.currentPreciseViewportPosition(),
                     minCanvasScale = minCanvasScale,
@@ -1316,15 +1414,35 @@ internal fun CanvasScreen(
                             canvasTopGapPx = canvasTopGapPx,
                         )
                     },
+                    resolveDirectDragViewportPosition = { proposedDocumentX, proposedDocumentY, currentScale, viewportWidth, viewportHeight ->
+                        viewportController.positionForDirectDrag(
+                            proposedScreenOriginDocumentX = proposedDocumentX,
+                            proposedScreenOriginDocumentY = proposedDocumentY,
+                            currentScale = currentScale,
+                            viewportWidth = viewportWidth,
+                            viewportHeight = viewportHeight,
+                            toolbarHeightPx = toolbarHeightPx,
+                            canvasTopGapPx = canvasTopGapPx,
+                            maximumOverscrollPx = with(density) { 72.dp.toPx() },
+                        )
+                    },
                     applyViewportPosition = { position ->
                         canvasUiState.updateViewport(position)
                     },
+                    palmRejectionEnabled = palmRejectionEnabledState.value,
+                    isSamsungSpenLike = ::isSamsungSpenLike,
                 )
             },
             cancelViewportFling = viewportController::cancelFling,
             onTouchNavigationInteractionStart = ::beginViewportTouchInteraction,
-            onTouchNavigationInteractionEnd = ::endViewportTouchInteraction,
-            canStartViewportFling = { canvasDimensions != null && pageLayout != null },
+            onTouchNavigationInteractionEnd = {
+                endViewportTouchInteraction()
+            },
+            springBackViewportIfNeeded = viewportController::springBackIfNeeded,
+            onViewportSettled = viewportPersistenceCoordinator::onSettled,
+            canStartViewportFling = {
+                canvasDimensions != null && pageLayout != null && !viewportController.hasDirectTouchOverscroll()
+            },
             startViewportFling = { velocityX, velocityY ->
                 viewportController.startFling(
                     velocityX = velocityX,
@@ -1341,75 +1459,7 @@ internal fun CanvasScreen(
     CanvasRouteSlots(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (applySystemBarsInsets) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier)
-            .pointerInput(palmRejectionEnabled, selectedToolType, modalUiVisible) {
-                handleViewportGestures(
-                    state = viewportState,
-                    touchNavigationActive = { touchNavigationActiveState.value },
-                    palmRejectionEnabled = { palmRejectionEnabledState.value },
-                    fastScrollDragging = { fastScrollDraggingState.value },
-                    gesturesEnabled = { !modalUiVisible },
-                    currentCanvasScale = ::currentCanvasScale,
-                    currentPreciseViewportPosition = viewportController::currentPreciseViewportPosition,
-                    minCanvasScale = { minCanvasScale },
-                    viewportWidth = { maxWidth },
-                    viewportHeight = { maxHeight },
-                    cancelViewportFling = viewportController::cancelFling,
-                    normalizedViewportOffsets = { proposedOffsetX, proposedOffsetY, currentScale, viewportWidth, viewportHeight ->
-                        viewportController.normalizedViewportOffsets(
-                            proposedOffsetX = proposedOffsetX,
-                            proposedOffsetY = proposedOffsetY,
-                            currentScale = currentScale,
-                            viewportWidth = viewportWidth,
-                            viewportHeight = viewportHeight,
-                            toolbarHeightPx = toolbarHeightPx,
-                            canvasTopGapPx = canvasTopGapPx,
-                        )
-                    },
-                    normalizedViewportPosition = { proposedDocumentX, proposedDocumentY, currentScale, viewportWidth, viewportHeight ->
-                        viewportController.normalizedViewportPosition(
-                            proposedScreenOriginDocumentX = proposedDocumentX,
-                            proposedScreenOriginDocumentY = proposedDocumentY,
-                            currentScale = currentScale,
-                            viewportWidth = viewportWidth,
-                            viewportHeight = viewportHeight,
-                            toolbarHeightPx = toolbarHeightPx,
-                            canvasTopGapPx = canvasTopGapPx,
-                        )
-                    },
-                    applyPreciseViewportPosition = { position -> canvasUiState.updateViewport(position) },
-                    startViewportFling = { velocityX, velocityY, viewportWidth, viewportHeight ->
-                        viewportController.startFling(
-                            velocityX = velocityX,
-                            velocityY = velocityY,
-                            viewportWidth = viewportWidth,
-                            viewportHeight = viewportHeight,
-                            toolbarHeightPx = toolbarHeightPx,
-                            canvasTopGapPx = canvasTopGapPx,
-                        )
-                    },
-                    cancelHistoryPrefetch = ::cancelHistoryPrefetch,
-                    scheduleHistoryPrefetch = ::scheduleHistoryPrefetch,
-                    setTransforming = { isTransforming = it },
-                    setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-                    onHistoryZoomGestureObserved = ::markHistoryZoomObserved,
-                    canStartViewportFling = { canvasDimensions != null && pageLayout != null },
-                    pageIndexProvider = { routeMetrics.currentPageIndex },
-                    shouldIgnoreGestureStart = { position ->
-                        val sidebarHit =
-                            toolbarRouteBindings.sidebarVisible &&
-                                position.x <= with(density) { 280.dp.toPx() }
-                        val fastScrollHit = isFastScrollGutterHit(
-                            position = position,
-                            viewportWidth = maxWidth,
-                            viewportHeight = maxHeight,
-                            density = density,
-                            fastScrollInteractive = fastScrollState.interactive,
-                        )
-                        sidebarHit || fastScrollHit
-                    },
-                )
-            },
+            .then(if (applySystemBarsInsets) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier),
         contentAlignment = Alignment.TopStart,
         surfaceLayer = {
             val sceneSnapshot = sceneCoordinator.snapshot(
@@ -1440,19 +1490,26 @@ internal fun CanvasScreen(
                 inputRouteState = inputRouteState,
                 selectedToolType = selectedToolTypeState.value,
                 runtimeActive = runtimeActive,
+                minimumReachableViewportScale = minCanvasScale,
+                historyZoomGestureActive = historyZoomPresentationActive,
             )
             CanvasSurfaceLayer(
-                modifier = drawingSurfaceModifier,
+                modifier = drawingSurfaceModifier.automationTag(AutomationTags.canvasSurface),
                 contentState = surfaceLayerState.content,
                 mathState = surfaceLayerState.math,
                 renderState = surfaceLayerState.render,
                 callbacks = CanvasSurfaceCallbacks(
                     onAppliedLoadVersionChange = { appliedLoadVersion = it },
                     onRequestHistoryRedraw = { reason, immediate ->
+                        val invalidationScope = when (reason) {
+                            "surface-presentation-settle",
+                            "history-viewport-prefetch" -> HistoryInvalidationScope.None
+                            else -> HistoryInvalidationScope.Full
+                        }
                         if (immediate) {
-                            session.historyRedrawScheduler.flushNow(reason)
+                            session.historyRedrawScheduler.flushNow(reason, invalidationScope)
                         } else {
-                            session.historyRedrawScheduler.requestRedraw(reason)
+                            session.historyRedrawScheduler.requestRedraw(reason, invalidationScope)
                         }
                     },
                     onPageBackgroundCanvasViewCreated = { pageBackgroundCanvasViewRef.value = it },
@@ -1480,6 +1537,7 @@ internal fun CanvasScreen(
                             }
                             true
                         } else {
+                        PalmInputDiagnostics.record(rawEvent, ::isSamsungSpenLike)
                         val motionAction = when (rawEvent.actionMasked) {
                             MotionEvent.ACTION_DOWN -> CanvasPointerAction.Down
                             MotionEvent.ACTION_MOVE -> CanvasPointerAction.Move
@@ -1497,6 +1555,9 @@ internal fun CanvasScreen(
                             )
                         val isTouchPointer = pointerIndex >= 0 &&
                             rawEvent.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER
+                        val isPalmLikeTouch =
+                            palmRejectionEnabledState.value &&
+                                PalmInputPolicy.eventHasPalmTouch(rawEvent, ::isSamsungSpenLike)
                         val action = if (
                             rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN && isStylusOrEraser
                         ) {
@@ -1504,16 +1565,18 @@ internal fun CanvasScreen(
                         } else {
                             motionAction
                         }
-                        val fastScrollGutterHit = action == CanvasPointerAction.Down && isFastScrollGutterHit(
-                            position = Offset(rawEvent.x, rawEvent.y),
-                            viewportWidth = maxWidth,
-                            viewportHeight = maxHeight,
-                            density = density,
-                            fastScrollInteractive = fastScrollState.interactive && isTouchPointer,
-                        )
+                        if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                            viewportController.cancelFling()
+                        }
+                        val fastScrollGutterHit = action == CanvasPointerAction.Down &&
+                            fastScrollState.interactive &&
+                            isTouchPointer &&
+                            !isPalmLikeTouch &&
+                            fastScrollTrack.containsThumb(Offset(rawEvent.x, rawEvent.y), scrollProgress)
                         val mathOwnsDown =
                             action == CanvasPointerAction.Down &&
                                 !isStylusOrEraser &&
+                                !isPalmLikeTouch &&
                                 !fastScrollGutterHit &&
                                 handleCanvasEmbedTouchEvent(rawEvent)
                         if (
@@ -1528,6 +1591,7 @@ internal fun CanvasScreen(
                                 setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
                             )
                         }
+                        val previousInputOwner = canvasInputOwnership.activeOwner()
                         val inputOwner = canvasInputOwnership.route(
                             action = action,
                             pointerId = rawEvent.getPointerId(pointerIndex),
@@ -1535,9 +1599,18 @@ internal fun CanvasScreen(
                             isFastScrollGutterHit = fastScrollGutterHit,
                             fastScrollInteractive = fastScrollState.interactive,
                             mathOwnsDown = mathOwnsDown,
+                            isPalmLikeTouch = isPalmLikeTouch,
                         )
+                        if (inputOwner == CanvasInputOwner.Palm && previousInputOwner == CanvasInputOwner.FastScroll) {
+                            canvasFastScrollInteraction.finish()
+                            fastScrollState.onDragStateChange(
+                                dragging = false,
+                                cancelViewportFling = viewportController::cancelFling,
+                                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+                            )
+                        }
                         if (inputOwner == CanvasInputOwner.FastScroll) {
-                            val track = canvasFastScrollTrack(maxWidth, maxHeight, density)
+                            val track = fastScrollTrack
                             val updateFastScrollProgress: (Float) -> Unit = { progress ->
                                 fastScrollState.applyProgress(
                                     progress = progress,
@@ -1559,6 +1632,7 @@ internal fun CanvasScreen(
                                         currentProgress = scrollProgress,
                                     )?.let { progress ->
                                         Log.d("CanvasInput", "route=fast-scroll note=$noteId")
+                                        viewportController.markUserViewportInteraction()
                                         fastScrollState.onDragStateChange(
                                             dragging = true,
                                             cancelViewportFling = viewportController::cancelFling,
@@ -1603,6 +1677,8 @@ internal fun CanvasScreen(
                             } else {
                                 handleCanvasEmbedTouchEvent(rawEvent)
                             }
+                        } else if (inputOwner == CanvasInputOwner.Palm) {
+                            true
                         } else {
                             val handled = lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
                             if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -1704,6 +1780,7 @@ internal fun CanvasScreen(
                     else toolbarRouteBindings.sidebarVisible = visible
                 },
                 onPageSelected = { index ->
+                    viewportController.markUserViewportInteraction()
                     fastScrollState.applyPageSelection(
                         pageIndex = index,
                         currentScale = currentScale,

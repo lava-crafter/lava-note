@@ -40,10 +40,18 @@ object RenderMemoryCoordinator {
         return renderer
     }
 
+    internal fun currentHistoryResidentBytes(): Long {
+        val renderers = synchronized(historyRenderers) { historyRenderers.toList() }
+        return renderers.fold(0L) { total, renderer ->
+            val bytes = renderer.residentBitmapBytes().coerceAtLeast(0L)
+            if (total > Long.MAX_VALUE - bytes) Long.MAX_VALUE else total + bytes
+        }
+    }
+
     fun trimMemory(level: Int) {
         val renderers = synchronized(historyRenderers) { historyRenderers.toList() }
         renderers.forEach { renderer -> renderer.trimMemory(level) }
         PdfRenderCoordinator.shared()?.trimMemory(level)
-        Log.i(TAG, "trimMemory level=$level historyRenderers=${renderers.size} pdf=${PdfRenderCoordinator.shared()?.memorySummary() ?: "disabled"}")
+        Log.i(TAG, "trimMemory level=$level historyRenderers=${renderers.size} historyBytes=${currentHistoryResidentBytes()} pdf=${PdfRenderCoordinator.shared()?.memorySummary() ?: "disabled"}")
     }
 }

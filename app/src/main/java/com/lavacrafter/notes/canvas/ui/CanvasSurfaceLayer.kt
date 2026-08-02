@@ -45,8 +45,8 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathOverlayView
-import com.lavacrafter.notes.ink.InkBackendFactory
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
+import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -121,7 +121,10 @@ internal data class CanvasSurfaceRenderState(
     val sceneSnapshot: CanvasSceneSnapshot,
     val viewportTransform: CanvasViewportTransform,
     val viewportRect: android.graphics.RectF,
+    val settledRenderScaleBucket: Float,
+    val minimumReachableViewportScale: Float,
     val isTransforming: Boolean,
+    val historyZoomGestureActive: Boolean,
     val historyPresentationTransform: CanvasViewportTransform?,
     val loadVersion: Int,
     val appliedLoadVersion: Int,
@@ -140,12 +143,17 @@ internal data class CanvasSurfaceRenderState(
             inputRouteState: CanvasInputRouteState,
             selectedToolType: ToolType,
             runtimeActive: Boolean,
+            minimumReachableViewportScale: Float,
+            historyZoomGestureActive: Boolean = false,
         ): CanvasSurfaceRenderState {
             return CanvasSurfaceRenderState(
                 sceneSnapshot = sceneSnapshot,
                 viewportTransform = sceneSnapshot.viewport.transform,
                 viewportRect = android.graphics.RectF(sceneSnapshot.viewport.documentRect),
+                settledRenderScaleBucket = sceneSnapshot.viewport.transform.safeScale,
+                minimumReachableViewportScale = minimumReachableViewportScale,
                 isTransforming = sceneSnapshot.isInteracting,
+                historyZoomGestureActive = historyZoomGestureActive,
                 historyPresentationTransform = sceneSnapshot.viewport.presentationTransform,
                 loadVersion = loadVersion,
                 appliedLoadVersion = appliedLoadVersion,
@@ -190,19 +198,19 @@ internal fun BoxScope.CanvasSurfaceLayer(
     callbacks: CanvasSurfaceCallbacks,
 ) {
     val callbacksState = rememberUpdatedState(callbacks)
-    val embedWidgets = mathState.currentMathPageWidgets.filter { widget -> widget.isEmbedWidget() }
     val backgroundDrawingData = androidx.compose.runtime.remember { DrawingData() }
     // This is the physical Compose surface occupied by the background AndroidView, not the
     // document canvas dimensions (which can span many pages).
     val backgroundSurfaceSize = remember { mutableStateOf(IntSize.Zero) }
-    // Zoom retains already-rendered content through a View transform.  Pan uses live inputs so the
-    // history renderer can fill newly visible tiles with its bounded interactive budget.
+    // Content keeps the retained presentation transform. Background and history consume one live
+    // viewport; history composes cached tiles first and may fill bounded pan misses while keeping
+    // the last settled render-scale bucket as its quality reference.
     val sharedPresentationTransform = CanvasHistoryPresentationPolicy.resolve(
         isTransforming = renderState.isTransforming,
         viewportTransform = renderState.viewportTransform,
         historyPresentationTransform = renderState.historyPresentationTransform,
     )
-    val backgroundViewport = CanvasHistoryPresentationPolicy.resolveBackgroundViewport(
+    val liveViewport = CanvasHistoryPresentationPolicy.resolveLiveViewport(
         isTransforming = renderState.isTransforming,
         settledTransform = renderState.viewportTransform,
         settledViewport = renderState.viewportRect,
@@ -216,131 +224,108 @@ internal fun BoxScope.CanvasSurfaceLayer(
             backgroundSurfaceSize.value = surfaceSize
         },
         factory = { ctx ->
-            HistoryCanvasView(
-                context = ctx,
-                historyRenderer = InkBackendFactory.createBackgroundOnlyHistoryRenderer(),
-            ).apply {
-                setRenderingActive(renderState.runtimeActive)
-                setBackgroundColor(Color.rgb(232, 232, 234))
-                isClickable = false
-                isFocusable = false
-                isFocusableInTouchMode = false
-                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                externalInvalidationDisabled = true
-                applyRenderInputs(backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData, backgroundViewport))
-                callbacks.onPageBackgroundCanvasViewCreated(this)
+            CanvasPersistentLayerHost(ctx).apply {
+                backgroundView.setRenderingActive(renderState.runtimeActive)
+                backgroundView.externalInvalidationDisabled = true
+                backgroundView.applyRenderInputs(
+                    backgroundHistoryCanvasRenderInputs(
+                        contentState,
+                        renderState,
+                        backgroundDrawingData,
+                        liveViewport,
+                    )
+                )
+                contentView.applyScene(renderState.sceneSnapshot)
+                historyView.setRenderingActive(renderState.runtimeActive)
+                historyView.externalInvalidationDisabled = true
+                historyView.applyRenderInputs(
+                    historyCanvasRenderInputs(contentState, renderState, liveViewport),
+                )
+                dispatchRenderState(
+                    snapshot = renderState.sceneSnapshot,
+                    liveViewport = liveViewport,
+                    isTransforming = renderState.isTransforming,
+                    zoomUnsettled = renderState.historyZoomGestureActive,
+                    renderingActive = renderState.runtimeActive,
+                )
+                callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
+                callbacks.onHistoryCanvasViewCreated(historyView)
             }
         },
-        update = { view ->
-            view.setRenderingActive(renderState.runtimeActive)
-            view.setInteracting(renderState.isTransforming)
+        update = { host ->
+            val backgroundView = host.backgroundView
+            val contentView = host.contentView
+            val historyView = host.historyView
+
+            backgroundView.setRenderingActive(renderState.runtimeActive)
+            backgroundView.setInteracting(renderState.isTransforming)
             // Unlike ink/history, PDF viewport and tile inputs must follow the live transform.
             // Do not leave this layer frozen behind a View-only presentation transform.
-            view.setViewportTransformPresentation(null)
-            val changed = view.applyRenderInputs(
-                backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData, backgroundViewport),
+            backgroundView.setViewportTransformPresentation(null)
+            val backgroundChanged = backgroundView.applyRenderInputs(
+                backgroundHistoryCanvasRenderInputs(contentState, renderState, backgroundDrawingData, liveViewport),
             )
             if (renderState.runtimeActive && (
                     renderState.appliedLoadVersion != renderState.loadVersion ||
-                        changed ||
+                        backgroundChanged ||
                         renderState.isTransforming
                 )
             ) {
-                view.postInvalidateOnAnimation()
+                backgroundView.postInvalidateOnAnimation()
             }
             CanvasSceneDiagnostics.record("background", renderState.sceneSnapshot)
-            callbacks.onPageBackgroundCanvasViewCreated(view)
-        }
-    )
+            callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            MathOverlayView(ctx).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-                isClickable = false
-                isFocusable = false
-                isFocusableInTouchMode = false
-                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                renderWidgetBody = true
-                renderEmbedBody = true
-                showWidgetChrome = false
-                this.viewportTransform = renderState.viewportTransform
-                sceneGeneration = renderState.sceneSnapshot.generation.value
-                this.viewportRect = renderState.viewportRect
-                mathWidgets = embedWidgets
-            }
-        },
-        update = { view ->
-            view.sceneGeneration = renderState.sceneSnapshot.generation.value
+            contentView.applyScene(renderState.sceneSnapshot)
             if (sharedPresentationTransform != null) {
-                view.setViewportTransformPresentation(sharedPresentationTransform)
-                CanvasSceneDiagnostics.record("math-embed", renderState.sceneSnapshot)
-                return@AndroidView
+                contentView.setViewportTransformPresentation(sharedPresentationTransform)
+                CanvasSceneDiagnostics.record("document-content", renderState.sceneSnapshot)
+            } else {
+                contentView.setViewportTransformPresentation(null)
+                contentView.visibility = if (
+                    contentState.imageObjects.isNotEmpty() || mathState.currentMathPageWidgets.isNotEmpty()
+                ) {
+                    android.view.View.VISIBLE
+                } else {
+                    android.view.View.INVISIBLE
+                }
+                CanvasSceneDiagnostics.record("document-content", renderState.sceneSnapshot)
             }
 
-            view.setViewportTransformPresentation(null)
-            view.visibility = if (embedWidgets.isNotEmpty()) android.view.View.VISIBLE else android.view.View.INVISIBLE
-            view.scaleX = 1f
-            view.scaleY = 1f
-            view.translationX = 0f
-            view.translationY = 0f
-            view.pivotX = 0f
-            view.pivotY = 0f
-            view.renderWidgetBody = true
-            view.renderEmbedBody = true
-            view.showWidgetChrome = false
-            view.viewportTransform = renderState.viewportTransform
-            view.viewportRect = renderState.viewportRect
-            view.mathWidgets = embedWidgets
-            view.selectedWidgetIndex = null
-            view.previewWidgetIndex = null
-            view.showAnchors = false
-            view.invalidate()
-            CanvasSceneDiagnostics.record("math-embed", renderState.sceneSnapshot)
-        }
-    )
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            HistoryCanvasView(ctx).apply {
-                setRenderingActive(renderState.runtimeActive)
-                externalInvalidationDisabled = true
-                applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
-                callbacks.onHistoryCanvasViewCreated(this)
-            }
-        },
-        update = { view ->
-            view.setRenderingActive(renderState.runtimeActive)
-            view.externalInvalidationDisabled = true
-            view.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
-            view.setInteracting(renderState.isTransforming)
-            if (sharedPresentationTransform != null) {
-                view.setViewportTransformPresentation(sharedPresentationTransform)
-                CanvasSceneDiagnostics.record("history-image", renderState.sceneSnapshot)
-                callbacks.onHistoryCanvasViewCreated(view)
-                return@AndroidView
-            }
-            val presentationWasActive = view.isViewportTransformPresentationActive()
-            view.setViewportTransformPresentation(null)
-            val changed = view.applyRenderInputs(historyCanvasRenderInputs(contentState, renderState))
+            historyView.setRenderingActive(renderState.runtimeActive)
+            historyView.externalInvalidationDisabled = true
+            historyView.onRenderedStrokeIds = callbacks.onHistoryStrokeIdsRendered
+            historyView.setInteracting(renderState.isTransforming)
+            val cacheOnlyCompositionWasActive = historyView.isCacheOnlyCompositionActive()
+            // Unlike content, history must let cached neighboring tiles enter the live viewport.
+            // Clearing the View transform also prevents the retained whole-layer image from hiding
+            // newly composed tiles. Missing cache regions remain transparent rather than drawing a
+            // tile for the wrong document coordinates.
+            historyView.setViewportTransformPresentation(null)
+            val historyChanged = historyView.applyRenderInputs(
+                historyCanvasRenderInputs(contentState, renderState, liveViewport),
+            )
+            host.dispatchRenderState(
+                snapshot = renderState.sceneSnapshot,
+                liveViewport = liveViewport,
+                isTransforming = renderState.isTransforming,
+                zoomUnsettled = renderState.historyZoomGestureActive,
+                renderingActive = renderState.runtimeActive,
+            )
             if (!renderState.runtimeActive) {
                 // Keep retained inputs current without scheduling work for a hidden tab.
             } else if (renderState.appliedLoadVersion != renderState.loadVersion) {
                 callbacks.onAppliedLoadVersionChange(renderState.loadVersion)
-                view.postInvalidateOnAnimation()
+                historyView.postInvalidateOnAnimation()
                 callbacks.onRequestHistoryRedraw("surface-load-version", true)
-            } else if (presentationWasActive) {
-                view.postInvalidateOnAnimation()
+            } else if (cacheOnlyCompositionWasActive && !renderState.isTransforming) {
+                historyView.postInvalidateOnAnimation()
                 callbacks.onRequestHistoryRedraw("surface-presentation-settle", true)
-            } else if (changed) {
-                // Viewport input changes are already reflected in this retained view.  Avoid a
-                // full history invalidation for every pan frame, which would discard tile reuse.
-                view.postInvalidateOnAnimation()
+            } else if (historyChanged) {
+                historyView.postInvalidateOnAnimation()
             }
-            CanvasSceneDiagnostics.record("history-image", renderState.sceneSnapshot)
-            callbacks.onHistoryCanvasViewCreated(view)
+            CanvasSceneDiagnostics.record("history", renderState.sceneSnapshot)
+            callbacks.onHistoryCanvasViewCreated(historyView)
         }
     )
 
@@ -354,7 +339,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 isFocusable = false
                 isFocusableInTouchMode = false
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                renderWidgetBody = true
+                renderWidgetBody = false
                 renderEmbedBody = false
                 showWidgetChrome = true
                 this.viewportTransform = renderState.viewportTransform
@@ -379,6 +364,11 @@ internal fun BoxScope.CanvasSurfaceLayer(
         },
         update = { view ->
             view.sceneGeneration = renderState.sceneSnapshot.generation.value
+            view.viewportRect = renderState.viewportRect
+            view.mathWidgets = mathState.currentMathPageWidgets
+            view.selectedWidgetIndex = mathState.selectedMathWidgetIndex
+            view.previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
+            view.showAnchors = mathState.mathModeEnabled
             if (sharedPresentationTransform != null) {
                 view.setViewportTransformPresentation(sharedPresentationTransform)
                 CanvasSceneDiagnostics.record("math-interactive", renderState.sceneSnapshot)
@@ -398,15 +388,10 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.translationY = 0f
             view.pivotX = 0f
             view.pivotY = 0f
-            view.renderWidgetBody = true
+            view.renderWidgetBody = false
             view.renderEmbedBody = false
             view.showWidgetChrome = true
             view.viewportTransform = renderState.viewportTransform
-            view.viewportRect = renderState.viewportRect
-            view.mathWidgets = mathState.currentMathPageWidgets
-            view.selectedWidgetIndex = mathState.selectedMathWidgetIndex
-            view.previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
-            view.showAnchors = mathState.mathModeEnabled
             view.invalidate()
             CanvasSceneDiagnostics.record("math-interactive", renderState.sceneSnapshot)
             callbacks.onMathOverlayViewCreated(view)
@@ -523,13 +508,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
         },
         update = { overlayView ->
             val lassoActive = renderState.selectedToolType == ToolType.LASSO
-            overlayView.scaleX = 1f
-            overlayView.scaleY = 1f
-            overlayView.translationX = 0f
-            overlayView.translationY = 0f
-            overlayView.pivotX = 0f
-            overlayView.pivotY = 0f
             overlayView.setViewportTransform(renderState.viewportTransform)
+            overlayView.setViewportTransformPresentation(sharedPresentationTransform)
             overlayView.isClickable = lassoActive
             if (lassoActive && overlayView.visibility != android.view.View.VISIBLE) {
                 overlayView.visibility = android.view.View.VISIBLE
@@ -552,22 +532,30 @@ private fun sameRect(left: AndroidRect?, right: AndroidRect?): Boolean {
 private fun historyCanvasRenderInputs(
     contentState: CanvasSurfaceContentState,
     renderState: CanvasSurfaceRenderState,
+    liveViewport: CanvasLiveViewport,
 ): HistoryCanvasRenderInputs {
     return HistoryCanvasRenderInputs(
         drawingData = contentState.drawingData,
         activeBranchId = contentState.activeBranchId,
         allowInteractiveTileMissRenders = renderState.selectedToolType.allowsInteractiveTileMissRenders(),
+        cacheOnlyComposition = renderState.isTransforming,
+        viewportInteraction = when {
+            !renderState.isTransforming -> HistoryViewportInteraction.Settled
+            renderState.historyZoomGestureActive -> HistoryViewportInteraction.Zoom
+            else -> HistoryViewportInteraction.Pan
+        },
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
-        viewportTransform = renderState.viewportTransform,
-        renderScaleBucket = renderState.viewportTransform.safeScale,
+        viewportTransform = liveViewport.transform,
+        // This is deliberately the last settled scale, not the live pinch scale.
+        renderScaleBucket = renderState.settledRenderScaleBucket,
+        minimumReachableViewportScale = renderState.minimumReachableViewportScale,
         renderPageBackgrounds = false,
-        viewportRect = renderState.viewportRect,
+        viewportRect = liveViewport.documentRect,
         pageLayout = contentState.pageLayout,
         pageGapPx = contentState.canvasPageGapPx,
         noteId = contentState.noteId,
         pageContents = contentState.pageContents,
-        imageObjects = contentState.imageObjects,
         noteContentFileStore = contentState.noteContentFileStore,
         sceneGeneration = contentState.sceneSnapshot.generation.value,
     )
@@ -577,7 +565,7 @@ private fun backgroundHistoryCanvasRenderInputs(
     contentState: CanvasSurfaceContentState,
     renderState: CanvasSurfaceRenderState,
     backgroundDrawingData: DrawingData,
-    backgroundViewport: CanvasBackgroundViewport,
+    liveViewport: CanvasLiveViewport,
 ): HistoryCanvasRenderInputs {
     return HistoryCanvasRenderInputs(
         drawingData = backgroundDrawingData,
@@ -585,15 +573,15 @@ private fun backgroundHistoryCanvasRenderInputs(
         allowInteractiveTileMissRenders = false,
         canvasConfig = contentState.canvasConfig,
         canvasDimensions = contentState.canvasDimensions,
-        viewportTransform = backgroundViewport.transform,
-        renderScaleBucket = backgroundViewport.transform.safeScale,
+        viewportTransform = liveViewport.transform,
+        renderScaleBucket = liveViewport.transform.safeScale,
+        minimumReachableViewportScale = liveViewport.transform.safeScale,
         renderPageBackgrounds = true,
-        viewportRect = backgroundViewport.documentRect,
+        viewportRect = liveViewport.documentRect,
         pageLayout = contentState.pageLayout,
         pageGapPx = contentState.canvasPageGapPx,
         noteId = contentState.noteId,
         pageContents = contentState.pageContents,
-        imageObjects = emptyList(),
         noteContentFileStore = contentState.noteContentFileStore,
         sceneGeneration = contentState.sceneSnapshot.generation.value,
     )

@@ -86,9 +86,12 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.constrainOverlayToViewport
 import com.lavacrafter.notes.canvas.input.EraserRadius
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
@@ -306,33 +309,19 @@ internal fun BoxScope.CanvasOverlayLayer(
     }
 
     if (selectionMenuVisible && selectionMenuAnchor != null) {
-        val menuAnchor = selectionMenuAnchor
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .offset {
-                    androidx.compose.ui.unit.IntOffset(menuAnchor.x.toInt(), menuAnchor.y.toInt())
-                }
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 3.dp,
-                shadowElevation = 6.dp,
-            ) {
-                val imageSelected = selectedImageObjectId != null
-                Row(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    TextButton(onClick = onCutSelection, enabled = !imageSelected) { Text("剪切") }
-                    TextButton(onClick = onCopySelection, enabled = !imageSelected) { Text("复制") }
-                    TextButton(onClick = onDeleteSelection) { Text("删除") }
-                }
-            }
-        }
+        ConstrainedSelectionActionMenu(
+            anchor = selectionMenuAnchor,
+            onCutSelection = onCutSelection,
+            onCopySelection = onCopySelection,
+            onDeleteSelection = onDeleteSelection,
+        )
     }
 
     RightFastScrollIndicator(
         visible = fastScrollVisible,
         progress = scrollProgress,
+        documentHeightPx = pageLayout?.documentHeightPx,
+        viewportScale = viewportScale,
         modifier = Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()
@@ -379,6 +368,52 @@ internal fun BoxScope.CanvasOverlayLayer(
             sidebarVisible = state.sidebarVisible,
             onSidebarVisibleChange = onSidebarVisibleChange,
         )
+    }
+}
+
+@Composable
+internal fun BoxScope.ConstrainedSelectionActionMenu(
+    anchor: Offset,
+    onCutSelection: () -> Unit,
+    onCopySelection: () -> Unit,
+    onDeleteSelection: () -> Unit,
+) {
+    val density = LocalDensity.current
+    var menuSize by remember { mutableStateOf(IntSize.Zero) }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val viewportWidthPx = with(density) { maxWidth.toPx() }
+        val viewportHeightPx = with(density) { maxHeight.toPx() }
+        val marginPx = with(density) { 8.dp.toPx() }
+        val menuOffset = constrainOverlayToViewport(
+            anchor = anchor,
+            overlayWidth = menuSize.width.toFloat(),
+            overlayHeight = menuSize.height.toFloat(),
+            viewportWidth = viewportWidthPx,
+            viewportHeight = viewportHeightPx,
+            margin = marginPx,
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .offset {
+                    androidx.compose.ui.unit.IntOffset(menuOffset.x.toInt(), menuOffset.y.toInt())
+                }
+                .alpha(if (menuSize == IntSize.Zero) 0f else 1f)
+                .onSizeChanged { menuSize = it },
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+                shadowElevation = 6.dp,
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 4.dp)) {
+                    TextButton(onClick = onCutSelection) { Text("剪切") }
+                    TextButton(onClick = onCopySelection) { Text("复制") }
+                    TextButton(onClick = onDeleteSelection) { Text("删除") }
+                }
+            }
+        }
     }
 }
 
@@ -725,11 +760,9 @@ private fun PageThumbnailItem(
                     contentRevision = drawingData.contentRevision,
                     noteId = noteId,
                     pageContents = pageContents,
-                    imageObjects = imageObjects,
                     noteContentFileStore = noteContentFileStore,
                     pageBackgroundRenderer = PageBackgroundRenderer(context),
                     preferLowQualityPdf = true,
-                    renderImageObjects = false,
                 )
             )
             canvas.save()

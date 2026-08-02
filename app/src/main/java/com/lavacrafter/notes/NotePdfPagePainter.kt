@@ -162,7 +162,7 @@ internal class NotePdfPagePainter(context: Context) {
         }
 
         val renderScale = max(MIN_PDF_BACKGROUND_RENDER_SCALE, outputScale)
-        val bitmap = pdfiumBackend.renderPage(
+        val renderResult = pdfiumBackend.renderPage(
             handle = handle,
             pageIndex = pageContent.sourcePageIndex,
             widthPx = (pageWidth * renderScale).roundToInt().coerceAtLeast(1),
@@ -171,7 +171,8 @@ internal class NotePdfPagePainter(context: Context) {
             renderScale = renderScale,
             nativeWidthPoints = pageWidth.roundToInt(),
             nativeHeightPoints = pageHeight.roundToInt(),
-        ) ?: return
+        )
+        val bitmap = (renderResult as? com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult.Success)?.bitmap ?: return
 
         try {
             canvas.drawBitmap(bitmap, null, RectF(0f, 0f, pageWidth, pageHeight), bitmapPaint)
@@ -210,10 +211,8 @@ internal class NotePdfPagePainter(context: Context) {
                 contentRevision = drawingData.contentRevision,
                 noteId = noteId,
                 pageContents = pageContents,
-                imageObjects = imageObjects,
                 noteContentFileStore = noteContentFileStore,
                 pageBackgroundRenderer = PageBackgroundRenderer(applicationContext),
-                renderImageObjects = false,
                 renderPageBackgrounds = false,
             )
         )

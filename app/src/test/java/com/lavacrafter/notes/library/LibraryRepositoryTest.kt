@@ -3,9 +3,12 @@ package com.lavacrafter.notes.library
 import androidx.room.Room
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.AssetCopyMode
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
+import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -13,6 +16,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -120,4 +124,416 @@ class LibraryRepositoryTest {
         assertEquals(10, folders.size)
         assertFalse(folders.any { it.name == "Level 11" })
     }
+
+    @Test
+    fun renameFolderUpdatesInPlaceAndPreservesNoteMembership() = runBlocking {
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Original"))
+        val noteId = repository.createNote("Inside", folderId)
+
+        repository.renameFolder(folderId, "  Renamed  ")
+
+        assertEquals("Renamed", database.noteDao().getFolderById(folderId)?.name)
+        assertEquals(folderId, database.noteDao().getNoteById(noteId)?.folderId)
+    }
+
+    @Test
+    fun renameFolderRejectsBlankAndOverlongNames() = runBlocking {
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Original"))
+
+        repository.renameFolder(folderId, "   ")
+        repository.renameFolder(folderId, "😀".repeat(31))
+
+        assertEquals("Original", database.noteDao().getFolderById(folderId)?.name)
+    }
+
+    @Test
+    fun updateFolderAppearancePreservesIdentityAndMembership() = runBlocking {
+        val parentId = database.noteDao().insertFolder(FolderEntity(name = "Parent"))
+        val folderId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = parentId)
+        )
+        val noteId = repository.createNote("Inside", folderId)
+
+        repository.updateFolderAppearance(folderId, "school", "#abcdef")
+
+        val updated = requireNotNull(database.noteDao().getFolderById(folderId))
+        assertEquals("Child", updated.name)
+        assertEquals(parentId, updated.parentId)
+        assertEquals("school", updated.iconName)
+        assertEquals("#abcdef", updated.iconColor)
+        assertEquals(folderId, database.noteDao().getNoteById(noteId)?.folderId)
+    }
+
+    @Test
+    fun invalidFolderAppearanceFallsBackToDefaults() = runBlocking {
+        val folderId = database.noteDao().insertFolder(
+            FolderEntity(name = "Folder", iconName = "school", iconColor = "#ABCDEF")
+        )
+
+        repository.updateFolderAppearance(folderId, "unsupported", "blue")
+
+        val updated = requireNotNull(database.noteDao().getFolderById(folderId))
+        assertEquals(DEFAULT_FOLDER_ICON_NAME, updated.iconName)
+        assertEquals(DEFAULT_FOLDER_ICON_COLOR, updated.iconColor)
+    }
+
+    @Test
+    fun moveFolderChangesOnlyTheMovedRootParent() = runBlocking {
+        val targetId = database.noteDao().insertFolder(FolderEntity(name = "Target"))
+        val sourceId = database.noteDao().insertFolder(FolderEntity(name = "Source"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = sourceId)
+        )
+
+        repository.moveFolder(sourceId, targetId)
+
+        assertEquals(targetId, database.noteDao().getFolderById(sourceId)?.parentId)
+        assertEquals(sourceId, database.noteDao().getFolderById(childId)?.parentId)
+    }
+
+    @Test
+    fun moveFolderSupportsTopLevelAndRejectsMissingParents() = runBlocking {
+        val parentId = database.noteDao().insertFolder(FolderEntity(name = "Parent"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = parentId)
+        )
+
+        repository.moveFolder(childId, null)
+        assertEquals(null, database.noteDao().getFolderById(childId)?.parentId)
+
+        repository.moveFolder(childId, 999_999L)
+        assertEquals(null, database.noteDao().getFolderById(childId)?.parentId)
+    }
+
+    @Test
+    fun moveFolderRejectsSelfAndDescendantTargets() = runBlocking {
+        val rootId = database.noteDao().insertFolder(FolderEntity(name = "Root"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = rootId)
+        )
+        val grandchildId = database.noteDao().insertFolder(
+            FolderEntity(name = "Grandchild", parentId = childId)
+        )
+
+        repository.moveFolder(childId, childId)
+        repository.moveFolder(rootId, grandchildId)
+
+        assertEquals(rootId, database.noteDao().getFolderById(childId)?.parentId)
+        assertEquals(null, database.noteDao().getFolderById(rootId)?.parentId)
+    }
+
+    @Test
+    fun moveFolderEnforcesDepthLimitForTheWholeSubtree() = runBlocking {
+        var targetParentId: Long? = null
+        repeat(9) { index ->
+            targetParentId = database.noteDao().insertFolder(
+                FolderEntity(name = "Target ${index + 1}", parentId = targetParentId)
+            )
+        }
+        val sourceId = database.noteDao().insertFolder(FolderEntity(name = "Source"))
+        database.noteDao().insertFolder(FolderEntity(name = "Source Child", parentId = sourceId))
+
+        repository.moveFolder(sourceId, targetParentId)
+
+        assertEquals(null, database.noteDao().getFolderById(sourceId)?.parentId)
+    }
+
+    @Test
+    fun moveFolderAllowsALeafAtExactlyTheDepthLimit() = runBlocking {
+        var targetParentId: Long? = null
+        repeat(9) { index ->
+            targetParentId = database.noteDao().insertFolder(
+                FolderEntity(name = "Target ${index + 1}", parentId = targetParentId)
+            )
+        }
+        val leafId = database.noteDao().insertFolder(FolderEntity(name = "Leaf"))
+
+        repository.moveFolder(leafId, targetParentId)
+
+        assertEquals(targetParentId, database.noteDao().getFolderById(leafId)?.parentId)
+    }
+
+    @Test
+    fun duplicateFolderCopiesSubtreeActiveNotesAndIndependentMutableState() = runBlocking {
+        val outsideParentId = database.noteDao().insertFolder(FolderEntity(name = "Outside"))
+        val sourceRootName = "😀".repeat(30)
+        val sourceRootId = database.noteDao().insertFolder(
+            FolderEntity(
+                name = sourceRootName,
+                parentId = outsideParentId,
+                iconName = "school",
+                iconColor = "#123456",
+            )
+        )
+        val sourceChildId = database.noteDao().insertFolder(
+            FolderEntity(
+                name = "Child",
+                parentId = sourceRootId,
+                iconName = "palette",
+                iconColor = "#654321",
+            )
+        )
+        database.noteDao().insertFolder(
+            FolderEntity(name = "Grandchild", parentId = sourceChildId)
+        )
+
+        val rootNoteId = repository.createNote("Root note", sourceRootId)
+        val childNoteId = repository.createNote("Child note", sourceChildId)
+        val trashedNoteId = repository.createNote("Trashed note", sourceChildId)
+        repository.deleteNote(requireNotNull(database.noteDao().getNoteById(trashedNoteId)))
+        repository.createNote("Outside note", outsideParentId)
+
+        val previewBytes = byteArrayOf(9, 7, 5, 3)
+        fileStore.previewFile(rootNoteId).writeBytes(previewBytes)
+        fileStore.branchSnapshotFile(rootNoteId, DEFAULT_NOTE_BRANCH_ID).writeText("source-state")
+        File(fileStore.ensurePdfAssetsDir(rootNoteId), "document.pdf").writeText("pdf")
+        File(fileStore.ensureImageAssetsDir(childNoteId), "image.png").writeText("image")
+
+        val copiedImmutableAssets = mutableListOf<String>()
+        val copyingStore = NoteContentFileStore(
+            context = context,
+            notesRootOverride = notesRoot,
+            immutableAssetCopier = { source, target ->
+                copiedImmutableAssets += source.relativeTo(notesRoot).invariantSeparatorsPath
+                target.parentFile?.mkdirs()
+                source.copyTo(target, overwrite = false)
+                AssetCopyMode.COPY
+            },
+        )
+        val copyingRepository = LibraryRepository(
+            noteDao = database.noteDao(),
+            contentFileStore = copyingStore,
+            appPreferences = AppPreferences(context),
+        )
+
+        val duplicatedRootId = requireNotNull(copyingRepository.duplicateFolder(sourceRootId))
+
+        val folders = database.noteDao().getAllFoldersSnapshot()
+        val duplicatedRoot = requireNotNull(database.noteDao().getFolderById(duplicatedRootId))
+        assertEquals("😀".repeat(23) + " (Copy)", duplicatedRoot.name)
+        assertEquals(outsideParentId, duplicatedRoot.parentId)
+        assertEquals("school", duplicatedRoot.iconName)
+        assertEquals("#123456", duplicatedRoot.iconColor)
+
+        val duplicatedChild = folders.single {
+            it.parentId == duplicatedRootId && it.name == "Child"
+        }
+        assertEquals("palette", duplicatedChild.iconName)
+        assertEquals("#654321", duplicatedChild.iconColor)
+        val duplicatedGrandchild = folders.single {
+            it.parentId == duplicatedChild.id && it.name == "Grandchild"
+        }
+
+        val duplicatedFolderIds = setOf(
+            duplicatedRootId,
+            duplicatedChild.id,
+            duplicatedGrandchild.id,
+        )
+        val allNotes = database.noteDao().getAllNotesSnapshot()
+        val duplicatedNotes = allNotes.filter { it.folderId in duplicatedFolderIds }
+        assertEquals(2, duplicatedNotes.size)
+        val duplicatedRootNote = duplicatedNotes.single { it.title == "Root note" }
+        val duplicatedChildNote = duplicatedNotes.single { it.title == "Child note" }
+        assertEquals(duplicatedRootId, duplicatedRootNote.folderId)
+        assertEquals(duplicatedChild.id, duplicatedChildNote.folderId)
+        assertEquals(null, duplicatedRootNote.deletedAt)
+        assertEquals(
+            copyingStore.previewFile(duplicatedRootNote.id).absolutePath,
+            duplicatedRootNote.previewPath,
+        )
+        assertArrayEquals(previewBytes, copyingStore.previewFile(duplicatedRootNote.id).readBytes())
+        assertEquals(
+            "source-state",
+            copyingStore.branchSnapshotFile(duplicatedRootNote.id, DEFAULT_NOTE_BRANCH_ID).readText(),
+        )
+
+        copyingStore.branchSnapshotFile(duplicatedRootNote.id, DEFAULT_NOTE_BRANCH_ID)
+            .writeText("target-only-change")
+        assertEquals(
+            "source-state",
+            fileStore.branchSnapshotFile(rootNoteId, DEFAULT_NOTE_BRANCH_ID).readText(),
+        )
+        assertEquals(
+            "pdf",
+            File(copyingStore.pdfAssetsDir(duplicatedRootNote.id), "document.pdf").readText(),
+        )
+        assertEquals(
+            "image",
+            File(copyingStore.imageAssetsDir(duplicatedChildNote.id), "image.png").readText(),
+        )
+        assertEquals(
+            setOf(
+                "$rootNoteId/pdf/document.pdf",
+                "$childNoteId/images/image.png",
+            ),
+            copiedImmutableAssets.toSet(),
+        )
+        assertEquals(1, allNotes.count { it.title == "Trashed note" })
+    }
+
+    @Test
+    fun duplicateFolderRollsBackFoldersNotesAndFilesWhenALaterNoteCopyFails() = runBlocking {
+        val sourceRootId = database.noteDao().insertFolder(FolderEntity(name = "Source"))
+        val sourceChildId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = sourceRootId)
+        )
+        val firstNoteId = repository.createNote("First", sourceRootId)
+        val failingNoteId = repository.createNote("Second", sourceChildId)
+        File(fileStore.ensurePdfAssetsDir(failingNoteId), "failure.pdf").writeText("pdf")
+
+        val foldersBefore = database.noteDao().getAllFoldersSnapshot()
+        val notesBefore = database.noteDao().getAllNotesSnapshot()
+        val noteDirectoriesBefore = notesRoot.noteDirectoryIds()
+        val failingStore = NoteContentFileStore(
+            context = context,
+            notesRootOverride = notesRoot,
+            immutableAssetCopier = { _, _ -> throw IOException("copy failed") },
+        )
+        val failingRepository = LibraryRepository(
+            noteDao = database.noteDao(),
+            contentFileStore = failingStore,
+            appPreferences = AppPreferences(context),
+        )
+
+        var failure: IOException? = null
+        try {
+            failingRepository.duplicateFolder(sourceRootId)
+        } catch (caught: IOException) {
+            failure = caught
+        }
+
+        assertNotNull(failure)
+        assertEquals(foldersBefore, database.noteDao().getAllFoldersSnapshot())
+        assertEquals(notesBefore, database.noteDao().getAllNotesSnapshot())
+        assertEquals(noteDirectoriesBefore, notesRoot.noteDirectoryIds())
+        assertTrue(fileStore.noteDir(firstNoteId).isDirectory)
+        assertTrue(fileStore.noteDir(failingNoteId).isDirectory)
+    }
+
+    @Test
+    fun duplicateNoteRemovesPartialDatabaseAndFilesWhenCopyFails() = runBlocking {
+        val sourceId = repository.createNote("Source", folderId = null)
+        File(fileStore.ensurePdfAssetsDir(sourceId), "failure.pdf").writeText("pdf")
+        val source = requireNotNull(database.noteDao().getNoteById(sourceId))
+        val failingStore = NoteContentFileStore(
+            context = context,
+            notesRootOverride = notesRoot,
+            immutableAssetCopier = { _, _ -> throw IOException("copy failed") },
+        )
+        val failingRepository = LibraryRepository(
+            noteDao = database.noteDao(),
+            contentFileStore = failingStore,
+            appPreferences = AppPreferences(context),
+        )
+
+        var failure: IOException? = null
+        try {
+            failingRepository.duplicateNote(source)
+        } catch (caught: IOException) {
+            failure = caught
+        }
+
+        assertNotNull(failure)
+        assertEquals(listOf(source), database.noteDao().getAllNotesSnapshot())
+        assertEquals(setOf(sourceId), notesRoot.noteDirectoryIds())
+    }
+
+    @Test
+    fun duplicateFolderReturnsNullForMissingSourceWithoutChangingData() = runBlocking {
+        val foldersBefore = database.noteDao().getAllFoldersSnapshot()
+        val notesBefore = database.noteDao().getAllNotesSnapshot()
+
+        val duplicatedId = repository.duplicateFolder(999_999L)
+
+        assertEquals(null, duplicatedId)
+        assertEquals(foldersBefore, database.noteDao().getAllFoldersSnapshot())
+        assertEquals(notesBefore, database.noteDao().getAllNotesSnapshot())
+    }
+
+    @Test
+    fun deleteFolderSubtreeDeletesAllFoldersAndMovesActiveNotesToTrash() = runBlocking {
+        val outsideFolderId = database.noteDao().insertFolder(FolderEntity(name = "Outside"))
+        val rootId = database.noteDao().insertFolder(FolderEntity(name = "Root"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = rootId)
+        )
+        val grandchildId = database.noteDao().insertFolder(
+            FolderEntity(name = "Grandchild", parentId = childId)
+        )
+        val rootNoteId = repository.createNote("Root note", rootId)
+        val childNoteId = repository.createNote("Child note", childId)
+        val grandchildNoteId = repository.createNote("Grandchild note", grandchildId)
+        val outsideNoteId = repository.createNote("Outside note", outsideFolderId)
+        val deletedAtLowerBound = System.currentTimeMillis()
+
+        val deletedFolderIds = repository.deleteFolderSubtree(rootId)
+
+        val deletedAtUpperBound = System.currentTimeMillis()
+        assertEquals(setOf(rootId, childId, grandchildId), deletedFolderIds)
+        assertEquals(
+            listOf(outsideFolderId),
+            database.noteDao().getAllFoldersSnapshot().map(FolderEntity::id),
+        )
+        listOf(rootNoteId, childNoteId, grandchildNoteId).forEach { noteId ->
+            val trashed = requireNotNull(database.noteDao().getNoteById(noteId))
+            assertEquals(null, trashed.folderId)
+            assertTrue(requireNotNull(trashed.deletedAt) in deletedAtLowerBound..deletedAtUpperBound)
+            assertTrue(fileStore.noteDir(noteId).isDirectory)
+        }
+        val outside = requireNotNull(database.noteDao().getNoteById(outsideNoteId))
+        assertEquals(outsideFolderId, outside.folderId)
+        assertEquals(null, outside.deletedAt)
+        assertTrue(fileStore.noteDir(outsideNoteId).isDirectory)
+    }
+
+    @Test
+    fun deleteFolderSubtreePreservesExistingTrashTimestampAndFiles() = runBlocking {
+        val rootId = database.noteDao().insertFolder(FolderEntity(name = "Root"))
+        val childId = database.noteDao().insertFolder(
+            FolderEntity(name = "Child", parentId = rootId)
+        )
+        val activeNoteId = repository.createNote("Active", rootId)
+        val alreadyTrashedNoteId = repository.createNote("Already trashed", childId)
+        repository.deleteNote(requireNotNull(database.noteDao().getNoteById(alreadyTrashedNoteId)))
+        val trashedBefore = requireNotNull(database.noteDao().getNoteById(alreadyTrashedNoteId))
+        val marker = File(fileStore.noteDir(alreadyTrashedNoteId), "keep-me").apply {
+            writeText("preserved")
+        }
+
+        repository.deleteFolderSubtree(rootId)
+
+        val activeAfter = requireNotNull(database.noteDao().getNoteById(activeNoteId))
+        assertEquals(null, activeAfter.folderId)
+        assertNotNull(activeAfter.deletedAt)
+        assertTrue(fileStore.noteDir(activeNoteId).isDirectory)
+
+        val trashedAfter = requireNotNull(database.noteDao().getNoteById(alreadyTrashedNoteId))
+        assertEquals(null, trashedAfter.folderId)
+        assertEquals(trashedBefore.deletedAt, trashedAfter.deletedAt)
+        assertEquals("preserved", marker.readText())
+        assertTrue(fileStore.noteDir(alreadyTrashedNoteId).isDirectory)
+    }
+
+    @Test
+    fun deleteFolderSubtreeReturnsEmptyForMissingFolderWithoutChangingData() = runBlocking {
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Existing"))
+        val noteId = repository.createNote("Existing note", folderId)
+        val foldersBefore = database.noteDao().getAllFoldersSnapshot()
+        val notesBefore = database.noteDao().getAllNotesSnapshot()
+
+        val deletedFolderIds = repository.deleteFolderSubtree(999_999L)
+
+        assertTrue(deletedFolderIds.isEmpty())
+        assertEquals(foldersBefore, database.noteDao().getAllFoldersSnapshot())
+        assertEquals(notesBefore, database.noteDao().getAllNotesSnapshot())
+        assertTrue(fileStore.noteDir(noteId).isDirectory)
+    }
+
+    private fun File.noteDirectoryIds(): Set<Long> {
+        return listFiles().orEmpty()
+            .filter(File::isDirectory)
+            .mapNotNull { directory -> directory.name.toLongOrNull() }
+            .toSet()
+    }
+
 }

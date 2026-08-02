@@ -26,6 +26,17 @@ class PdfPresentedHighQualityRegistryTest {
     }
 
     @Test
+    fun presentedNearHighKeyRemainsAvailableForMovingOverlap() {
+        val registry = PdfPresentedHighQualityRegistry()
+        val nearKey = highKey(left = 0f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+        val visible = PdfPageTileRect(0f, 0f, 100f, 100f)
+
+        registry.recordPresented(leaseKey, revision, visible, setOf(nearKey))
+
+        assertEquals(setOf(nearKey), registry.retainedKeys(leaseKey, revision, visible))
+    }
+
+    @Test
     fun keysOutsideCurrentVisibleRegionArePruned() {
         val registry = PdfPresentedHighQualityRegistry()
         val left = highKey(left = 0f)
@@ -62,7 +73,7 @@ class PdfPresentedHighQualityRegistryTest {
     @Test
     fun generationHandoffConvergesToCurrentAndRetainedPresentedKeys() {
         val oldRequest = highKey(left = 0f)
-        val retained = highKey(left = 100f)
+        val retained = highKey(left = 100f).copy(quality = PdfRenderQuality.NEAR_HIGH)
         val current = highKey(left = 200f)
         val generationN = protectedViewport(
             generation = 10L,
@@ -85,8 +96,36 @@ class PdfPresentedHighQualityRegistryTest {
         assertEquals(setOf(oldRequest, retained), handoff.retainedPresentedKeys)
         assertEquals(setOf(oldRequest, retained), handoff.keys)
         assertEquals(setOf(current), converged.currentRequestKeys)
-        assertEquals(setOf(retained), converged.retainedPresentedKeys)
-        assertEquals(setOf(current, retained), converged.keys)
+        assertEquals(setOf(oldRequest, retained), converged.retainedPresentedKeys)
+        assertEquals(setOf(oldRequest, current, retained), converged.keys)
+
+        val nextFrame = PdfHighQualityProtectionPolicy.protect(
+            previous = converged,
+            noteId = 7L,
+            generation = 11L,
+            frameId = 42L,
+            requestKeys = setOf(current),
+            retainedPresentedKeys = setOf(retained),
+        )
+        val afterGrace = PdfHighQualityProtectionPolicy.protect(
+            previous = nextFrame,
+            noteId = 7L,
+            generation = 11L,
+            frameId = 43L,
+            requestKeys = setOf(current),
+            retainedPresentedKeys = setOf(retained),
+        )
+        assertEquals(setOf(current, retained), afterGrace.keys)
+    }
+
+    @Test
+    fun presentedNearHighIsRemovedWhenDisjointAndNotRenewed() {
+        val registry = PdfPresentedHighQualityRegistry()
+        val near = highKey(left = 0f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+        registry.recordPresented(leaseKey, revision, PdfPageTileRect(0f, 0f, 100f, 100f), setOf(near))
+
+        assertTrue(registry.retainedKeys(leaseKey, revision, PdfPageTileRect(200f, 0f, 300f, 100f)).isEmpty())
+        assertTrue(registry.retainedKeys(leaseKey, revision, PdfPageTileRect(0f, 0f, 100f, 100f)).isEmpty())
     }
 
     @Test
@@ -184,6 +223,37 @@ class PdfPresentedHighQualityRegistryTest {
                 ),
             ).isEmpty(),
         )
+    }
+
+    @Test
+    fun replacementPolicyRemainsHighOnlyWhenNearHighIsProtected() {
+        val retainedHigh = highKey(left = 0f)
+        val incomingNear = highKey(left = 0f, scale = 2f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+        val protectedNear = highKey(left = 100f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+
+        assertTrue(
+            PdfRetainedHighQualityReplacementPolicy.replacementVictims(
+                incomingKey = incomingNear,
+                cachedHighKeys = setOf(retainedHigh, protectedNear),
+                protectedViewports = listOf(protectedViewport(current = emptySet(), retained = setOf(retainedHigh, protectedNear))),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun nearHighIsDisplayProtectionNotCurrentHighDemand() {
+        val near = highKey(left = 0f).copy(quality = PdfRenderQuality.NEAR_HIGH)
+        val protected = PdfHighQualityProtectionPolicy.protect(
+            previous = null,
+            noteId = identity.noteId,
+            generation = 1L,
+            frameId = 1L,
+            requestKeys = setOf(near),
+            retainedPresentedKeys = setOf(near),
+        )
+
+        assertTrue(protected.currentRequestKeys.isEmpty())
+        assertEquals(setOf(near), protected.retainedPresentedKeys)
     }
 
     private fun protectedViewport(

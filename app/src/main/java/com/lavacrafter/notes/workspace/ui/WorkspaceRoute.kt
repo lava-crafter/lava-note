@@ -154,6 +154,8 @@ internal fun WorkspaceRoute(
         workspaceViewModel = workspaceViewModel,
         resetSignal = backResetSignal,
         onShowChoiceDialog = { showBackChoiceDialog = true },
+        onCloseTab = workspaceViewModel::closeAfterViewportFlush,
+        onCloseWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
     )
 
     val dropHit = drag?.let { activeDrag ->
@@ -279,7 +281,7 @@ internal fun WorkspaceRoute(
                 val branchId = managerState.workspaces[tab.workspaceId]?.tabs?.get(tab.tabId)?.persistedViewState?.activeBranchId
                 if (branchId != null) scope.launch { contentRepository.setActiveNoteBranch(tab.noteId, branchId) }
             },
-            onClose = workspaceViewModel::close,
+            onClose = workspaceViewModel::closeAfterViewportFlush,
             onDuplicate = { workspaceViewModel.duplicate(it) },
             onTabDragStart = { tab, title, pointer ->
                 drag = WorkspaceNoteDrag(tab.noteId, title, pointer, tab)
@@ -317,12 +319,24 @@ internal fun WorkspaceRoute(
                     Button(onClick = {
                         if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseFocusedTab)
                         showBackChoiceDialog = false
-                        executeWorkspaceBackAction(WorkspaceBackAction.CloseFocusedTab, focusedTabRef, workspaceViewModel)
+                        executeWorkspaceBackAction(
+                            WorkspaceBackAction.CloseFocusedTab,
+                            focusedTabRef,
+                            workspaceViewModel,
+                            closeTab = workspaceViewModel::closeAfterViewportFlush,
+                            closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
+                        )
                     }) { Text("关闭当前 tab") }
                     Button(onClick = {
                         if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseWorkspace)
                         showBackChoiceDialog = false
-                        executeWorkspaceBackAction(WorkspaceBackAction.CloseWorkspace, focusedTabRef, workspaceViewModel)
+                        executeWorkspaceBackAction(
+                            WorkspaceBackAction.CloseWorkspace,
+                            focusedTabRef,
+                            workspaceViewModel,
+                            closeTab = workspaceViewModel::closeAfterViewportFlush,
+                            closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
+                        )
                     }) { Text("关闭工作区") }
                 }
             },

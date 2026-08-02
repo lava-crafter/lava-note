@@ -42,26 +42,50 @@ interface NoteDao {
     @Query("SELECT * FROM folders WHERE id = :id")
     suspend fun getFolderById(id: Long): FolderEntity?
 
-    @Query("UPDATE folders SET parentId = NULL WHERE parentId = :folderId")
-    suspend fun detachChildFolders(folderId: Long)
-
-    @Query("UPDATE notes SET folderId = NULL WHERE folderId = :folderId")
-    suspend fun detachNotesFromFolder(folderId: Long)
-
     @Query("SELECT * FROM notes ORDER BY id ASC")
     suspend fun getAllNotesSnapshot(): List<NoteEntity>
+
+    @Query("SELECT * FROM notes WHERE deletedAt IS NULL AND folderId IN (:folderIds) ORDER BY id ASC")
+    suspend fun getActiveNotesInFolders(folderIds: List<Long>): List<NoteEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFolder(folder: FolderEntity): Long
 
-    @Delete
-    suspend fun deleteFolder(folder: FolderEntity)
+    @Update
+    suspend fun updateFolder(folder: FolderEntity)
+
+    @Query("DELETE FROM folders WHERE id IN (:folderIds)")
+    suspend fun deleteFoldersByIds(folderIds: List<Long>)
+
+    @Query(
+        """UPDATE notes
+           SET folderId = NULL,
+               deletedAt = COALESCE(deletedAt, :deletedAt)
+           WHERE folderId IN (:folderIds)"""
+    )
+    suspend fun moveNotesToTrashAndDetachFolders(
+        folderIds: List<Long>,
+        deletedAt: Long,
+    )
+
+    @Transaction
+    suspend fun moveNotesToTrashAndDeleteFolders(
+        folderIds: List<Long>,
+        deletedAt: Long,
+    ) {
+        if (folderIds.isEmpty()) return
+        moveNotesToTrashAndDetachFolders(folderIds, deletedAt)
+        deleteFoldersByIds(folderIds)
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNote(note: NoteEntity): Long
 
     @Delete
     suspend fun deleteNote(note: NoteEntity)
+
+    @Query("DELETE FROM notes WHERE id IN (:noteIds)")
+    suspend fun deleteNotesByIds(noteIds: List<Long>)
 
     @Update
     suspend fun updateNote(note: NoteEntity)

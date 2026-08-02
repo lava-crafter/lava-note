@@ -6,7 +6,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
 
-private const val WORKSPACE_SNAPSHOT_VERSION = 2
+private const val WORKSPACE_SNAPSHOT_VERSION = 3
 
 @Serializable
 internal data class WorkspaceSnapshotDto(
@@ -66,6 +66,7 @@ internal data class WorkspaceTabViewStateDto(
     val mathWorkspaceId: Long? = null,
     val mathWorkspacePageId: Long? = null,
     val readingViewports: List<ReadingPageViewportDto> = emptyList(),
+    val canvasViewport: CanvasViewportDto? = null,
 )
 
 @Serializable
@@ -75,6 +76,13 @@ internal data class ReadingPageViewportDto(
     val originX: Double,
     val originY: Double,
     val fitMode: Boolean,
+)
+
+@Serializable
+internal data class CanvasViewportDto(
+    val scale: Float,
+    val originX: Double,
+    val originY: Double,
 )
 
 internal object WorkspaceSnapshotCodec {
@@ -201,7 +209,8 @@ internal object WorkspaceSnapshotCodec {
             mathWorkspacePageId = target.workspacePageId,
         )
     }.let { dto -> dto.copy(
-            readingViewports = readingViewports.values.map { ReadingPageViewportDto(it.pageId, it.scale, it.originX, it.originY, it.fitMode) }
+            readingViewports = readingViewports.values.map { ReadingPageViewportDto(it.pageId, it.scale, it.originX, it.originY, it.fitMode) },
+            canvasViewport = canvasViewport?.toDto(),
         ) }
 
     private fun WorkspaceTabViewStateDto.toState(): PaneDocumentViewState = PaneDocumentViewState(
@@ -213,5 +222,13 @@ internal object WorkspaceSnapshotCodec {
         readingViewports = readingViewports.associate { dto ->
             dto.pageId to ReadingPageViewportState(dto.pageId, dto.scale, dto.originX, dto.originY, dto.fitMode)
         },
+        canvasViewport = canvasViewport?.toSnapshotOrNull(),
     )
+
+    private fun CanvasViewportSnapshot.toDto() = CanvasViewportDto(scale, originX, originY)
+
+    private fun CanvasViewportDto.toSnapshotOrNull(): CanvasViewportSnapshot? {
+        if (!scale.isFinite() || scale <= 0f || !originX.isFinite() || !originY.isFinite()) return null
+        return CanvasViewportSnapshot(scale, originX, originY)
+    }
 }

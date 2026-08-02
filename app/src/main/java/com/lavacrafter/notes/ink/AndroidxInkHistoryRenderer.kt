@@ -28,7 +28,6 @@ import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.DrawingData
-import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -40,6 +39,8 @@ data class InkHistoryRenderState(
     val drawingData: DrawingData?,
     val hiddenStrokeIds: Set<Int>,
     val allowInteractiveTileMissRenders: Boolean = false,
+    /** Compose from cached snapshots; raster permission is decided independently. */
+    val cacheOnlyComposition: Boolean = false,
     val canvasConfig: CanvasConfig,
     val canvasDimensions: Size? = null,
     val pageLayout: PageLayout?,
@@ -52,15 +53,26 @@ data class InkHistoryRenderState(
     val rawInteracting: Boolean = isInteracting,
     val scrollVelocityY: Float = 0f,
     val scrollDirection: ScrollDirection = ScrollDirection.None,
+    val viewportMotion: HistoryViewportMotion = HistoryViewportMotion.Unreliable,
     val isFastScrolling: Boolean = false,
+    val viewportInteraction: HistoryViewportInteraction = when {
+        isFastScrolling -> HistoryViewportInteraction.FastPanOrFling
+        isInteracting -> HistoryViewportInteraction.Pan
+        else -> HistoryViewportInteraction.Settled
+    },
     val stableRenderScale: Float = viewportTransform.safeScale,
+    /** Callers without a route-level limit cannot zoom out beyond their current viewport scale. */
+    val minimumReachableViewportScale: Float = viewportTransform.safeScale,
     val viewportGeneration: Long = 0L,
+    /** Frozen geometry identity used for zoom-out coverage; it is independent of live viewport changes. */
+    val historyCoverageAnchorGeneration: Long = viewportGeneration,
+    val historyCoverageAnchorViewportRect: RectF? = viewportRect,
+    val historyCoverageAnchorScale: Float = stableRenderScale,
     val sceneGeneration: Long = 0L,
     val contentRevision: Long,
     val noteId: Long? = null,
     val activeBranchId: String? = null,
     val pageContents: List<PageContentData> = emptyList(),
-    val imageObjects: List<ImageObjectData> = emptyList(),
     val noteContentFileStore: NoteContentFileStore? = null,
     val pageBackgroundRenderer: PageBackgroundRenderer,
     val pdfZoomingOutActive: Boolean = false,
@@ -69,7 +81,6 @@ data class InkHistoryRenderState(
     val pdfViewportId: Long = 0L,
     val pdfMotion: PdfViewportMotionSnapshot = PdfViewportMotionSnapshot.Settled,
     val preferLowQualityPdf: Boolean = false,
-    val renderImageObjects: Boolean = true,
     val renderPageBackgrounds: Boolean = true,
     val deferCacheMisses: Boolean = false,
     val onCacheMissDeferred: (() -> Unit)? = null,
@@ -79,7 +90,17 @@ data class InkHistoryRenderState(
     val onHistoryTileFrameDiagnostics: ((HistoryTileFrameDiagnostics) -> Unit)? = null,
     val historyTileInvalidation: HistoryTileInvalidation? = null,
     val historyTileAppendMutation: HistoryTileAppendMutation? = null,
+    /** Completion bridge for the persistent-layer coordinator; cache ownership remains renderer-local. */
+    val onHistoryTileCached: ((HistoryTileCachedEvent) -> Unit)? = null,
+    /** Requests one more frame only after a bounded zoom-gap raster made progress. */
+    val onHistoryGapRecoveryProgress: (() -> Unit)? = null,
+    /** Emitted only when a building zoom-out core is atomically promoted to active coverage. */
+    val onHistoryCoverageCoreActivated: (() -> Unit)? = null,
+    val historyCoverageReuseContextSignature: String? = null,
     val immediateViewportCatchUp: Boolean = false,
+    val settledIdleDurationMs: Long = Long.MAX_VALUE,
+    val prefetchInteractionHint: HistoryPrefetchInteractionHint = HistoryPrefetchInteractionHint.Idle,
+    val prefetchEnvironment: HistoryPrefetchEnvironment = HistoryPrefetchEnvironment(),
 ) {
     val pageContentsByPageIndex: Map<Int, PageContentData> by lazy(LazyThreadSafetyMode.NONE) {
         pageContents.associateBy(PageContentData::pageIndex)
@@ -125,21 +146,110 @@ data class HistoryTileFrameDiagnostics(
     val viewportRect: RectF?,
     val fallback075Count: Int = 0,
     val fallback05Count: Int = 0,
+    /** Legacy diagnostic retained for log compatibility; zoom-time tile patching is disabled. */
     val zoomPatchBudgetUsed: Int = 0,
     val visiblePageIds: Set<Long> = emptySet(),
     /** Visible tiles currently drawn from a stale or lower-scale fallback rather than exact high quality. */
     val nonExactTileCount: Int = 0,
+    /** Visible planned tiles whose current padded ink region contains renderable strokes. */
+    val visibleInkTileCount: Int = 0,
+    /** Visible planned tiles that are current and contain no renderable ink. */
+    val visibleEmptyTileCount: Int = 0,
     /** Visible ink tiles with no exact or fallback bitmap available in this frame. */
     val visibleUncoveredTileCount: Int = 0,
     /** Visible ink tiles drawn from a fallback bitmap. */
     val visibleFallbackTileCount: Int = 0,
     /** Visible ink tiles still missing an exact bitmap for the requested scale. */
     val visibleExactMissTileCount: Int = 0,
+    /** Visible tiles for which a content-current cached candidate was rejected below the density floor. */
+    val visibleBelowDensityTileCount: Int = 0,
+    /** Visible tiles for which a destructive-stale cached candidate was rejected. */
+    val visibleStaleRejectedTileCount: Int = 0,
+    /** Visible ink tiles intentionally left transparent because no content-safe candidate existed. */
+    val visibleTransparentForCorrectnessTileCount: Int = 0,
+    /** Visible ink tiles with no content-safe bitmap meeting the minimum effective density. */
+    val visibleQualityMissTileCount: Int = 0,
+    /** Lowest effective density among bitmap snapshots actually drawn, or null when none were drawn. */
+    val minimumVisibleEffectiveDensity: Float? = null,
+    /** Shared hard floor for every bitmap snapshot actually drawn by the history layer. */
+    val qualityFloor: Float = HistoryTileQualityContract.MIN_VISIBLE_EFFECTIVE_DENSITY,
+    /** Number of actually drawn snapshots below [qualityFloor]; normal rendering keeps this at zero. */
+    val belowVisibleDensityFloorCount: Int = 0,
+    /** Visible tiles using an explicitly proven append-safe composite base. */
+    val appendSafeCompositeTileCount: Int = 0,
+    /** Exact-current visible-high entries protected across all currently visible pages. */
+    val protectedVisibleTileCount: Int = 0,
+    val protectedVisibleBytesKb: Int = 0,
+    /** Cache bytes above the history cache soft budget. */
+    val cacheOverBudgetKb: Int = 0,
+    val cacheTrimBlockedByProtection: Boolean = false,
+    val nonVisiblePrefetchSuppressedByOverflow: Boolean = false,
+    /** True when the current render state forbids producing any new history tile bitmap. */
+    val newTileRendersSuppressed: Boolean = false,
+    /** Interactive Pan renders admitted only because no reusable coverage could be displayed. */
+    val coverageCriticalPanRenderCount: Int = 0,
+    /** Visible priority candidates deferred because their estimated tile cost exceeded the frame budget. */
+    val rasterDeferredByEstimatedCostCount: Int = 0,
+    /** Live zoom direction relative to the settled/history scale: zoomIn, zoomOut, or none. */
+    val zoomDirection: String = "none",
+    /** Visible tiles with no exact/reusable/fallback source during zoom-out. */
+    val zoomGapCandidateCount: Int = 0,
+    /** Visible tiles covered by a current-revision reusable composition. */
+    val reusableCoverageCount: Int = 0,
+    /** Visible tiles drawn from a current-revision fallback snapshot. */
+    val fallbackCoverageCount: Int = 0,
+    /** Visible tiles for which no content-safe display candidate existed. */
+    val noDisplayCandidateCount: Int = 0,
+    /** Tiles rendered by the bounded zoom gap recovery exception. */
+    val zoomGapRecoveryCount: Int = 0,
+    /** Number of controlled zoom-gap recovery attempts made in this frame. */
+    val zoomGapRecoveryAttemptedCount: Int = 0,
+    /** Why a zoom-gap recovery candidate was not attempted, when applicable. */
+    val zoomGapRecoverySkippedReason: String? = null,
+    /** Number of controlled zoom-gap recovery attempts that produced a current snapshot. */
+    val zoomGapRecoveryRenderedCount: Int = 0,
+    /** The bucket used by the bounded recovery render, when one was produced. */
+    val zoomGapRecoveryScaleBucket: Float? = null,
+    /** Recovery snapshots rejected by cache lifecycle policy after rasterization. */
+    val zoomGapRecoveryCacheRejectedCount: Int = 0,
+    /** Recovery snapshots removed by cache lifecycle cleanup in this frame. */
+    val zoomGapRecoveryCacheCleanedCount: Int = 0,
+    /** Cumulative non-visible history rasters rejected before bitmap generation by cache admission. */
+    val prefetchAdmissionRejectedCount: Long = 0L,
+    /** Cumulative anomaly count where a completed prefetch raster failed to add net coverage. */
+    val prefetchRasterWithoutNetProgressCount: Long = 0L,
+    /** History-only atomic composition state; it does not describe PDF or realtime presentation. */
+    val presentationMode: String = "Live",
+    val presentationGeneration: Long = 0L,
+    val presentationBarrierActive: Boolean = false,
+    val currentCoverageComplete: Boolean = false,
+    val pendingExactComplete: Boolean = false,
+    /** A content-safe preceding presentation is supplying transition coverage. */
+    val transitionHoldActive: Boolean = false,
+    val transitionSourceSnapshotCount: Int = 0,
+    val transitionFullyCovered: Boolean = false,
+    val targetRequiredTileCount: Int = 0,
+    val targetExactCandidateCount: Int = 0,
+    val replacementCommitted: Boolean = false,
+    val oldPresentationRetired: Boolean = false,
+    /** Dynamic zoom-out coverage state; history-only and independent of PDF diagnostics. */
+    val minimumReachableViewportScale: Float? = null,
+    val minimumLiveScaleRatio: Float? = null,
+    val minimumOverviewReady: Boolean = false,
+    val continuousGuaranteedMinimumLiveScaleRatio: Float = 1f,
+    val zoomOutCoverageLevels: List<String> = emptyList(),
+    val activeZoomOutCoverageGeneration: String? = null,
+    val buildingZoomOutCoverageGeneration: String? = null,
+    val protectedZoomOutCoreTileCount: Int = 0,
+    val protectedZoomOutCoreBytesKb: Int = 0,
+    val zoomOutCoverageBlockedByCacheAdmission: Boolean = false,
+    val zoomOutCoverageSuppressedByEnvironment: Boolean = false,
 )
 
 data class HistoryTileAppendMutation(
     val addedStrokes: List<Stroke>,
-    val contentRevision: Long,
+    val baseContentRevision: Long,
+    val targetContentRevision: Long,
 )
 
 enum class ScrollDirection {
@@ -166,10 +276,22 @@ interface InkHistoryRenderer {
         return 0L
     }
 
+    fun cancelPrefetch(reason: String) {
+    }
+
+    fun nextPrefetchDelayMs(): Long {
+        return 16L
+    }
+
     fun clearCache() {
     }
 
     fun trimMemory(level: Int) {
+    }
+
+    /** Live reconstructible bitmap memory owned by this renderer. */
+    fun residentBitmapBytes(): Long {
+        return 0L
     }
 }
 
@@ -210,8 +332,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
     }
 
     private val strokeRenderer = CanvasStrokeRenderer.create()
-    private val imageObjectRenderer = ImageObjectRenderer()
-
     override fun render(
         canvas: Canvas,
         state: InkHistoryRenderState,
@@ -269,16 +389,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                                 )
                             }
                             canvas.clipRect(paperRectDocument)
-
-                            if (state.renderImageObjects) {
-                                imageObjectRenderer.renderPageImages(
-                                    canvas = canvas,
-                                    pageIndex = pageSpec.index,
-                                    pageTopPx = pageSpec.topPx,
-                                    viewportRect = visibleRect,
-                                    state = state,
-                                )
-                            }
 
                             val pageStrokeViewport = visibleRect?.let { visible ->
                                 RectF(visible).apply { intersect(paperRectDocument) }
@@ -345,16 +455,6 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
                         }
                         canvas.clipRect(paperRect)
 
-                        if (state.renderImageObjects) {
-                            imageObjectRenderer.renderPageImages(
-                                canvas = canvas,
-                                pageIndex = 0,
-                                pageTopPx = 0f,
-                                viewportRect = visibleRect,
-                                state = state,
-                            )
-                        }
-
                         val readLock = drawingData.lock.readLock()
                         readLock.lock()
                         try {
@@ -411,9 +511,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
         state.confirmRenderedStrokes(renderedStrokeIds)
     }
 
-    override fun clearCache() {
-        imageObjectRenderer.clearCache()
-    }
+    override fun clearCache() = Unit
 
     override fun renderTileLocal(
         canvas: Canvas,

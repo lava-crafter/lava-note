@@ -23,7 +23,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
-import com.lavacrafter.notes.canvas.ui.canvasFastScrollPresentation
+import com.lavacrafter.notes.canvas.ui.FastScrollVisibilityInput
+import com.lavacrafter.notes.canvas.ui.FastScrollVisibilityPolicy
+import com.lavacrafter.notes.canvas.ui.FastScrollVisibilityState
 
 @Stable
 internal class CanvasFastScrollState(
@@ -36,7 +38,9 @@ internal class CanvasFastScrollState(
     var interactive by interactiveState
     var dragging by draggingState
     private var lastScrollSampleOffsetY by lastScrollSampleOffsetYState
-    private var verticalDragActive = false
+    private var lastScrollSampleUptimeMs = 0L
+    private var lastFastActivityUptimeMs = 0L
+    private var visibilityState = FastScrollVisibilityState.Hidden
 
     fun scrollProgress(
         viewportTopDocument: Double,
@@ -57,15 +61,37 @@ internal class CanvasFastScrollState(
         }
     }
 
-    fun updateScrollState(offsetY: Float, isTransforming: Boolean, flingActive: Boolean) {
-        val offsetChanged = offsetY != lastScrollSampleOffsetY
-        if (isTransforming && !flingActive) {
-            verticalDragActive = verticalDragActive || offsetChanged
-        } else if (!isTransforming && !flingActive) {
-            verticalDragActive = false
+    fun updateScrollState(
+        offsetY: Float,
+        isTransforming: Boolean,
+        flingActive: Boolean,
+        canScroll: Boolean,
+        nowUptimeMs: Long,
+        minimumFlingVelocityPxPerSecond: Float,
+    ) {
+        val elapsedMs = (nowUptimeMs - lastScrollSampleUptimeMs).coerceAtLeast(1L)
+        val velocity = (offsetY - lastScrollSampleOffsetY) * 1_000f / elapsedMs
+        val directDragActive = isTransforming && !flingActive
+        if (kotlin.math.abs(velocity) >= minimumFlingVelocityPxPerSecond && (directDragActive || flingActive)) {
+            lastFastActivityUptimeMs = nowUptimeMs
         }
+        visibilityState = FastScrollVisibilityPolicy.reduce(
+            FastScrollVisibilityInput(
+                state = visibilityState,
+                verticalVelocityPxPerSecond = velocity,
+                directDragActive = directDragActive,
+                flingActive = flingActive,
+                dragging = dragging,
+                canScroll = canScroll,
+                nowUptimeMs = nowUptimeMs,
+                lastFastActivityUptimeMs = lastFastActivityUptimeMs,
+                showVelocityThresholdPxPerSecond = minimumFlingVelocityPxPerSecond,
+                hideVelocityThresholdPxPerSecond = minimumFlingVelocityPxPerSecond * 0.5f,
+            ),
+        )
         lastScrollSampleOffsetY = offsetY
-        applyPresentation(verticalScrollActive = verticalDragActive || flingActive)
+        lastScrollSampleUptimeMs = nowUptimeMs
+        applyPresentation()
     }
 
     fun onDragStateChange(
@@ -77,7 +103,8 @@ internal class CanvasFastScrollState(
         if (dragging) {
             cancelViewportFling()
         }
-        applyPresentation(verticalScrollActive = false)
+        visibilityState = if (dragging) FastScrollVisibilityState.Dragging else FastScrollVisibilityState.Fading
+        applyPresentation()
         setHistoryCanvasInteracting(dragging)
     }
 
@@ -173,13 +200,10 @@ internal class CanvasFastScrollState(
         }
     }
 
-    private fun applyPresentation(verticalScrollActive: Boolean) {
-        val presentation = canvasFastScrollPresentation(
-            verticalScrollActive = verticalScrollActive,
-            fastScrollDragActive = dragging,
-        )
-        visible = presentation.visible
-        interactive = presentation.interactive
+    private fun applyPresentation() {
+        visible = visibilityState != FastScrollVisibilityState.Hidden
+        interactive = visibilityState == FastScrollVisibilityState.VisibleInteractive ||
+            visibilityState == FastScrollVisibilityState.Dragging
     }
 }
 

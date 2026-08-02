@@ -1,0 +1,249 @@
+package com.lavacrafter.notes.canvas.render
+
+import android.graphics.RectF
+import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
+import com.lavacrafter.notes.canvas.scene.CanvasSceneInput
+import com.lavacrafter.notes.canvas.scene.CanvasSceneLayerKind
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageContentType
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.PageLayout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class CanvasRenderCoordinatorTest {
+    @Test
+    fun multipleEventsInOneUiLoopProduceOnePlanCycle() {
+        val fixture = fixture()
+        val participant = RecordingParticipant(CanvasRenderResourceKind.InkHistory)
+        fixture.coordinator.register(participant)
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+
+        assertEquals(1, participant.cycles)
+        assertEquals(2, participant.events.single().size)
+    }
+
+    @Test
+    fun sceneAndViewportEventsProduceOnePdfPlan() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(participant)
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ViewportChanged(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+
+        assertEquals(1, participant.cycles)
+        assertEquals(
+            listOf(CanvasRenderEvent.ScenePublished::class, CanvasRenderEvent.ViewportChanged::class),
+            participant.events.single().map { it::class },
+        )
+    }
+
+    @Test
+    fun interactionEndedReachesPdfParticipantForSettlePlan() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(participant)
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        fixture.coordinator.dispatch(CanvasRenderEvent.InteractionEnded)
+        fixture.runUi()
+
+        assertEquals(2, participant.cycles)
+        assertTrue(participant.events.last().contains(CanvasRenderEvent.InteractionEnded))
+    }
+
+    @Test
+    fun validPdfResourceReadyReachesPdfParticipantAndInvalidatesPdf() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(
+            resourceKind = CanvasRenderResourceKind.Pdf,
+            invalidates = setOf(CanvasRenderResourceKind.Pdf),
+        )
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        fixture.invalidations.clear()
+
+        fixture.coordinator.dispatch(
+            CanvasRenderEvent.ResourceReady(fixture.pdfIdentity(), CanvasRenderWorkClass.VisibleExact),
+        )
+        fixture.runUi()
+        fixture.runFrames()
+
+        assertEquals(2, participant.cycles)
+        assertTrue(participant.events.last().single() is CanvasRenderEvent.ResourceReady)
+        assertEquals(listOf(setOf(CanvasRenderResourceKind.Pdf)), fixture.invalidations)
+    }
+
+    @Test
+    fun stalePdfResourceReadyIsDroppedBeforePdfParticipant() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+
+        fixture.coordinator.dispatch(
+            CanvasRenderEvent.ResourceReady(
+                fixture.pdfIdentity(sceneGeneration = fixture.scene.generation.value + 1L),
+                CanvasRenderWorkClass.VisibleExact,
+            ),
+        )
+        fixture.runUi()
+
+        assertEquals(1, participant.cycles)
+    }
+
+    @Test
+    fun historyAndPdfReceiveTheSameCoordinatorMotionSnapshot() {
+        val fixture = fixture(withPdf = true)
+        val history = RecordingParticipant(CanvasRenderResourceKind.InkHistory)
+        val pdf = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(history)
+        fixture.coordinator.register(pdf)
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+
+        assertEquals(history.lastMotion, pdf.lastMotion)
+    }
+
+    @Test
+    fun multipleParticipantUpdatesProduceOneFrameInvalidate() {
+        val fixture = fixture()
+        fixture.coordinator.register(RecordingParticipant(CanvasRenderResourceKind.InkHistory, setOf(CanvasRenderResourceKind.InkHistory)))
+        fixture.coordinator.register(RecordingParticipant(CanvasRenderResourceKind.Pdf, setOf(CanvasRenderResourceKind.Pdf)))
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        fixture.runFrames()
+
+        assertEquals(listOf(setOf(CanvasRenderResourceKind.InkHistory, CanvasRenderResourceKind.Pdf)), fixture.invalidations)
+    }
+
+    @Test
+    fun staleResourceReadyIsDroppedBeforeParticipant() {
+        val fixture = fixture()
+        val participant = RecordingParticipant(CanvasRenderResourceKind.InkHistory)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.runUi()
+        val stale = fixture.historyIdentity(sceneGeneration = fixture.scene.generation.value + 1)
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.ResourceReady(stale, CanvasRenderWorkClass.VisibleExact))
+        fixture.runUi()
+
+        assertEquals(1, participant.cycles)
+    }
+
+    @Test
+    fun detachDropsPendingPlanAndInvalidate() {
+        val fixture = fixture()
+        val participant = RecordingParticipant(CanvasRenderResourceKind.InkHistory, setOf(CanvasRenderResourceKind.InkHistory))
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(CanvasRenderEvent.ScenePublished(fixture.scene), fixture.motionInput)
+        fixture.coordinator.detach()
+        fixture.runUi()
+        fixture.runFrames()
+
+        assertEquals(0, participant.cycles)
+        assertTrue(fixture.invalidations.isEmpty())
+    }
+
+    @Test
+    fun memoryPressureIsDeliveredToEveryRegisteredParticipant() {
+        val fixture = fixture()
+        val history = RecordingParticipant(CanvasRenderResourceKind.InkHistory)
+        val pdf = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(history)
+        fixture.coordinator.register(pdf)
+
+        fixture.coordinator.trimMemory(10)
+
+        assertEquals(listOf(10), history.trimLevels)
+        assertEquals(listOf(10), pdf.trimLevels)
+    }
+
+    private class Fixture(withPdf: Boolean = false) {
+        val ui = ArrayDeque<Runnable>()
+        val frames = ArrayDeque<Runnable>()
+        val invalidations = mutableListOf<Set<CanvasRenderResourceKind>>()
+        private val pageContents = if (withPdf) {
+            listOf(
+                PageContentData(
+                    pageIndex = 0,
+                    type = PageContentType.PDF,
+                    sourcePath = "doc.pdf",
+                    sourcePageWidth = 100f,
+                    sourcePageHeight = 100f,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+        private val pageLayout = pageContents.takeIf { it.isNotEmpty() }?.let {
+            PageLayout.build(
+                pageContents = it,
+                defaultPageWidthPx = 100f,
+                defaultPageHeightPx = 100f,
+                pageGapPx = 0f,
+            )
+        }
+        val scene = CanvasSceneCoordinator().snapshot(
+            CanvasSceneInput(
+                noteId = 1L, branchId = "main", drawingData = DrawingData(), layoutRevision = 0L,
+                canvasConfig = CanvasConfig(), canvasDimensions = null, pageLayout = pageLayout, pageGapPx = 0f,
+                pageContents = pageContents, imageObjects = emptyList(), mathWidgets = emptyList(), noteContentFileStore = null,
+                viewportTransform = CanvasViewportTransform(1f, 0f, 0f), viewportRect = RectF(0f, 0f, 100f, 100f), isInteracting = false,
+            ),
+        )
+        val motionInput = CanvasViewportMotionInput(RectF(0f, 0f, 100f, 100f), 1f, 1f, false, false, false, false)
+        val coordinator = CanvasRenderCoordinator(ui::addLast, frames::addLast, invalidations::add)
+
+        fun pdfIdentity(sceneGeneration: Long = scene.generation.value): CanvasRenderIdentity {
+            val layer = scene.layers.single { it.kind == CanvasSceneLayerKind.Pdf }
+            return CanvasRenderIdentity(1L, "main", sceneGeneration, 1L, CanvasRenderResourceKind.Pdf, layer.stableResourceId, layer.revision)
+        }
+
+        fun runUi() { while (ui.isNotEmpty()) ui.removeFirst().run() }
+        fun runFrames() { while (frames.isNotEmpty()) frames.removeFirst().run() }
+        fun historyIdentity(sceneGeneration: Long = scene.generation.value): CanvasRenderIdentity {
+            val layer = scene.layers.single { it.kind.name == "InkHistory" }
+            return CanvasRenderIdentity(1L, "main", sceneGeneration, 1L, CanvasRenderResourceKind.InkHistory, layer.stableResourceId, layer.revision)
+        }
+    }
+
+    private fun fixture(withPdf: Boolean = false) = Fixture(withPdf)
+
+    private class RecordingParticipant(
+        override val resourceKind: CanvasRenderResourceKind,
+        private val invalidates: Set<CanvasRenderResourceKind> = emptySet(),
+    ) : CanvasRenderParticipant {
+        var cycles = 0
+        val events = mutableListOf<List<CanvasRenderEvent>>()
+        val trimLevels = mutableListOf<Int>()
+        var lastMotion: CanvasViewportMotionSnapshot? = null
+        override fun onRenderEvent(context: CanvasRenderContext, event: CanvasRenderEvent): CanvasRenderUiUpdate {
+            cycles++
+            lastMotion = context.motion
+            events += (event as CanvasRenderEvent.Batch).events
+            return CanvasRenderUiUpdate(invalidateResources = invalidates)
+        }
+        override fun onDetached() = Unit
+        override fun trimMemory(level: Int) { trimLevels += level }
+    }
+}

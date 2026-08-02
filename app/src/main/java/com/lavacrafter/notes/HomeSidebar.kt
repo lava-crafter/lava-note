@@ -32,6 +32,7 @@ fun HomeSidebar(
     windowWidthSizeClass: WindowWidthSizeClass,
     onFolderSelected: (Long?) -> Unit,
     onAddFolder: (String, Long?, String, String) -> Unit,
+    onFolderLongClick: (FolderEntity) -> Unit,
     onSettingsClick: () -> Unit,
     content: @Composable (onToggleSidebar: () -> Unit) -> Unit,
 ) {
@@ -58,6 +59,10 @@ fun HomeSidebar(
                         },
                         onAddFolder = onAddFolder,
                         onSettingsClick = onSettingsClick,
+                        onFolderLongClick = { folder ->
+                            onFolderLongClick(folder)
+                            scope.launch { drawerState.close() }
+                        },
                     )
                 }
             },
@@ -80,6 +85,7 @@ fun HomeSidebar(
                         onFolderSelected = onFolderSelected,
                         onAddFolder = onAddFolder,
                         onSettingsClick = onSettingsClick,
+                        onFolderLongClick = onFolderLongClick,
                     )
                 }
             },

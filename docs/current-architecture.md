@@ -127,21 +127,33 @@ commit succeeds.
 
 ## Rendering
 
-The visible canvas is layered as:
+Persistent document content is published through one immutable
+`CanvasSceneSnapshot`. The snapshot contains instance-level image and math
+nodes plus fixed background and ink-history bands. `CanvasPersistentLayerHost`
+owns the physical Android View order and dispatches its background, document
+content, and history children from one host:
 
 ```text
 page/PDF background
+-> ordered image and math body nodes
 -> committed history tiles
--> math and image content
 -> active ink/handoff overlays
 -> selection and prediction overlays
 ```
+
+PDF/background and committed history retain separate `HistoryCanvasView`
+renderers and caches, but they are no longer separate Compose `AndroidView`
+hosts. `CanvasDocumentContentView` composes each image and math body from the
+scene order. Math interaction chrome remains in the UI overlay above realtime
+ink. History renderers only draw committed strokes; image changes do not
+invalidate history tiles.
 
 `HistoryCanvasView` adapts Android View drawing and scheduling to
 `InkHistoryRenderer`. `TiledInkHistoryRenderer` owns committed ink tile caching
 and prefetch. `PdfRenderCoordinator` owns asynchronous PDF rendering and
 multi-quality bitmap caches. Predicted strokes are transient and never enter
-history or storage.
+history or storage. Layer order is currently runtime-only: storage, layer
+controls, and export migration remain future work.
 
 Cache eviction, prefetch selection, PDF queue policy, bitmap retirement, and
 render diagnostics are isolated as testable rendering-policy helpers. Android

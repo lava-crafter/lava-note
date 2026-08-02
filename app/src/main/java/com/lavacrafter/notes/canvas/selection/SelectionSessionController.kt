@@ -16,6 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import android.graphics.RectF
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
@@ -39,7 +40,8 @@ internal data class FinalizedLassoSelection(
 )
 
 internal data class PastedSelectionResult(
-    val pastedStrokes: List<Stroke>,
+    val pastedStrokes: List<Stroke> = emptyList(),
+    val pastedImageObject: ImageObjectData? = null,
     val bounds: SelectionBounds,
 )
 
@@ -56,6 +58,7 @@ internal data class StrokeTransformCommitResult(
 
 internal class SelectionSessionController(
     private val drawingData: DrawingData,
+    private val imageObjects: MutableList<ImageObjectData>,
     private val selectionController: SelectionController,
     private val strokeSelectionState: StrokeSelectionState,
     private val historyController: CanvasHistoryController,
@@ -70,30 +73,67 @@ internal class SelectionSessionController(
         }
     }
 
-    fun copySelection(selectedImageObjectId: Long?, toStrokeData: (Stroke) -> StrokeData): Boolean {
-        if (selectedImageObjectId != null) {
-            return false
+    fun copySelection(selectedImageObject: ImageObjectData?, toStrokeData: (Stroke) -> StrokeData): Boolean {
+        if (selectedImageObject != null) {
+            strokeSelectionState.clipboardImageObject = selectedImageObject.copy()
+            strokeSelectionState.clipboardStrokeData = emptyList()
+            return true
         }
         val selectedStrokes = selectedStrokesSnapshot()
         if (selectedStrokes.isEmpty()) {
             return false
         }
         strokeSelectionState.clipboardStrokeData = selectedStrokes.map(toStrokeData)
+        strokeSelectionState.clipboardImageObject = null
         return true
     }
 
     fun clearClipboard() {
         strokeSelectionState.clipboardStrokeData = emptyList()
+        strokeSelectionState.clipboardImageObject = null
     }
 
     fun pasteSelectionAt(
         anchorDocument: Offset,
         targetPageIndex: Int,
         targetPageId: Long,
+        targetPageRect: RectF,
         selectionBoundsFromStrokeData: (List<StrokeData>) -> SelectionBounds?,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
         buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
     ): PastedSelectionResult? {
+        val clipboardImageObject = strokeSelectionState.clipboardImageObject
+        if (clipboardImageObject != null) {
+            val pageRect = targetPageRect
+            val width = clipboardImageObject.width
+            val height = clipboardImageObject.height
+            val pastedImage = clipboardImageObject.copy(
+                id = nextImageObjectId(imageObjects),
+                pageIndex = targetPageIndex,
+                pageId = targetPageId,
+                xOnPage = (anchorDocument.x - pageRect.left - width / 2f)
+                    .coerceIn(0f, (pageRect.width() - width).coerceAtLeast(0f)),
+                yOnPage = (anchorDocument.y - pageRect.top - height / 2f)
+                    .coerceIn(0f, (pageRect.height() - height).coerceAtLeast(0f)),
+            )
+            imageObjects.add(pastedImage)
+            synchronized(historyController) {
+                historyController.addUndoAction(HistoryAction.AddImageObject(pastedImage))
+                historyController.clearRedo()
+            }
+            val bounds = SelectionBounds(
+                left = pageRect.left + pastedImage.xOnPage,
+                top = pageRect.top + pastedImage.yOnPage,
+                right = pageRect.left + pastedImage.xOnPage + pastedImage.width,
+                bottom = pageRect.top + pastedImage.yOnPage + pastedImage.height,
+            )
+            selectionController.setSelection(bounds)
+            return PastedSelectionResult(
+                pastedImageObject = pastedImage,
+                bounds = bounds,
+            )
+        }
+
         val clipboardStrokeData = strokeSelectionState.clipboardStrokeData
         if (clipboardStrokeData.isEmpty()) {
             return null
@@ -399,6 +439,15 @@ internal class SelectionSessionController(
             selectedIds = selectedIds,
             bounds = bounds,
         )
+    }
+}
+
+private fun nextImageObjectId(imageObjects: List<ImageObjectData>): Long {
+    val maximumId = imageObjects.maxOfOrNull(ImageObjectData::id) ?: 0L
+    return if (maximumId == Long.MAX_VALUE) {
+        generateSequence(1L) { it + 1L }.first { candidate -> imageObjects.none { it.id == candidate } }
+    } else {
+        maximumId + 1L
     }
 }
 

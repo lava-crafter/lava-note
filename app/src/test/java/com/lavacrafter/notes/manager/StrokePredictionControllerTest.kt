@@ -30,4 +30,18 @@ class StrokePredictionControllerTest {
         assertEquals(8, profile.reportIntervalMs)
         assertEquals(9, profile.predictionHorizonMs)
     }
+
+    @Test
+    fun samsungSpenDetectionRequiresAPenSpecificDeviceName() {
+        assertTrue(isSamsungSpenDeviceName("Samsung S Pen"))
+        assertTrue(isSamsungSpenDeviceName("sec_e-pen"))
+        assertTrue(isSamsungSpenDeviceName("SPen Air"))
+    }
+
+    @Test
+    fun genericSamsungAndNonSamsungStylusNamesAreNotSpenLike() {
+        assertEquals(false, isSamsungSpenDeviceName("Samsung USB Stylus"))
+        assertEquals(false, isSamsungSpenDeviceName("Wacom Pen"))
+        assertEquals(false, isSamsungSpenDeviceName(null))
+    }
 }

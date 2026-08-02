@@ -24,7 +24,14 @@ internal enum class PdfRenderQuality {
     MEDIUM,
     NEAR_HIGH,
     HIGH,
+    ;
+
+    val usesHighQualityRaster: Boolean
+        get() = this == NEAR_HIGH || this == HIGH
 }
+
+/** Increment when reconstructible bitmap semantics or raster output changes. */
+internal const val PDF_BITMAP_CACHE_VERSION: Int = 2
 
 internal enum class PdfRenderRequestClass {
     VISIBLE_FOREGROUND,
@@ -33,6 +40,10 @@ internal enum class PdfRenderRequestClass {
     IDLE_GUARD_BAND,
     NEARBY_PREFETCH,
 }
+
+internal val PdfRenderRequestClass.isSpeculative: Boolean
+    get() = this == PdfRenderRequestClass.IDLE_GUARD_BAND ||
+        this == PdfRenderRequestClass.NEARBY_PREFETCH
 
 internal data class PdfSourceRevision(
     val canonicalPath: String,
@@ -62,10 +73,72 @@ internal enum class PdfSnapshotRequestStatus {
     REJECTED,
 }
 
+/** Why a request could not be admitted. Transient values must not be cached by callers. */
+internal enum class PdfSnapshotRejectionReason {
+    BACKEND_DISABLED,
+    SOURCE_MISSING,
+    SOURCE_REVISION_CHANGED,
+    STALE_GENERATION,
+    QUEUE_PRUNED,
+    CACHE_BUDGET,
+    HARD_CEILING,
+    BITMAP_TOO_LARGE,
+    SOURCE_INVALID,
+}
+
 internal data class PdfSnapshotRequestResult(
     val status: PdfSnapshotRequestStatus,
     val snapshot: PdfBitmapSnapshot? = null,
     val retryAtUptimeMs: Long? = null,
+    val rejectionReason: PdfSnapshotRejectionReason? = null,
+)
+
+/** Result of one native raster attempt. Failures remain classifiable across the backend boundary. */
+internal sealed interface PdfBackendRenderResult {
+    data class Success(val bitmap: Bitmap) : PdfBackendRenderResult
+    data object OutOfMemory : PdfBackendRenderResult
+    data class RenderError(val cause: Throwable? = null) : PdfBackendRenderResult
+    data object InvalidSourceOrPage : PdfBackendRenderResult
+    data object StaleOrCanceled : PdfBackendRenderResult
+}
+
+internal enum class PdfCacheAdmissionResult {
+    ADMITTED,
+    TOO_LARGE,
+    PROTECTED_BUDGET,
+    SPECULATIVE_NO_SPACE,
+    HARD_CEILING,
+    NO_SPACE,
+    STALE_OR_CANCELED,
+}
+
+internal enum class PdfRenderFailureReason {
+    OUT_OF_MEMORY,
+    RENDER_ERROR,
+    INVALID_SOURCE_OR_PAGE,
+    STALE_OR_CANCELED,
+    CACHE_TOO_LARGE,
+    CACHE_PROTECTED_BUDGET,
+    CACHE_SPECULATIVE_NO_SPACE,
+    CACHE_HARD_CEILING,
+    CACHE_NO_SPACE,
+}
+
+internal data class PdfRenderRetryEvent(
+    val identity: PdfPageIdentity,
+    val viewportId: Long,
+    val generation: Long,
+    val delayMs: Long,
+    val reason: PdfRenderFailureReason,
+)
+
+internal data class PdfSnapshotCachedEvent(
+    val cacheKey: PdfBitmapCacheKey,
+    val viewportId: Long,
+    val generation: Long,
+    val requestClass: PdfRenderRequestClass,
+    val visible: Boolean,
+    val canvasPageIndex: Int,
 )
 
 internal enum class PdfSourceValidationStatus {
@@ -88,7 +161,8 @@ internal data class PdfRenderJob(
     val distanceToViewport: Float,
     val directionBias: Int,
     val enqueuedAtUptimeMs: Long,
-    val estimatedBytes: Long = request.widthPx.toLong() * request.heightPx.toLong() * 4L,
+    /** Conservative ARGB_8888 reservation until Pdfium returns its actual allocation. */
+    val estimatedBytes: Long = request.reservedBitmapBytes(),
 )
 
 internal data class PdfPageIdentity(
@@ -103,11 +177,15 @@ internal data class PdfBitmapCacheKey(
     val widthPx: Int,
     val heightPx: Int,
     val quality: PdfRenderQuality,
+    /** Actual raster scale represented by the bitmap. Never treat this as final demand. */
     val scaleBucket: Float,
     val isWholePage: Boolean,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
-)
+    val cacheVersion: Int = PDF_BITMAP_CACHE_VERSION,
+) {
+    val actualScaleBucket: Float get() = scaleBucket
+}
 
 internal data class PdfRenderRequest(
     val identity: PdfPageIdentity,
@@ -117,6 +195,7 @@ internal data class PdfRenderRequest(
     val widthPx: Int,
     val heightPx: Int,
     val quality: PdfRenderQuality,
+    /** Actual scale passed to Pdfium for this request. */
     val scaleBucket: Float,
     val visible: Boolean,
     val nearVisible: Boolean,
@@ -131,8 +210,21 @@ internal data class PdfRenderRequest(
     val fullHeightPx: Int = heightPx,
     val viewportId: Long = 0L,
     val requestClass: PdfRenderRequestClass = PdfRenderRequestClass.VISIBLE_FOREGROUND,
-    val targetScaleBucket: Float = scaleBucket,
+    /** Final physical-pixel scale required by the current Canvas viewport. */
+    val requiredScaleBucket: Float = scaleBucket,
 ) {
+    val actualScaleBucket: Float get() = scaleBucket
+
+    fun reservedBitmapBytes(): Long {
+        val width = widthPx.toLong().coerceAtLeast(1L)
+        val height = heightPx.toLong().coerceAtLeast(1L)
+        if (width > Long.MAX_VALUE / height / 4L) return Long.MAX_VALUE
+        val argbBytes = width * height * 4L
+        // Pdfium uses ARGB_8888, but reserve alignment/headroom so in-flight work
+        // remains below the process ceiling even if allocation is padded.
+        return if (argbBytes > Long.MAX_VALUE - 64L * 1024L) Long.MAX_VALUE else argbBytes + 64L * 1024L
+    }
+
     fun cacheKey(): PdfBitmapCacheKey {
         return PdfBitmapCacheKey(
             identity = identity,

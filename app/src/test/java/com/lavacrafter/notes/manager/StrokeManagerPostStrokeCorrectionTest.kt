@@ -87,6 +87,26 @@ class StrokeManagerPostStrokeCorrectionTest {
         assertEquals(processed.elapsedTimeMillis, persisted.points.single().t)
     }
 
+    @Test
+    fun sdkStrokeInputsPopulateLegacyCompatibilityPoints() {
+        val sourceInputs = listOf(
+            InputSample(1f, 2f, 0.3f, 0.1f, 0.2f, 0L),
+            InputSample(3f, 4f, 0.7f, 0.2f, 0.4f, 8L),
+        )
+
+        val compatibilityPoints = buildCompatibilityStrokePoints(sourceInputs.size, sourceInputs::get)
+
+        assertEquals(sourceInputs.size, compatibilityPoints.size)
+        sourceInputs.zip(compatibilityPoints).forEach { (expected, actual) ->
+            assertEquals(expected.x, actual.x, 0f)
+            assertEquals(expected.y, actual.y, 0f)
+            assertEquals(expected.pressure, actual.pressure, 0f)
+            assertEquals(expected.elapsedTimeMillis, actual.elapsedTimeMillis)
+            assertEquals(expected.tiltRadians, actual.tiltRadians, 0f)
+            assertEquals(expected.orientationRadians, actual.orientationRadians, 0f)
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
         val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")

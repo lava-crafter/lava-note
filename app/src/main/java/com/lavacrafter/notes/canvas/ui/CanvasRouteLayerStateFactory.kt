@@ -24,12 +24,12 @@ internal data class CanvasRouteSurfaceLayerState(
     val render: CanvasSurfaceRenderState,
 )
 
-internal data class CanvasBackgroundViewport(
+internal data class CanvasLiveViewport(
     val transform: CanvasViewportTransform,
     val documentRect: RectF,
 )
 
-/** Resolves presentation for retained layers and live render inputs for the PDF background. */
+/** Resolves retained presentation and the shared live viewport used by cache-composed layers. */
 internal object CanvasHistoryPresentationPolicy {
     fun resolve(
         isTransforming: Boolean,
@@ -41,27 +41,27 @@ internal object CanvasHistoryPresentationPolicy {
     }
 
     /**
-     * The scene snapshot intentionally freezes during a gesture.  The background renderer cannot
-     * use that frozen viewport because PDF tile selection is part of its draw inputs, not just a
-     * visual View transform.  Convert the live presentation transform back into document bounds.
+     * The scene snapshot intentionally freezes during a gesture. Background and history tile
+     * selection cannot use that frozen viewport, so convert the live presentation transform back
+     * into the document bounds covered by the physical surface.
      */
-    fun resolveBackgroundViewport(
+    fun resolveLiveViewport(
         isTransforming: Boolean,
         settledTransform: CanvasViewportTransform,
         settledViewport: RectF,
         historyPresentationTransform: CanvasViewportTransform?,
         surfaceWidthPx: Int,
         surfaceHeightPx: Int,
-    ): CanvasBackgroundViewport {
+    ): CanvasLiveViewport {
         val liveTransform = if (isTransforming) historyPresentationTransform else null
         if (liveTransform == null || surfaceWidthPx <= 0 || surfaceHeightPx <= 0) {
-            return CanvasBackgroundViewport(settledTransform, RectF(settledViewport))
+            return CanvasLiveViewport(settledTransform, RectF(settledViewport))
         }
         val first = liveTransform.screenToDocument(Offset.Zero)
         val last = liveTransform.screenToDocument(
             Offset(surfaceWidthPx.toFloat(), surfaceHeightPx.toFloat()),
         )
-        return CanvasBackgroundViewport(
+        return CanvasLiveViewport(
             transform = liveTransform,
             documentRect = RectF(
                 minOf(first.x, last.x),
@@ -84,6 +84,8 @@ internal object CanvasRouteLayerStateFactory {
         inputRouteState: CanvasInputRouteState,
         selectedToolType: ToolType,
         runtimeActive: Boolean,
+        minimumReachableViewportScale: Float,
+        historyZoomGestureActive: Boolean = false,
     ): CanvasRouteSurfaceLayerState {
         return CanvasRouteSurfaceLayerState(
             content = CanvasSurfaceContentState.from(
@@ -101,6 +103,8 @@ internal object CanvasRouteLayerStateFactory {
                 inputRouteState = inputRouteState,
                 selectedToolType = selectedToolType,
                 runtimeActive = runtimeActive,
+                minimumReachableViewportScale = minimumReachableViewportScale,
+                historyZoomGestureActive = historyZoomGestureActive,
             ),
         )
     }

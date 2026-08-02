@@ -2,7 +2,10 @@ package com.lavacrafter.notes.canvas.input
 
 import android.view.InputDevice
 import android.view.MotionEvent
+import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.viewport.PreciseViewport
+import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,15 +20,57 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class TouchNavigationControllerTest {
     @Test
+    fun movementBelowTouchSlopDoesNotActivateOrMoveViewport() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+
+        val result = fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(5f), floatArrayOf(4f)))
+
+        assertTrue(result.handled)
+        assertFalse(result.startedDragging)
+        assertFalse(fixture.controller.isDragging())
+        assertEquals(0.0, fixture.viewport.screenOriginDocumentY, 0.001)
+    }
+
+    @Test
+    fun pendingGestureUpDoesNotMoveViewportOrReturnFlingVelocity() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(4f), floatArrayOf(3f)))
+
+        val velocity = fixture.controller.finishNavigation(
+            motionEvent(32L, MotionEvent.ACTION_UP, floatArrayOf(4f), floatArrayOf(3f)),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+
+        assertNull(velocity)
+        assertFalse(fixture.strokeInputState.touchNavigationActive)
+        assertEquals(0.0, fixture.viewport.screenOriginDocumentY, 0.001)
+    }
+
+    @Test
+    fun firstDragFrameSubtractsTouchSlopWithoutJumping() {
+        val fixture = fixture(touchSlopPx = 8f)
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+
+        val result = fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(10f)))
+
+        assertTrue(result.startedDragging)
+        assertTrue(fixture.controller.isDragging())
+        assertEquals(-2.0, fixture.viewport.screenOriginDocumentY, 0.001)
+    }
+
+    @Test
     fun singleFingerGestureReturnsFlingVelocityOnFinalUp() {
         val fixture = fixture()
-        val controller = fixture.controller
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(24f)))
 
-        controller.onNavigationPointersChanged(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
-        controller.recordNavigationMotion(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(24f)))
-
-        val velocity = controller.finishNavigation(
-            motionEvent(32L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(52f))
+        val velocity = fixture.controller.finishNavigation(
+            motionEvent(32L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(52f)),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
         )
 
         assertNotNull(velocity)
@@ -37,65 +82,165 @@ class TouchNavigationControllerTest {
     @Test
     fun multiTouchGestureSuppressesFlingOnFinalUp() {
         val fixture = fixture()
-        val controller = fixture.controller
-
-        controller.onNavigationPointersChanged(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(10f), floatArrayOf(10f)))
-        controller.onNavigationPointersChanged(
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(10f), floatArrayOf(10f)))
+        fixture.down(
             motionEvent(
                 eventTimeMs = 16L,
-                action = MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                action = MotionEvent.ACTION_POINTER_DOWN,
                 xs = floatArrayOf(10f, 40f),
                 ys = floatArrayOf(10f, 40f),
-                toolTypes = intArrayOf(MotionEvent.TOOL_TYPE_FINGER, MotionEvent.TOOL_TYPE_FINGER),
                 actionIndex = 1,
-            )
+            ),
         )
 
-        val intermediateVelocity = controller.finishNavigation(
-            motionEvent(32L, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), floatArrayOf(10f, 42f), floatArrayOf(18f, 42f), actionIndex = 1),
+        val intermediateVelocity = fixture.controller.finishNavigation(
+            motionEvent(32L, MotionEvent.ACTION_POINTER_UP, floatArrayOf(10f, 42f), floatArrayOf(18f, 42f), actionIndex = 1),
             excludeActionIndex = true,
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+        val finalVelocity = fixture.controller.finishNavigation(
+            motionEvent(48L, MotionEvent.ACTION_UP, floatArrayOf(12f), floatArrayOf(24f)),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
         )
 
         assertNull(intermediateVelocity)
-        assertEquals(1, fixture.strokeInputState.touchNavigationPointerCount)
-
-        val finalVelocity = controller.finishNavigation(
-            motionEvent(48L, MotionEvent.ACTION_UP, floatArrayOf(12f), floatArrayOf(24f))
-        )
-
         assertNull(finalVelocity)
         assertFalse(fixture.strokeInputState.touchNavigationActive)
-        assertEquals(0, fixture.strokeInputState.touchNavigationPointerCount)
     }
 
     @Test
-    fun cancelTouchNavigationClearsStateAndSamples() {
+    fun multiTouchGestureAppliesZoom() {
         val fixture = fixture()
-        val controller = fixture.controller
-
-        controller.onNavigationPointersChanged(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
-        controller.recordNavigationMotion(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(18f)))
-
-        controller.cancelTouchNavigation()
-
-        assertFalse(fixture.strokeInputState.touchNavigationActive)
-        assertNull(
-            controller.finishNavigation(
-                motionEvent(32L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(30f))
-            )
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.down(
+            motionEvent(
+                eventTimeMs = 16L,
+                action = MotionEvent.ACTION_POINTER_DOWN,
+                xs = floatArrayOf(0f, 20f),
+                ys = floatArrayOf(0f, 0f),
+                actionIndex = 1,
+            ),
         )
+
+        fixture.move(motionEvent(32L, MotionEvent.ACTION_MOVE, floatArrayOf(0f, 40f), floatArrayOf(0f, 0f)))
+
+        assertTrue(fixture.controller.isDragging())
+        assertEquals(2f, fixture.viewport.scale, 0.001f)
+    }
+
+    @Test
+    fun cancelClearsPendingAndDraggingState() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(18f)))
+
+        fixture.controller.cancelTouchNavigation()
+
+        assertEquals(TouchNavigationState.Idle, fixture.controller.navigationState())
+        assertFalse(fixture.strokeInputState.touchNavigationActive)
+        assertFalse(fixture.controller.hasTouchNavigationStream())
+    }
+
+    @Test
+    fun palmDownIsSuppressedWithoutActivatingNavigation() {
+        val fixture = fixture()
+        fixture.down(
+            motionEvent(
+                0L,
+                MotionEvent.ACTION_DOWN,
+                floatArrayOf(0f),
+                floatArrayOf(0f),
+                touchMajors = floatArrayOf(150f),
+            ),
+        )
+
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(30f)))
+
+        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        assertFalse(fixture.strokeInputState.touchNavigationActive)
+        assertEquals(0.0, fixture.viewport.screenOriginDocumentY, 0.001)
+    }
+
+    @Test
+    fun palmDetectedDuringDragCancelsNavigation() {
+        val fixture = fixture()
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(20f)))
+
+        val result = fixture.move(
+            motionEvent(
+                32L,
+                MotionEvent.ACTION_MOVE,
+                floatArrayOf(0f),
+                floatArrayOf(40f),
+                touchMajors = floatArrayOf(150f),
+            ),
+        )
+
+        assertTrue(result.cancelledDragging)
+        assertEquals(TouchNavigationState.Suppressed, fixture.controller.navigationState())
+        assertFalse(fixture.strokeInputState.touchNavigationActive)
+    }
+
+    @Test
+    fun releaseAfterIdleTimeoutDoesNotReturnFlingVelocity() {
+        val fixture = fixture(minimumFlingVelocityPxPerSecond = 100f, releaseIdleTimeoutMs = 100L)
+        fixture.down(motionEvent(0L, MotionEvent.ACTION_DOWN, floatArrayOf(0f), floatArrayOf(0f)))
+        fixture.move(motionEvent(16L, MotionEvent.ACTION_MOVE, floatArrayOf(0f), floatArrayOf(30f)))
+
+        val velocity = fixture.controller.finishNavigation(
+            motionEvent(200L, MotionEvent.ACTION_UP, floatArrayOf(0f), floatArrayOf(30f)),
+            palmRejectionEnabled = true,
+            isSamsungSpenLike = { false },
+        )
+
+        assertNull(velocity)
     }
 
     private data class Fixture(
         val controller: TouchNavigationController,
         val strokeInputState: StrokeInputState,
-    )
+        var viewport: PreciseViewportPosition = PreciseViewportPosition(1f, 0.0, 0.0),
+    ) {
+        fun down(event: MotionEvent) {
+            controller.onNavigationPointersChanged(event, palmRejectionEnabled = true, isSamsungSpenLike = { false })
+        }
 
-    private fun fixture(): Fixture {
+        fun move(event: MotionEvent): TouchNavigationMoveResult {
+            return controller.applyTouchNavigationGesture(
+                event = event,
+                currentViewportPosition = viewport,
+                minCanvasScale = 1f,
+                viewportWidth = 1000f,
+                viewportHeight = 1000f,
+                normalizeViewportOffsets = { _, _, _, _, _ -> Offset.Zero },
+                normalizeViewportPosition = { x, y, scale, _, _ -> PreciseViewportPosition(scale, x, y) },
+                resolveDirectDragViewportPosition = { x, y, scale, _, _ -> PreciseViewportPosition(scale, x, y) },
+                applyViewportPosition = { viewport = it },
+                palmRejectionEnabled = true,
+                isSamsungSpenLike = { false },
+            )
+        }
+    }
+
+    private fun fixture(
+        touchSlopPx: Float = 8f,
+        minimumFlingVelocityPxPerSecond: Float = 0f,
+        releaseIdleTimeoutMs: Long = Long.MAX_VALUE,
+    ): Fixture {
         val uiState = CanvasUiState(initialSavedCanvasPageHeight = null)
         val strokeInputState = StrokeInputState(uiState)
         return Fixture(
-            controller = TouchNavigationController(strokeInputState),
+            controller = TouchNavigationController(
+                strokeInputState,
+                TouchNavigationConfiguration(
+                    touchSlopPx = touchSlopPx,
+                    minimumFlingVelocityPxPerSecond = minimumFlingVelocityPxPerSecond,
+                    releaseIdleTimeoutMs = releaseIdleTimeoutMs,
+                ),
+            ),
             strokeInputState = strokeInputState,
         )
     }
@@ -106,42 +251,29 @@ class TouchNavigationControllerTest {
         xs: FloatArray,
         ys: FloatArray,
         toolTypes: IntArray = IntArray(xs.size) { MotionEvent.TOOL_TYPE_FINGER },
+        touchMajors: FloatArray = FloatArray(xs.size),
+        toolMajors: FloatArray = FloatArray(xs.size),
+        sizes: FloatArray = FloatArray(xs.size) { 0.1f },
         actionIndex: Int = 0,
     ): MotionEvent {
         val pointerProperties = Array(xs.size) { index ->
-            MotionEvent.PointerProperties().apply {
-                id = index
-                toolType = toolTypes[index]
-            }
+            MotionEvent.PointerProperties().apply { id = index; toolType = toolTypes[index] }
         }
         val pointerCoords = Array(xs.size) { index ->
             MotionEvent.PointerCoords().apply {
                 x = xs[index]
                 y = ys[index]
                 pressure = 1f
-                size = 1f
+                size = sizes[index]
+                touchMajor = touchMajors[index]
+                toolMajor = toolMajors[index]
             }
         }
         val actionWithIndex = when (action and MotionEvent.ACTION_MASK) {
             MotionEvent.ACTION_POINTER_DOWN,
-            MotionEvent.ACTION_POINTER_UP -> (action and MotionEvent.ACTION_MASK) or (actionIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+            MotionEvent.ACTION_POINTER_UP -> action or (actionIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
             else -> action
         }
-        return MotionEvent.obtain(
-            0L,
-            eventTimeMs,
-            actionWithIndex,
-            xs.size,
-            pointerProperties,
-            pointerCoords,
-            0,
-            0,
-            1f,
-            1f,
-            0,
-            0,
-            InputDevice.SOURCE_TOUCHSCREEN,
-            0,
-        )
+        return MotionEvent.obtain(0L, eventTimeMs, actionWithIndex, xs.size, pointerProperties, pointerCoords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
     }
 }

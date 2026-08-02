@@ -47,8 +47,14 @@ internal class CanvasHistoryCoordinator {
         if (runtimesByBranch[branchId].isNullOrEmpty()) runtimesByBranch.remove(branchId)
     }
 
-    fun notifyDocumentChanged(branchId: String) {
-        val callbacks = synchronized(this) { runtimesByBranch[branchId].orEmpty().values.toList() }
+    fun notifyDocumentChanged(branchId: String, sourceRuntimeId: Any? = null) {
+        val callbacks = synchronized(this) {
+            runtimesByBranch[branchId]
+                .orEmpty()
+                .mapNotNull { (runtimeId, callback) ->
+                    if (runtimeId == sourceRuntimeId) null else callback
+                }
+        }
         callbacks.forEach { it() }
     }
 }

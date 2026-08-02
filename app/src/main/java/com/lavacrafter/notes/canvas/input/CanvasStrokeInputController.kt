@@ -21,27 +21,22 @@ import android.view.MotionEvent
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.notes.ink.InkInputBackend
-import com.lavacrafter.notes.canvas.stroke.StrokeCommitSource
-import com.lavacrafter.notes.manager.Stroke
-import com.lavacrafter.notes.manager.StrokePredictionSession
-import com.lavacrafter.notes.canvas.geometry.PageGeometry
-import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.geometry.PageGeometry
+import com.lavacrafter.notes.ink.InkInputBackend
+import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasViewportTransform
 
 internal class CanvasStrokeInputController(
+    private val noteId: Long,
+    private val currentBranchId: () -> String,
+    private val currentSceneGeneration: () -> Long,
     private val state: CanvasUiState,
     private val isSamsungSpenLike: (MotionEvent) -> Boolean,
     private val displayRefreshRate: () -> Float,
     private val currentBrush: () -> Brush,
-    private val postStrokeCorrectionEnabled: () -> Boolean,
     private val currentStrokeUnitLengthCm: () -> Float,
-    private val commitPendingStrokeOnce: (InProgressStrokeId, StrokeCommitSource) -> Boolean,
-    private val queueCommittedPendingStrokeHandoff: (InProgressStrokesView, InProgressStrokeId, MotionEvent?) -> Boolean,
-    private val commitPendingStrokeAfterSdkUnavailable: (InProgressStrokesView, InProgressStrokeId, MotionEvent?) -> Boolean,
     private val commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int,
-    private val commitOrQueueFinishedStroke: (Stroke) -> Unit,
     private val onUpdateTouchNavigationTracking: (List<androidx.compose.ui.geometry.Offset>) -> Unit,
     private val onRefreshInProgressOverlayVisibility: () -> Unit,
     private val onLowLatencyHostRender: () -> Unit,
@@ -50,22 +45,20 @@ internal class CanvasStrokeInputController(
     private val viewportProvider: () -> CanvasViewportTransform,
     private val inkBackend: InkInputBackend,
     private val inProgressInkBrushes: MutableMap<InProgressStrokeId, Brush>,
-    private val committedInkIds: MutableMap<InProgressStrokeId, Boolean>,
-    private val pendingStrokesByInkId: MutableMap<InProgressStrokeId, Stroke>,
+    private val pendingInkStrokeMetadataByInkId: MutableMap<InProgressStrokeId, PendingInkStrokeMetadata>,
     private val pendingFinishedInkIds: MutableMap<InProgressStrokeId, Boolean>,
+    private val completionTracker: AndroidxInkCompletionTracker,
 ) {
     private val handler = InkStrokeInputHandler(
+        noteId = noteId,
+        currentBranchId = currentBranchId,
+        currentSceneGeneration = currentSceneGeneration,
         state = state,
         currentBrush = currentBrush,
-        postStrokeCorrectionEnabled = postStrokeCorrectionEnabled,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCm,
         displayRefreshRate = displayRefreshRate,
         isSamsungSpenLike = isSamsungSpenLike,
-        commitPendingStrokeOnce = commitPendingStrokeOnce,
-        queueCommittedPendingStrokeHandoff = queueCommittedPendingStrokeHandoff,
-        commitPendingStrokeAfterSdkUnavailable = commitPendingStrokeAfterSdkUnavailable,
         commitAndDrainFinishedSdkStrokes = commitAndDrainFinishedSdkStrokes,
-        commitOrQueueFinishedStroke = commitOrQueueFinishedStroke,
         onUpdateTouchNavigationTracking = onUpdateTouchNavigationTracking,
         onActivePointerIdChanged = { state.activePointerId = it },
         onActivePredictionSessionChanged = { state.activePredictionSession = it },
@@ -83,9 +76,9 @@ internal class CanvasStrokeInputController(
         viewportProvider = viewportProvider,
         inkBackend = inkBackend,
         inProgressInkBrushes = inProgressInkBrushes,
-        committedInkIds = committedInkIds,
-        pendingStrokesByInkId = pendingStrokesByInkId,
+        pendingInkStrokeMetadataByInkId = pendingInkStrokeMetadataByInkId,
         pendingFinishedInkIds = pendingFinishedInkIds,
+        completionTracker = completionTracker,
     )
 
     fun handleTouchEvent(
@@ -112,5 +105,9 @@ internal class CanvasStrokeInputController(
             eventToDocumentMatrix = eventToDocumentMatrix,
             isStylusLikeTool = isStylusLikeTool,
         )
+    }
+
+    fun discardPendingAndroidxInkCompletion(inkView: InProgressStrokesView?) {
+        handler.discardPendingAndroidxInkCompletion(inkView)
     }
 }

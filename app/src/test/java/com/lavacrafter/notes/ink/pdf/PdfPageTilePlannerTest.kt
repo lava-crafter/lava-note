@@ -47,6 +47,38 @@ class PdfPageTilePlannerTest {
     }
 
     @Test
+    fun actualScaleBelowRequiredScaleIsNotFinalCoverage() {
+        val identity = PdfPageIdentity(1L, "doc.pdf", 0)
+        val targetAtActualScale = key(identity, width = 2_000, height = 2_000, scale = 2f, leftPx = 0, topPx = 0)
+        val actualScaleTile = targetAtActualScale
+
+        val coverage = PdfPageTileCoverageResolver.resolve(
+            target = targetAtActualScale,
+            candidates = listOf(actualScaleTile),
+            requiredScaleBucket = 4f,
+        )
+
+        assertFalse(coverage.isComplete)
+        assertEquals(listOf(PdfPageTileRect(0f, 0f, 1_000f, 1_000f)), coverage.uncoveredRegions)
+    }
+
+    @Test
+    fun highQualityRasterProfileIsRequiredForFinalCoverage() {
+        val identity = PdfPageIdentity(1L, "doc.pdf", 0)
+        val target = key(identity, width = 1_000, height = 1_000, scale = 1f, leftPx = 0, topPx = 0)
+        val mediumRaster = target.copy(quality = PdfRenderQuality.MEDIUM)
+
+        val coverage = PdfPageTileCoverageResolver.resolve(
+            target = target,
+            candidates = listOf(mediumRaster),
+            requiredScaleBucket = 1f,
+            requireHighQualityRaster = true,
+        )
+
+        assertFalse(coverage.isComplete)
+    }
+
+    @Test
     fun nearHighTargetCanComposeNearHighAndHighButNotMedium() {
         val identity = PdfPageIdentity(1L, "doc.pdf", 0)
         val target = key(identity, width = 1_000, height = 1_000, scale = 1f, leftPx = 0, topPx = 0)
@@ -74,6 +106,21 @@ class PdfPageTilePlannerTest {
 
         assertTrue(coverage.isComplete)
         assertEquals(listOf(olderHighQuality), coverage.coveredRegions.map { it.cacheKey })
+    }
+
+    @Test
+    fun presentedHighCoverageWinsOverNearHighForTheSameRegion() {
+        val identity = PdfPageIdentity(1L, "doc.pdf", 0)
+        val high = key(identity, width = 1_000, height = 1_000, scale = 1f, leftPx = 0, topPx = 0)
+        val nearHigh = high.copy(quality = PdfRenderQuality.NEAR_HIGH, scaleBucket = 2f)
+
+        val coverage = PdfPageTileCoverageResolver.resolvePresentedQuality(
+            PdfPageTileRect(0f, 0f, 1_000f, 1_000f),
+            listOf(nearHigh, high),
+        )
+
+        assertTrue(coverage.isComplete)
+        assertEquals(listOf(high), coverage.coveredRegions.map { it.cacheKey })
     }
 
     @Test

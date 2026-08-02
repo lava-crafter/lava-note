@@ -58,6 +58,57 @@ class SelectionGeometryTest {
         assertEquals(15_040_434f, bounds.bottom, 0.001f)
     }
 
+    @Test
+    fun overlayAnchorIsConstrainedInsideViewport() {
+        val constrained = constrainOverlayToViewport(
+            anchor = Offset(980f, 760f),
+            overlayWidth = 240f,
+            overlayHeight = 96f,
+            viewportWidth = 1_000f,
+            viewportHeight = 800f,
+            margin = 8f,
+        )
+
+        assertEquals(752f, constrained.x, 0.001f)
+        assertEquals(696f, constrained.y, 0.001f)
+    }
+
+    @Test
+    fun overlayAnchorKeepsMarginWhenAnchorIsOutsideTopLeft() {
+        val constrained = constrainOverlayToViewport(
+            anchor = Offset(-40f, -20f),
+            overlayWidth = 180f,
+            overlayHeight = 80f,
+            viewportWidth = 1_000f,
+            viewportHeight = 800f,
+            margin = 8f,
+        )
+
+        assertEquals(8f, constrained.x, 0.001f)
+        assertEquals(8f, constrained.y, 0.001f)
+    }
+
+    @Test
+    fun selectedImageBodyClaimsViewportGestureStart() {
+        val viewport = com.lavacrafter.notes.model.CanvasViewportTransform(
+            scale = 2f,
+            offsetX = -100f,
+            offsetY = -200f,
+        )
+        val bounds = SelectionBounds(left = 100f, top = 150f, right = 300f, bottom = 350f)
+        val screenCenter = viewport.documentToScreen(Offset(200f, 250f))
+
+        assertTrue(
+            isSelectionInteractionHit(
+                screenPoint = screenCenter,
+                bounds = bounds,
+                transform = SelectionTransform(),
+                viewportTransform = viewport,
+                touchRadiusPx = 48f,
+            )
+        )
+    }
+
     private fun testStroke(
         coordinateSpace: StrokeCoordinateSpace,
         pageIndex: Int,

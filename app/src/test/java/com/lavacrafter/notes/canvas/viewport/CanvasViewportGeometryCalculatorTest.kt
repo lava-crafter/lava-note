@@ -1,6 +1,8 @@
 package com.lavacrafter.notes.canvas.viewport
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CanvasViewportGeometryCalculatorTest {
@@ -89,6 +91,54 @@ class CanvasViewportGeometryCalculatorTest {
         )
 
         assertEquals(1.25f, result.scale, 0f)
+    }
+
+    @Test
+    fun restorePreservesViewportWhenGeometryIsUnchanged() {
+        val geometry = geometry(1_000f, 2_000f, 800f, 900f, 100f, 0.8f)
+        val persisted = PreciseViewportPosition(1.5f, 100.125, 250.875)
+
+        assertEquals(persisted, CanvasViewportGeometryCalculator.restore(persisted, geometry))
+    }
+
+    @Test
+    fun restoreClampsOriginAndScaleToCurrentGeometry() {
+        val geometry = geometry(1_000f, 2_000f, 800f, 900f, 100f, 0.8f)
+        val restored = requireNotNull(
+            CanvasViewportGeometryCalculator.restore(
+                PreciseViewportPosition(0.1f, -500.0, 5_000.0),
+                geometry,
+            )
+        )
+
+        assertEquals(0.8f, restored.scale)
+        assertEquals(-0.0, restored.screenOriginDocumentX, 0.001)
+        assertEquals(875.0, restored.screenOriginDocumentY, 0.001)
+    }
+
+    @Test
+    fun restoreRejectsNonFinitePersistedData() {
+        val geometry = geometry(1_000f, 2_000f, 800f, 900f, 100f, 0.8f)
+        assertNull(
+            CanvasViewportGeometryCalculator.restore(
+                PreciseViewportPosition(Float.NaN, 0.0, 0.0),
+                geometry,
+            )
+        )
+        assertNull(
+            CanvasViewportGeometryCalculator.restore(
+                PreciseViewportPosition(1f, Double.POSITIVE_INFINITY, 0.0),
+                geometry,
+            )
+        )
+    }
+
+    @Test
+    fun initialFitIsStillValidAfterGeometryChanges() {
+        val geometry = geometry(1_000f, 2_000f, 800f, 900f, 100f, 0.8f)
+        val fit = CanvasViewportGeometryCalculator.initialFit(geometry)
+        assertTrue(fit.scale >= geometry.minScale)
+        assertTrue(fit.screenOriginDocumentY >= -geometry.topAnchorY / fit.scale)
     }
 
     private fun geometry(

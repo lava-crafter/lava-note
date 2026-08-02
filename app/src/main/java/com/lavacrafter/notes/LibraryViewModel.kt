@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
+import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
 import com.lavacrafter.notes.library.LibraryRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +26,9 @@ class LibraryViewModel(
     private val _selectedFolderId = MutableStateFlow<Long?>(null)
     val selectedFolderId: StateFlow<Long?> = _selectedFolderId.asStateFlow()
 
+    private val _duplicatingFolderIds = MutableStateFlow<Set<Long>>(emptySet())
+    val duplicatingFolderIds: StateFlow<Set<Long>> = _duplicatingFolderIds.asStateFlow()
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val notes: StateFlow<List<NoteEntity>> = _selectedFolderId
         .flatMapLatest(repository::notesForSelection)
@@ -33,14 +38,48 @@ class LibraryViewModel(
         _selectedFolderId.value = folderId
     }
 
-    fun addFolder(name: String, parentId: Long? = null, iconName: String = "folder", iconColor: String = "#1976D2") {
+    fun addFolder(
+        name: String,
+        parentId: Long? = null,
+        iconName: String = DEFAULT_FOLDER_ICON_NAME,
+        iconColor: String = DEFAULT_FOLDER_ICON_COLOR,
+    ) {
         viewModelScope.launch { repository.addFolder(name, parentId, iconName, iconColor) }
+    }
+
+    fun renameFolder(folderId: Long, name: String) {
+        viewModelScope.launch { repository.renameFolder(folderId, name) }
+    }
+
+    fun updateFolderAppearance(folderId: Long, iconName: String, iconColor: String) {
+        viewModelScope.launch {
+            repository.updateFolderAppearance(folderId, iconName, iconColor)
+        }
+    }
+
+    fun moveFolder(folderId: Long, targetParentId: Long?) {
+        viewModelScope.launch { repository.moveFolder(folderId, targetParentId) }
+    }
+
+    fun duplicateFolder(folderId: Long) {
+        if (folderId in _duplicatingFolderIds.value) return
+        _duplicatingFolderIds.value = _duplicatingFolderIds.value + folderId
+        viewModelScope.launch {
+            try {
+                repository.duplicateFolder(folderId)
+            } finally {
+                _duplicatingFolderIds.value = _duplicatingFolderIds.value - folderId
+            }
+        }
     }
 
     fun deleteFolder(folder: FolderEntity) {
         viewModelScope.launch {
-            repository.deleteFolder(folder)
-            if (_selectedFolderId.value == folder.id) _selectedFolderId.value = null
+            val deletedFolderIds = repository.deleteFolderSubtree(folder.id)
+            _selectedFolderId.value = selectedFolderAfterDeletion(
+                selectedFolderId = _selectedFolderId.value,
+                deletedFolderIds = deletedFolderIds,
+            )
         }
     }
 
@@ -72,3 +111,8 @@ class LibraryViewModel(
         viewModelScope.launch { repository.copyNoteToFolder(note, targetFolderId) }
     }
 }
+
+internal fun selectedFolderAfterDeletion(
+    selectedFolderId: Long?,
+    deletedFolderIds: Set<Long>,
+): Long? = selectedFolderId?.takeUnless(deletedFolderIds::contains)

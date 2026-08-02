@@ -54,7 +54,9 @@ internal object PdfViewportMotionQualityPolicy {
     ): PdfMotionQualityPlan = when (state) {
         PdfViewportMotionState.SETTLED -> PdfMotionQualityPlan(
             refinementQuality = PdfRenderQuality.HIGH,
-            visibleRefinementLimit = 6,
+            // The coordinator retains four viewport jobs per page.  Keep the settled producer
+            // aligned with that capacity so a pass does not submit work only to prune it again.
+            visibleRefinementLimit = 4,
             preferredVisibleFallback = PdfRenderQuality.MEDIUM,
             mediumNearbyRadius = 3,
             lowNearbyRadius = 4,
@@ -99,6 +101,19 @@ internal data class PdfNearbyWholePageRequest(
     val canvasPageIndex: Int,
     val quality: PdfRenderQuality,
 )
+
+/**
+ * A visible page first establishes the cheapest whole-page safety net, then upgrades it.
+ * HIGH/NEAR_HIGH viewport work still wins through coordinator priority.
+ */
+internal object PdfVisibleFallbackPlanPolicy {
+    fun qualitiesFor(preferredQuality: PdfRenderQuality): List<PdfRenderQuality> = when (preferredQuality) {
+        PdfRenderQuality.LOW -> listOf(PdfRenderQuality.LOW)
+        PdfRenderQuality.MEDIUM -> listOf(PdfRenderQuality.LOW, PdfRenderQuality.MEDIUM)
+        PdfRenderQuality.NEAR_HIGH,
+        PdfRenderQuality.HIGH -> listOf(PdfRenderQuality.LOW, PdfRenderQuality.MEDIUM)
+    }
+}
 
 /** Produces LOW safety-net work first, with a separate MEDIUM upgrade for nearer pages. */
 internal object PdfNearbyWholePagePlanPolicy {

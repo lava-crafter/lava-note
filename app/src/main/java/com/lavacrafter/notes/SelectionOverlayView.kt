@@ -73,12 +73,52 @@ class SelectionOverlayView @JvmOverloads constructor(
     private var displayScale: Float = 1f
     private val transformMatrix = Matrix()
     private var previewRenderer: ((Canvas) -> Unit)? = null
+    private var viewportTransform = CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f)
+    private var presentedViewportTransformBase: CanvasViewportTransform? = null
 
     var onLassoTouchEvent: ((MotionEvent) -> Boolean)? = null
 
     fun setViewportTransform(viewportTransform: CanvasViewportTransform) {
+        this.viewportTransform = viewportTransform
         transformMatrix.set(viewportTransform.documentToScreenMatrix())
         invalidate()
+    }
+
+    fun setViewportTransformPresentation(presentedViewportTransform: CanvasViewportTransform?) {
+        if (presentedViewportTransform == null) {
+            presentedViewportTransformBase = null
+            pivotX = 0f
+            pivotY = 0f
+            scaleX = 1f
+            scaleY = 1f
+            translationX = 0f
+            translationY = 0f
+            return
+        }
+
+        val baseTransform = presentedViewportTransformBase ?: viewportTransform.also {
+            presentedViewportTransformBase = it
+        }
+        val scaleRatio = presentedViewportTransform.safeScale / baseTransform.safeScale
+        pivotX = 0f
+        pivotY = 0f
+        scaleX = scaleRatio
+        scaleY = scaleRatio
+        translationX = (
+            (baseTransform.screenOriginDocumentX - presentedViewportTransform.screenOriginDocumentX) *
+                presentedViewportTransform.safeScale.toDouble()
+            ).toFloat()
+        translationY = if (presentedViewportTransform.invertYAxis) {
+            (
+                (presentedViewportTransform.screenOriginDocumentY - baseTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        } else {
+            (
+                (baseTransform.screenOriginDocumentY - presentedViewportTransform.screenOriginDocumentY) *
+                    presentedViewportTransform.safeScale.toDouble()
+                ).toFloat()
+        }
     }
 
     @Deprecated("Use setViewportTransform")
