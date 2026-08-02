@@ -78,6 +78,24 @@ class HistoryTilePrefetchSessionTest {
     }
 
     @Test
+    fun cacheAdmissionRejectionReturnsCandidateForRetryWithoutStoppingPriority() {
+        val session = session(directional = listOf("d1"))
+        val candidate = session.nextCandidate(HistoryPrefetchPriority.DirectionalHigh) { true }
+
+        assertEquals("d1", candidate)
+        session.retryCandidate(HistoryPrefetchPriority.DirectionalHigh, checkNotNull(candidate))
+        session.recordSlice(
+            HistoryPrefetchPriority.DirectionalHigh,
+            noProgressResult().copy(blockedByCacheProtection = true),
+        )
+
+        assertTrue(session.hasRemaining(HistoryPrefetchPriority.DirectionalHigh))
+        assertEquals(0, session.visitedCount())
+        assertEquals(0, session.consecutiveNoProgressBatchCount(HistoryPrefetchPriority.DirectionalHigh))
+        assertEquals("d1", session.nextCandidate(HistoryPrefetchPriority.DirectionalHigh) { true })
+    }
+
+    @Test
     fun idleDelayEquivalentKeepsPendingUntilCandidatesAreConsumed() {
         val session = session(far = listOf("f1"))
 

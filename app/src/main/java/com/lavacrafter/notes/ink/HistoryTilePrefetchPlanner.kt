@@ -303,6 +303,21 @@ internal class HistoryTilePrefetchSession<T>(
         return null
     }
 
+    /**
+     * Returns a candidate to this session after a transient admission failure.
+     *
+     * A cache admission decision happens after [nextCandidate] because it needs the fully
+     * resolved tile bitmap size. Do not let that temporary pressure make required coverage look
+     * complete for the lifetime of this otherwise-stable session.
+     */
+    fun retryCandidate(priority: HistoryPrefetchPriority, candidate: T) {
+        val priorityCandidates = candidates.getValue(priority)
+        val cursor = cursors.getValue(priority)
+        if (cursor == 0 || idOf(priorityCandidates[cursor - 1]) != idOf(candidate)) return
+        cursors[priority] = cursor - 1
+        visited.remove(idOf(candidate))
+    }
+
     fun hasRemaining(priority: HistoryPrefetchPriority): Boolean {
         return !stopped && priority !in stoppedPriorities &&
             cursors.getValue(priority) < candidates.getValue(priority).size
@@ -333,7 +348,9 @@ internal class HistoryTilePrefetchSession<T>(
             lastServedP1Priority = priority
         }
         val previousNoProgressCount = consecutiveNoProgressBatchCounts.getValue(priority)
-        val noProgressCount = if (result.selectedCount > 0 && result.netProgress <= 0) {
+        val noProgressCount = if (result.blockedByCacheProtection) {
+            previousNoProgressCount
+        } else if (result.selectedCount > 0 && result.netProgress <= 0) {
             previousNoProgressCount + 1
         } else if (result.netProgress > 0) {
             0

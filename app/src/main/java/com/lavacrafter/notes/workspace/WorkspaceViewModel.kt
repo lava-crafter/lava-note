@@ -454,8 +454,18 @@ class WorkspaceViewModel(
         }
         workspaceRepository.saveNoteLastSession(tab.noteId, viewState)
         viewport?.let { persistedNoteViewports[tab.noteId] = it }
-        val updatedWorkspace = workspace.copy(
-            tabs = workspace.tabs + (tab.tabId to tabState.copy(persistedViewState = viewState)),
+        // Room may suspend above while the user changes this workspace. Rebase the one viewport
+        // update onto the latest state instead of restoring the stale snapshot captured before
+        // the write; otherwise opening or editing another tab can be lost before close(tab).
+        val latestWorkspace = _managerState.value.workspaces[tab.workspaceId] ?: return
+        val latestTabState = latestWorkspace.tabs[tab.tabId]?.takeIf { it.noteId == tab.noteId } ?: return
+        val latestViewState = if (viewport != null) {
+            latestTabState.persistedViewState.copy(canvasViewport = viewport)
+        } else {
+            latestTabState.persistedViewState
+        }
+        val updatedWorkspace = latestWorkspace.copy(
+            tabs = latestWorkspace.tabs + (tab.tabId to latestTabState.copy(persistedViewState = latestViewState)),
         )
         if (tab.workspaceId == controller.state.workspaceId) {
             controller = WorkspaceController(updatedWorkspace)

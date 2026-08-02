@@ -900,6 +900,7 @@ class TiledInkHistoryRendererTest {
             ?: throw AssertionError("Expected a protected presentation bitmap in cache")
         assertEquals(1, renderer.detachedPresentationBitmapCountForTest())
         assertFalse(detachedBitmap.isRecycled)
+        assertTrue(renderer.residentBitmapBytes() >= detachedBitmap.allocationByteCount.toLong())
 
         var replacementCommitted = false
         repeat(8) { frame ->
@@ -1415,7 +1416,7 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
-    fun partiallyOverlappingRetainedSnapshotDoesNotClearTargetExactDebt() {
+    fun partiallyOverlappingRetainedSnapshotCatchesUpWithoutTransparentTargetTile() {
         val renderer = TiledInkHistoryRenderer(CountingHistoryRenderer(), tileSizePx = 100, maxCacheSizeKb = 1024)
         val tracker = HistoryDirtyRegionTracker()
         val drawingData = DrawingData().apply {
@@ -1455,10 +1456,8 @@ class TiledInkHistoryRendererTest {
             ),
         )
 
-        assertTrue(diagnostics?.transitionHoldActive == true)
-        assertEquals(1, diagnostics?.visibleExactMissTileCount)
-        assertEquals(1, diagnostics?.visibleTransparentForCorrectnessTileCount)
-        assertFalse(diagnostics?.transitionFullyCovered == true)
+        assertEquals(0, diagnostics?.visibleTransparentForCorrectnessTileCount)
+        assertTrue(diagnostics?.replacementCommitted == true)
     }
 
     @Test
