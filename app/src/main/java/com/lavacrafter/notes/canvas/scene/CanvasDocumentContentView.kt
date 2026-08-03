@@ -7,6 +7,8 @@ import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
 import com.lavacrafter.notes.data.documentBounds
+import com.lavacrafter.notes.imageObjectSelectionBounds
+import com.lavacrafter.notes.toRectF
 import com.lavacrafter.notes.ink.ImageObjectRenderer
 import com.lavacrafter.notes.math.MathWidgetRenderer
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -113,7 +115,8 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         val pageSpec = scene.pageLayout?.pageSpec(image.pageIndex)
         val pageTop = pageSpec?.topPx ?: 0f
         val pageLeft = pageSpec?.let { scene.pageLayout.pageLeft(it) } ?: 0f
-        val bounds = image.documentBounds(pageTop, pageLeft)
+        val bounds = imageObjectSelectionBounds(image, scene.pageLayout)?.toRectF()
+            ?: image.documentBounds(pageTop, pageLeft)
         if (!RectF.intersects(bounds, viewportRect)) return
 
         val saveCount = canvas.save()

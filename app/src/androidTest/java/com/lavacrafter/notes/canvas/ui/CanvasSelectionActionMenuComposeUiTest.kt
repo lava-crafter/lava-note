@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -25,6 +26,7 @@ class CanvasSelectionActionMenuComposeUiTest {
 
     @Test
     fun actionMenuAtBottomRightRemainsInsideViewport() {
+        var pasteClicks = 0
         composeRule.setContent {
             Box(
                 modifier = Modifier
@@ -35,6 +37,8 @@ class CanvasSelectionActionMenuComposeUiTest {
                     anchor = Offset(10_000f, 10_000f),
                     onCutSelection = {},
                     onCopySelection = {},
+                    onPasteSelection = { pasteClicks += 1 },
+                    pasteEnabled = true,
                     onDeleteSelection = {},
                 )
             }
@@ -43,7 +47,7 @@ class CanvasSelectionActionMenuComposeUiTest {
 
         val viewport = composeRule.onNodeWithTag("selection-menu-viewport")
             .fetchSemanticsNode().boundsInRoot
-        listOf("剪切", "复制", "删除").forEach { label ->
+        listOf("剪切", "复制", "粘贴", "删除").forEach { label ->
             composeRule.onNodeWithText(label).assertIsEnabled()
             val item = composeRule.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
             assertTrue("$label exceeds right edge: $item vs $viewport", item.right <= viewport.right)
@@ -51,6 +55,26 @@ class CanvasSelectionActionMenuComposeUiTest {
             assertTrue("$label exceeds left edge: $item vs $viewport", item.left >= viewport.left)
             assertTrue("$label exceeds top edge: $item vs $viewport", item.top >= viewport.top)
         }
+        composeRule.onNodeWithText("粘贴").performClick()
+        composeRule.runOnIdle { assertTrue(pasteClicks == 1) }
+    }
+
+    @Test
+    fun selectionMenuDisablesPasteWithoutCandidate() {
+        composeRule.setContent {
+            Box(Modifier.size(width = 320.dp, height = 200.dp)) {
+                ConstrainedSelectionActionMenu(
+                    anchor = Offset.Zero,
+                    onCutSelection = {},
+                    onCopySelection = {},
+                    onPasteSelection = {},
+                    pasteEnabled = false,
+                    onDeleteSelection = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("粘贴").assertIsNotEnabled()
     }
 
     @Test
@@ -70,7 +94,8 @@ class CanvasSelectionActionMenuComposeUiTest {
 
     @Test
     fun pasteMenuIsAboveAnchorAndEnabledForSystemImage() {
-        val anchorY = 160f
+        // Anchor coordinates are physical pixels; keep enough room above it on xxhdpi devices.
+        val anchorY = 500f
         composeRule.setContent {
             Box(
                 Modifier

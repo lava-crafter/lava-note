@@ -155,6 +155,24 @@ class CanvasHistoryControllerTest {
         assertEquals(2L, (histories.getValue("other").undoStack.single() as HistoryAction.AddImageObject).imageObject.id)
     }
 
+    @Test fun `composite image transform undoes and redoes as one step`() {
+        val drawing = DrawingData()
+        val before = listOf(image(1), image(2))
+        val after = before.map { it.copy(xOnPage = it.xOnPage + 30f, rotationDegrees = 25f) }
+        val images = after.toMutableList()
+        val history = CanvasHistoryState()
+        val coordinator = CanvasHistoryCoordinator()
+        val controller = controller(drawing, images, history, coordinator)
+        controller.addUndoAction(
+            HistoryAction.Composite(listOf(HistoryAction.ReplaceImageObjects(before, after)))
+        )
+
+        assertTrue(controller.performUndo()?.imageObjectsChanged == true)
+        assertEquals(before, images)
+        assertTrue(controller.performRedo()?.imageObjectsChanged == true)
+        assertEquals(after, images)
+    }
+
     private fun controller(
         drawing: DrawingData,
         images: MutableList<ImageObjectData>,

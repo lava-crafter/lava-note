@@ -20,6 +20,7 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.math.MathWidget
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -29,11 +30,13 @@ internal data class HistoryMutationResult(
     val addedStrokes: List<Stroke> = emptyList(),
     val imageObjectsChanged: Boolean = false,
     val clearSelectedImage: Boolean = false,
+    val mathWidgetsChanged: Boolean = false,
 )
 
 internal class CanvasHistoryController(
     private val drawingData: DrawingData,
     private val imageObjects: MutableList<ImageObjectData>,
+    private val mathWidgets: MutableList<MathWidget> = mutableListOf(),
     historyStateProvider: (() -> CanvasHistoryState)? = null,
     private val currentBranchId: () -> String = { "default" },
     private val coordinator: CanvasHistoryCoordinator = CanvasHistoryCoordinator(),
@@ -118,6 +121,23 @@ internal class CanvasHistoryController(
                     replaceImageObject(action.before)
                     HistoryMutationResult(imageObjectsChanged = true)
                 }
+                is HistoryAction.ReplaceImageObjects -> {
+                    action.before.forEach(::replaceImageObject)
+                    HistoryMutationResult(imageObjectsChanged = true)
+                }
+                is HistoryAction.ReplaceMathWidgets -> {
+                    action.before.forEach(::replaceMathWidget)
+                    HistoryMutationResult(mathWidgetsChanged = true)
+                }
+                is HistoryAction.AddMathWidgets -> {
+                    mathWidgets.removeAll { current -> action.widgets.any { it.id == current.id } }
+                    HistoryMutationResult(mathWidgetsChanged = true)
+                }
+                is HistoryAction.RemoveMathWidgets -> {
+                    mathWidgets.addAll(action.widgets)
+                    HistoryMutationResult(mathWidgetsChanged = true)
+                }
+                is HistoryAction.Composite -> mergeMutations(action.actions.map(::undoNested))
             }
                 state.redoStack.add(action)
                 mutation
@@ -170,6 +190,23 @@ internal class CanvasHistoryController(
                     replaceImageObject(action.after)
                     HistoryMutationResult(imageObjectsChanged = true)
                 }
+                is HistoryAction.ReplaceImageObjects -> {
+                    action.after.forEach(::replaceImageObject)
+                    HistoryMutationResult(imageObjectsChanged = true)
+                }
+                is HistoryAction.ReplaceMathWidgets -> {
+                    action.after.forEach(::replaceMathWidget)
+                    HistoryMutationResult(mathWidgetsChanged = true)
+                }
+                is HistoryAction.AddMathWidgets -> {
+                    mathWidgets.addAll(action.widgets)
+                    HistoryMutationResult(mathWidgetsChanged = true)
+                }
+                is HistoryAction.RemoveMathWidgets -> {
+                    mathWidgets.removeAll { current -> action.widgets.any { it.id == current.id } }
+                    HistoryMutationResult(mathWidgetsChanged = true)
+                }
+                is HistoryAction.Composite -> mergeMutations(action.actions.map(::redoNested))
             }
                 appendUndo(action, state)
                 mutation
@@ -203,6 +240,11 @@ internal class CanvasHistoryController(
         is HistoryAction.AddImageObject -> imageObjects.any { it.id == action.imageObject.id }
         is HistoryAction.RemoveImageObjects -> action.imageObjects.none { removed -> imageObjects.any { it.id == removed.id } }
         is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.after.id }
+        is HistoryAction.ReplaceImageObjects -> action.after.all { after -> imageObjects.any { it.id == after.id } }
+        is HistoryAction.ReplaceMathWidgets -> action.after.all { after -> mathWidgets.any { it.id == after.id } }
+        is HistoryAction.AddMathWidgets -> action.widgets.all { added -> mathWidgets.any { it.id == added.id } }
+        is HistoryAction.RemoveMathWidgets -> action.widgets.none { removed -> mathWidgets.any { it.id == removed.id } }
+        is HistoryAction.Composite -> action.actions.all(::canUndo)
     }
 
     private fun canRedo(action: HistoryAction): Boolean = when (action) {
@@ -212,6 +254,11 @@ internal class CanvasHistoryController(
         is HistoryAction.AddImageObject -> imageObjects.none { it.id == action.imageObject.id }
         is HistoryAction.RemoveImageObjects -> action.imageObjects.any { removed -> imageObjects.any { it.id == removed.id } }
         is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.before.id }
+        is HistoryAction.ReplaceImageObjects -> action.before.all { before -> imageObjects.any { it.id == before.id } }
+        is HistoryAction.ReplaceMathWidgets -> action.before.all { before -> mathWidgets.any { it.id == before.id } }
+        is HistoryAction.AddMathWidgets -> action.widgets.none { added -> mathWidgets.any { it.id == added.id } }
+        is HistoryAction.RemoveMathWidgets -> action.widgets.any { removed -> mathWidgets.any { it.id == removed.id } }
+        is HistoryAction.Composite -> action.actions.all(::canRedo)
     }
 
     private fun replaceImageObject(updated: ImageObjectData) {
@@ -220,4 +267,56 @@ internal class CanvasHistoryController(
             imageObjects[index] = updated
         }
     }
+
+    private fun replaceMathWidget(updated: MathWidget) {
+        val index = mathWidgets.indexOfFirst { it.id == updated.id }
+        if (index != -1) mathWidgets[index] = updated
+    }
+
+    private fun undoNested(action: HistoryAction): HistoryMutationResult = when (action) {
+        is HistoryAction.AddStroke -> { removeStrokeById(action.stroke.id); HistoryMutationResult(listOf(action.stroke.id), listOf(action.stroke)) }
+        is HistoryAction.RemoveStrokes -> { drawingData.strokes.addAll(action.strokes); HistoryMutationResult(addedStrokes = action.strokes) }
+        is HistoryAction.ReplaceStrokes -> {
+            removeStrokesById(action.added)
+            drawingData.strokes.addAll(action.removed)
+            HistoryMutationResult(action.added.map(Stroke::id), action.added, action.removed)
+        }
+        is HistoryAction.ReplaceImageObject -> { replaceImageObject(action.before); HistoryMutationResult(imageObjectsChanged = true) }
+        is HistoryAction.ReplaceImageObjects -> { action.before.forEach(::replaceImageObject); HistoryMutationResult(imageObjectsChanged = true) }
+        is HistoryAction.ReplaceMathWidgets -> { action.before.forEach(::replaceMathWidget); HistoryMutationResult(mathWidgetsChanged = true) }
+        is HistoryAction.AddImageObject -> { imageObjects.removeAll { it.id == action.imageObject.id }; HistoryMutationResult(imageObjectsChanged = true) }
+        is HistoryAction.RemoveImageObjects -> { imageObjects.addAll(action.imageObjects); HistoryMutationResult(imageObjectsChanged = true) }
+        is HistoryAction.AddMathWidgets -> { mathWidgets.removeAll { current -> action.widgets.any { it.id == current.id } }; HistoryMutationResult(mathWidgetsChanged = true) }
+        is HistoryAction.RemoveMathWidgets -> { mathWidgets.addAll(action.widgets); HistoryMutationResult(mathWidgetsChanged = true) }
+        is HistoryAction.Composite -> mergeMutations(action.actions.map(::undoNested))
+        else -> error("Unsupported nested history action: $action")
+    }
+
+    private fun redoNested(action: HistoryAction): HistoryMutationResult = when (action) {
+        is HistoryAction.AddStroke -> { drawingData.strokes.add(action.stroke); HistoryMutationResult(addedStrokes = listOf(action.stroke)) }
+        is HistoryAction.RemoveStrokes -> { removeStrokesById(action.strokes); HistoryMutationResult(action.strokes.map(Stroke::id), action.strokes) }
+        is HistoryAction.ReplaceStrokes -> {
+            removeStrokesById(action.removed)
+            drawingData.strokes.addAll(action.added)
+            HistoryMutationResult(action.removed.map(Stroke::id), action.removed, action.added)
+        }
+        is HistoryAction.ReplaceImageObject -> { replaceImageObject(action.after); HistoryMutationResult(imageObjectsChanged = true) }
+        is HistoryAction.ReplaceImageObjects -> { action.after.forEach(::replaceImageObject); HistoryMutationResult(imageObjectsChanged = true) }
+        is HistoryAction.ReplaceMathWidgets -> { action.after.forEach(::replaceMathWidget); HistoryMutationResult(mathWidgetsChanged = true) }
+        is HistoryAction.AddImageObject -> { imageObjects.add(action.imageObject); HistoryMutationResult(imageObjectsChanged = true) }
+        is HistoryAction.RemoveImageObjects -> { imageObjects.removeAll { current -> action.imageObjects.any { it.id == current.id } }; HistoryMutationResult(imageObjectsChanged = true) }
+        is HistoryAction.AddMathWidgets -> { mathWidgets.addAll(action.widgets); HistoryMutationResult(mathWidgetsChanged = true) }
+        is HistoryAction.RemoveMathWidgets -> { mathWidgets.removeAll { current -> action.widgets.any { it.id == current.id } }; HistoryMutationResult(mathWidgetsChanged = true) }
+        is HistoryAction.Composite -> mergeMutations(action.actions.map(::redoNested))
+        else -> error("Unsupported nested history action: $action")
+    }
+
+    private fun mergeMutations(results: List<HistoryMutationResult>): HistoryMutationResult = HistoryMutationResult(
+        removedStrokeIds = results.flatMap(HistoryMutationResult::removedStrokeIds),
+        removedStrokes = results.flatMap(HistoryMutationResult::removedStrokes),
+        addedStrokes = results.flatMap(HistoryMutationResult::addedStrokes),
+        imageObjectsChanged = results.any(HistoryMutationResult::imageObjectsChanged),
+        clearSelectedImage = results.any(HistoryMutationResult::clearSelectedImage),
+        mathWidgetsChanged = results.any(HistoryMutationResult::mathWidgetsChanged),
+    )
 }

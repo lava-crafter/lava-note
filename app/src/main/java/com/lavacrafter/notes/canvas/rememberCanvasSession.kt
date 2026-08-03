@@ -102,6 +102,7 @@ internal fun rememberCanvasSession(
         noteId,
         documentState.drawingData,
         documentState.imageObjects,
+        documentState.mathWidgets,
         historyStateProvider,
         historyCoordinator,
         historyRuntimeId,
@@ -109,6 +110,7 @@ internal fun rememberCanvasSession(
         CanvasHistoryController(
             drawingData = documentState.drawingData,
             imageObjects = documentState.imageObjects,
+            mathWidgets = documentState.mathWidgets,
             historyStateProvider = { historyStateProvider(documentState.activeNoteBranchId) },
             currentBranchId = { documentState.activeNoteBranchId },
             coordinator = historyCoordinator,

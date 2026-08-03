@@ -8,6 +8,8 @@ import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.ImageBranchStore
+import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageMetadataStore
@@ -107,6 +109,10 @@ class DeviceTestFixture(
 
     fun pageCount(noteId: Long): Int = runBlocking {
         branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).size
+    }
+
+    fun imageObjects(noteId: Long): List<ImageObjectData> = runBlocking {
+        ImageBranchStore(fileStore, ProtoBuf).readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID)
     }
 
     fun seedWorkspace(

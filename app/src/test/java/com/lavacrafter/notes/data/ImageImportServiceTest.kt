@@ -88,7 +88,8 @@ class ImageImportServiceTest {
         assertEquals(15f, image.xOnPage, 0.001f)
         assertEquals(32.5f, image.yOnPage, 0.001f)
         assertTrue(File(fileStore.noteDir(noteId), image.sourcePath).isFile)
-        assertEquals(image, imageStore.readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID).single())
+        val persisted = imageStore.readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID)
+        assertEquals(image, persisted.single())
     }
 
     @Test

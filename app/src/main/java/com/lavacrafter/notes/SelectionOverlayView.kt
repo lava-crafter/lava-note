@@ -167,7 +167,12 @@ class SelectionOverlayView @JvmOverloads constructor(
         canvas.concat(transformMatrix)
 
         if (previewVisible) {
+            canvas.save()
+            selectionBounds?.let { bounds ->
+                canvas.concat(buildSelectionMatrix(bounds, selectionTransform))
+            }
             previewRenderer?.invoke(canvas)
+            canvas.restore()
         }
 
         if (lassoPoints.isNotEmpty()) {

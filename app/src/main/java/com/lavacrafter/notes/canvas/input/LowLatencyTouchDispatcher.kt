@@ -61,7 +61,10 @@ internal class LowLatencyTouchDispatcher(
         val toolType = if (toolCheckIndex != -1) event.getToolType(toolCheckIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
         val isStylusSource = event.isFromSource(InputDevice.SOURCE_STYLUS)
         val isStylusLikeTool = isStylusLikeToolType(toolType) || isStylusSource || isSamsungSpenLike(event)
-        val isTouchNavigationCandidate = environment.palmRejectionEnabled() && environment.selectedToolType() != ToolType.LASSO
+        // Fingers always navigate while the lasso tool is active. The selection overlay
+        // accepts stylus input only, so routing fingers here avoids creating a zero-length
+        // lasso on tap and keeps one/two-finger pan and zoom available.
+        val isTouchNavigationCandidate = environment.palmRejectionEnabled() || environment.selectedToolType() == ToolType.LASSO
 
         logInputClassification(
             event = event,

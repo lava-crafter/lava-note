@@ -9,6 +9,16 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.LavaNote"
         android:hardwareAccelerated="true">
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.clipboard-files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/clipboard_file_paths" />
+        </provider>
         
         <activity
             android:name="com.lavacrafter.notes.MainActivity"

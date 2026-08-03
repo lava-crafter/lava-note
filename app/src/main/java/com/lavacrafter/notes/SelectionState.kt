@@ -19,6 +19,7 @@ limitations under the License.
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.math.MathWidget
 
 enum class SelectionMode {
     NONE,
@@ -171,10 +172,31 @@ class SelectionController {
     }
 }
 
+data class CanvasElementSelection(
+    val strokeIds: Set<Int> = emptySet(),
+    val imageObjectIds: Set<Long> = emptySet(),
+    val mathWidgetIds: Set<Long> = emptySet(),
+) {
+    val isEmpty: Boolean get() = strokeIds.isEmpty() && imageObjectIds.isEmpty() && mathWidgetIds.isEmpty()
+    val size: Int get() = strokeIds.size + imageObjectIds.size + mathWidgetIds.size
+}
+
+data class CanvasElementClipboardPayload(
+    val strokes: List<StrokeData> = emptyList(),
+    /** Image x/y are document coordinates while stored in this payload. */
+    val images: List<ImageObjectData> = emptyList(),
+    val mathWidgets: List<MathWidget> = emptyList(),
+    val sourceBounds: SelectionBounds,
+    val copiedAtMillis: Long,
+)
+
 class StrokeSelectionState {
     val selectedStrokeIds = linkedSetOf<Int>()
+    val selectedImageObjectIds = linkedSetOf<Long>()
+    val selectedMathWidgetIds = linkedSetOf<Long>()
     var clipboardStrokeData: List<StrokeData> = emptyList()
     var clipboardImageObject: ImageObjectData? = null
+    var clipboardElements: CanvasElementClipboardPayload? = null
     var clipboardCopiedAtMillis: Long = 0L
 
     fun hasSelectedStrokes(): Boolean {
@@ -189,4 +211,24 @@ class StrokeSelectionState {
     fun clearSelectedStrokes() {
         selectedStrokeIds.clear()
     }
+
+    fun setElementSelection(selection: CanvasElementSelection) {
+        setSelectedStrokeIds(selection.strokeIds)
+        selectedImageObjectIds.clear()
+        selectedImageObjectIds.addAll(selection.imageObjectIds)
+        selectedMathWidgetIds.clear()
+        selectedMathWidgetIds.addAll(selection.mathWidgetIds)
+    }
+
+    fun clearElementSelection() {
+        selectedStrokeIds.clear()
+        selectedImageObjectIds.clear()
+        selectedMathWidgetIds.clear()
+    }
+
+    fun elementSelection(): CanvasElementSelection = CanvasElementSelection(
+        strokeIds = selectedStrokeIds.toSet(),
+        imageObjectIds = selectedImageObjectIds.toSet(),
+        mathWidgetIds = selectedMathWidgetIds.toSet(),
+    )
 }

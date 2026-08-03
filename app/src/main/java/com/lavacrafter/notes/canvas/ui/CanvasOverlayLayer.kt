@@ -221,6 +221,8 @@ internal fun BoxScope.CanvasOverlayLayer(
     onDismissPasteMenu: () -> Unit,
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
+    onPasteSelection: () -> Unit,
+    selectionPasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
     onSidebarVisibleChange: (Boolean) -> Unit,
     onPageSelected: (Int) -> Unit,
@@ -318,6 +320,8 @@ internal fun BoxScope.CanvasOverlayLayer(
             anchor = selectionMenuAnchor,
             onCutSelection = onCutSelection,
             onCopySelection = onCopySelection,
+            onPasteSelection = onPasteSelection,
+            pasteEnabled = selectionPasteEnabled,
             onDeleteSelection = onDeleteSelection,
         )
     }
@@ -439,6 +443,8 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
     anchor: Offset,
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
+    onPasteSelection: () -> Unit,
+    pasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -473,6 +479,7 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                 Row(modifier = Modifier.padding(horizontal = 4.dp)) {
                     TextButton(onClick = onCutSelection) { Text("剪切") }
                     TextButton(onClick = onCopySelection) { Text("复制") }
+                    TextButton(enabled = pasteEnabled, onClick = onPasteSelection) { Text("粘贴") }
                     TextButton(onClick = onDeleteSelection) { Text("删除") }
                 }
             }

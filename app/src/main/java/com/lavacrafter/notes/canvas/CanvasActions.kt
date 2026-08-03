@@ -92,6 +92,7 @@ internal fun rememberCanvasToolChangeActions(
     return remember(strokeSession, selectionUiController, setShapesModeEnabled, resetLassoState) {
         CanvasToolChangeActions(
             onToolChanged = { selectedToolType ->
+                strokeSession.resetInputRoutingState()
                 if (selectedToolType != ToolType.SHAPES) {
                     strokeSession.flushPendingShapeStrokes("tool-changed")
                 }

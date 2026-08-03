@@ -43,6 +43,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.input.LassoInputHandler
 import com.lavacrafter.notes.selectionMenuAnchorForBounds
@@ -129,10 +130,20 @@ internal class CanvasSelectionOverlayController(
             } else {
                 { canvas ->
                     selectedOverlayStrokes.forEach { stroke ->
-                        if (previewVisible) {
-                            StrokePreviewRenderer.drawStroke(canvas, stroke, alphaMultiplier = 0.85f)
-                        } else {
-                            StrokePreviewRenderer.drawSelectionShadow(canvas, stroke, displayScale)
+                        canvas.save()
+                        try {
+                            if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal) {
+                                currentPageLayoutProvider()?.pageRect(stroke.pageIndex)?.let { pageRect ->
+                                    canvas.translate(pageRect.left, pageRect.top)
+                                }
+                            }
+                            if (previewVisible) {
+                                StrokePreviewRenderer.drawStroke(canvas, stroke, alphaMultiplier = 0.85f)
+                            } else {
+                                StrokePreviewRenderer.drawSelectionShadow(canvas, stroke, displayScale)
+                            }
+                        } finally {
+                            canvas.restore()
                         }
                     }
                 }
@@ -169,24 +180,11 @@ internal class CanvasSelectionOverlayController(
     ) {
         val gestureStart = selectionController.gestureStart ?: return
         val selectedImageObjectId = selectedImageObjectIdProvider()
-        if (selectedImageObjectId != null) {
-            val startImage = imageTransformStartObjectProvider() ?: return
-            val imageTransform = computeSelectionTransform(gestureStart, movePoint)
-            val updatedImage = transformImageObject(
-                imageObject = startImage,
-                startBounds = gestureStart.bounds,
-                transform = imageTransform,
-                pageLayout = currentPageLayoutProvider(),
-            )
-            replaceImageObject(updatedImage)
-            selectionController.selectionBounds = imageObjectSelectionBounds(updatedImage, currentPageLayoutProvider())
-            selectionController.transform = SelectionTransform()
-            historyRedrawScheduler.requestRedraw("selection-mutated")
-        } else {
-            selectionController.transform = computeSelectionTransform(gestureStart, movePoint)
-        }
+        val elementTransform = computeSelectionTransform(gestureStart, movePoint)
+        selectionController.transform = elementTransform
+        selectionUiController.previewNonStrokeTransform(elementTransform, gestureStart.bounds)
         refreshSelectionOverlay(
-            previewVisible = selectedImageObjectId == null,
+            previewVisible = true,
             isLassoTool = selectedToolTypeProvider() == ToolType.LASSO,
         )
     }
@@ -334,6 +332,7 @@ internal class CanvasSelectionOverlayController(
                 targetPageSpec.widthPx,
                 targetPageSpec.bottomPx,
             ),
+            sourcePageRectForIndex = { pageIndex -> pageLayout?.pageRect(pageIndex) },
             selectionBoundsFromStrokeData = selectionBoundsFromStrokeDataProvider,
             selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
             buildStrokeFromData = buildStrokeFromData,

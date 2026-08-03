@@ -31,7 +31,6 @@ internal sealed interface PasteCandidate {
         override val copiedAtMillis: Long,
     ) : PasteCandidate
 
-    /** Payload integration is intentionally deferred to the application-clipboard issue. */
     data class AppElements(override val copiedAtMillis: Long) : PasteCandidate
 }
 
@@ -47,11 +46,12 @@ internal data class CanvasPasteMenuState(
     val pageHeightPx: Float,
     val centerXOnPage: Float,
     val centerYOnPage: Float,
-    val candidate: PasteCandidate.SystemImage?,
+    val candidate: PasteCandidate?,
 )
 
 internal class CanvasClipboardReader(
     context: Context,
+    private val onChanged: () -> Unit = {},
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) : ClipboardManager.OnPrimaryClipChangedListener {
     private val applicationContext = context.applicationContext
@@ -74,6 +74,7 @@ internal class CanvasClipboardReader(
 
     override fun onPrimaryClipChanged() {
         observedAtMillis = nowMillis()
+        onChanged()
     }
 
     fun currentSystemImage(): PasteCandidate.SystemImage? {
