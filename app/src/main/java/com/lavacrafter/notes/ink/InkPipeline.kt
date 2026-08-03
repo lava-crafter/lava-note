@@ -41,7 +41,7 @@ interface InkInputBackend {
     val name: String
     val displayName: String
 
-    fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long)
+    fun prepareInProgressView(view: InProgressStrokesView)
     fun createInkBrush(brush: Brush): InkBrush
 
     fun allocateStrokeId(): Int
@@ -108,9 +108,8 @@ class AndroidxInkBackend(private val strokeManager: StrokeManager) : InkInputBac
     override val name: String = "androidx"
     override val displayName: String = "AndroidX Ink"
 
-    override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) {
+    override fun prepareInProgressView(view: InProgressStrokesView) {
         view.setBackgroundColor(Color.TRANSPARENT)
-        view.handoffDebounceTimeMs = handoffDebounceTimeMs
     }
 
     override fun createInkBrush(brush: Brush): InkBrush {

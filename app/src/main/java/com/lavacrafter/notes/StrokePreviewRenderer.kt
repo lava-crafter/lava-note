@@ -20,8 +20,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import androidx.ink.geometry.outlinesToPath
-import com.lavacrafter.notes.manager.extractMeshFromInkStroke
-import com.lavacrafter.notes.manager.MeshGeom
 import com.lavacrafter.notes.manager.Stroke
 
 internal object StrokePreviewRenderer {
@@ -36,15 +34,6 @@ internal object StrokePreviewRenderer {
             alpha = (alpha * alphaMultiplier).toInt().coerceIn(0, 255)
             isAntiAlias = true
             style = Paint.Style.FILL
-        }
-
-        val geometry = stroke.geomData ?: extractMeshFromInkStroke(stroke.inkStroke).also { extractedGeometry ->
-            if (extractedGeometry.isNotEmpty()) {
-                stroke.geomData = extractedGeometry
-            }
-        }
-        if (!geometry.isNullOrEmpty() && drawGeometry(canvas, geometry, paint)) {
-            return
         }
 
         val shape = stroke.inkStroke.shape
@@ -105,32 +94,4 @@ internal object StrokePreviewRenderer {
         }
     }
 
-    private fun drawGeometry(canvas: Canvas, geometry: List<MeshGeom>, paint: Paint): Boolean {
-        var drewAnyMesh = false
-        geometry.forEach { mesh ->
-            if (mesh.vertices.size < 6 || mesh.indices.size < 3) {
-                return@forEach
-            }
-            try {
-                canvas.drawVertices(
-                    Canvas.VertexMode.TRIANGLES,
-                    mesh.vertices.size,
-                    mesh.vertices,
-                    0,
-                    null,
-                    0,
-                    null,
-                    0,
-                    mesh.indices,
-                    0,
-                    mesh.indices.size,
-                    paint
-                )
-                drewAnyMesh = true
-            } catch (t: Throwable) {
-                android.util.Log.w("StrokePreviewRenderer", "drawVertices failed for cached geometry", t)
-            }
-        }
-        return drewAnyMesh
-    }
 }

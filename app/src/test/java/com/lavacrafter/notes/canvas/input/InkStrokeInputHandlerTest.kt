@@ -78,7 +78,8 @@ class InkStrokeInputHandlerTest {
         assertEquals(77L, stored.pageId)
         assertEquals(StrokeCoordinateSpace.PageLocal, stored.coordinateSpace)
         assertEquals(9L, stored.startSceneGeneration)
-        assertEquals(listOf(5L), backend.preparedHandoffDebounceMs)
+        assertNotNull(state.activePredictionSession)
+        assertEquals(1, backend.prepareInProgressViewCalls)
     }
 
     @Test
@@ -342,11 +343,13 @@ class InkStrokeInputHandlerTest {
         }
 
         assertTrue(completionTracker.hasPendingAndroidxInkCompletion)
+        assertNotNull(state.activePredictionSession)
         handler.discardPendingAndroidxInkCompletion(inkView)
 
         assertEquals(listOf(backend.inkId), backend.cancelInkStrokeCalls)
         assertFalse(completionTracker.hasPendingAndroidxInkCompletion)
         assertNull(state.inProgressInkId)
+        assertNull(state.activePredictionSession)
     }
 
     private fun testHandler(
@@ -367,7 +370,6 @@ class InkStrokeInputHandlerTest {
             currentBrush = { Brush(type = ToolType.SHAPES, color = Color.BLACK, size = 8f) },
             currentStrokeUnitLengthCm = { 0.01f },
             displayRefreshRate = { 60f },
-            isSamsungSpenLike = { false },
             commitAndDrainFinishedSdkStrokes = commitAndDrain,
             onUpdateTouchNavigationTracking = { _: List<Offset> -> },
             onActivePointerIdChanged = { state.activePointerId = it },
@@ -435,13 +437,13 @@ class InkStrokeInputHandlerTest {
         override val name: String = "test"
         override val displayName: String = "Test"
         var startInkStrokeCalls = 0
-        val preparedHandoffDebounceMs = mutableListOf<Long>()
+        var prepareInProgressViewCalls = 0
         val finishInkStrokeCalls = mutableListOf<InProgressStrokeId>()
         val cancelInkStrokeCalls = mutableListOf<InProgressStrokeId>()
         var finishInkStrokeError: Throwable? = null
 
-        override fun prepareInProgressView(view: InProgressStrokesView, handoffDebounceTimeMs: Long) {
-            preparedHandoffDebounceMs += handoffDebounceTimeMs
+        override fun prepareInProgressView(view: InProgressStrokesView) {
+            prepareInProgressViewCalls += 1
         }
 
         override fun createInkBrush(brush: Brush): InkBrush = allocateWithoutConstructor(InkBrush::class.java)

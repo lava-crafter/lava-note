@@ -1,6 +1,5 @@
 package com.lavacrafter.notes.canvas.input
 
-import android.view.MotionEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -42,7 +41,6 @@ internal fun rememberCanvasStrokeSession(
     selectedShapeMode: ShapeToolMode,
     onRefreshInProgressOverlayVisibility: () -> Unit,
     displayRefreshRateProvider: () -> Float,
-    isSamsungSpenLike: (MotionEvent) -> Boolean,
     viewportProvider: () -> CanvasViewportTransform,
     onLowLatencyHostRender: () -> Unit,
     onHandoffStrokeAdded: (Stroke) -> Boolean,
@@ -104,7 +102,6 @@ internal fun rememberCanvasStrokeSession(
             selectedShapeModeProvider = { selectedShapeMode },
             onRefreshInProgressOverlayVisibility = onRefreshInProgressOverlayVisibility,
             displayRefreshRateProvider = displayRefreshRateProvider,
-            isSamsungSpenLike = isSamsungSpenLike,
             viewportProvider = viewportProvider,
             onLowLatencyHostRender = onLowLatencyHostRender,
             onHandoffStrokeAdded = onHandoffStrokeAdded,

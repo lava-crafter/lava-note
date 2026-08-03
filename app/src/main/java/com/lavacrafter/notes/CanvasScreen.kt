@@ -591,7 +591,6 @@ internal fun CanvasScreen(
         selectedShapeMode = selectedShapeMode,
         onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
         displayRefreshRateProvider = { resolveDisplayRefreshRate(context) },
-        isSamsungSpenLike = ::isSamsungSpenLike,
         viewportProvider = {
             CanvasViewportTransform(
                 scale = session.viewportController.currentCanvasScale(),
@@ -705,7 +704,6 @@ internal fun CanvasScreen(
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
     var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
 
-    val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
     val canvasInputOwnership = remember(noteId) { CanvasInputOwnership() }
     val canvasFastScrollInteraction = remember(noteId) { CanvasFastScrollInteraction() }
 
@@ -1374,7 +1372,6 @@ internal fun CanvasScreen(
             currentViewportWidthPxProvider = { maxWidth },
             currentViewportHeightPxProvider = { maxHeight },
             canvasConfigProvider = { canvasConfig },
-            displayRefreshRateProvider = { displayRefreshRate },
             currentBrushProvider = { currentBrushState.value },
             currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
             selectedToolTypeProvider = { selectedToolTypeState.value },

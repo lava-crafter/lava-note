@@ -211,7 +211,7 @@ internal class FinishedStrokeHandoffOverlayView @JvmOverloads constructor(
             if (pageRect != null) {
                 canvas.clipRect(StrokeSpaceHelper.pageBoundsInStrokeSpace(stroke.coordinateSpace, pageRect))
             }
-            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenMatrix, 0f)
+            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenMatrix)
             logHandoffStrokeDraw(stroke, pageRect, bounds, strokeScreenBounds, visibleRect)
             return true
         } catch (e: RuntimeException) {

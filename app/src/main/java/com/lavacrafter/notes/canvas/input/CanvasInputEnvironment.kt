@@ -10,7 +10,6 @@ import com.lavacrafter.notes.model.ToolType
 internal data class CanvasInputEnvironment(
     val viewportTransformProvider: () -> CanvasViewportTransform,
     val pageGeometryResolver: PageGeometryResolver,
-    val displayRefreshRate: () -> Float,
     val currentStrokeUnitLengthCm: () -> Float,
     val selectedToolType: () -> ToolType,
     val palmRejectionEnabled: () -> Boolean,

@@ -799,7 +799,7 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
             }
             // Canvas is already transformed; this tells Ink the real screen scale for sampling.
             // textureAnimationProgress=0f means no animation
-            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenMatrix, 0f)
+            strokeRenderer.draw(canvas, stroke.inkStroke, strokeToScreenMatrix)
             logStrokeDraw(
                 drawStage = drawStage,
                 stroke = stroke,

@@ -60,10 +60,10 @@ internal class CanvasBrushState {
     }
 
     fun restore(snapshot: BrushSettingsSnapshot) {
-        selectedPenPresetId = BrushPresetId.entries.firstOrNull { it.name == snapshot.selectedPenPresetId }
-            ?: BrushPresetId.PEN_1
-        selectedHighlighterPresetId = BrushPresetId.entries.firstOrNull { it.name == snapshot.selectedHighlighterPresetId }
-            ?: BrushPresetId.HIGHLIGHTER_1
+        // Preset IDs remain persisted for backwards compatibility, but the UI now exposes
+        // one pressure pen and one highlighter.
+        selectedPenPresetId = BrushPresetId.PEN_1
+        selectedHighlighterPresetId = BrushPresetId.HIGHLIGHTER_1
         penPreset1.restore(snapshot.pen1)
         penPreset2.restore(snapshot.pen2)
         pencilPreset.restore(snapshot.pencil)

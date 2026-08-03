@@ -100,7 +100,6 @@ class CanvasInputEnvironmentTest {
                 currentScaleProvider = { scale },
                 currentBrushProvider = { brush },
             ),
-            displayRefreshRate = { 120f },
             currentStrokeUnitLengthCm = { 0.1f },
             selectedToolType = { ToolType.PEN },
             palmRejectionEnabled = { false },
