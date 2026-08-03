@@ -8,12 +8,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import android.net.Uri
+import com.lavacrafter.notes.canvas.clipboard.CanvasPasteMenuState
+import com.lavacrafter.notes.canvas.clipboard.PasteCandidate
 
 class CanvasSelectionActionMenuComposeUiTest {
     @get:Rule
@@ -48,4 +52,61 @@ class CanvasSelectionActionMenuComposeUiTest {
             assertTrue("$label exceeds top edge: $item vs $viewport", item.top >= viewport.top)
         }
     }
+
+    @Test
+    fun pasteMenuShowsDisabledActionWithoutCandidate() {
+        composeRule.setContent {
+            Box(Modifier.size(width = 320.dp, height = 200.dp)) {
+                CanvasPasteContextMenu(
+                    state = pasteMenuState(candidate = null),
+                    onPaste = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("粘贴").assertIsNotEnabled()
+    }
+
+    @Test
+    fun pasteMenuIsAboveAnchorAndEnabledForSystemImage() {
+        val anchorY = 160f
+        composeRule.setContent {
+            Box(
+                Modifier
+                    .size(width = 320.dp, height = 200.dp)
+                    .testTag("paste-menu-viewport"),
+            ) {
+                CanvasPasteContextMenu(
+                    state = pasteMenuState(
+                        anchor = Offset(160f, anchorY),
+                        candidate = PasteCandidate.SystemImage(Uri.parse("content://test/image"), 1L),
+                    ),
+                    onPaste = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("粘贴").assertIsEnabled()
+        val bounds = composeRule.onNodeWithText("粘贴").fetchSemanticsNode().boundsInRoot
+        val viewport = composeRule.onNodeWithTag("paste-menu-viewport").fetchSemanticsNode().boundsInRoot
+        assertTrue("menu must be above anchor: $bounds", bounds.bottom < viewport.top + anchorY)
+    }
+
+    private fun pasteMenuState(
+        anchor: Offset = Offset(160f, 120f),
+        candidate: PasteCandidate.SystemImage?,
+    ) = CanvasPasteMenuState(
+        anchorScreen = anchor,
+        anchorDocument = Offset.Zero,
+        pageIndex = 0,
+        pageId = 1L,
+        pageWidthPx = 100f,
+        pageHeightPx = 100f,
+        centerXOnPage = 50f,
+        centerYOnPage = 50f,
+        candidate = candidate,
+    )
 }

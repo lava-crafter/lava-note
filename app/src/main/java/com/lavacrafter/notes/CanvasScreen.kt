@@ -67,6 +67,8 @@ import com.lavacrafter.notes.canvas.CanvasImportExportUiState
 import com.lavacrafter.notes.canvas.rememberCanvasImportExportLaunchActions
 import com.lavacrafter.notes.canvas.rememberCanvasToolChangeActions
 import com.lavacrafter.notes.canvas.input.CanvasRouteInputEnvironmentFactory
+import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardReader
+import com.lavacrafter.notes.canvas.clipboard.CanvasPasteMenuState
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.input.currentStrokeUnitLengthCm
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
@@ -182,6 +184,12 @@ internal fun CanvasScreen(
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val clipboardReader = remember(context) { CanvasClipboardReader(context) }
+    var pasteMenuState by remember(noteId) { mutableStateOf<CanvasPasteMenuState?>(null) }
+    DisposableEffect(clipboardReader) {
+        clipboardReader.start()
+        onDispose { clipboardReader.stop() }
+    }
     val activity = context as? ComponentActivity
     // Use lifecycleScope for operations that should be cancelled when the screen is destroyed.
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
@@ -963,6 +971,9 @@ internal fun CanvasScreen(
     )
 
     val pageLayout = viewportController.currentPageLayout()
+    LaunchedEffect(viewportScale, offsetX, offsetY, pageLayout?.renderSignature, activeBranchId) {
+        pasteMenuState = null
+    }
     val canvasDimensions = pageLayout?.let {
         android.util.Size(it.documentWidthPx.roundToInt(), it.documentHeightPx.roundToInt())
     } ?: if (savedCanvasWidth != null && savedCanvasHeight != null) {
@@ -1456,6 +1467,43 @@ internal fun CanvasScreen(
             onRealtimeInkInputActivity = ::markRealtimeInputActive,
         )
 
+        val canvasLongPressDetector = remember(context, noteId, pageLayout, viewportTransform) {
+            GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean =
+                    e.pointerCount == 1 && e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+
+                override fun onLongPress(e: MotionEvent) {
+                    if (e.pointerCount != 1 || e.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER) return
+                    if (selectionController.mode == SelectionMode.TRANSFORMING) return
+                    val layout = pageLayout ?: return
+                    val documentPoint = viewportTransform.screenToDocument(Offset(e.x, e.y))
+                    val pageSpec = layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y) ?: return
+                    val pageRect = layout.pageRect(pageSpec)
+                    if (selectionController.mode == SelectionMode.LASSOING) {
+                        selectionUiController.clearSelectionUi()
+                        resetLassoState()
+                    }
+                    selectionMenuVisible = false
+                    pasteMenuState = CanvasPasteMenuState(
+                        anchorScreen = Offset(e.x, e.y),
+                        anchorDocument = documentPoint,
+                        pageIndex = pageSpec.index,
+                        pageId = pageSpec.pageId,
+                        pageWidthPx = pageSpec.widthPx,
+                        pageHeightPx = pageSpec.heightPx,
+                        centerXOnPage = documentPoint.x - pageRect.left,
+                        centerYOnPage = documentPoint.y - pageRect.top,
+                        candidate = clipboardReader.currentSystemImage(),
+                    )
+                }
+            })
+        }
+
+        fun dispatchCanvasLongPressEvent(event: MotionEvent) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) pasteMenuState = null
+            canvasLongPressDetector.onTouchEvent(event)
+        }
+
     CanvasRouteSlots(
         modifier = Modifier
             .fillMaxSize()
@@ -1531,6 +1579,7 @@ internal fun CanvasScreen(
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inProgressViewRef.value = it },
                     onLowLatencyTouchEvent = { inkView, rawEvent ->
+                        dispatchCanvasLongPressEvent(rawEvent)
                         if (documentMutationBlocked) {
                             if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
                                 Log.d("CanvasInput", "route=document-blocked note=$noteId loading=$noteLoading pdfImport=${pdfImport.inFlight}")
@@ -1694,15 +1743,10 @@ internal fun CanvasScreen(
                     onDrainFinishedInkCleanupQueue = ::drainFinishedInkCleanupQueue,
                     onLowLatencyHostRender = { lowLatencyHostRef.value?.render() },
                     selectionOverlayLongPressDetectorFactory = { ctx ->
-                        GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
-                            override fun onDown(e: MotionEvent): Boolean = true
-
-                            override fun onLongPress(e: MotionEvent) {
-                                selectionOverlayController.handleLongPressPaste(e.x, e.y)
-                            }
-                        })
+                        null
                     },
                     onSelectionOverlayTouchEvent = { event ->
+                        dispatchCanvasLongPressEvent(event)
                         selectionOverlayController.handleTouchEvent(
                             CanvasSelectionOverlayTouchInput(
                                 event = event,
@@ -1753,6 +1797,41 @@ internal fun CanvasScreen(
                     pageDefaults = pageDefaultsState.defaults,
                     noteContentFileStore = noteContentFileStore,
                 ),
+                pasteMenuState = pasteMenuState,
+                onPasteFromContextMenu = {
+                    val request = pasteMenuState ?: return@CanvasOverlayLayer
+                    val candidate = request.candidate ?: return@CanvasOverlayLayer
+                    pasteMenuState = null
+                    if (pdfImport.inFlight || imageImport.inFlight) {
+                        Toast.makeText(context, "导入仍在进行中", Toast.LENGTH_SHORT).show()
+                        return@CanvasOverlayLayer
+                    }
+                    imageImportController.importImage(
+                        sourceUri = candidate.uri,
+                        pageIndex = request.pageIndex,
+                        pageWidthPx = request.pageWidthPx,
+                        pageHeightPx = request.pageHeightPx,
+                        pageId = request.pageId,
+                        centerXOnPage = request.centerXOnPage,
+                        centerYOnPage = request.centerYOnPage,
+                        assetPolicy = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP,
+                        onStarted = {
+                            imageImport.inFlight = true
+                            imageImport.errorMessage = null
+                        },
+                        onImported = { imageObject ->
+                            com.lavacrafter.notes.canvas.activateImportedImageInteraction(
+                                imageObject = imageObject,
+                                selectTool = { selectedToolType = it },
+                                selectImageObject = { selectionUiController.selectImageObject(it, showMenu = true) },
+                            )
+                            Toast.makeText(context, "图片已粘贴", Toast.LENGTH_SHORT).show()
+                        },
+                        onError = { errorMessage -> imageImport.errorMessage = errorMessage },
+                        onFinished = { imageImport.inFlight = false },
+                    )
+                },
+                onDismissPasteMenu = { pasteMenuState = null },
                 onCutSelection = {
                     selectionUiController.copySelection(
                         selectedImageObjectId = selectedImageObjectId,

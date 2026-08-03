@@ -77,6 +77,7 @@ internal class SelectionSessionController(
         if (selectedImageObject != null) {
             strokeSelectionState.clipboardImageObject = selectedImageObject.copy()
             strokeSelectionState.clipboardStrokeData = emptyList()
+            strokeSelectionState.clipboardCopiedAtMillis = System.currentTimeMillis()
             return true
         }
         val selectedStrokes = selectedStrokesSnapshot()
@@ -85,12 +86,14 @@ internal class SelectionSessionController(
         }
         strokeSelectionState.clipboardStrokeData = selectedStrokes.map(toStrokeData)
         strokeSelectionState.clipboardImageObject = null
+        strokeSelectionState.clipboardCopiedAtMillis = System.currentTimeMillis()
         return true
     }
 
     fun clearClipboard() {
         strokeSelectionState.clipboardStrokeData = emptyList()
         strokeSelectionState.clipboardImageObject = null
+        strokeSelectionState.clipboardCopiedAtMillis = 0L
     }
 
     fun pasteSelectionAt(

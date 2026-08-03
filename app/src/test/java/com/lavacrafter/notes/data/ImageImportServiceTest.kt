@@ -2,6 +2,7 @@ package com.lavacrafter.notes.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import java.io.File
@@ -107,6 +108,41 @@ class ImageImportServiceTest {
 
         assertEquals(null, result)
         assertFalse(fileStore.imageAssetsDir(noteId).exists())
+    }
+
+    @Test
+    fun clipboardImportWritesWebpAndCentersAtRequestedPointWithPageClamping() = runBlocking {
+        val source = File(sourceRoot, "clipboard.png")
+        createPng(source, width = 200, height = 100)
+        val page = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single()
+
+        val result = requireNotNull(service.import(
+            noteId = noteId,
+            branchId = DEFAULT_NOTE_BRANCH_ID,
+            sourceUri = Uri.fromFile(source),
+            pageIndex = 0,
+            pageWidthPx = 100f,
+            pageHeightPx = 100f,
+            pageId = page.pageId,
+            centerXOnPage = 95f,
+            centerYOnPage = 10f,
+            assetPolicy = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP,
+        ))
+
+        assertTrue(result.sourcePath.endsWith(".webp"))
+        assertEquals(30f, result.imageObject.xOnPage, 0.001f)
+        assertEquals(0f, result.imageObject.yOnPage, 0.001f)
+        assertEquals(200, result.imageObject.intrinsicWidth)
+        assertEquals(100, result.imageObject.intrinsicHeight)
+        val stored = File(fileStore.noteDir(noteId), result.sourcePath)
+        assertTrue(stored.isFile)
+        val decoded = requireNotNull(BitmapFactory.decodeFile(stored.absolutePath))
+        try {
+            assertEquals(Color.BLUE, decoded.getPixel(0, 0))
+        } finally {
+            decoded.recycle()
+        }
+        assertFalse(fileStore.imageAssetsDir(noteId).listFiles().orEmpty().any { it.name.endsWith(".tmp") })
     }
 
     private fun createPng(file: File, width: Int, height: Int) {

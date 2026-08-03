@@ -175,6 +175,7 @@ class StrokeSelectionState {
     val selectedStrokeIds = linkedSetOf<Int>()
     var clipboardStrokeData: List<StrokeData> = emptyList()
     var clipboardImageObject: ImageObjectData? = null
+    var clipboardCopiedAtMillis: Long = 0L
 
     fun hasSelectedStrokes(): Boolean {
         return selectedStrokeIds.isNotEmpty()
