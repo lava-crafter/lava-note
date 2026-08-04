@@ -3,7 +3,6 @@ package com.lavacrafter.notes
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
-import android.os.Trace
 import androidx.ink.authoring.InProgressStrokesView
 
 internal class LowLatencyInProgressStrokesHost(context: Context) : android.widget.FrameLayout(context) {
@@ -28,22 +27,13 @@ internal class LowLatencyInProgressStrokesHost(context: Context) : android.widge
     fun setClipRect(value: Rect?) {
         if (lastClipRect != value) {
             lastClipRect = value?.let { Rect(it) }
-            requestHandoff("clip")
+            inProgressView.postInvalidateOnAnimation()
+            postInvalidateOnAnimation()
         }
     }
 
     fun render() {
-        requestHandoff("render")
         inProgressView.postInvalidateOnAnimation()
         postInvalidateOnAnimation()
-    }
-
-    private fun requestHandoff(reason: String) {
-        Trace.beginSection("Ink.requestHandoff:$reason")
-        try {
-            inProgressView.requestHandoff()
-        } finally {
-            Trace.endSection()
-        }
     }
 }

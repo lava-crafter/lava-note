@@ -133,7 +133,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     indicatorColor = when (selectedPenPresetId) {
                         BrushPresetId.PEN_1 -> penPreset1.effectiveColor
                         BrushPresetId.PEN_2 -> penPreset2.effectiveColor
-                        BrushPresetId.PENCIL -> pencilPreset.effectiveColor
+                        BrushPresetId.PENCIL -> penPreset1.effectiveColor
                         BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> penPreset1.effectiveColor
                     },
                 ) {
@@ -165,7 +165,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     onDismissMenu = { onActiveMenuToolChange(null) },
                     indicatorColor = when (selectedHighlighterPresetId) {
                         BrushPresetId.HIGHLIGHTER_1 -> highlighterPreset1.effectiveColor
-                        BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset2.effectiveColor
+                        BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset1.effectiveColor
                         BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> highlighterPreset1.effectiveColor
                     },
                 ) {

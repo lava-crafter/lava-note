@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.manager
 
 import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.PenMode
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -8,6 +9,39 @@ import org.junit.Test
 
 class StrokeManagerPostStrokeCorrectionTest {
     private val pen = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f)
+
+    @Test
+    fun allLegacyPenModesUseThePublicPressurePenFamily() {
+        PenMode.entries.forEach { penMode ->
+            val brush = pen.copy(penMode = penMode)
+
+            assertEquals(InkBrushFamilyKind.PRESSURE_PEN, inkBrushFamilyKind(brush))
+        }
+    }
+
+    @Test
+    fun legacyPenModeStorageCodesStillRoundTrip() {
+        PenMode.entries.forEach { penMode ->
+            assertEquals(penMode, PenMode.fromStorageValue(penMode.storageValue))
+        }
+        assertEquals(PenMode.FOUNTAIN_PEN, PenMode.fromStorageValue(-1))
+    }
+
+    @Test
+    fun pointPersistenceRetainsPressureWithoutDecimalQuantization() {
+        val point = StrokePoint(
+            x = 10.123f,
+            y = 20.987f,
+            pressure = 0.2537f,
+            elapsedTimeMillis = 12L,
+        )
+
+        val persisted = pointDataFromStrokePoint(point)
+
+        assertEquals(point.pressure, persisted.p, 0f)
+        assertEquals(10.12f, persisted.x, 0.001f)
+        assertEquals(20.99f, persisted.y, 0.001f)
+    }
 
     @Test
     fun disabledCorrectionPreservesRawSampleExceptForPressureClamping() {

@@ -224,6 +224,8 @@ internal fun CanvasScreen(
     )
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
+    val strokePredictionEnabled by appPreferences.strokePredictionEnabled.collectAsState(initial = true)
+    val latestStrokePredictionEnabled = rememberUpdatedState(strokePredictionEnabled)
     val rememberedCanvasUiState = rememberCanvasUiState(
         noteId = noteId,
         initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
@@ -623,8 +625,7 @@ internal fun CanvasScreen(
         pageLayoutProvider = { session.viewportController.currentPageLayout() },
         selectedShapeMode = selectedShapeMode,
         onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
-        displayRefreshRateProvider = { resolveDisplayRefreshRate(context) },
-        isSamsungSpenLike = ::isSamsungSpenLike,
+        strokePredictionEnabledProvider = { latestStrokePredictionEnabled.value },
         viewportProvider = {
             CanvasViewportTransform(
                 scale = session.viewportController.currentCanvasScale(),
@@ -738,7 +739,6 @@ internal fun CanvasScreen(
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
     var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
 
-    val displayRefreshRate = remember(context) { resolveDisplayRefreshRate(context) }
     val canvasInputOwnership = remember(noteId) { CanvasInputOwnership() }
     val canvasFastScrollInteraction = remember(noteId) { CanvasFastScrollInteraction() }
 
@@ -1347,7 +1347,6 @@ internal fun CanvasScreen(
             currentViewportWidthPxProvider = { maxWidth },
             currentViewportHeightPxProvider = { maxHeight },
             canvasConfigProvider = { canvasConfig },
-            displayRefreshRateProvider = { displayRefreshRate },
             currentBrushProvider = { currentBrushState.value },
             currentStrokeUnitLengthCmProvider = { currentStrokeUnitLengthCm(context, currentCanvasScale()) },
             selectedToolTypeProvider = { selectedToolTypeState.value },

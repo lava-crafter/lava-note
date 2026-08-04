@@ -60,15 +60,30 @@ internal class CanvasBrushState {
     }
 
     fun restore(snapshot: BrushSettingsSnapshot) {
-        selectedPenPresetId = BrushPresetId.entries.firstOrNull { it.name == snapshot.selectedPenPresetId }
-            ?: BrushPresetId.PEN_1
-        selectedHighlighterPresetId = BrushPresetId.entries.firstOrNull { it.name == snapshot.selectedHighlighterPresetId }
-            ?: BrushPresetId.HIGHLIGHTER_1
         penPreset1.restore(snapshot.pen1)
         penPreset2.restore(snapshot.pen2)
         pencilPreset.restore(snapshot.pencil)
         highlighterPreset1.restore(snapshot.highlighter1)
         highlighterPreset2.restore(snapshot.highlighter2)
+
+        // Preset IDs remain persisted for backwards compatibility, but the UI now exposes
+        // one pressure pen and one highlighter. Move a legacy active preset's effective
+        // settings into the visible preset before canonicalizing the selected IDs.
+        when (snapshot.selectedPenPresetId.toBrushPresetId()) {
+            BrushPresetId.PEN_2 -> penPreset1.restore(penPreset2.snapshot())
+            BrushPresetId.PENCIL -> penPreset1.restore(pencilPreset.snapshot().copy(alpha = 1f))
+            else -> Unit
+        }
+        when (snapshot.selectedHighlighterPresetId.toBrushPresetId()) {
+            BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset1.restore(highlighterPreset2.snapshot())
+            else -> Unit
+        }
+        selectedPenPresetId = BrushPresetId.PEN_1
+        selectedHighlighterPresetId = BrushPresetId.HIGHLIGHTER_1
+    }
+
+    private fun String.toBrushPresetId(): BrushPresetId? {
+        return BrushPresetId.entries.firstOrNull { it.name == this }
     }
 }
 

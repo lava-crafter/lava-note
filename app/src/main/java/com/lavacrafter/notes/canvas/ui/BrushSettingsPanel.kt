@@ -144,21 +144,19 @@ internal fun BrushSettingsPanel(
     val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(320.dp)
     val useStackedLayout = panelMaxWidth < 420.dp
     val presets = when (toolType) {
-        ToolType.PEN -> listOf(penPreset1, penPreset2, pencilPreset)
-        ToolType.HIGHLIGHTER -> listOf(highlighterPreset1, highlighterPreset2)
+        ToolType.PEN -> listOf(penPreset1)
+        ToolType.HIGHLIGHTER -> listOf(highlighterPreset1)
         ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> emptyList()
     }
     val selectedPreset = when (toolType) {
         ToolType.PEN -> when (selectedPenPresetId) {
             BrushPresetId.PEN_1 -> penPreset1
             BrushPresetId.PEN_2 -> penPreset2
-            BrushPresetId.PENCIL -> pencilPreset
-            BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> penPreset1
+            BrushPresetId.PENCIL, BrushPresetId.HIGHLIGHTER_1, BrushPresetId.HIGHLIGHTER_2 -> penPreset1
         }
         ToolType.HIGHLIGHTER -> when (selectedHighlighterPresetId) {
             BrushPresetId.HIGHLIGHTER_1 -> highlighterPreset1
-            BrushPresetId.HIGHLIGHTER_2 -> highlighterPreset2
-            BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> highlighterPreset1
+            BrushPresetId.HIGHLIGHTER_2, BrushPresetId.PEN_1, BrushPresetId.PEN_2, BrushPresetId.PENCIL -> highlighterPreset1
         }
         ToolType.ERASER, ToolType.LASSO, ToolType.SHAPES -> penPreset1
     }

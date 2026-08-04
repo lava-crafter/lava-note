@@ -20,9 +20,8 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import androidx.ink.geometry.outlinesToPath
-import com.lavacrafter.notes.manager.extractMeshFromInkStroke
-import com.lavacrafter.notes.manager.MeshGeom
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokePoint
 
 internal object StrokePreviewRenderer {
     fun drawStroke(
@@ -31,38 +30,44 @@ internal object StrokePreviewRenderer {
         alphaMultiplier: Float = 1f,
         colorOverride: Int? = null,
     ) {
+        val shape = stroke.inkStroke.shape
+        drawOutlineOrPointFallback(
+            points = stroke.points,
+            color = colorOverride ?: stroke.brush.color,
+            alphaMultiplier = alphaMultiplier,
+            strokeWidth = stroke.brush.size,
+            renderGroupCount = shape::getRenderGroupCount,
+            outlinePathForGroup = shape::outlinesToPath,
+            drawPath = canvas::drawPath,
+        )
+    }
+
+    internal fun drawOutlineOrPointFallback(
+        points: List<StrokePoint>,
+        color: Int,
+        alphaMultiplier: Float,
+        strokeWidth: Float,
+        renderGroupCount: () -> Int,
+        outlinePathForGroup: (Int) -> Path,
+        drawPath: (Path, Paint) -> Unit,
+    ): Boolean {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colorOverride ?: stroke.brush.color
-            alpha = (alpha * alphaMultiplier).toInt().coerceIn(0, 255)
+            this.color = color
+            alpha = (android.graphics.Color.alpha(color) * alphaMultiplier).toInt().coerceIn(0, 255)
             isAntiAlias = true
             style = Paint.Style.FILL
         }
 
-        val geometry = stroke.geomData ?: extractMeshFromInkStroke(stroke.inkStroke).also { extractedGeometry ->
-            if (extractedGeometry.isNotEmpty()) {
-                stroke.geomData = extractedGeometry
-            }
+        val groupCount = runCatching(renderGroupCount).getOrElse { error ->
+            android.util.Log.w("StrokePreviewRenderer", "getRenderGroupCount failed", error)
+            0
         }
-        // drawVertices is not reliable on a hardware-accelerated View canvas. In
-        // particular it can return normally while producing no pixels, which made
-        // selected strokes disappear as soon as the history layer hid them for a
-        // lasso transform. Prefer the Ink outline path on hardware canvases and
-        // retain the cached mesh fast path for software/bitmap rendering.
-        if (shouldDrawCachedMesh(canvas.isHardwareAccelerated) &&
-            !geometry.isNullOrEmpty() &&
-            drawGeometry(canvas, geometry, paint)
-        ) {
-            return
-        }
-
-        val shape = stroke.inkStroke.shape
-        val renderGroupCount = shape.getRenderGroupCount()
         var drewFromOutlines = false
-        for (groupIndex in 0 until renderGroupCount) {
+        for (groupIndex in 0 until groupCount) {
             try {
-                val path = shape.outlinesToPath(groupIndex)
+                val path = outlinePathForGroup(groupIndex)
                 if (!path.isEmpty) {
-                    canvas.drawPath(path, paint)
+                    drawPath(path, paint)
                     drewFromOutlines = true
                 }
             } catch (t: Throwable) {
@@ -70,12 +75,11 @@ internal object StrokePreviewRenderer {
             }
         }
         if (drewFromOutlines) {
-            return
+            return true
         }
 
-        val points = stroke.points
         if (points.isEmpty()) {
-            return
+            return false
         }
 
         val path = Path()
@@ -86,15 +90,16 @@ internal object StrokePreviewRenderer {
         }
 
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colorOverride ?: stroke.brush.color
-            alpha = (alpha * alphaMultiplier).toInt().coerceIn(0, 255)
+            this.color = color
+            alpha = (android.graphics.Color.alpha(color) * alphaMultiplier).toInt().coerceIn(0, 255)
             isAntiAlias = true
             style = Paint.Style.STROKE
-            strokeWidth = stroke.brush.size
+            this.strokeWidth = strokeWidth
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        canvas.drawPath(path, strokePaint)
+        drawPath(path, strokePaint)
+        return false
     }
 
     internal fun shouldDrawCachedMesh(isHardwareAccelerated: Boolean): Boolean = !isHardwareAccelerated
@@ -115,32 +120,4 @@ internal object StrokePreviewRenderer {
         }
     }
 
-    private fun drawGeometry(canvas: Canvas, geometry: List<MeshGeom>, paint: Paint): Boolean {
-        var drewAnyMesh = false
-        geometry.forEach { mesh ->
-            if (mesh.vertices.size < 6 || mesh.indices.size < 3) {
-                return@forEach
-            }
-            try {
-                canvas.drawVertices(
-                    Canvas.VertexMode.TRIANGLES,
-                    mesh.vertices.size,
-                    mesh.vertices,
-                    0,
-                    null,
-                    0,
-                    null,
-                    0,
-                    mesh.indices,
-                    0,
-                    mesh.indices.size,
-                    paint
-                )
-                drewAnyMesh = true
-            } catch (t: Throwable) {
-                android.util.Log.w("StrokePreviewRenderer", "drawVertices failed for cached geometry", t)
-            }
-        }
-        return drewAnyMesh
-    }
 }

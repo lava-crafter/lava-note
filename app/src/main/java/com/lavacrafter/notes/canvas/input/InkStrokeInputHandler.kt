@@ -35,6 +35,8 @@ import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.manager.StrokePredictionSession
+import com.lavacrafter.notes.manager.MotionEventPredictorFactory
+import com.lavacrafter.notes.manager.defaultMotionEventPredictorFactory
 import com.lavacrafter.notes.manager.resolveStrokePredictionProfile
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
@@ -65,10 +67,9 @@ internal class InkStrokeInputHandler(
     private val currentBranchId: () -> String,
     private val currentSceneGeneration: () -> Long,
     private val state: CanvasUiState,
+    private val strokePredictionEnabledProvider: () -> Boolean,
     private val currentBrush: () -> Brush,
     private val currentStrokeUnitLengthCm: () -> Float,
-    private val displayRefreshRate: () -> Float,
-    private val isSamsungSpenLike: (MotionEvent) -> Boolean,
     private val commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int,
     private val onUpdateTouchNavigationTracking: (List<Offset>) -> Unit,
     private val onActivePointerIdChanged: (Int) -> Unit,
@@ -92,6 +93,8 @@ internal class InkStrokeInputHandler(
     private val completionTracker: AndroidxInkCompletionTracker,
     private val callbackDispatcher: InkStrokeInputCallbackDispatcher = MainThreadInkStrokeInputCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
+    private val predictorFactory: MotionEventPredictorFactory = defaultMotionEventPredictorFactory,
+    private val recyclePredictedEvent: (MotionEvent) -> Unit = MotionEvent::recycle,
 ) {
     private data class InputSampleDiagnostics(
         val eventTimeMs: Long,
@@ -278,6 +281,12 @@ internal class InkStrokeInputHandler(
         eventToDocumentMatrix: Matrix,
         isStylusLikeTool: Boolean,
     ): Boolean {
+        if (event.actionMasked != MotionEvent.ACTION_DOWN &&
+            event.actionMasked != MotionEvent.ACTION_POINTER_DOWN
+        ) {
+            state.activePredictionSession?.record(event)
+        }
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (state.inProgressInkId == null) {
@@ -290,9 +299,7 @@ internal class InkStrokeInputHandler(
                     val strokeUnitLengthCm = currentStrokeUnitLengthCm()
                     val appStrokeId = inkBackend.allocateStrokeId()
                     val predictionProfile = resolveStrokePredictionProfile(
-                        refreshRateHz = displayRefreshRate(),
                         isStylusInput = isStylusLikeTool,
-                        isSamsungSpenLike = isSamsungSpenLike(event),
                     )
                     val strokeEventToDocumentMatrix = Matrix().apply { set(eventToDocumentMatrix) }
                     val motionEventToWorldMatrix = createMotionEventToWorldMatrix(
@@ -315,8 +322,18 @@ internal class InkStrokeInputHandler(
                     onActivePointerIdChanged(pointerId)
                     onUpdateTouchNavigationTracking(emptyList())
                     onActiveStrokeEventToDocumentMatrixChanged(strokeEventToDocumentMatrix)
-                    onActivePredictionSessionChanged(if (predictionProfile.enabled) StrokePredictionSession(predictionProfile) else null)
-                    state.activePredictionSession?.record(event)?.recycle()
+                    onActivePredictionSessionChanged(
+                        if (strokePredictionEnabledProvider() && predictionProfile.enabled) {
+                            StrokePredictionSession(
+                                inputView = inkView,
+                                enabled = predictionProfile.enabled,
+                                predictorFactory = predictorFactory,
+                            )
+                        } else {
+                            null
+                        },
+                    )
+                    state.activePredictionSession?.record(event)
                     lastActualInputSample = captureInputSampleDiagnostics(event, pointerId, documentEvent)
                     lastPredictedInputSample = null
                     onActiveStrokePageIndexChanged(resolvedPageGeometry.pageIndex)
@@ -327,7 +344,7 @@ internal class InkStrokeInputHandler(
                     onInProgressStrokeIdChanged(appStrokeId)
 
                     val inkId = try {
-                        inkBackend.prepareInProgressView(inkView, predictionProfile.handoffDebounceMs)
+                        inkBackend.prepareInProgressView(inkView)
                         inkBackend.startInkStroke(
                             inkView,
                             event,
@@ -366,27 +383,29 @@ internal class InkStrokeInputHandler(
                     onInProgressOverlayVisibleChanged(true)
                     onRefreshInProgressOverlayVisibility()
                     onLowLatencyHostRender()
+                } else {
+                    state.activePredictionSession?.record(event)
                 }
             }
 
             MotionEvent.ACTION_MOVE -> {
                 if (activePointerId != -1 && event.findPointerIndex(activePointerId) != -1) {
-                    val predictionEvent = state.activePredictionSession?.record(event)
-                    lastActualInputSample = captureInputSampleDiagnostics(event, activePointerId, documentEvent)
-                    lastPredictedInputSample = predictionEvent?.let { predicted ->
-                        captureInputSampleDiagnostics(predicted, activePointerId, documentEvent = null)
-                    }
-                    state.inProgressInkId?.let { inkId ->
-                        if (predictionEvent != null) {
-                            try {
-                                inkBackend.addToInkStroke(inkView, event, activePointerId, inkId, predictionEvent)
-                            } finally {
-                                predictionEvent.recycle()
-                            }
-                        } else {
-                            inkBackend.addToInkStroke(inkView, event, activePointerId, inkId)
+                    val predictionEvent = state.activePredictionSession?.predict()
+                    try {
+                        lastActualInputSample = captureInputSampleDiagnostics(event, activePointerId, documentEvent)
+                        lastPredictedInputSample = predictionEvent?.let { predicted ->
+                            captureInputSampleDiagnostics(predicted, activePointerId, documentEvent = null)
                         }
-                    } ?: predictionEvent?.recycle()
+                        state.inProgressInkId?.let { inkId ->
+                            if (predictionEvent != null) {
+                                inkBackend.addToInkStroke(inkView, event, activePointerId, inkId, predictionEvent)
+                            } else {
+                                inkBackend.addToInkStroke(inkView, event, activePointerId, inkId)
+                            }
+                        }
+                    } finally {
+                        predictionEvent?.let(recyclePredictedEvent)
+                    }
                 }
             }
 
@@ -394,7 +413,6 @@ internal class InkStrokeInputHandler(
                 if (pointerId == activePointerId) {
                     try {
                         logStrokeReleaseInput(event, documentEvent, activePointerId)
-                        state.activePredictionSession?.record(event)?.recycle()
                         val inkId = state.inProgressInkId
                         if (inkId != null) {
                             pendingFinishedInkIds[inkId] = true
@@ -428,7 +446,6 @@ internal class InkStrokeInputHandler(
 
             MotionEvent.ACTION_CANCEL -> {
                 try {
-                    state.activePredictionSession?.record(event)?.recycle()
                     state.inProgressInkId?.let { inkId ->
                         clearPendingSdkFinishedDrain(inkId)
                         runCatching {
