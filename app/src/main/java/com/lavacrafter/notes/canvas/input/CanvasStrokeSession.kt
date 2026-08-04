@@ -54,7 +54,7 @@ internal class CanvasStrokeSession(
     pageLayoutProvider: () -> PageLayout?,
     selectedShapeModeProvider: () -> ShapeToolMode,
     onRefreshInProgressOverlayVisibility: () -> Unit,
-    displayRefreshRateProvider: () -> Float,
+    strokePredictionEnabledProvider: () -> Boolean,
     viewportProvider: () -> com.lavacrafter.notes.model.CanvasViewportTransform,
     onLowLatencyHostRender: () -> Unit,
     onHandoffStrokeAdded: (Stroke) -> Boolean,
@@ -112,7 +112,7 @@ internal class CanvasStrokeSession(
         currentBranchId = currentBranchIdProvider,
         currentSceneGeneration = currentSceneGenerationProvider,
         state = state,
-        displayRefreshRate = displayRefreshRateProvider,
+        strokePredictionEnabledProvider = strokePredictionEnabledProvider,
         currentBrush = currentBrushProvider,
         currentStrokeUnitLengthCm = currentStrokeUnitLengthCmProvider,
         commitAndDrainFinishedSdkStrokes = { inkView, finishedStrokes ->

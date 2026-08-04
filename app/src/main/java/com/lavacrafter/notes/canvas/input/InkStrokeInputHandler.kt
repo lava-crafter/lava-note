@@ -35,6 +35,8 @@ import com.lavacrafter.notes.canvas.geometry.PageGeometry
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.manager.StrokePredictionSession
+import com.lavacrafter.notes.manager.MotionEventPredictorFactory
+import com.lavacrafter.notes.manager.defaultMotionEventPredictorFactory
 import com.lavacrafter.notes.manager.resolveStrokePredictionProfile
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
@@ -65,9 +67,9 @@ internal class InkStrokeInputHandler(
     private val currentBranchId: () -> String,
     private val currentSceneGeneration: () -> Long,
     private val state: CanvasUiState,
+    private val strokePredictionEnabledProvider: () -> Boolean,
     private val currentBrush: () -> Brush,
     private val currentStrokeUnitLengthCm: () -> Float,
-    private val displayRefreshRate: () -> Float,
     private val commitAndDrainFinishedSdkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>?) -> Int,
     private val onUpdateTouchNavigationTracking: (List<Offset>) -> Unit,
     private val onActivePointerIdChanged: (Int) -> Unit,
@@ -91,6 +93,8 @@ internal class InkStrokeInputHandler(
     private val completionTracker: AndroidxInkCompletionTracker,
     private val callbackDispatcher: InkStrokeInputCallbackDispatcher = MainThreadInkStrokeInputCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
+    private val predictorFactory: MotionEventPredictorFactory = defaultMotionEventPredictorFactory,
+    private val recyclePredictedEvent: (MotionEvent) -> Unit = MotionEvent::recycle,
 ) {
     private data class InputSampleDiagnostics(
         val eventTimeMs: Long,
@@ -319,10 +323,11 @@ internal class InkStrokeInputHandler(
                     onUpdateTouchNavigationTracking(emptyList())
                     onActiveStrokeEventToDocumentMatrixChanged(strokeEventToDocumentMatrix)
                     onActivePredictionSessionChanged(
-                        if (predictionProfile.enabled) {
+                        if (strokePredictionEnabledProvider() && predictionProfile.enabled) {
                             StrokePredictionSession(
                                 inputView = inkView,
                                 enabled = predictionProfile.enabled,
+                                predictorFactory = predictorFactory,
                             )
                         } else {
                             null
@@ -399,7 +404,7 @@ internal class InkStrokeInputHandler(
                             }
                         }
                     } finally {
-                        predictionEvent?.recycle()
+                        predictionEvent?.let(recyclePredictedEvent)
                     }
                 }
             }

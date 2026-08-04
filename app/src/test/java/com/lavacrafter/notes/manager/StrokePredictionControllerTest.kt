@@ -2,6 +2,7 @@ package com.lavacrafter.notes.manager
 
 import android.view.MotionEvent
 import android.view.View
+import androidx.input.motionprediction.MotionEventPredictor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -59,9 +60,14 @@ class StrokePredictionControllerTest {
 
     @Test
     fun disabledPublicPredictorSessionDoesNotPredict() {
+        var factoryCalls = 0
         val session = StrokePredictionSession(
             inputView = View(RuntimeEnvironment.getApplication()),
             enabled = false,
+            predictorFactory = MotionEventPredictorFactory {
+                factoryCalls += 1
+                null
+            },
         )
         val event = motionEvent(MotionEvent.ACTION_DOWN, 0L)
 
@@ -71,6 +77,70 @@ class StrokePredictionControllerTest {
         } finally {
             event.recycle()
         }
+
+        assertEquals(0, factoryCalls)
+    }
+
+    @Test
+    fun creationFailureLeavesTheSessionPermanentlyDisabled() {
+        var factoryCalls = 0
+        val session = StrokePredictionSession(
+            inputView = View(RuntimeEnvironment.getApplication()),
+            enabled = true,
+            predictorFactory = MotionEventPredictorFactory {
+                factoryCalls += 1
+                error("creation failed")
+            },
+        )
+        val event = motionEvent(MotionEvent.ACTION_MOVE, 10L)
+
+        try {
+            session.record(event)
+            session.record(event)
+            assertNull(session.predict())
+            assertNull(session.predict())
+        } finally {
+            event.recycle()
+        }
+
+        assertEquals(1, factoryCalls)
+    }
+
+    @Test
+    fun recordFailureDisablesThePredictorForTheRestOfTheStroke() {
+        val predictor = RecordingPredictor(recordFailure = IllegalStateException("record failed"))
+        val session = sessionFor(predictor)
+        val event = motionEvent(MotionEvent.ACTION_MOVE, 10L)
+
+        try {
+            session.record(event)
+            session.record(event)
+            assertNull(session.predict())
+        } finally {
+            event.recycle()
+        }
+
+        assertEquals(1, predictor.recordCalls)
+        assertEquals(0, predictor.predictCalls)
+    }
+
+    @Test
+    fun predictFailureDisablesThePredictorForTheRestOfTheStroke() {
+        val predictor = RecordingPredictor(predictFailure = IllegalStateException("predict failed"))
+        val session = sessionFor(predictor)
+        val event = motionEvent(MotionEvent.ACTION_MOVE, 10L)
+
+        try {
+            session.record(event)
+            assertNull(session.predict())
+            session.record(event)
+            assertNull(session.predict())
+        } finally {
+            event.recycle()
+        }
+
+        assertEquals(1, predictor.recordCalls)
+        assertEquals(1, predictor.predictCalls)
     }
 
     @Test
@@ -96,5 +166,32 @@ class StrokePredictionControllerTest {
             20f,
             0,
         )
+    }
+
+    private fun sessionFor(predictor: MotionEventPredictor): StrokePredictionSession {
+        return StrokePredictionSession(
+            inputView = View(RuntimeEnvironment.getApplication()),
+            enabled = true,
+            predictorFactory = MotionEventPredictorFactory { predictor },
+        )
+    }
+
+    private class RecordingPredictor(
+        private val recordFailure: Throwable? = null,
+        private val predictFailure: Throwable? = null,
+    ) : MotionEventPredictor {
+        var recordCalls = 0
+        var predictCalls = 0
+
+        override fun record(event: MotionEvent) {
+            recordCalls += 1
+            recordFailure?.let { throw it }
+        }
+
+        override fun predict(): MotionEvent? {
+            predictCalls += 1
+            predictFailure?.let { throw it }
+            return null
+        }
     }
 }

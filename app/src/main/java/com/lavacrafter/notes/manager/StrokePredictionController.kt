@@ -21,6 +21,14 @@ import android.view.View
 import androidx.input.motionprediction.MotionEventPredictor
 import java.util.Locale
 
+internal fun interface MotionEventPredictorFactory {
+    fun create(inputView: View): MotionEventPredictor?
+}
+
+internal val defaultMotionEventPredictorFactory = MotionEventPredictorFactory { inputView ->
+    MotionEventPredictor.newInstance(inputView)
+}
+
 data class StrokePredictionProfile(
     val enabled: Boolean
 )
@@ -51,18 +59,26 @@ internal fun isSamsungSpenDeviceName(deviceName: String?): Boolean {
         normalizedName.contains("sec e-pen")
 }
 
-class StrokePredictionSession(inputView: View, enabled: Boolean) {
-    private val predictor = if (enabled) {
-        runCatching { MotionEventPredictor.newInstance(inputView) }.getOrNull()
-    } else {
-        null
-    }
+internal class StrokePredictionSession(
+    inputView: View,
+    enabled: Boolean,
+    predictorFactory: MotionEventPredictorFactory = defaultMotionEventPredictorFactory,
+) {
+    private var predictor: MotionEventPredictor? = if (enabled) {
+        runCatching { predictorFactory.create(inputView) }.getOrNull()
+    } else null
 
     fun record(event: MotionEvent) {
-        runCatching { predictor?.record(event) }
+        val activePredictor = predictor ?: return
+        if (runCatching { activePredictor.record(event) }.isFailure) {
+            predictor = null
+        }
     }
 
     fun predict(): MotionEvent? {
-        return runCatching { predictor?.predict() }.getOrNull()
+        val activePredictor = predictor ?: return null
+        return runCatching { activePredictor.predict() }
+            .onFailure { predictor = null }
+            .getOrNull()
     }
 }

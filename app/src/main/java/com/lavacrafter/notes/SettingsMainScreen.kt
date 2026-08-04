@@ -97,6 +97,13 @@ fun SettingsMainScreen(
                         checked = uiState.postStrokeCorrectionEnabled,
                         onCheckedChange = viewModel::setPostStrokeCorrectionEnabled,
                     )
+                    SettingsSwitchItem(
+                        title = "Stroke prediction",
+                        description = "Reduce stylus latency with predicted input samples",
+                        icon = Icons.Default.Tune,
+                        checked = uiState.strokePredictionEnabled,
+                        onCheckedChange = viewModel::setStrokePredictionEnabled,
+                    )
                 }
             }
             item {

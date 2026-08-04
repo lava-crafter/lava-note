@@ -65,6 +65,7 @@ class AppPreferences(private val context: Context) {
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val WORKSPACE_BACK_ACTION = stringPreferencesKey("workspace_back_action")
         val POST_STROKE_CORRECTION_ENABLED = booleanPreferencesKey("post_stroke_correction_enabled")
+        val STROKE_PREDICTION_ENABLED = booleanPreferencesKey("stroke_prediction_enabled")
     }
 
     val isStylusOnly: Flow<Boolean> = context.dataStore.data
@@ -110,6 +111,9 @@ class AppPreferences(private val context: Context) {
 
     val postStrokeCorrectionEnabled: Flow<Boolean> = context.dataStore.data
         .map { preferences -> preferences[POST_STROKE_CORRECTION_ENABLED] ?: false }
+
+    val strokePredictionEnabled: Flow<Boolean> = context.dataStore.data
+        .map { preferences -> preferences[STROKE_PREDICTION_ENABLED] ?: true }
 
     suspend fun setStylusOnly(enabled: Boolean) {
         context.dataStore.edit { preferences ->
@@ -163,6 +167,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setPostStrokeCorrectionEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[POST_STROKE_CORRECTION_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setStrokePredictionEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[STROKE_PREDICTION_ENABLED] = enabled
         }
     }
 

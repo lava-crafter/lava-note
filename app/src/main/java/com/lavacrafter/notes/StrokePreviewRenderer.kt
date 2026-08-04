@@ -21,6 +21,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import androidx.ink.geometry.outlinesToPath
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokePoint
 
 internal object StrokePreviewRenderer {
     fun drawStroke(
@@ -29,21 +30,44 @@ internal object StrokePreviewRenderer {
         alphaMultiplier: Float = 1f,
         colorOverride: Int? = null,
     ) {
+        val shape = stroke.inkStroke.shape
+        drawOutlineOrPointFallback(
+            points = stroke.points,
+            color = colorOverride ?: stroke.brush.color,
+            alphaMultiplier = alphaMultiplier,
+            strokeWidth = stroke.brush.size,
+            renderGroupCount = shape::getRenderGroupCount,
+            outlinePathForGroup = shape::outlinesToPath,
+            drawPath = canvas::drawPath,
+        )
+    }
+
+    internal fun drawOutlineOrPointFallback(
+        points: List<StrokePoint>,
+        color: Int,
+        alphaMultiplier: Float,
+        strokeWidth: Float,
+        renderGroupCount: () -> Int,
+        outlinePathForGroup: (Int) -> Path,
+        drawPath: (Path, Paint) -> Unit,
+    ): Boolean {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colorOverride ?: stroke.brush.color
-            alpha = (alpha * alphaMultiplier).toInt().coerceIn(0, 255)
+            this.color = color
+            alpha = (android.graphics.Color.alpha(color) * alphaMultiplier).toInt().coerceIn(0, 255)
             isAntiAlias = true
             style = Paint.Style.FILL
         }
 
-        val shape = stroke.inkStroke.shape
-        val renderGroupCount = shape.getRenderGroupCount()
+        val groupCount = runCatching(renderGroupCount).getOrElse { error ->
+            android.util.Log.w("StrokePreviewRenderer", "getRenderGroupCount failed", error)
+            0
+        }
         var drewFromOutlines = false
-        for (groupIndex in 0 until renderGroupCount) {
+        for (groupIndex in 0 until groupCount) {
             try {
-                val path = shape.outlinesToPath(groupIndex)
+                val path = outlinePathForGroup(groupIndex)
                 if (!path.isEmpty) {
-                    canvas.drawPath(path, paint)
+                    drawPath(path, paint)
                     drewFromOutlines = true
                 }
             } catch (t: Throwable) {
@@ -51,12 +75,11 @@ internal object StrokePreviewRenderer {
             }
         }
         if (drewFromOutlines) {
-            return
+            return true
         }
 
-        val points = stroke.points
         if (points.isEmpty()) {
-            return
+            return false
         }
 
         val path = Path()
@@ -67,15 +90,16 @@ internal object StrokePreviewRenderer {
         }
 
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colorOverride ?: stroke.brush.color
-            alpha = (alpha * alphaMultiplier).toInt().coerceIn(0, 255)
+            this.color = color
+            alpha = (android.graphics.Color.alpha(color) * alphaMultiplier).toInt().coerceIn(0, 255)
             isAntiAlias = true
             style = Paint.Style.STROKE
-            strokeWidth = stroke.brush.size
+            this.strokeWidth = strokeWidth
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        canvas.drawPath(path, strokePaint)
+        drawPath(path, strokePaint)
+        return false
     }
 
     fun drawSelectionShadow(canvas: Canvas, stroke: Stroke, displayScale: Float) {

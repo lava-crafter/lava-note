@@ -39,6 +39,7 @@ data class SettingsUiState(
     val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
     val accentColor: String = "#1976D2",
     val postStrokeCorrectionEnabled: Boolean = false,
+    val strokePredictionEnabled: Boolean = true,
 )
 
 class SettingsViewModel(
@@ -52,6 +53,7 @@ class SettingsViewModel(
         appPreferences.toolbarConfig,
         appPreferences.accentColor,
         appPreferences.postStrokeCorrectionEnabled,
+        appPreferences.strokePredictionEnabled,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -61,6 +63,7 @@ class SettingsViewModel(
             toolbarConfig = args[4] as ToolbarLayoutConfig,
             accentColor = args[5] as String,
             postStrokeCorrectionEnabled = args[6] as Boolean,
+            strokePredictionEnabled = args[7] as Boolean,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -149,6 +152,12 @@ class SettingsViewModel(
     fun setPostStrokeCorrectionEnabled(enabled: Boolean) {
         viewModelScope.launch {
             appPreferences.setPostStrokeCorrectionEnabled(enabled)
+        }
+    }
+
+    fun setStrokePredictionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferences.setStrokePredictionEnabled(enabled)
         }
     }
 

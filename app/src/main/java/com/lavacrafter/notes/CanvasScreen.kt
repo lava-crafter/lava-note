@@ -205,6 +205,8 @@ internal fun CanvasScreen(
     )
     val toolbarConfig by appPreferences.toolbarConfig.collectAsState(initial = ToolbarLayoutConfig())
     val isStylusOnlyFlow by appPreferences.isStylusOnly.collectAsState(initial = true)
+    val strokePredictionEnabled by appPreferences.strokePredictionEnabled.collectAsState(initial = true)
+    val latestStrokePredictionEnabled = rememberUpdatedState(strokePredictionEnabled)
     val rememberedCanvasUiState = rememberCanvasUiState(
         noteId = noteId,
         initialSavedCanvasPageHeight = defaultCanvasConfig.dimensions?.height?.toFloat()
@@ -590,7 +592,7 @@ internal fun CanvasScreen(
         pageLayoutProvider = { session.viewportController.currentPageLayout() },
         selectedShapeMode = selectedShapeMode,
         onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
-        displayRefreshRateProvider = { resolveDisplayRefreshRate(context) },
+        strokePredictionEnabledProvider = { latestStrokePredictionEnabled.value },
         viewportProvider = {
             CanvasViewportTransform(
                 scale = session.viewportController.currentCanvasScale(),
