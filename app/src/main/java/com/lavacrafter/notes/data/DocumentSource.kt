@@ -215,9 +215,17 @@ interface AssetImportService {
         pageWidthPx: Float,
         pageHeightPx: Float,
         pageId: Long? = null,
+        centerXOnPage: Float? = null,
+        centerYOnPage: Float? = null,
+        assetPolicy: ImageImportAssetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE,
     ): ImageImportResult? = null
 
     suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) = Unit
+}
+
+enum class ImageImportAssetPolicy {
+    PRESERVE_SOURCE,
+    CLIPBOARD_LOSSLESS_WEBP,
 }
 
 interface NoteFileOperations {

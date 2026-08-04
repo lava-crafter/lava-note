@@ -22,6 +22,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.ImageImportAssetPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +45,10 @@ internal class CanvasImageImportController(
         pageIndex: Int,
         pageWidthPx: Float,
         pageHeightPx: Float,
+        pageId: Long? = null,
+        centerXOnPage: Float? = null,
+        centerYOnPage: Float? = null,
+        assetPolicy: ImageImportAssetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE,
         onStarted: () -> Unit,
         onImported: (ImageObjectData) -> Unit,
         onError: (String) -> Unit,
@@ -62,6 +67,10 @@ internal class CanvasImageImportController(
                         pageIndex = pageIndex,
                         pageWidthPx = pageWidthPx,
                         pageHeightPx = pageHeightPx,
+                        pageId = pageId,
+                        centerXOnPage = centerXOnPage,
+                        centerYOnPage = centerYOnPage,
+                        assetPolicy = assetPolicy,
                     )
                 } ?: throw IllegalStateException("Unable to import image. Supported formats: JPG, PNG, WEBP, BMP.")
 

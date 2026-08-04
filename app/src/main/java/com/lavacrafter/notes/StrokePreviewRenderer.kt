@@ -43,7 +43,15 @@ internal object StrokePreviewRenderer {
                 stroke.geomData = extractedGeometry
             }
         }
-        if (!geometry.isNullOrEmpty() && drawGeometry(canvas, geometry, paint)) {
+        // drawVertices is not reliable on a hardware-accelerated View canvas. In
+        // particular it can return normally while producing no pixels, which made
+        // selected strokes disappear as soon as the history layer hid them for a
+        // lasso transform. Prefer the Ink outline path on hardware canvases and
+        // retain the cached mesh fast path for software/bitmap rendering.
+        if (shouldDrawCachedMesh(canvas.isHardwareAccelerated) &&
+            !geometry.isNullOrEmpty() &&
+            drawGeometry(canvas, geometry, paint)
+        ) {
             return
         }
 
@@ -88,6 +96,8 @@ internal object StrokePreviewRenderer {
         }
         canvas.drawPath(path, strokePaint)
     }
+
+    internal fun shouldDrawCachedMesh(isHardwareAccelerated: Boolean): Boolean = !isHardwareAccelerated
 
     fun drawSelectionShadow(canvas: Canvas, stroke: Stroke, displayScale: Float) {
         val shadowOffset = 3f / displayScale.coerceAtLeast(0.001f)

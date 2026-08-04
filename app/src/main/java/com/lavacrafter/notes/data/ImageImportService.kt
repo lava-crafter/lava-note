@@ -1,7 +1,11 @@
 package com.lavacrafter.notes.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.system.Os
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
@@ -26,9 +30,13 @@ internal class ImageImportService(
         pageWidthPx: Float,
         pageHeightPx: Float,
         pageId: Long?,
+        centerXOnPage: Float? = null,
+        centerYOnPage: Float? = null,
+        assetPolicy: ImageImportAssetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE,
     ): ImageImportResult? {
         if (pageWidthPx <= 0f || pageHeightPx <= 0f) return null
-        val extension = sharedContentStore.resolveSupportedImageExtension(sourceUri) ?: run {
+        val sourceExtension = sharedContentStore.resolveSupportedImageExtension(sourceUri)
+        if (assetPolicy == ImageImportAssetPolicy.PRESERVE_SOURCE && sourceExtension == null) {
             Log.w(
                 TAG,
                 "unsupported source uri=$sourceUri type=${applicationContext.contentResolver.getType(sourceUri)}",
@@ -36,9 +44,10 @@ internal class ImageImportService(
             return null
         }
         val imageAssetsDir = fileStore.ensureImageAssetsDir(noteId)
+        val extension = if (assetPolicy == ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP) "webp" else requireNotNull(sourceExtension)
         val targetFileName = imageAssetsDir.uniqueFileName("image_${UUID.randomUUID()}.$extension")
         val targetFile = File(imageAssetsDir, targetFileName)
-        if (!copySource(sourceUri, targetFile, noteId)) return null
+        if (!materializeAsset(sourceUri, targetFile, noteId, assetPolicy)) return null
 
         val dimensions = sharedContentStore.readBitmapDimensions(targetFile) ?: run {
             Log.w(TAG, "unable to decode bounds file=${targetFile.absolutePath}")
@@ -69,16 +78,90 @@ internal class ImageImportService(
             intrinsicWidth = dimensions.first,
             intrinsicHeight = dimensions.second,
         )
-        imageBranchStore.writeImageObjects(
-            noteId,
-            branchId,
-            (existingObjects + imageObject).normalizedImageObjects(),
+        val centeredImageObject = imageObject.copy(
+            xOnPage = ((centerXOnPage ?: pageWidthPx * 0.5f) - targetSize.first * 0.5f)
+                .coerceIn(0f, (pageWidthPx - targetSize.first).coerceAtLeast(0f)),
+            yOnPage = ((centerYOnPage ?: pageHeightPx * 0.5f) - targetSize.second * 0.5f)
+                .coerceIn(0f, (pageHeightPx - targetSize.second).coerceAtLeast(0f)),
         )
+        try {
+            imageBranchStore.writeImageObjects(
+                noteId,
+                branchId,
+                (existingObjects + centeredImageObject).normalizedImageObjects(),
+            )
+        } catch (error: Throwable) {
+            targetFile.delete()
+            throw error
+        }
         Log.d(
             TAG,
-            "success noteId=$noteId branchId=$branchId path=${imageObject.sourcePath} page=${imageObject.pageIndex} size=${imageObject.width}x${imageObject.height}",
+            "success noteId=$noteId branchId=$branchId path=${centeredImageObject.sourcePath} page=${centeredImageObject.pageIndex} size=${centeredImageObject.width}x${centeredImageObject.height}",
         )
-        return ImageImportResult(imageObject = imageObject, sourcePath = imageObject.sourcePath)
+        return ImageImportResult(imageObject = centeredImageObject, sourcePath = centeredImageObject.sourcePath)
+    }
+
+    private fun materializeAsset(
+        sourceUri: Uri,
+        targetFile: File,
+        noteId: Long,
+        policy: ImageImportAssetPolicy,
+    ): Boolean {
+        if (policy == ImageImportAssetPolicy.PRESERVE_SOURCE) {
+            return copySource(sourceUri, targetFile, noteId)
+        }
+        if (tryLinkTrustedImmutableSource(sourceUri, targetFile, noteId)) {
+            return true
+        }
+        return writeLosslessWebp(sourceUri, targetFile, noteId)
+    }
+
+    private fun tryLinkTrustedImmutableSource(sourceUri: Uri, targetFile: File, noteId: Long): Boolean {
+        if (sourceUri.scheme != "file") return false
+        val source = sourceUri.path?.let(::File) ?: return false
+        return try {
+            val canonicalSource = source.canonicalFile
+            val trustedImagesDir = fileStore.imageAssetsDir(noteId).canonicalFile
+            if (!canonicalSource.isFile || canonicalSource.parentFile != trustedImagesDir || canonicalSource.extension.lowercase() != "webp") return false
+            Os.link(canonicalSource.absolutePath, targetFile.absolutePath)
+            true
+        } catch (_: Throwable) {
+            targetFile.delete()
+            false
+        }
+    }
+
+    private fun writeLosslessWebp(sourceUri: Uri, targetFile: File, noteId: Long): Boolean {
+        var bitmap: Bitmap? = null
+        val temporaryFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        return try {
+            bitmap = applicationContext.contentResolver.openInputStream(sourceUri)?.use(BitmapFactory::decodeStream)
+                ?: return false
+            if (!temporaryFile.createNewFile()) return false
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSLESS
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            val written = FileOutputStream(temporaryFile).use { output -> bitmap.compress(format, 100, output) }
+            if (!written || sharedContentStore.readBitmapDimensions(temporaryFile) == null) {
+                temporaryFile.delete()
+                false
+            } else if (!temporaryFile.renameTo(targetFile)) {
+                temporaryFile.delete()
+                false
+            } else {
+                true
+            }
+        } catch (error: Throwable) {
+            Log.e(TAG, "failed to encode clipboard image noteId=$noteId", error)
+            temporaryFile.delete()
+            targetFile.delete()
+            false
+        } finally {
+            bitmap?.recycle()
+        }
     }
 
     private fun copySource(sourceUri: Uri, targetFile: File, noteId: Long): Boolean {

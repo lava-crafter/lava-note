@@ -390,6 +390,9 @@ class NoteContentRepository(
         pageWidthPx: Float,
         pageHeightPx: Float,
         pageId: Long?,
+        centerXOnPage: Float?,
+        centerYOnPage: Float?,
+        assetPolicy: ImageImportAssetPolicy,
     ): ImageImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             imageImportService.import(
@@ -400,6 +403,9 @@ class NoteContentRepository(
                 pageWidthPx = pageWidthPx,
                 pageHeightPx = pageHeightPx,
                 pageId = pageId,
+                centerXOnPage = centerXOnPage,
+                centerYOnPage = centerYOnPage,
+                assetPolicy = assetPolicy,
             )
         }
     }

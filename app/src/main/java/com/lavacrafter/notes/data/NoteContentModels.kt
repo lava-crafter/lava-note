@@ -321,6 +321,7 @@ data class ImageObjectData(
     val height: Float,
     val intrinsicWidth: Int = 0,
     val intrinsicHeight: Int = 0,
+    val rotationDegrees: Float = 0f,
 )
 
 data class PageOperationResult(

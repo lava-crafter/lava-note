@@ -37,7 +37,10 @@ class ImageObjectRenderer {
         if (destination.width() <= 0f || destination.height() <= 0f) {
             return
         }
+        val checkpoint = canvas.save()
+        canvas.rotate(imageObject.rotationDegrees, destination.centerX(), destination.centerY())
         canvas.drawBitmap(bitmap, null, destination, bitmapPaint)
+        canvas.restoreToCount(checkpoint)
     }
 
     fun clearCache() {

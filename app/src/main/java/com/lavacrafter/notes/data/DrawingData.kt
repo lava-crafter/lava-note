@@ -374,6 +374,14 @@ sealed class HistoryAction {
     data class AddImageObject(val imageObject: ImageObjectData) : HistoryAction()
     data class RemoveImageObjects(val imageObjects: List<ImageObjectData>) : HistoryAction()
     data class ReplaceImageObject(val before: ImageObjectData, val after: ImageObjectData) : HistoryAction()
+    data class ReplaceImageObjects(val before: List<ImageObjectData>, val after: List<ImageObjectData>) : HistoryAction()
+    data class ReplaceMathWidgets(
+        val before: List<com.lavacrafter.notes.math.MathWidget>,
+        val after: List<com.lavacrafter.notes.math.MathWidget>,
+    ) : HistoryAction()
+    data class AddMathWidgets(val widgets: List<com.lavacrafter.notes.math.MathWidget>) : HistoryAction()
+    data class RemoveMathWidgets(val widgets: List<com.lavacrafter.notes.math.MathWidget>) : HistoryAction()
+    data class Composite(val actions: List<HistoryAction>) : HistoryAction()
 }
 
 class DrawingData {

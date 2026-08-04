@@ -33,6 +33,15 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
         versionOf: ((T) -> Int?)? = null,
         supportedVersions: Set<Int> = emptySet(),
     ): SnapshotReadResult<T> {
+        val pendingNew = File("${target.path}.new")
+        if (pendingNew.isFile) {
+            val pendingResult = decode(pendingNew, serializer, versionOf, supportedVersions)
+            if (pendingResult is SnapshotReadResult.Present) {
+                restore(target, pendingNew)
+                cleanupLegacyRecoveryFiles(target)
+                return pendingResult
+            }
+        }
         val primary = decode(target, serializer, versionOf, supportedVersions)
         if (primary is SnapshotReadResult.Present) {
             cleanupLegacyRecoveryFiles(target)
@@ -58,10 +67,10 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
         var output: FileOutputStream? = null
         try {
             output = atomicFile.startWrite()
-            GZIPOutputStream(output).use { gzip ->
-                gzip.write(proto.encodeToByteArray(serializer, value))
-                gzip.finish()
-            }
+            val gzip = GZIPOutputStream(output)
+            gzip.write(proto.encodeToByteArray(serializer, value))
+            gzip.finish()
+            gzip.flush()
             // Robolectric's in-memory file descriptor cannot fsync. Real filesystem failures
             // remain fatal; only that platform limitation is tolerated in unit tests.
             try {

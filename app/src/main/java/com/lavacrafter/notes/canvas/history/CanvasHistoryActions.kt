@@ -26,6 +26,7 @@ internal class CanvasHistoryActions(
     private val setSelectedImageObjectId: (Long?) -> Unit,
     private val persistSelectionMutation: (List<Int>, List<Stroke>) -> Unit,
     private val persistImageObjects: () -> Unit,
+    private val persistMathWidgets: () -> Unit,
     private val setSelectionMenuVisible: (Boolean) -> Unit,
     private val rebuildSelectionFromCurrentStrokes: () -> Unit,
     private val clearFinishedStrokeHandoffOverlay: () -> Unit,
@@ -47,6 +48,7 @@ internal class CanvasHistoryActions(
         if (result.imageObjectsChanged) {
             persistImageObjects()
         }
+        if (result.mathWidgetsChanged) persistMathWidgets()
         setSelectionMenuVisible(false)
         rebuildSelectionFromCurrentStrokes()
     }
@@ -68,6 +70,7 @@ internal class CanvasHistoryActions(
         if (result.imageObjectsChanged) {
             persistImageObjects()
         }
+        if (result.mathWidgetsChanged) persistMathWidgets()
         setSelectionMenuVisible(false)
         rebuildSelectionFromCurrentStrokes()
     }
