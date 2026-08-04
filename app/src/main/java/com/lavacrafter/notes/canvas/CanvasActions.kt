@@ -88,8 +88,9 @@ internal fun rememberCanvasToolChangeActions(
     selectionUiController: CanvasSelectionController,
     setShapesModeEnabled: (Boolean) -> Unit,
     resetLassoState: () -> Unit,
+    resetLassoInputState: () -> Unit = {},
 ): CanvasToolChangeActions {
-    return remember(strokeSession, selectionUiController, setShapesModeEnabled, resetLassoState) {
+    return remember(strokeSession, selectionUiController, setShapesModeEnabled, resetLassoState, resetLassoInputState) {
         CanvasToolChangeActions(
             onToolChanged = { selectedToolType ->
                 strokeSession.resetInputRoutingState()
@@ -99,6 +100,7 @@ internal fun rememberCanvasToolChangeActions(
                 setShapesModeEnabled(selectedToolType == ToolType.SHAPES)
                 if (selectedToolType != ToolType.LASSO) {
                     selectionUiController.clearSelectionUi()
+                    resetLassoInputState()
                     resetLassoState()
                 }
             },
@@ -322,6 +324,7 @@ internal fun rememberCanvasToolbarActions(
     onToolbarConfigChange: (ToolbarLayoutConfig) -> Unit,
     onToolbarBoundsChange: (Rect?) -> Unit,
     routeBindings: CanvasToolbarRouteBindings,
+    onBeforeSelectedToolTypeChange: (ToolType) -> Unit = {},
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
@@ -333,6 +336,7 @@ internal fun rememberCanvasToolbarActions(
     val latestToolbarConfigChange = rememberUpdatedState(onToolbarConfigChange)
     val latestToolbarBoundsChange = rememberUpdatedState(onToolbarBoundsChange)
     val latestRouteBindings = rememberUpdatedState(routeBindings)
+    val latestBeforeSelectedToolTypeChange = rememberUpdatedState(onBeforeSelectedToolTypeChange)
     val latestUndo = rememberUpdatedState(onUndo)
     val latestRedo = rememberUpdatedState(onRedo)
     val latestAddPage = rememberUpdatedState(onAddPage)
@@ -355,7 +359,13 @@ internal fun rememberCanvasToolbarActions(
             },
             onToolbarBoundsChanged = { latestToolbarBoundsChange.value(it) },
             onActiveMenuToolChange = { latestRouteBindings.value.activeMenuTool = it },
-            onSelectedToolTypeChange = { latestRouteBindings.value.selectedToolType = it },
+            onSelectedToolTypeChange = {
+                val bindings = latestRouteBindings.value
+                if (bindings.selectedToolType != it) {
+                    latestBeforeSelectedToolTypeChange.value(it)
+                    bindings.selectedToolType = it
+                }
+            },
             onShapesModeEnabled = { latestRouteBindings.value.shapesModeEnabled = true },
             onSelectedPenPresetIdChange = { latestRouteBindings.value.selectedPenPresetId = it },
             onSelectedHighlighterPresetIdChange = { latestRouteBindings.value.selectedHighlighterPresetId = it },

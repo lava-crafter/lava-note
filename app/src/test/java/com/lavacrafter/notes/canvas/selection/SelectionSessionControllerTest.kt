@@ -15,6 +15,10 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetInteractionMode
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.matchesCanvasNotePage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,6 +30,16 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SelectionSessionControllerTest {
+    @Test
+    fun stylusHoverIsNeverClaimedAsLassoInput() {
+        assertFalse(isLassoGestureAction(MotionEvent.ACTION_HOVER_ENTER))
+        assertFalse(isLassoGestureAction(MotionEvent.ACTION_HOVER_MOVE))
+        assertFalse(isLassoGestureAction(MotionEvent.ACTION_HOVER_EXIT))
+        assertTrue(isLassoGestureAction(MotionEvent.ACTION_DOWN))
+        assertTrue(isLassoGestureAction(MotionEvent.ACTION_MOVE))
+        assertTrue(isLassoGestureAction(MotionEvent.ACTION_UP))
+    }
+
     @Test
     fun fingerDoesNotStartLassoWhenStylusOnlyPreferenceIsOff() {
         val drawingData = DrawingData()
@@ -176,6 +190,54 @@ class SelectionSessionControllerTest {
         assertEquals(2, result.pastedImageObjects.size)
         assertEquals(2, state.selectedImageObjectIds.size)
         assertEquals(2, imageObjects.size)
+    }
+
+    @Test
+    fun applicationClipboardPastesEmbedWithStoredPageOffsetSoItRemainsVisible() {
+        val drawingData = DrawingData()
+        val mathWidgets = mutableListOf<MathWidget>()
+        val state = StrokeSelectionState().apply {
+            clipboardElements = CanvasElementClipboardPayload(
+                mathWidgets = listOf(
+                    MathWidget(
+                        id = 7L,
+                        bounds = RectF(100f, 200f, 300f, 400f),
+                        pageIndex = 1,
+                        notePageId = 10L,
+                        storageRole = MathWidgetStorageRole.EMBED,
+                        interactionMode = MathWidgetInteractionMode.EMBED,
+                    ),
+                ),
+                sourceBounds = SelectionBounds(100f, 200f, 300f, 400f),
+                copiedAtMillis = 10L,
+            )
+        }
+        val controller = SelectionSessionController(
+            drawingData = drawingData,
+            imageObjects = mutableListOf(),
+            mathWidgets = mathWidgets,
+            selectionController = SelectionController(),
+            strokeSelectionState = state,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+        )
+
+        val result = requireNotNull(controller.pasteSelectionAt(
+            anchorDocument = Offset(400f, 1_500f),
+            targetPageIndex = 1,
+            targetPageId = 11L,
+            targetPageRect = RectF(0f, 1_100f, 800f, 2_100f),
+            sourcePageRectForIndex = { null },
+            selectionBoundsFromStrokeData = { null },
+            selectionBoundsFromStrokes = { null },
+            buildStrokeFromData = { _, _, _ -> null },
+        ))
+
+        val pasted = result.pastedMathWidgets.single()
+        assertEquals(2, pasted.pageIndex)
+        assertEquals(11L, pasted.notePageId)
+        assertTrue(pasted.matchesCanvasNotePage(11L, 1))
+        assertEquals(setOf(pasted.id), state.selectedMathWidgetIds)
+        assertEquals(listOf(pasted), mathWidgets)
     }
 
     @Test

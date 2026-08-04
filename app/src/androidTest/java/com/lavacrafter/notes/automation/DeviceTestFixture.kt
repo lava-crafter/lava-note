@@ -10,10 +10,17 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.StrokeBranchStore
+import com.lavacrafter.notes.data.BranchMathEmbedStore
+import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.WorkspaceEntity
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetInteractionMode
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import android.graphics.RectF
 import com.lavacrafter.notes.workspace.PaneDocumentViewState
 import com.lavacrafter.notes.workspace.ReadingPageViewportState
 import com.lavacrafter.notes.workspace.ROOT_PANE_ID
@@ -114,6 +121,27 @@ class DeviceTestFixture(
     fun imageObjects(noteId: Long): List<ImageObjectData> = runBlocking {
         ImageBranchStore(fileStore, ProtoBuf).readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID)
     }
+
+    fun strokeCount(noteId: Long): Int =
+        StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf)
+            .readMergedStrokeData(noteId, DEFAULT_NOTE_BRANCH_ID).size
+
+    fun seedMathEmbed(noteId: Long, bounds: RectF, id: Long = 9_001L): MathWidget = runBlocking {
+        val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).first()
+        val widget = MathWidget(
+            id = id,
+            bounds = RectF(bounds),
+            pageIndex = 1,
+            notePageId = page.pageId,
+            storageRole = MathWidgetStorageRole.EMBED,
+            interactionMode = MathWidgetInteractionMode.EMBED,
+        )
+        BranchMathEmbedStore(fileStore, ProtoBuf).writeWidgets(noteId, DEFAULT_NOTE_BRANCH_ID, listOf(widget))
+        widget
+    }
+
+    fun mathWidgets(noteId: Long): List<MathWidget> =
+        BranchMathEmbedStore(fileStore, ProtoBuf).readWidgets(noteId, DEFAULT_NOTE_BRANCH_ID)
 
     fun seedWorkspace(
         runId: String,

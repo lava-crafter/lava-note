@@ -143,6 +143,7 @@ internal fun rememberCanvasSession(
         noteId,
         documentState.drawingData,
         documentState.imageObjects,
+        documentState.mathWidgets,
         selectionController,
         strokeSelectionState,
         historyController,
@@ -150,6 +151,7 @@ internal fun rememberCanvasSession(
         SelectionSessionController(
             drawingData = documentState.drawingData,
             imageObjects = documentState.imageObjects,
+            mathWidgets = documentState.mathWidgets,
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             historyController = historyController,

@@ -36,6 +36,7 @@ import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.nextMathWidgetId
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 
 internal data class FinalizedLassoSelection(
@@ -169,7 +170,7 @@ internal class SelectionSessionController(
                 val movedBounds = RectF(source.bounds).apply { offset(dx, dy) }
                 source.copy(
                     id = nextMathWidgetId(),
-                    pageIndex = targetPageIndex,
+                    pageIndex = notePageIndexToStoredMathPageIndex(targetPageIndex),
                     notePageId = targetPageId,
                     bounds = movedBounds,
                 ).also { mathWidgets.add(it) }
@@ -380,6 +381,11 @@ internal class SelectionSessionController(
         onClearActiveLassoPageIndex: () -> Unit,
         selectionHandleTouchRadiusPx: Float,
     ): Boolean {
+        // Hover belongs to Android's hover-target routing, not to a lasso gesture.
+        // Claiming it keeps the full-screen overlay as the S Pen hover owner and can
+        // make the first DOWN after a tool switch disappear before it reaches ink.
+        if (!isLassoGestureAction(event.actionMasked)) return false
+
         val actionIndex = event.actionIndex
         val pointerId = event.getPointerId(actionIndex)
 
@@ -570,6 +576,16 @@ private fun nextImageObjectId(imageObjects: List<ImageObjectData>): Long {
     } else {
         maximumId + 1L
     }
+}
+
+internal fun isLassoGestureAction(actionMasked: Int): Boolean = when (actionMasked) {
+    MotionEvent.ACTION_DOWN,
+    MotionEvent.ACTION_POINTER_DOWN,
+    MotionEvent.ACTION_MOVE,
+    MotionEvent.ACTION_UP,
+    MotionEvent.ACTION_POINTER_UP,
+    MotionEvent.ACTION_CANCEL -> true
+    else -> false
 }
 
 internal fun shouldContinueActiveLassoGesture(

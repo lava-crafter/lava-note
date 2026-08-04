@@ -48,6 +48,7 @@ import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.input.LassoInputHandler
 import com.lavacrafter.notes.selectionMenuAnchorForBounds
 import com.lavacrafter.notes.transformImageObject
+import com.lavacrafter.notes.math.MathWidgetRenderer
 
 internal data class CanvasSelectionOverlayTouchInput(
     val event: MotionEvent,
@@ -57,6 +58,7 @@ internal data class CanvasSelectionOverlayTouchInput(
     val currentScale: Float,
     val screenToDocument: (Offset) -> Offset,
     val selectionHandleTouchRadiusPx: Float,
+    val isPalmLikeTouch: Boolean = false,
 )
 
 internal class CanvasSelectionOverlayController(
@@ -89,9 +91,15 @@ internal class CanvasSelectionOverlayController(
     private var activePointerId: Int = -1
     private var selectionOverlayLongPressDetector: GestureDetector? = null
     private val lassoInputHandler = LassoInputHandler(selectionSessionController)
+    private val mathWidgetRenderer = MathWidgetRenderer()
 
     fun setSelectionOverlayLongPressDetector(detector: GestureDetector?) {
         selectionOverlayLongPressDetector = detector
+    }
+
+    fun resetInputState() {
+        activePointerId = -1
+        requestDisallowIntercept(false)
     }
 
     private fun requestDisallowIntercept(disallow: Boolean) {
@@ -119,13 +127,18 @@ internal class CanvasSelectionOverlayController(
         } else {
             emptyList()
         }
+        val selectedOverlayMath = if (previewVisible) {
+            selectionUiController.mathTransformPreviewWidgets()
+        } else {
+            emptyList()
+        }
         val displayScale = currentCanvasScaleProvider()
         overlayView.updateSelection(
             state = selectionController.overlayState(
                 previewVisible = previewVisible,
                 displayScale = displayScale,
             ),
-            previewRenderer = if (selectedOverlayStrokes.isEmpty()) {
+            previewRenderer = if (selectedOverlayStrokes.isEmpty() && selectedOverlayMath.isEmpty()) {
                 null
             } else {
                 { canvas ->
@@ -145,6 +158,9 @@ internal class CanvasSelectionOverlayController(
                         } finally {
                             canvas.restore()
                         }
+                    }
+                    selectedOverlayMath.forEach { widget ->
+                        mathWidgetRenderer.drawBody(canvas, widget, displayScale)
                     }
                 }
             },
@@ -241,6 +257,7 @@ internal class CanvasSelectionOverlayController(
     fun handleTouchEvent(
         input: CanvasSelectionOverlayTouchInput,
     ): Boolean {
+        if (!isLassoGestureAction(input.event.actionMasked)) return false
         selectionOverlayLongPressDetector?.onTouchEvent(input.event)
         val modeBefore = selectionController.mode
         val handled = lassoInputHandler.handleLassoTouchEvent(
@@ -301,6 +318,82 @@ internal class CanvasSelectionOverlayController(
                 "points=${selectionController.lassoPoints.size} overlay=${selectionOverlayViewProvider()?.visibility}",
         )
         return handled
+    }
+
+    fun handleFingerSelectionTransformEvent(input: CanvasSelectionOverlayTouchInput): Boolean {
+        val event = input.event
+        if (!input.selectedToolIsLasso || input.isPalmLikeTouch) return false
+
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && activePointerId != -1) {
+            cancelSelectionTransform()
+            activePointerId = -1
+            requestDisallowIntercept(false)
+            return false
+        }
+
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val pointerIndex = event.actionIndex
+                if (event.getToolType(pointerIndex) != MotionEvent.TOOL_TYPE_FINGER) return false
+                val bounds = selectionController.selectionBounds ?: return false
+                if (!selectionController.hasSelection()) return false
+                val point = input.screenToDocument(Offset(event.getX(pointerIndex), event.getY(pointerIndex)))
+                val handle = hitTestSelectionTouchHandle(
+                    point = point,
+                    bounds = bounds,
+                    transform = selectionController.transform,
+                    cornerRadius = input.selectionHandleTouchRadiusPx / input.currentScale,
+                    edgeRadius = (input.selectionHandleTouchRadiusPx * 0.58f) / input.currentScale,
+                    rotationRadius = (input.selectionHandleTouchRadiusPx * 0.48f) / input.currentScale,
+                    rotationHandleOffset = 34f / input.currentScale,
+                )
+                if (handle == SelectionHandle.NONE) return false
+                activePointerId = event.getPointerId(pointerIndex)
+                requestDisallowIntercept(true)
+                beginSelectionMoveOrTransform(handle, point)
+                true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val pointerIndex = event.findPointerIndex(activePointerId)
+                if (activePointerId == -1 || pointerIndex == -1 || selectionController.mode != SelectionMode.TRANSFORMING) {
+                    false
+                } else {
+                    updateTransformingMove(
+                        input.screenToDocument(Offset(event.getX(pointerIndex), event.getY(pointerIndex))),
+                        currentPageLayoutProvider,
+                    )
+                    true
+                }
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val pointerIndex = event.actionIndex
+                if (activePointerId == -1 || event.getPointerId(pointerIndex) != activePointerId) {
+                    false
+                } else {
+                    selectionController.selectionBounds?.let {
+                        commitSelectionTransform(it, currentPageLayoutProvider)
+                    }
+                    activePointerId = -1
+                    requestDisallowIntercept(false)
+                    true
+                }
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                if (activePointerId == -1) {
+                    false
+                } else {
+                    cancelSelectionTransform()
+                    activePointerId = -1
+                    requestDisallowIntercept(false)
+                    true
+                }
+            }
+
+            else -> activePointerId != -1
+        }
     }
 
     fun handleLongPressPaste(x: Float, y: Float): Boolean {

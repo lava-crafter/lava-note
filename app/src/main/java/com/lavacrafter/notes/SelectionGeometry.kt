@@ -52,7 +52,7 @@ fun selectionMenuAnchorForBounds(
 ): Offset? {
     val currentBounds = bounds ?: return null
     val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / viewportTransform.safeScale)
-    return viewportTransform.documentToScreen(handlePositions.topRight)
+    return viewportTransform.documentToScreen(handlePositions.topCenter)
 }
 
 fun constrainOverlayToViewport(

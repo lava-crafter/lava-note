@@ -16,6 +16,7 @@ limitations under the License.
 */
 
 
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
@@ -191,6 +192,7 @@ data class CanvasElementClipboardPayload(
 )
 
 class StrokeSelectionState {
+    private val selectionRevisionState = mutableIntStateOf(0)
     val selectedStrokeIds = linkedSetOf<Int>()
     val selectedImageObjectIds = linkedSetOf<Long>()
     val selectedMathWidgetIds = linkedSetOf<Long>()
@@ -206,10 +208,12 @@ class StrokeSelectionState {
     fun setSelectedStrokeIds(ids: Collection<Int>) {
         selectedStrokeIds.clear()
         selectedStrokeIds.addAll(ids)
+        selectionRevisionState.intValue++
     }
 
     fun clearSelectedStrokes() {
         selectedStrokeIds.clear()
+        selectionRevisionState.intValue++
     }
 
     fun setElementSelection(selection: CanvasElementSelection) {
@@ -218,12 +222,14 @@ class StrokeSelectionState {
         selectedImageObjectIds.addAll(selection.imageObjectIds)
         selectedMathWidgetIds.clear()
         selectedMathWidgetIds.addAll(selection.mathWidgetIds)
+        selectionRevisionState.intValue++
     }
 
     fun clearElementSelection() {
         selectedStrokeIds.clear()
         selectedImageObjectIds.clear()
         selectedMathWidgetIds.clear()
+        selectionRevisionState.intValue++
     }
 
     fun elementSelection(): CanvasElementSelection = CanvasElementSelection(
@@ -231,4 +237,10 @@ class StrokeSelectionState {
         imageObjectIds = selectedImageObjectIds.toSet(),
         mathWidgetIds = selectedMathWidgetIds.toSet(),
     )
+
+    /** Reads observable selection state for Compose consumers. */
+    fun observableElementSelection(): CanvasElementSelection {
+        selectionRevisionState.intValue
+        return elementSelection()
+    }
 }

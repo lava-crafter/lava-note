@@ -29,6 +29,7 @@ class MathTouchRouter(
     private val updateWidget: (Int, (MathWidget) -> MathWidget) -> Unit,
     private val screenToDocument: (Float, Float) -> Offset,
     private val hitRadiusPx: Float = 40f,
+    private val frameHandleRadiusPx: Float = hitRadiusPx,
     private val displayScaleProvider: () -> Float = { 1f },
     private val onWidgetsChanged: (Set<Long>) -> Unit = {},
     private val onDragFinished: (MathWidget) -> Unit = {},
@@ -38,6 +39,7 @@ class MathTouchRouter(
     var bubblePreviewEnabled: Boolean = false
     var allowStylusDirectInteraction: Boolean = false
     var allowRotationHandleInteraction: Boolean = true
+    var allowFrameHandleInteraction: Boolean = true
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var activeWidgetId: Long = -1L
     private var activeFrameHandle: MathWidgetFrameHandle = MathWidgetFrameHandle.NONE
@@ -50,6 +52,10 @@ class MathTouchRouter(
 
     private fun currentHitRadiusPx(): Float {
         return hitRadiusPx / displayScaleProvider().coerceAtLeast(0.001f)
+    }
+
+    private fun currentFrameHandleRadiusPx(): Float {
+        return frameHandleRadiusPx / displayScaleProvider().coerceAtLeast(0.001f)
     }
 
     private fun currentRotationHandleOffsetPx(): Float {
@@ -241,6 +247,7 @@ class MathTouchRouter(
     private fun findHit(documentPoint: Offset): Pair<Int, Pair<MathWidgetFrameHandle, MathWidgetAnchorHit?>>? {
         val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
+        val effectiveFrameHandleRadius = currentFrameHandleRadiusPx()
         val rotationHandleOffset = currentRotationHandleOffsetPx()
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
@@ -250,7 +257,11 @@ class MathTouchRouter(
         }
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
-            val frameHandle = widget.hitTestFrameHandle(documentPoint, effectiveHitRadius, rotationHandleOffset = rotationHandleOffset)
+            val frameHandle = if (allowFrameHandleInteraction) {
+                widget.hitTestFrameHandle(documentPoint, effectiveFrameHandleRadius, rotationHandleOffset = rotationHandleOffset)
+            } else {
+                MathWidgetFrameHandle.NONE
+            }
             if (frameHandle != MathWidgetFrameHandle.NONE && (allowRotationHandleInteraction || frameHandle != MathWidgetFrameHandle.ROTATE)) {
                 return widgetIndex to (frameHandle to null)
             }

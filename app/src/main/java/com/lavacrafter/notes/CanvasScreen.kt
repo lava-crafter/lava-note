@@ -93,6 +93,7 @@ import com.lavacrafter.notes.canvas.rememberCanvasDialogActions
 import com.lavacrafter.notes.canvas.rememberCanvasUiState
 import com.lavacrafter.notes.canvas.rememberCanvasViewRefs
 import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayTouchInput
+import com.lavacrafter.notes.canvas.selection.singleSelectedMathEmbedId
 import com.lavacrafter.notes.canvas.selection.rememberCanvasSelectionSession
 import com.lavacrafter.notes.canvas.ui.CanvasChromeLayer
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
@@ -211,6 +212,7 @@ internal fun CanvasScreen(
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
     val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
     val mathOverlayViewRef = viewRefs.mathOverlayViewRef
+    val documentContentViewRef = viewRefs.documentContentViewRef
     val strokeSessionRef = remember { AtomicReference<CanvasStrokeSession?>(null) }
     val androidxInkCompletionTracker = remember(noteId) { AndroidxInkCompletionTracker() }
     val historyRuntimeId = remember(noteId) { Any() }
@@ -786,17 +788,14 @@ internal fun CanvasScreen(
     fun resetLassoState() {
         inputRouteState.activePointerId = -1
         activeLassoPageIndex = null
-        selectionOverlayViewRef.value?.parent?.requestDisallowInterceptTouchEvent(false)
-    }
-
-    LaunchedEffect(mathState.mathModeEnabled, selectedToolType) {
-        if (!mathState.mathModeEnabled) {
-            mathMenuVisible = false
-            mathController.onMathEditorDismissed()
-            return@LaunchedEffect
-        }
-        if (selectedToolType == ToolType.LASSO) {
-            selectedToolType = ToolType.PEN
+        // This reset is invoked synchronously *before* the toolbar publishes a non-lasso
+        // tool.  Compose removes the lasso AndroidView on its next frame, but a stylus DOWN
+        // can arrive in that gap. Hide the full-screen overlay now so it cannot consume the
+        // first pen DOWN before the low-latency ink host receives it.
+        selectionOverlayViewRef.value?.let { overlay ->
+            overlay.isClickable = false
+            overlay.visibility = android.view.View.GONE
+            overlay.parent?.requestDisallowInterceptTouchEvent(false)
         }
     }
 
@@ -830,6 +829,7 @@ internal fun CanvasScreen(
         strokeSelectionState = strokeSelectionState,
         historyCanvasViewProvider = { historyCanvasViewRef.value },
         selectionOverlayViewProvider = { selectionOverlayViewRef.value },
+        documentContentViewProvider = { documentContentViewRef.value },
         selectedImageObjectIdSetter = { selectedImageObjectId = it },
         imageTransformStartObjectSetter = { imageTransformStartObject = it },
         selectionMenuVisibleSetter = { selectionMenuVisible = it },
@@ -912,10 +912,33 @@ internal fun CanvasScreen(
         selectionUiController = selectionUiController,
         setShapesModeEnabled = { shapesModeEnabled = it },
         resetLassoState = ::resetLassoState,
+        resetLassoInputState = selectionOverlayController::resetInputState,
     )
 
+    // Every tool transition must pass through this single synchronous path.  In
+    // particular, do not repeat this work from a LaunchedEffect keyed by the
+    // selected tool: that effect can run after the first stylus DOWN and clear
+    // the just-created low-latency stroke, making the first pen stroke vanish.
+    fun selectCanvasTool(toolType: ToolType) {
+        if (selectedToolType == toolType) return
+        toolChangeActions.onToolChanged(toolType)
+        selectedToolType = toolType
+    }
+
+    LaunchedEffect(mathState.mathModeEnabled, selectedToolType) {
+        if (!mathState.mathModeEnabled) {
+            mathMenuVisible = false
+            mathController.onMathEditorDismissed()
+        } else if (selectedToolType == ToolType.LASSO) {
+            selectCanvasTool(ToolType.PEN)
+        }
+    }
+
     LaunchedEffect(selectedToolType) {
-        toolChangeActions.onToolChanged(selectedToolType)
+        if (selectedToolType == ToolType.LASSO && selectedMathWidgetIndex != null) {
+            selectedMathWidgetIndex = null
+            mathOverlayBridge.syncMathOverlay()
+        }
     }
 
     val imageImportController = session.imageImportController
@@ -931,7 +954,7 @@ internal fun CanvasScreen(
         onImageImported = { imageObject ->
             com.lavacrafter.notes.canvas.activateImportedImageInteraction(
                 imageObject = imageObject,
-                selectTool = { selectedToolType = it },
+                selectTool = ::selectCanvasTool,
                 selectImageObject = { selectionUiController.selectImageObject(it, showMenu = true) },
             )
         },
@@ -1242,9 +1265,10 @@ internal fun CanvasScreen(
         
         val viewportRect = routeMetrics.viewportRect
         val currentMathPageWidgets = mathController.currentMainNoteWidgets()
-        val selectedMathEmbedWidget = selectedMathWidgetIndex
-            ?.let { index -> currentMathPageWidgets.getOrNull(index) }
-            ?.takeIf { widget -> widget.isEmbedWidget() }
+        val selectedMathEmbedIdForMenu = singleSelectedMathEmbedId(
+            selection = strokeSelectionState.observableElementSelection(),
+            widgets = currentMathPageWidgets,
+        )
 
         fun openMathWorkspaceFromCanvas(editingEmbedId: Long? = null) {
             val targetEmbedWidget = editingEmbedId
@@ -1313,108 +1337,6 @@ internal fun CanvasScreen(
             }
             mathSelectionPreviewWidgetIndex = previewWidgetIndex
             mathOverlayViewRef.value?.previewWidgetIndex = previewWidgetIndex
-        }
-
-        val mathEmbedHitRadiusPx = with(density) { 40.dp.toPx() }
-        val canvasEmbedTouchRouter = remember(noteId, mathEmbedHitRadiusPx) {
-            MathTouchRouter(
-                widgetsProvider = {
-                    mathController.currentMainNoteWidgets().filter { widget -> widget.isEmbedWidget() }
-                },
-                updateWidget = { embedIndex, updater ->
-                    val embedWidget = mathController.currentMainNoteWidgets()
-                        .filter { widget -> widget.isEmbedWidget() }
-                        .getOrNull(embedIndex)
-                    if (embedWidget != null) {
-                        mathController.updateMathWidgetById(embedWidget.id) { widget ->
-                            updater(widget).copy(
-                                interactionMode = MathWidgetInteractionMode.EMBED,
-                                storageRole = MathWidgetStorageRole.EMBED,
-                            )
-                        }
-                    }
-                },
-                screenToDocument = { x, y -> viewportTransformState.value.screenToDocument(Offset(x, y)) },
-                hitRadiusPx = mathEmbedHitRadiusPx,
-                displayScaleProvider = { viewportTransformState.value.safeScale },
-                onWidgetsChanged = { changedWidgetIds ->
-                    changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
-                        selectedMathWidgetIndex = mathController.currentMainNoteWidgets()
-                            .indexOfFirst { it.id == changedWidgetId }
-                            .takeIf { it >= 0 }
-                    }
-                    mathOverlayBridge.onWidgetsChanged()
-                },
-                onDragFinished = { widget ->
-                    selectedMathWidgetIndex = mathController.currentMainNoteWidgets()
-                        .indexOfFirst { it.id == widget.id }
-                        .takeIf { it >= 0 }
-                    mathOverlayBridge.onWidgetsChanged()
-                    persistMathWidgets()
-                },
-                onFocusedWidgetChanged = { embedIndex ->
-                    val selectedId = mathController.currentMainNoteWidgets()
-                        .filter { widget -> widget.isEmbedWidget() }
-                        .getOrNull(embedIndex ?: -1)
-                        ?.id
-                    selectedMathWidgetIndex = selectedId
-                        ?.let { widgetId -> mathController.currentMainNoteWidgets().indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
-                },
-                onWidgetTapped = { embedIndex, _ ->
-                    val selectedId = mathController.currentMainNoteWidgets()
-                        .filter { widget -> widget.isEmbedWidget() }
-                        .getOrNull(embedIndex)
-                        ?.id
-                    selectedMathWidgetIndex = selectedId
-                        ?.let { widgetId -> mathController.currentMainNoteWidgets().indexOfFirst { it.id == widgetId }.takeIf { it >= 0 } }
-                },
-            ).also { router ->
-                router.allowStylusDirectInteraction = false
-                router.allowRotationHandleInteraction = false
-            }
-        }
-        val canvasEmbedLongPressDetector = remember(noteId, context) {
-            GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-                private fun openEmbedSourceAt(screenX: Float, screenY: Float): Boolean {
-                    val documentPoint = viewportTransformState.value.screenToDocument(Offset(screenX, screenY))
-                    val widgetId = when (val target = canvasEmbedTouchRouter.pickTargetAt(documentPoint)) {
-                        is MathWidgetPickTarget.Widget -> target.widgetId
-                        is MathWidgetPickTarget.Anchor -> target.anchorHit.widgetId
-                        is MathWidgetPickTarget.PointOnLine -> target.widgetId
-                        null -> null
-                    } ?: return false
-                    val selectedIndex = mathController.currentMainNoteWidgets()
-                        .indexOfFirst { it.id == widgetId }
-                        .takeIf { it >= 0 }
-                    selectedMathWidgetIndex = selectedIndex
-                    openMathWorkspaceFromCanvas(editingEmbedId = widgetId)
-                    return true
-                }
-
-                override fun onDown(e: MotionEvent): Boolean {
-                    val documentPoint = viewportTransformState.value.screenToDocument(Offset(e.x, e.y))
-                    return canvasEmbedTouchRouter.pickTargetAt(documentPoint) != null
-                }
-
-                override fun onDoubleTap(e: MotionEvent): Boolean {
-                    return openEmbedSourceAt(e.x, e.y)
-                }
-
-                override fun onLongPress(e: MotionEvent) {
-                    openEmbedSourceAt(e.x, e.y)
-                }
-            })
-        }
-        fun handleCanvasEmbedTouchEvent(event: MotionEvent): Boolean {
-            canvasEmbedLongPressDetector.onTouchEvent(event)
-            val consumed = canvasEmbedTouchRouter.onTouchEvent(event)
-            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                val cancelEvent = MotionEvent.obtain(event)
-                cancelEvent.action = MotionEvent.ACTION_CANCEL
-                canvasEmbedLongPressDetector.onTouchEvent(cancelEvent)
-                cancelEvent.recycle()
-            }
-            return consumed
         }
 
         val inputEnvironment = CanvasRouteInputEnvironmentFactory.create(
@@ -1609,6 +1531,7 @@ internal fun CanvasScreen(
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
                     onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
+                    onDocumentContentViewCreated = { documentContentViewRef.value = it },
                     onMathOverlayTouchEvent = { event ->
                         if (modalUiVisible || documentMutationBlocked) {
                             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -1616,17 +1539,20 @@ internal fun CanvasScreen(
                             }
                             true
                         } else {
-                            handleCanvasEmbedTouchEvent(event)
+                            // Main-note embeds are visual-only outside lasso selection.
+                            false
                         }
                     },
                     onHistoryCanvasViewCreated = { historyCanvasViewRef.value = it },
                     onFinishedStrokeHandoffOverlayCreated = { finishedStrokeHandoffOverlayRef.value = it },
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inProgressViewRef.value = it },
-                    onLowLatencyTouchEvent = { inkView, rawEvent ->
-                        if (selectedToolTypeState.value != ToolType.LASSO) {
-                            dispatchCanvasLongPressEvent(rawEvent)
-                        }
+                    onLowLatencyTouchEvent = lowLatencyTouch@ { inkView, rawEvent ->
+                        // Keep one stable full-screen input target for every tool. The ink host
+                        // receives the stream first and dispatches it to lasso or ink below.
+                        // Switching Android input targets here used to lose the first physical
+                        // S Pen stream after leaving lasso even when all Kotlin state was reset.
+                        dispatchCanvasLongPressEvent(rawEvent)
                         if (documentMutationBlocked) {
                             if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
                                 Log.d("CanvasInput", "route=document-blocked note=$noteId loading=$noteLoading pdfImport=${pdfImport.inFlight}")
@@ -1654,6 +1580,20 @@ internal fun CanvasScreen(
                         val isPalmLikeTouch =
                             palmRejectionEnabledState.value &&
                                 PalmInputPolicy.eventHasPalmTouch(rawEvent, ::isSamsungSpenLike)
+                        if (selectedToolTypeState.value == ToolType.LASSO && isStylusOrEraser) {
+                            return@lowLatencyTouch selectionOverlayController.handleTouchEvent(
+                                CanvasSelectionOverlayTouchInput(
+                                    event = rawEvent,
+                                    selectedToolIsLasso = true,
+                                    palmRejectionEnabled = palmRejectionEnabledState.value,
+                                    isSamsungSpenLike = ::isSamsungSpenLike,
+                                    currentScale = currentCanvasScale(),
+                                    screenToDocument = { point -> viewportTransform.screenToDocument(point) },
+                                    selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
+                                    isPalmLikeTouch = isPalmLikeTouch,
+                                ),
+                            )
+                        }
                         val action = if (
                             rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN && isStylusOrEraser
                         ) {
@@ -1669,13 +1609,6 @@ internal fun CanvasScreen(
                             isTouchPointer &&
                             !isPalmLikeTouch &&
                             fastScrollTrack.containsThumb(Offset(rawEvent.x, rawEvent.y), scrollProgress)
-                        val mathOwnsDown =
-                            action == CanvasPointerAction.Down &&
-                                selectedToolTypeState.value != ToolType.LASSO &&
-                                !isStylusOrEraser &&
-                                !isPalmLikeTouch &&
-                                !fastScrollGutterHit &&
-                                handleCanvasEmbedTouchEvent(rawEvent)
                         if (
                             rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
                                 isStylusOrEraser &&
@@ -1695,7 +1628,7 @@ internal fun CanvasScreen(
                             isStylusOrEraser = isStylusOrEraser,
                             isFastScrollGutterHit = fastScrollGutterHit,
                             fastScrollInteractive = fastScrollState.interactive,
-                            mathOwnsDown = mathOwnsDown,
+                            mathOwnsDown = false,
                             isPalmLikeTouch = isPalmLikeTouch,
                         )
                         if (inputOwner == CanvasInputOwner.Palm && previousInputOwner == CanvasInputOwner.FastScroll) {
@@ -1767,13 +1700,6 @@ internal fun CanvasScreen(
                                 CanvasPointerAction.Other -> Unit
                             }
                             true
-                        } else if (inputOwner == CanvasInputOwner.Math) {
-                            if (action == CanvasPointerAction.Down) {
-                                Log.d("CanvasInput", "route=math-embed note=$noteId")
-                                true
-                            } else {
-                                handleCanvasEmbedTouchEvent(rawEvent)
-                            }
                         } else if (inputOwner == CanvasInputOwner.Palm) {
                             true
                         } else {
@@ -1813,6 +1739,7 @@ internal fun CanvasScreen(
                                     currentScale = currentCanvasScale(),
                                     screenToDocument = { point -> viewportTransform.screenToDocument(point) },
                                     selectionHandleTouchRadiusPx = selectionHandleTouchRadiusPx,
+                                    isPalmLikeTouch = PalmInputPolicy.eventHasPalmTouch(event, ::isSamsungSpenLike),
                                 ),
                             )
                         } else {
@@ -1885,7 +1812,7 @@ internal fun CanvasScreen(
                             onImported = { imageObject ->
                                 com.lavacrafter.notes.canvas.activateImportedImageInteraction(
                                     imageObject = imageObject,
-                                    selectTool = { selectedToolType = it },
+                                    selectTool = ::selectCanvasTool,
                                     selectImageObject = { selectionUiController.selectImageObject(it, showMenu = true) },
                                 )
                                 Toast.makeText(context, "图片已粘贴", Toast.LENGTH_SHORT).show()
@@ -1992,6 +1919,9 @@ internal fun CanvasScreen(
                         selectedImageObjectId = selectedImageObjectId,
                         keepClipboard = false,
                     )
+                },
+                onOpenSelectedMathEmbedSource = selectedMathEmbedIdForMenu?.let { embedId ->
+                    { openMathWorkspaceFromCanvas(editingEmbedId = embedId) }
                 },
                 onSidebarVisibleChange = { visible ->
                     if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
@@ -2245,6 +2175,7 @@ internal fun CanvasScreen(
                     if (hostWorkspaceChrome) onWorkspaceToolbarBoundsChanged(bounds) else toolbarBoundsPx = bounds
                 },
                 routeBindings = toolbarRouteBindings,
+                onBeforeSelectedToolTypeChange = toolChangeActions.onToolChanged,
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
                 onAddPage = ::addNextPage,
@@ -2364,37 +2295,6 @@ internal fun CanvasScreen(
                     },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp).automationTag(AutomationTags.readingEnter),
                 ) { Text("阅读") }
-            }
-            selectedMathEmbedWidget?.let { embedWidget ->
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 28.dp),
-                    tonalElevation = 6.dp,
-                    shadowElevation = 2.dp,
-                    shape = MaterialTheme.shapes.large,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Button(onClick = { openMathWorkspaceFromCanvas(editingEmbedId = embedWidget.id) }) {
-                            Text("打开源工作区")
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                if (mathController.removeMathWidgetById(embedWidget.id)) {
-                                    selectedMathWidgetIndex = null
-                                    mathOverlayBridge.onWidgetsChanged()
-                                    persistMathWidgets()
-                                }
-                            },
-                        ) {
-                            Text("删除嵌入")
-                        }
-                    }
-                }
             }
             when {
                 noteLoading -> CanvasBlockingStatusOverlay("正在加载笔记...")

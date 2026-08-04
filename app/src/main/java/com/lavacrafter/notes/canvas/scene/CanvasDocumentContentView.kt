@@ -28,6 +28,14 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     private var snapshot: CanvasSceneSnapshot? = null
     private var presentedViewportTransformBase: CanvasViewportTransform? = null
 
+    var hiddenMathWidgetIds: Set<Long> = emptySet()
+        set(value) {
+            val normalized = value.toSet()
+            if (field == normalized) return
+            field = normalized
+            postInvalidateOnAnimation()
+        }
+
     init {
         setBackgroundColor(Color.TRANSPARENT)
         isClickable = false
@@ -40,6 +48,14 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         this.snapshot = snapshot
         postInvalidateOnAnimation()
         return true
+    }
+
+    internal fun mathWidgetScreenBounds(widgetId: Long): RectF? {
+        val scene = snapshot ?: return null
+        val widget = scene.mathWidgets.firstOrNull { it.id == widgetId } ?: return null
+        return RectF(widget.bounds).also { bounds ->
+            scene.viewport.transform.documentToScreenMatrix().mapRect(bounds)
+        }
     }
 
     fun setViewportTransformPresentation(presentedTransform: CanvasViewportTransform?) {
@@ -143,6 +159,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         viewportRect: RectF,
     ) {
         val widget = node.sourceIndex?.let(scene.mathWidgets::getOrNull) ?: return
+        if (widget.id in hiddenMathWidgetIds) return
         mathRenderer.drawBody(
             canvas = canvas,
             widget = widget,

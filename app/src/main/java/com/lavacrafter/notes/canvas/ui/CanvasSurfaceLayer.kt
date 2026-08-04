@@ -24,6 +24,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -58,6 +59,7 @@ import androidx.ink.strokes.Stroke as InkStroke
 import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.scene.CanvasSceneDiagnostics
 import com.lavacrafter.notes.canvas.scene.CanvasSceneSnapshot
+import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
 import com.lavacrafter.notes.canvas.viewport.toInProgressStrokeMaskPath
 
 internal data class CanvasSurfaceContentState(
@@ -174,6 +176,7 @@ internal data class CanvasSurfaceCallbacks(
     val onHistoryStrokeIdsRendered: (RenderedStrokeConfirmation) -> Unit,
     val onHandoffOverlayStrokeIdsRendered: (Set<Int>) -> Unit,
     val onMathOverlayViewCreated: (MathOverlayView?) -> Unit,
+    val onDocumentContentViewCreated: (CanvasDocumentContentView?) -> Unit,
     val onMathOverlayTouchEvent: (MotionEvent) -> Boolean,
     val onHistoryCanvasViewCreated: (HistoryCanvasView?) -> Unit,
     val onFinishedStrokeHandoffOverlayCreated: (FinishedStrokeHandoffOverlayView?) -> Unit,
@@ -249,6 +252,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                     renderingActive = renderState.runtimeActive,
                 )
                 callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
+                callbacks.onDocumentContentViewCreated(contentView)
                 callbacks.onHistoryCanvasViewCreated(historyView)
             }
         },
@@ -277,6 +281,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             callbacks.onPageBackgroundCanvasViewCreated(backgroundView)
 
             contentView.applyScene(renderState.sceneSnapshot)
+            callbacks.onDocumentContentViewCreated(contentView)
             if (sharedPresentationTransform != null) {
                 contentView.setViewportTransformPresentation(sharedPresentationTransform)
                 CanvasSceneDiagnostics.record("document-content", renderState.sceneSnapshot)
@@ -434,6 +439,41 @@ internal fun BoxScope.CanvasSurfaceLayer(
         }
     )
 
+    // Keep the selection view visual-only and compose it before the stable input host.
+    // Normal sibling order then places the ink host above it without a z-index that could
+    // escape the surface layer and cover Compose menus.
+    if (renderState.selectedToolType == ToolType.LASSO) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                SelectionOverlayView(ctx).apply {
+                    setBackgroundColor(Color.TRANSPARENT)
+                    setViewportTransform(renderState.viewportTransform)
+                    visibility = android.view.View.VISIBLE
+                    isClickable = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    callbacks.onSelectionOverlayLongPressDetectorCreated(callbacks.selectionOverlayLongPressDetectorFactory(ctx))
+                    callbacks.onSelectionOverlayViewCreated(this)
+                }
+            },
+            update = { overlayView ->
+                overlayView.setViewportTransform(renderState.viewportTransform)
+                overlayView.setViewportTransformPresentation(sharedPresentationTransform)
+                overlayView.visibility = android.view.View.VISIBLE
+                overlayView.isClickable = false
+                callbacks.onSelectionOverlayViewCreated(overlayView)
+            }
+        )
+        DisposableEffect(Unit) {
+            onDispose {
+                callbacks.onSelectionOverlayLongPressDetectorCreated(null)
+                callbacks.onSelectionOverlayViewCreated(null)
+            }
+        }
+    }
+
     if (renderState.useAndroidxInkBackend) {
         AndroidView(
             modifier = modifier,
@@ -486,37 +526,6 @@ internal fun BoxScope.CanvasSurfaceLayer(
         )
     }
 
-    AndroidView(
-        modifier = if (renderState.selectedToolType == ToolType.LASSO) {
-            modifier
-                .pointerInteropFilter { event -> callbacks.onSelectionOverlayTouchEvent(event) }
-        } else {
-            modifier
-        },
-        factory = { ctx ->
-            SelectionOverlayView(ctx).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-                setViewportTransform(renderState.viewportTransform)
-                visibility = android.view.View.GONE
-                isClickable = true
-                isFocusable = false
-                isFocusableInTouchMode = false
-                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                callbacks.onSelectionOverlayLongPressDetectorCreated(callbacks.selectionOverlayLongPressDetectorFactory(ctx))
-                callbacks.onSelectionOverlayViewCreated(this)
-            }
-        },
-        update = { overlayView ->
-            val lassoActive = renderState.selectedToolType == ToolType.LASSO
-            overlayView.setViewportTransform(renderState.viewportTransform)
-            overlayView.setViewportTransformPresentation(sharedPresentationTransform)
-            overlayView.isClickable = lassoActive
-            if (lassoActive && overlayView.visibility != android.view.View.VISIBLE) {
-                overlayView.visibility = android.view.View.VISIBLE
-            }
-            callbacks.onSelectionOverlayViewCreated(overlayView)
-        }
-    )
 }
 
 private fun sameRect(left: AndroidRect?, right: AndroidRect?): Boolean {

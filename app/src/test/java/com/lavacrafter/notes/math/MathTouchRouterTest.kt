@@ -1,0 +1,102 @@
+package com.lavacrafter.notes.math
+
+import android.graphics.RectF
+import android.view.MotionEvent
+import androidx.compose.ui.geometry.Offset
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class MathTouchRouterTest {
+    @Test
+    fun canvasEmbedUsesPreciseFrameHandlesSoBodyDragMovesWithoutResizing() {
+        val widgets = mutableListOf(
+            MathWidget(
+                id = 7L,
+                bounds = RectF(0f, 0f, 100f, 80f),
+                interactionMode = MathWidgetInteractionMode.EMBED,
+                storageRole = MathWidgetStorageRole.EMBED,
+            ),
+        )
+        val router = MathTouchRouter(
+            widgetsProvider = { widgets },
+            updateWidget = { index, update -> widgets[index] = update(widgets[index]) },
+            screenToDocument = { x, y -> Offset(x, y) },
+            hitRadiusPx = 40f,
+            frameHandleRadiusPx = 12f,
+        )
+
+        assertTrue(router.onTouchEvent(fingerEvent(MotionEvent.ACTION_DOWN, 25f, 20f)))
+        assertTrue(router.onTouchEvent(fingerEvent(MotionEvent.ACTION_MOVE, 35f, 30f)))
+        assertTrue(router.onTouchEvent(fingerEvent(MotionEvent.ACTION_UP, 35f, 30f)))
+
+        val moved = widgets.single().bounds
+        assertEquals(10f, moved.left, 0.001f)
+        assertEquals(10f, moved.top, 0.001f)
+        assertEquals(110f, moved.right, 0.001f)
+        assertEquals(90f, moved.bottom, 0.001f)
+    }
+
+    @Test
+    fun canvasEmbedCornerDragResizesWithPreciseHandle() {
+        val widgets = mutableListOf(
+            MathWidget(
+                id = 8L,
+                bounds = RectF(0f, 0f, 100f, 80f),
+                interactionMode = MathWidgetInteractionMode.EMBED,
+                storageRole = MathWidgetStorageRole.EMBED,
+            ),
+        )
+        val router = MathTouchRouter(
+            widgetsProvider = { widgets },
+            updateWidget = { index, update -> widgets[index] = update(widgets[index]) },
+            screenToDocument = { x, y -> Offset(x, y) },
+            hitRadiusPx = 40f,
+            frameHandleRadiusPx = 12f,
+        )
+
+        assertTrue(router.onTouchEvent(fingerEvent(MotionEvent.ACTION_DOWN, 5f, 5f)))
+        assertTrue(router.onTouchEvent(fingerEvent(MotionEvent.ACTION_MOVE, -20f, -16f)))
+        assertTrue(router.onTouchEvent(fingerEvent(MotionEvent.ACTION_UP, -20f, -16f)))
+
+        val resized = widgets.single().bounds
+        assertTrue(resized.width() > 100f)
+        assertTrue(resized.height() > 80f)
+        assertEquals(100f, resized.right, 0.001f)
+        assertEquals(80f, resized.bottom, 0.001f)
+    }
+
+    private fun fingerEvent(action: Int, x: Float, y: Float): MotionEvent {
+        val properties = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        }
+        val coordinates = MotionEvent.PointerCoords().apply {
+            this.x = x
+            this.y = y
+            pressure = if (action == MotionEvent.ACTION_UP) 0f else 1f
+            size = 0.1f
+        }
+        return MotionEvent.obtain(
+            0L,
+            16L,
+            action,
+            1,
+            arrayOf(properties),
+            arrayOf(coordinates),
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            android.view.InputDevice.SOURCE_TOUCHSCREEN,
+            0,
+        )
+    }
+}

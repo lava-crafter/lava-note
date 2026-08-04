@@ -146,6 +146,27 @@ class SelectionOverlayView @JvmOverloads constructor(
         invalidate()
     }
 
+    internal fun selectionHandleScreenPoint(handle: SelectionHandle): Offset? {
+        val bounds = selectionBounds ?: return null
+        val positions = selectionHandlePositions(bounds, selectionTransform, 34f / displayScale)
+        val documentPoint = when (handle) {
+            SelectionHandle.TOP_LEFT -> positions.topLeft
+            SelectionHandle.TOP_CENTER -> positions.topCenter
+            SelectionHandle.TOP_RIGHT -> positions.topRight
+            SelectionHandle.RIGHT_CENTER -> positions.rightCenter
+            SelectionHandle.BOTTOM_RIGHT -> positions.bottomRight
+            SelectionHandle.BOTTOM_CENTER -> positions.bottomCenter
+            SelectionHandle.BOTTOM_LEFT -> positions.bottomLeft
+            SelectionHandle.LEFT_CENTER -> positions.leftCenter
+            SelectionHandle.ROTATE -> positions.rotation
+            SelectionHandle.MOVE -> positions.center
+            SelectionHandle.NONE -> return null
+        }
+        val coordinates = floatArrayOf(documentPoint.x, documentPoint.y)
+        viewportTransform.documentToScreenMatrix().mapPoints(coordinates)
+        return Offset(coordinates[0], coordinates[1])
+    }
+
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
         return false
     }

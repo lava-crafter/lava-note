@@ -224,6 +224,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     onPasteSelection: () -> Unit,
     selectionPasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
+    onOpenSelectedMathEmbedSource: (() -> Unit)? = null,
     onSidebarVisibleChange: (Boolean) -> Unit,
     onPageSelected: (Int) -> Unit,
     onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
@@ -323,6 +324,7 @@ internal fun BoxScope.CanvasOverlayLayer(
             onPasteSelection = onPasteSelection,
             pasteEnabled = selectionPasteEnabled,
             onDeleteSelection = onDeleteSelection,
+            onOpenSelectedMathEmbedSource = onOpenSelectedMathEmbedSource,
         )
     }
 
@@ -446,6 +448,7 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
     onPasteSelection: () -> Unit,
     pasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
+    onOpenSelectedMathEmbedSource: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
@@ -453,8 +456,13 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
         val viewportWidthPx = with(density) { maxWidth.toPx() }
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val marginPx = with(density) { 8.dp.toPx() }
+        val gapPx = with(density) { 12.dp.toPx() }
+        val preferredAnchor = Offset(
+            x = anchor.x - menuSize.width * 0.5f,
+            y = anchor.y - menuSize.height - gapPx,
+        )
         val menuOffset = constrainOverlayToViewport(
-            anchor = anchor,
+            anchor = preferredAnchor,
             overlayWidth = menuSize.width.toFloat(),
             overlayHeight = menuSize.height.toFloat(),
             viewportWidth = viewportWidthPx,
@@ -480,6 +488,9 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                     TextButton(onClick = onCutSelection) { Text("剪切") }
                     TextButton(onClick = onCopySelection) { Text("复制") }
                     TextButton(enabled = pasteEnabled, onClick = onPasteSelection) { Text("粘贴") }
+                    onOpenSelectedMathEmbedSource?.let { onOpenSource ->
+                        TextButton(onClick = onOpenSource) { Text("打开源工作区") }
+                    }
                     TextButton(onClick = onDeleteSelection) { Text("删除") }
                 }
             }
