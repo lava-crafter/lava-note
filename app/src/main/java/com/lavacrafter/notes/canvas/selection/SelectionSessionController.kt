@@ -25,6 +25,7 @@ import com.lavacrafter.notes.SelectionBounds
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.SelectionMode
 import com.lavacrafter.notes.SelectionTransform
+import com.lavacrafter.notes.CanvasElementSelection
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.computeSelectionTransform
 import com.lavacrafter.notes.data.DrawingData
@@ -33,15 +34,21 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.nextMathWidgetId
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 
 internal data class FinalizedLassoSelection(
-    val selectedIds: List<Int>,
+    val elements: CanvasElementSelection,
     val bounds: SelectionBounds,
 )
 
 internal data class PastedSelectionResult(
     val pastedStrokes: List<Stroke> = emptyList(),
     val pastedImageObject: ImageObjectData? = null,
+    val pastedImageObjects: List<ImageObjectData> = emptyList(),
+    val pastedMathWidgets: List<MathWidget> = emptyList(),
     val bounds: SelectionBounds,
 )
 
@@ -59,6 +66,7 @@ internal data class StrokeTransformCommitResult(
 internal class SelectionSessionController(
     private val drawingData: DrawingData,
     private val imageObjects: MutableList<ImageObjectData>,
+    private val mathWidgets: MutableList<MathWidget> = mutableListOf(),
     private val selectionController: SelectionController,
     private val strokeSelectionState: StrokeSelectionState,
     private val historyController: CanvasHistoryController,
@@ -75,8 +83,10 @@ internal class SelectionSessionController(
 
     fun copySelection(selectedImageObject: ImageObjectData?, toStrokeData: (Stroke) -> StrokeData): Boolean {
         if (selectedImageObject != null) {
+            strokeSelectionState.clipboardElements = null
             strokeSelectionState.clipboardImageObject = selectedImageObject.copy()
             strokeSelectionState.clipboardStrokeData = emptyList()
+            strokeSelectionState.clipboardCopiedAtMillis = System.currentTimeMillis()
             return true
         }
         val selectedStrokes = selectedStrokesSnapshot()
@@ -84,13 +94,17 @@ internal class SelectionSessionController(
             return false
         }
         strokeSelectionState.clipboardStrokeData = selectedStrokes.map(toStrokeData)
+        strokeSelectionState.clipboardElements = null
         strokeSelectionState.clipboardImageObject = null
+        strokeSelectionState.clipboardCopiedAtMillis = System.currentTimeMillis()
         return true
     }
 
     fun clearClipboard() {
         strokeSelectionState.clipboardStrokeData = emptyList()
         strokeSelectionState.clipboardImageObject = null
+        strokeSelectionState.clipboardCopiedAtMillis = 0L
+        strokeSelectionState.clipboardElements = null
     }
 
     fun pasteSelectionAt(
@@ -98,10 +112,102 @@ internal class SelectionSessionController(
         targetPageIndex: Int,
         targetPageId: Long,
         targetPageRect: RectF,
+        sourcePageRectForIndex: (Int) -> RectF?,
         selectionBoundsFromStrokeData: (List<StrokeData>) -> SelectionBounds?,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
         buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
     ): PastedSelectionResult? {
+        val elementPayload = strokeSelectionState.clipboardElements
+        if (elementPayload != null) {
+            val requestedDx = anchorDocument.x - elementPayload.sourceBounds.centerX
+            val requestedDy = anchorDocument.y - elementPayload.sourceBounds.centerY
+            val movedLeft = elementPayload.sourceBounds.left + requestedDx
+            val movedTop = elementPayload.sourceBounds.top + requestedDy
+            val movedRight = elementPayload.sourceBounds.right + requestedDx
+            val movedBottom = elementPayload.sourceBounds.bottom + requestedDy
+            val dx = requestedDx + when {
+                elementPayload.sourceBounds.width >= targetPageRect.width() -> targetPageRect.left - movedLeft
+                movedLeft < targetPageRect.left -> targetPageRect.left - movedLeft
+                movedRight > targetPageRect.right -> targetPageRect.right - movedRight
+                else -> 0f
+            }
+            val dy = requestedDy + when {
+                elementPayload.sourceBounds.height >= targetPageRect.height() -> targetPageRect.top - movedTop
+                movedTop < targetPageRect.top -> targetPageRect.top - movedTop
+                movedBottom > targetPageRect.bottom -> targetPageRect.bottom - movedBottom
+                else -> 0f
+            }
+            val pastedStrokes = elementPayload.strokes.mapNotNull { strokeData ->
+                val sourcePageRect = sourcePageRectForIndex(strokeData.pageIndex)
+                val translationX = if (strokeData.coordinateSpace == StrokeCoordinateSpace.PageLocal && sourcePageRect != null) {
+                    dx + sourcePageRect.left - targetPageRect.left
+                } else dx
+                val translationY = if (strokeData.coordinateSpace == StrokeCoordinateSpace.PageLocal && sourcePageRect != null) {
+                    dy + sourcePageRect.top - targetPageRect.top
+                } else dy
+                buildStrokeFromData(
+                    strokeData.copy(pageIndex = targetPageIndex, pageId = targetPageId),
+                    translationX,
+                    translationY,
+                )
+            }
+            val pastedImages = elementPayload.images.map { source ->
+                source.copy(
+                    id = nextImageObjectId(imageObjects),
+                    pageIndex = targetPageIndex,
+                    pageId = targetPageId,
+                    xOnPage = (source.xOnPage + dx - targetPageRect.left).coerceIn(
+                        0f,
+                        (targetPageRect.width() - source.width).coerceAtLeast(0f),
+                    ),
+                    yOnPage = (source.yOnPage + dy - targetPageRect.top).coerceIn(
+                        0f,
+                        (targetPageRect.height() - source.height).coerceAtLeast(0f),
+                    ),
+                ).also { imageObjects.add(it) }
+            }
+            val pastedMath = elementPayload.mathWidgets.map { source ->
+                val movedBounds = RectF(source.bounds).apply { offset(dx, dy) }
+                source.copy(
+                    id = nextMathWidgetId(),
+                    pageIndex = notePageIndexToStoredMathPageIndex(targetPageIndex),
+                    notePageId = targetPageId,
+                    bounds = movedBounds,
+                ).also { mathWidgets.add(it) }
+            }
+            if (pastedStrokes.isEmpty() && pastedImages.isEmpty() && pastedMath.isEmpty()) return null
+            if (pastedStrokes.isNotEmpty()) synchronized(drawingData.lock) { drawingData.strokes.addAll(pastedStrokes) }
+            val historyActions = buildList {
+                if (pastedStrokes.isNotEmpty()) add(HistoryAction.ReplaceStrokes(emptyList(), pastedStrokes))
+                pastedImages.forEach { add(HistoryAction.AddImageObject(it)) }
+                if (pastedMath.isNotEmpty()) add(HistoryAction.AddMathWidgets(pastedMath))
+            }
+            historyController.addUndoAction(
+                if (historyActions.size == 1) historyActions.single() else HistoryAction.Composite(historyActions)
+            )
+            historyController.clearRedo()
+            val selected = CanvasElementSelection(
+                strokeIds = pastedStrokes.mapTo(linkedSetOf(), Stroke::id),
+                imageObjectIds = pastedImages.mapTo(linkedSetOf(), ImageObjectData::id),
+                mathWidgetIds = pastedMath.mapTo(linkedSetOf(), MathWidget::id),
+            )
+            strokeSelectionState.setElementSelection(selected)
+            val bounds = SelectionBounds(
+                left = elementPayload.sourceBounds.left + dx,
+                top = elementPayload.sourceBounds.top + dy,
+                right = elementPayload.sourceBounds.right + dx,
+                bottom = elementPayload.sourceBounds.bottom + dy,
+            )
+            selectionController.setSelection(bounds)
+            return PastedSelectionResult(
+                pastedStrokes = pastedStrokes,
+                pastedImageObject = pastedImages.singleOrNull()
+                    ?.takeIf { pastedStrokes.isEmpty() && pastedMath.isEmpty() },
+                pastedImageObjects = pastedImages,
+                pastedMathWidgets = pastedMath,
+                bounds = bounds,
+            )
+        }
         val clipboardImageObject = strokeSelectionState.clipboardImageObject
         if (clipboardImageObject != null) {
             val pageRect = targetPageRect
@@ -189,6 +295,7 @@ internal class SelectionSessionController(
     fun commitStrokeTransform(
         transformStroke: (Stroke, SelectionTransform) -> Stroke?,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
+        recordHistory: Boolean = true,
     ): StrokeTransformCommitResult? {
         val currentBounds = selectionController.selectionBounds ?: return null
         val selectedIds = strokeSelectionState.selectedStrokeIds.toList()
@@ -213,8 +320,10 @@ internal class SelectionSessionController(
         synchronized(drawingData.lock) {
             historyController.removeStrokesById(sourceStrokes)
             drawingData.strokes.addAll(transformedStrokes)
-            historyController.addUndoAction(HistoryAction.ReplaceStrokes(sourceStrokes, transformedStrokes))
-            historyController.clearRedo()
+            if (recordHistory) {
+                historyController.addUndoAction(HistoryAction.ReplaceStrokes(sourceStrokes, transformedStrokes))
+                historyController.clearRedo()
+            }
         }
         strokeSelectionState.setSelectedStrokeIds(selectedIds)
         selectionController.setSelection(bounds)
@@ -240,10 +349,6 @@ internal class SelectionSessionController(
         if (!selectedToolIsLasso || pointerIndex == -1) {
             return false
         }
-        if (!palmRejectionEnabled) {
-            return true
-        }
-
         val toolType = event.getToolType(pointerIndex)
         return toolType == MotionEvent.TOOL_TYPE_STYLUS ||
             toolType == MotionEvent.TOOL_TYPE_ERASER ||
@@ -276,6 +381,11 @@ internal class SelectionSessionController(
         onClearActiveLassoPageIndex: () -> Unit,
         selectionHandleTouchRadiusPx: Float,
     ): Boolean {
+        // Hover belongs to Android's hover-target routing, not to a lasso gesture.
+        // Claiming it keeps the full-screen overlay as the S Pen hover owner and can
+        // make the first DOWN after a tool switch disappear before it reaches ink.
+        if (!isLassoGestureAction(event.actionMasked)) return false
+
         val actionIndex = event.actionIndex
         val pointerId = event.getPointerId(actionIndex)
 
@@ -413,6 +523,9 @@ internal class SelectionSessionController(
         activeLassoPageIndex: Int?,
         strokeIntersectsLasso: (Stroke, List<Offset>) -> Boolean,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
+        selectedImageIds: (Int, List<Offset>) -> List<Long> = { _, _ -> emptyList() },
+        selectedMathWidgetIds: (Int, List<Offset>) -> List<Long> = { _, _ -> emptyList() },
+        additionalBounds: (Set<Long>, Set<Long>) -> List<SelectionBounds> = { _, _ -> emptyList() },
     ): FinalizedLassoSelection? {
         val lassoPoints = selectionController.lassoPoints.toList()
         selectionController.finishLasso()
@@ -427,16 +540,30 @@ internal class SelectionSessionController(
                 drawingData.strokesInPage(activeLassoPageIndex).filter { strokeIntersectsLasso(it, lassoPoints) }
             }
         }
-        if (selectedStrokes.isEmpty()) {
+        val imageIds = activeLassoPageIndex?.let { selectedImageIds(it, lassoPoints) }.orEmpty().toSet()
+        val mathIds = activeLassoPageIndex?.let { selectedMathWidgetIds(it, lassoPoints) }.orEmpty().toSet()
+        if (selectedStrokes.isEmpty() && imageIds.isEmpty() && mathIds.isEmpty()) {
             return null
         }
 
-        val selectedIds = selectedStrokes.map { it.id }
-        val bounds = selectionBoundsFromStrokes(selectedStrokes) ?: return null
-        strokeSelectionState.setSelectedStrokeIds(selectedIds)
+        val selectedIds = selectedStrokes.map { it.id }.toSet()
+        val boundsParts = buildList {
+            selectionBoundsFromStrokes(selectedStrokes)?.let(::add)
+            addAll(additionalBounds(imageIds, mathIds))
+        }
+        val bounds = boundsParts.reduceOrNull { a, b ->
+            SelectionBounds(
+                left = minOf(a.left, b.left),
+                top = minOf(a.top, b.top),
+                right = maxOf(a.right, b.right),
+                bottom = maxOf(a.bottom, b.bottom),
+            )
+        } ?: return null
+        val elements = CanvasElementSelection(selectedIds, imageIds, mathIds)
+        strokeSelectionState.setElementSelection(elements)
         selectionController.setSelection(bounds)
         return FinalizedLassoSelection(
-            selectedIds = selectedIds,
+            elements = elements,
             bounds = bounds,
         )
     }
@@ -449,6 +576,16 @@ private fun nextImageObjectId(imageObjects: List<ImageObjectData>): Long {
     } else {
         maximumId + 1L
     }
+}
+
+internal fun isLassoGestureAction(actionMasked: Int): Boolean = when (actionMasked) {
+    MotionEvent.ACTION_DOWN,
+    MotionEvent.ACTION_POINTER_DOWN,
+    MotionEvent.ACTION_MOVE,
+    MotionEvent.ACTION_UP,
+    MotionEvent.ACTION_POINTER_UP,
+    MotionEvent.ACTION_CANCEL -> true
+    else -> false
 }
 
 internal fun shouldContinueActiveLassoGesture(

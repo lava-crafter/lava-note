@@ -122,6 +122,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             ToolbarAction.PEN -> {
                 ToolButtonWithMenu(
                     icon = Icons.Default.Draw,
+                    contentDescription = "Pen",
                     isSelected = selectedToolType == ToolType.PEN,
                     onClick = {
                         if (selectedToolType == ToolType.PEN) onActiveMenuToolChange(ToolType.PEN)
@@ -347,6 +348,7 @@ private fun EraserSettingsPanel(
 @Composable
 internal fun ToolButtonWithMenu(
     icon: ImageVector,
+    contentDescription: String? = null,
     isSelected: Boolean,
     onClick: () -> Unit,
     showMenu: Boolean,
@@ -356,7 +358,7 @@ internal fun ToolButtonWithMenu(
 ) {
     Box {
         IconButton(onClick = onClick) {
-            Icon(imageVector = icon, contentDescription = null, tint = if (isSelected) MaterialTheme.colorScheme.primary else ComposeColor.White)
+            Icon(imageVector = icon, contentDescription = contentDescription, tint = if (isSelected) MaterialTheme.colorScheme.primary else ComposeColor.White)
         }
         if (indicatorColor != null) {
             Box(

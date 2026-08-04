@@ -52,7 +52,7 @@ fun selectionMenuAnchorForBounds(
 ): Offset? {
     val currentBounds = bounds ?: return null
     val handlePositions = selectionHandlePositions(currentBounds, transform, 34f / viewportTransform.safeScale)
-    return viewportTransform.documentToScreen(handlePositions.topRight)
+    return viewportTransform.documentToScreen(handlePositions.topCenter)
 }
 
 fun constrainOverlayToViewport(
@@ -81,7 +81,15 @@ fun imageObjectSelectionBounds(imageObject: ImageObjectData, pageLayout: PageLay
     if (bounds.width() <= 0f || bounds.height() <= 0f) {
         return null
     }
-    return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    if (imageObject.rotationDegrees == 0f) {
+        return SelectionBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    }
+    val matrix = Matrix().apply {
+        postRotate(imageObject.rotationDegrees, bounds.centerX(), bounds.centerY())
+    }
+    val rotated = RectF(bounds)
+    matrix.mapRect(rotated)
+    return SelectionBounds(rotated.left, rotated.top, rotated.right, rotated.bottom)
 }
 
 fun hitTestImageObject(
@@ -90,16 +98,83 @@ fun hitTestImageObject(
     point: Offset
 ): ImageObjectData? {
     return imageObjects.asReversed().firstOrNull { imageObject ->
-        imageObjectSelectionBounds(imageObject, pageLayout)?.toRectF()?.contains(point.x, point.y) == true
+        val pageTop = pageLayout?.pageTop(imageObject.pageIndex) ?: 0f
+        val pageLeft = pageLayout?.pageSpec(imageObject.pageIndex)?.let { pageLayout.pageLeft(it) } ?: 0f
+        val bounds = imageObject.documentBounds(pageTop, pageLeft)
+        val inversePoint = floatArrayOf(point.x, point.y)
+        Matrix().apply {
+            postRotate(-imageObject.rotationDegrees, bounds.centerX(), bounds.centerY())
+        }.mapPoints(inversePoint)
+        bounds.contains(inversePoint[0], inversePoint[1])
     }
 }
 
+fun imageObjectDocumentPolygon(imageObject: ImageObjectData, pageLayout: PageLayout?): List<Offset> {
+    val pageTop = pageLayout?.pageTop(imageObject.pageIndex) ?: 0f
+    val pageLeft = pageLayout?.pageSpec(imageObject.pageIndex)?.let { pageLayout.pageLeft(it) } ?: 0f
+    val bounds = imageObject.documentBounds(pageTop, pageLeft)
+    val points = floatArrayOf(
+        bounds.left, bounds.top,
+        bounds.right, bounds.top,
+        bounds.right, bounds.bottom,
+        bounds.left, bounds.bottom,
+    )
+    Matrix().apply { postRotate(imageObject.rotationDegrees, bounds.centerX(), bounds.centerY()) }.mapPoints(points)
+    return points.toList().chunked(2).map { Offset(it[0], it[1]) }
+}
+
+fun lassoIntersectsPolygon(lasso: List<Offset>, polygon: List<Offset>): Boolean {
+    if (lasso.size < 3 || polygon.size < 3) return false
+    if (polygon.any { pointInPolygon(it, lasso) } || lasso.any { pointInPolygon(it, polygon) }) return true
+    return polygon.indices.any { polygonIndex ->
+        val a = polygon[polygonIndex]
+        val b = polygon[(polygonIndex + 1) % polygon.size]
+        lasso.indices.any { lassoIndex ->
+            segmentsIntersect(a, b, lasso[lassoIndex], lasso[(lassoIndex + 1) % lasso.size])
+        }
+    }
+}
+
+fun lassoIntersectsRect(lasso: List<Offset>, rect: RectF): Boolean = lassoIntersectsPolygon(
+    lasso,
+    listOf(Offset(rect.left, rect.top), Offset(rect.right, rect.top), Offset(rect.right, rect.bottom), Offset(rect.left, rect.bottom)),
+)
+
+private fun pointInPolygon(point: Offset, polygon: List<Offset>): Boolean {
+    var inside = false
+    var previous = polygon.last()
+    polygon.forEach { current ->
+        if ((current.y > point.y) != (previous.y > point.y)) {
+            val verticalDelta = previous.y - current.y
+            if (kotlin.math.abs(verticalDelta) <= 0.0001f) return@forEach
+            val crossingX = (previous.x - current.x) * (point.y - current.y) /
+                verticalDelta + current.x
+            if (point.x < crossingX) inside = !inside
+        }
+        previous = current
+    }
+    return inside
+}
+
+private fun segmentsIntersect(a: Offset, b: Offset, c: Offset, d: Offset): Boolean {
+    fun cross(p: Offset, q: Offset, r: Offset): Float =
+        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    val abC = cross(a, b, c)
+    val abD = cross(a, b, d)
+    val cdA = cross(c, d, a)
+    val cdB = cross(c, d, b)
+    fun within(p: Offset, q: Offset, r: Offset): Boolean =
+        q.x in minOf(p.x, r.x)..maxOf(p.x, r.x) && q.y in minOf(p.y, r.y)..maxOf(p.y, r.y)
+    val epsilon = 0.0001f
+    if (kotlin.math.abs(abC) <= epsilon && within(a, c, b)) return true
+    if (kotlin.math.abs(abD) <= epsilon && within(a, d, b)) return true
+    if (kotlin.math.abs(cdA) <= epsilon && within(c, a, d)) return true
+    if (kotlin.math.abs(cdB) <= epsilon && within(c, b, d)) return true
+    return (abC > 0f) != (abD > 0f) && (cdA > 0f) != (cdB > 0f)
+}
+
 fun isImageTransformHandle(handle: SelectionHandle): Boolean {
-    return handle == SelectionHandle.MOVE ||
-        handle == SelectionHandle.TOP_LEFT ||
-        handle == SelectionHandle.TOP_RIGHT ||
-        handle == SelectionHandle.BOTTOM_RIGHT ||
-        handle == SelectionHandle.BOTTOM_LEFT
+    return handle != SelectionHandle.NONE
 }
 
 fun transformImageObject(
@@ -109,30 +184,13 @@ fun transformImageObject(
     pageLayout: PageLayout?
 ): ImageObjectData {
     val matrix = buildSelectionMatrix(startBounds, transform)
-    val points = floatArrayOf(
-        startBounds.left, startBounds.top,
-        startBounds.right, startBounds.top,
-        startBounds.right, startBounds.bottom,
-        startBounds.left, startBounds.bottom,
-    )
-    matrix.mapPoints(points)
-    var left = points[0]
-    var top = points[1]
-    var right = points[0]
-    var bottom = points[1]
-    var index = 2
-    while (index < points.size) {
-        val x = points[index]
-        val y = points[index + 1]
-        left = minOf(left, x)
-        top = minOf(top, y)
-        right = maxOf(right, x)
-        bottom = maxOf(bottom, y)
-        index += 2
-    }
-    val width = (right - left).coerceAtLeast(16f)
-    val height = (bottom - top).coerceAtLeast(16f)
-    val center = Offset(left + width * 0.5f, top + height * 0.5f)
+    val centerPoint = floatArrayOf(startBounds.centerX, startBounds.centerY)
+    matrix.mapPoints(centerPoint)
+    val width = (imageObject.width * kotlin.math.abs(transform.scaleX)).coerceAtLeast(16f)
+    val height = (imageObject.height * kotlin.math.abs(transform.scaleY)).coerceAtLeast(16f)
+    val center = Offset(centerPoint[0], centerPoint[1])
+    val left = center.x - width * 0.5f
+    val top = center.y - height * 0.5f
     val targetPage = pageLayout?.pageSpecForCanvasY(center.y)
     val targetPageIndex = targetPage?.index ?: imageObject.pageIndex
     val pageTop = targetPage?.topPx ?: pageLayout?.pageTop(targetPageIndex) ?: 0f
@@ -149,7 +207,15 @@ fun transformImageObject(
         yOnPage = top - pageTop,
         width = width,
         height = height,
+        rotationDegrees = normalizeRotationDegrees(imageObject.rotationDegrees + transform.rotationDegrees),
     )
+}
+
+private fun normalizeRotationDegrees(value: Float): Float {
+    var normalized = value % 360f
+    if (normalized > 180f) normalized -= 360f
+    if (normalized <= -180f) normalized += 360f
+    return normalized
 }
 
 fun SelectionBounds.centerOffset(): Offset = Offset(centerX, centerY)
@@ -461,13 +527,37 @@ fun transformStroke(
     matrix: Matrix,
     strokeManager: StrokeManager,
     pageRect: RectF?,
+    targetPageRect: RectF? = pageRect,
+    targetPageIndex: Int = stroke.pageIndex,
+    targetPageId: Long = stroke.pageId,
 ): Stroke? {
-    val sourcePointsInDocument = strokePointsInDocument(stroke, pageRect) ?: if (stroke.points.isEmpty()) {
+    val mappedPoints = transformStrokePointsToTargetSpace(
+        stroke = stroke,
+        matrix = matrix,
+        sourcePageRect = pageRect,
+        targetPageRect = targetPageRect,
+    ) ?: if (stroke.points.isEmpty()) {
         return stroke
     } else {
         return null
     }
+    return strokeManager.buildStrokeFromPoints(
+        strokeId = stroke.id,
+        brush = stroke.brush,
+        points = mappedPoints,
+        pageIndex = targetPageIndex,
+        strokeUnitLengthCm = stroke.strokeUnitLengthCm,
+        coordinateSpace = stroke.coordinateSpace,
+    )?.copy(pageId = targetPageId)
+}
 
+internal fun transformStrokePointsToTargetSpace(
+    stroke: Stroke,
+    matrix: Matrix,
+    sourcePageRect: RectF?,
+    targetPageRect: RectF?,
+): List<StrokePoint>? {
+    val sourcePointsInDocument = strokePointsInDocument(stroke, sourcePageRect) ?: return null
     val mappedPointsInDocument = sourcePointsInDocument.map { point ->
         val pointArray = floatArrayOf(point.x, point.y)
         matrix.mapPoints(pointArray)
@@ -481,10 +571,10 @@ fun transformStroke(
         )
     }
 
-    val mappedPoints = when (stroke.coordinateSpace) {
+    return when (stroke.coordinateSpace) {
         StrokeCoordinateSpace.DocumentGlobal -> mappedPointsInDocument
         StrokeCoordinateSpace.PageLocal -> {
-            val resolvedPageRect = pageRect ?: return null
+            val resolvedPageRect = targetPageRect ?: return null
             mappedPointsInDocument.map { point ->
                 point.copy(
                     x = point.x - resolvedPageRect.left,
@@ -493,14 +583,6 @@ fun transformStroke(
             }
         }
     }
-    return strokeManager.buildStrokeFromPoints(
-        strokeId = stroke.id,
-        brush = stroke.brush,
-        points = mappedPoints,
-        pageIndex = stroke.pageIndex,
-        strokeUnitLengthCm = stroke.strokeUnitLengthCm,
-        coordinateSpace = stroke.coordinateSpace,
-    )
 }
 
 private fun strokePointsInDocument(stroke: Stroke, pageRect: RectF?): List<StrokePoint>? {

@@ -24,22 +24,32 @@ import com.lavacrafter.notes.SelectionBounds
 import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.SelectionController
 import com.lavacrafter.notes.SelectionMode
+import com.lavacrafter.notes.SelectionTransform
+import com.lavacrafter.notes.CanvasElementClipboardPayload
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.imageObjectSelectionBounds
+import com.lavacrafter.notes.imageObjectDocumentPolygon
+import com.lavacrafter.notes.lassoIntersectsPolygon
+import com.lavacrafter.notes.lassoIntersectsRect
 import com.lavacrafter.notes.selectionMenuAnchorForBounds
 import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
-import com.lavacrafter.notes.canvas.page.resolveStrokePageIndex
+import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.transformStroke
+import com.lavacrafter.notes.buildSelectionMatrix
+import com.lavacrafter.notes.transformImageObject
 
 internal class CanvasSelectionController(
     private val selectionController: SelectionController,
@@ -47,6 +57,7 @@ internal class CanvasSelectionController(
     private val historyCanvasViewProvider: () -> HistoryCanvasView?,
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val selectionOverlayViewProvider: () -> SelectionOverlayView?,
+    private val documentContentViewProvider: () -> CanvasDocumentContentView?,
     private val selectedImageObjectIdSetter: (Long?) -> Unit,
     private val imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
     private val selectionMenuVisibleSetter: (Boolean) -> Unit,
@@ -61,12 +72,26 @@ internal class CanvasSelectionController(
     private val selectionBoundsFromStrokeDataProvider: (List<StrokeData>) -> SelectionBounds?,
     private val selectionBoundsFromStrokesProvider: (List<Stroke>) -> SelectionBounds?,
     private val selectedStrokesProvider: () -> List<Stroke>,
+    private val imageObjectsProvider: () -> List<ImageObjectData>,
+    private val mathWidgetsProvider: () -> List<MathWidget>,
     private val imageSelectionController: ImageSelectionController,
     private val historyController: CanvasHistoryController,
     private val persistImageObjects: () -> Unit,
+    private val persistMathWidgets: () -> Unit,
+    private val removeMathWidgetById: (Long) -> Boolean,
+    private val replaceImageObject: (ImageObjectData) -> Unit,
+    private val updateMathWidgetById: (Long, (MathWidget) -> MathWidget) -> Unit,
     private val persistSelectionMutation: (List<Int>, List<Stroke>) -> Unit,
 ) {
     private var refreshSelectionOverlay: (Boolean, Boolean) -> Unit = { _, _ -> }
+    private var transformStartImages: List<ImageObjectData> = emptyList()
+    private var transformStartMathWidgets: List<MathWidget> = emptyList()
+
+    fun mathTransformPreviewWidgets(): List<MathWidget> = transformStartMathWidgets
+
+    private fun setHiddenTransformingMathWidgets(ids: Set<Long>) {
+        documentContentViewProvider()?.hiddenMathWidgetIds = ids
+    }
 
     private fun setHistoryHiddenStrokeIds(hiddenStrokeIds: Set<Int>) {
         val historyCanvasView = historyCanvasViewProvider() ?: return
@@ -87,12 +112,15 @@ internal class CanvasSelectionController(
 
     fun clearSelectionUi() {
         selectionController.clearSelection()
-        strokeSelectionState.clearSelectedStrokes()
+        strokeSelectionState.clearElementSelection()
         selectedImageObjectIdSetter(null)
         imageTransformStartObjectSetter(null)
         selectionMenuVisibleSetter(false)
         selectionMenuAnchorSetter(null)
         setHistoryHiddenStrokeIds(emptySet())
+        setHiddenTransformingMathWidgets(emptySet())
+        transformStartImages = emptyList()
+        transformStartMathWidgets = emptyList()
         selectionOverlayViewProvider()?.clearSelection()
         activeLassoPageIndexSetter(null)
         refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
@@ -123,7 +151,9 @@ internal class CanvasSelectionController(
 
     fun selectImageObject(imageObject: ImageObjectData, showMenu: Boolean = false) {
         val bounds = imageObjectSelectionBounds(imageObject, currentPageLayoutProvider()) ?: return
-        strokeSelectionState.clearSelectedStrokes()
+        strokeSelectionState.setElementSelection(
+            com.lavacrafter.notes.CanvasElementSelection(imageObjectIds = setOf(imageObject.id))
+        )
         selectedImageObjectIdSetter(imageObject.id)
         imageTransformStartObjectSetter(null)
         selectionController.setSelection(bounds)
@@ -171,6 +201,7 @@ internal class CanvasSelectionController(
         targetPageIndex: Int,
         targetPageId: Long,
         targetPageRect: RectF,
+        sourcePageRectForIndex: (Int) -> RectF?,
         selectionBoundsFromStrokeData: (List<StrokeData>) -> SelectionBounds?,
         selectionBoundsFromStrokes: (List<Stroke>) -> SelectionBounds?,
         buildStrokeFromData: (StrokeData, Float, Float) -> Stroke?,
@@ -181,6 +212,7 @@ internal class CanvasSelectionController(
             targetPageIndex = targetPageIndex,
             targetPageId = targetPageId,
             targetPageRect = targetPageRect,
+            sourcePageRectForIndex = sourcePageRectForIndex,
             selectionBoundsFromStrokeData = selectionBoundsFromStrokeData,
             selectionBoundsFromStrokes = selectionBoundsFromStrokes,
             buildStrokeFromData = buildStrokeFromData,
@@ -193,6 +225,8 @@ internal class CanvasSelectionController(
             openSelectionMenu()
             return true
         }
+        if (pastedSelection.pastedImageObjects.isNotEmpty()) persistImageObjects()
+        if (pastedSelection.pastedMathWidgets.isNotEmpty()) persistMathWidgets()
         persistSelectionMutation(emptyList(), pastedSelection.pastedStrokes)
         setHistoryHiddenStrokeIds(emptySet())
         historyRedrawScheduler.requestRedraw(
@@ -226,7 +260,40 @@ internal class CanvasSelectionController(
             activeLassoPageIndex = lassoPageIndex,
             strokeIntersectsLasso = strokeIntersectsLasso,
             selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
+            selectedImageIds = { pageIndex, lasso ->
+                imageObjectsProvider().filter { image ->
+                    image.pageIndex == pageIndex && lassoIntersectsPolygon(
+                        lasso,
+                        imageObjectDocumentPolygon(image, currentPageLayoutProvider()),
+                    )
+                }.map(ImageObjectData::id)
+            },
+            selectedMathWidgetIds = { pageIndex, lasso ->
+                val layout = currentPageLayoutProvider()
+                val pageId = layout?.pageIdForIndex(pageIndex)
+                mathWidgetsProvider().filter { widget ->
+                    val belongsToPage = if (pageId != null) {
+                        widget.matchesCanvasNotePage(pageId, pageIndex)
+                    } else {
+                        widget.matchesCanvasNotePage(pageIndex)
+                    }
+                    belongsToPage && widget.isEmbedWidget() && lassoIntersectsRect(lasso, widget.bounds)
+                }.map(MathWidget::id)
+            },
+            additionalBounds = { imageIds, mathIds ->
+                buildList {
+                    imageObjectsProvider().filter { it.id in imageIds }.mapNotNullTo(this) {
+                        imageObjectSelectionBounds(it, currentPageLayoutProvider())
+                    }
+                    mathWidgetsProvider().filter { it.id in mathIds }.forEach { widget ->
+                        add(SelectionBounds(widget.bounds.left, widget.bounds.top, widget.bounds.right, widget.bounds.bottom))
+                    }
+                }
+            },
         ) ?: return null
+        val onlyImageId = finalizedSelection.elements.imageObjectIds.singleOrNull()
+            ?.takeIf { finalizedSelection.elements.strokeIds.isEmpty() && finalizedSelection.elements.mathWidgetIds.isEmpty() }
+        selectedImageObjectIdSetter(onlyImageId)
         setHistoryHiddenStrokeIds(emptySet())
         refreshSelectionOverlay(false, true)
         openSelectionMenu()
@@ -248,13 +315,46 @@ internal class CanvasSelectionController(
             return
         }
         imageTransformStartObjectSetter(selectedImageObjectProvider())
+        transformStartImages = imageObjectsProvider().filter { it.id in strokeSelectionState.selectedImageObjectIds }
+        transformStartMathWidgets = mathWidgetsProvider().filter { it.id in strokeSelectionState.selectedMathWidgetIds }
+        setHiddenTransformingMathWidgets(transformStartMathWidgets.mapTo(linkedSetOf(), MathWidget::id))
         selectionController.beginTransform(handle, pointerCanvas)
         setHistoryHiddenStrokeIds(if (selectedImageObjectId == null) strokeSelectionState.selectedStrokeIds.toSet() else emptySet())
         refreshSelectionOverlay(true, selectedToolTypeProvider() == ToolType.LASSO)
     }
 
+    fun previewNonStrokeTransform(transform: SelectionTransform, startBounds: SelectionBounds) {
+        transformStartImages.forEach { source ->
+            replaceImageObject(transformImageObject(source, startBounds, transform, currentPageLayoutProvider()))
+        }
+        if (transformStartImages.isNotEmpty()) {
+            historyRedrawScheduler.requestRedraw("selection-mutated")
+        }
+    }
+
     fun copySelection(selectedImageObjectId: Long?, toStrokeData: (Stroke) -> StrokeData): Boolean {
         val selectedImageObject = imageSelectionController.selectedImageObject(selectedImageObjectId)
+        val elementSelection = strokeSelectionState.elementSelection()
+        if (selectedImageObject == null && !elementSelection.isEmpty) {
+            val copiedAt = System.currentTimeMillis()
+            val layout = currentPageLayoutProvider()
+            val images = imageObjectsProvider().filter { it.id in elementSelection.imageObjectIds }.map { image ->
+                val pageTop = layout?.pageTop(image.pageIndex) ?: 0f
+                val pageLeft = layout?.pageSpec(image.pageIndex)?.let { layout.pageLeft(it) } ?: 0f
+                image.copy(xOnPage = pageLeft + image.xOnPage, yOnPage = pageTop + image.yOnPage)
+            }
+            strokeSelectionState.clipboardElements = CanvasElementClipboardPayload(
+                strokes = selectedStrokesProvider().map(toStrokeData),
+                images = images,
+                mathWidgets = mathWidgetsProvider().filter { it.id in elementSelection.mathWidgetIds }.map { it.copy() },
+                sourceBounds = selectionController.selectionBounds ?: return false,
+                copiedAtMillis = copiedAt,
+            )
+            strokeSelectionState.clipboardStrokeData = emptyList()
+            strokeSelectionState.clipboardImageObject = null
+            strokeSelectionState.clipboardCopiedAtMillis = copiedAt
+            return true
+        }
         val copied = selectionSessionController.copySelection(selectedImageObject, toStrokeData)
         if (!copied) {
             return false
@@ -273,6 +373,10 @@ internal class CanvasSelectionController(
             replaceImageObject(startImage)
             historyRedrawScheduler.requestRedraw("selection-mutated")
         }
+        transformStartImages.forEach { this.replaceImageObject(it) }
+        setHiddenTransformingMathWidgets(emptySet())
+        transformStartImages = emptyList()
+        transformStartMathWidgets = emptyList()
         imageTransformStartObjectSetter(null)
         selectionSessionController.cancelSelectionTransform()
         setHistoryHiddenStrokeIds(emptySet())
@@ -289,6 +393,49 @@ internal class CanvasSelectionController(
     }
 
     fun deleteSelection(selectedImageObjectId: Long?, keepClipboard: Boolean = false): Boolean {
+        val elements = strokeSelectionState.elementSelection()
+        if (selectedImageObjectId == null &&
+            (elements.imageObjectIds.isNotEmpty() || elements.mathWidgetIds.isNotEmpty())
+        ) {
+            if (!keepClipboard) selectionSessionController.clearClipboard()
+            val removedImages = imageObjectsProvider().filter { it.id in elements.imageObjectIds }
+            val removedStrokes = selectedStrokesProvider()
+            val removedMath = mathWidgetsProvider().filter { it.id in elements.mathWidgetIds }
+            imageObjectsProvider().let { imageObjects ->
+                removedImages.forEach { removed ->
+                    (imageObjects as? MutableList<ImageObjectData>)?.removeAll { it.id == removed.id }
+                }
+            }
+            // The provider may expose a snapshot; remove through the shared selection image store as fallback.
+            removedImages.forEach { removed ->
+                imageSelectionController.removeSelectedImage(removed.id)
+            }
+            elements.mathWidgetIds.forEach { removeMathWidgetById(it) }
+            if (removedStrokes.isNotEmpty()) {
+                synchronized(historyController) {
+                    historyController.removeStrokesById(removedStrokes)
+                }
+                persistSelectionMutation(removedStrokes.map(Stroke::id), emptyList())
+            }
+            if (removedImages.isNotEmpty()) {
+                persistImageObjects()
+            }
+            val historyActions = buildList {
+                if (removedStrokes.isNotEmpty()) add(HistoryAction.RemoveStrokes(removedStrokes))
+                if (removedImages.isNotEmpty()) add(HistoryAction.RemoveImageObjects(removedImages))
+                if (removedMath.isNotEmpty()) add(HistoryAction.RemoveMathWidgets(removedMath))
+            }
+            if (historyActions.isNotEmpty()) {
+                historyController.addUndoAction(
+                    if (historyActions.size == 1) historyActions.single() else HistoryAction.Composite(historyActions)
+                )
+            }
+            if (elements.mathWidgetIds.isNotEmpty()) persistMathWidgets()
+            clearSelectionUi()
+            historyController.clearRedo()
+            historyRedrawScheduler.requestRedraw("selection-mutated")
+            return true
+        }
         if (selectedImageObjectId != null) {
             val removedImage = imageSelectionController.removeSelectedImage(selectedImageObjectId) ?: return false
             synchronized(historyController) {
@@ -297,6 +444,7 @@ internal class CanvasSelectionController(
             }
             persistImageObjects()
             selectedImageObjectIdSetter(null)
+            strokeSelectionState.clearElementSelection()
             imageTransformStartObjectSetter(null)
             selectionController.clearSelection()
             historyRedrawScheduler.requestRedraw("selection-mutated")
@@ -308,6 +456,7 @@ internal class CanvasSelectionController(
         val deletedSelection = selectionSessionController.deleteSelectedStrokes(keepClipboard) ?: return false
         persistSelectionMutation(deletedSelection.removedStrokes.map { it.id }, emptyList())
         selectionController.clearSelection()
+        strokeSelectionState.clearElementSelection()
         setHistoryHiddenStrokeIds(emptySet())
         historyRedrawScheduler.requestRedraw(
             reason = "selection-mutated",
@@ -329,46 +478,33 @@ internal class CanvasSelectionController(
         transformStroke: (Stroke, Matrix) -> Stroke?,
         imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
     ) {
-        if (selectedImageObjectId != null) {
-            val before = imageTransformStartObject
-            val after = selectedImageObjectProvider()
-            if (before != null && after != null && before != after) {
-                synchronized(historyController) {
-                    historyController.addUndoAction(HistoryAction.ReplaceImageObject(before, after))
-                    historyController.clearRedo()
-                }
-                persistImageObjects()
+        val committedTransform = selectionController.transform
+        val beforeImages = transformStartImages
+        val afterImages = imageObjectsProvider().filter { image -> beforeImages.any { it.id == image.id } }
+        val beforeMath = transformStartMathWidgets
+        beforeMath.forEach { source ->
+            updateMathWidgetById(source.id) {
+                transformMathWidgetForCanvasSelection(
+                    source = source,
+                    startBounds = currentBounds,
+                    transform = committedTransform,
+                    pageLayout = currentPageLayoutProvider(),
+                )
             }
-            imageTransformStartObjectSetter(null)
-            selectionController.finishTransform()
-            selectionController.setSelection(after?.let { imageObjectSelectionBounds(it, currentPageLayoutProvider()) } ?: currentBounds)
-            historyRedrawScheduler.requestRedraw("selection-mutated")
-            activeLassoPageIndexSetter(null)
-            refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
-            return
         }
-
+        val afterMath = mathWidgetsProvider().filter { widget -> beforeMath.any { it.id == widget.id } }
         val transformResult = selectionSessionController.commitStrokeTransform(
             transformStroke = { stroke, transform ->
                 val matrix = Matrix().apply {
                     val selectionMatrix = com.lavacrafter.notes.buildSelectionMatrix(currentBounds, transform)
                     set(selectionMatrix)
                 }
-                val transformedStroke = transformStroke(stroke, matrix) ?: return@commitStrokeTransform null
-                val pageLayout = currentPageLayoutProvider()
-                val targetPageIndex = resolveStrokePageIndex(
-                    pageLayout = pageLayout,
-                    stroke = transformedStroke,
-                    fallbackPageIndex = transformedStroke.pageIndex,
-                )
-                transformedStroke.copy(
-                    pageIndex = targetPageIndex,
-                    pageId = pageLayout?.pageIdForIndex(targetPageIndex) ?: transformedStroke.pageId,
-                )
+                transformStroke(stroke, matrix)
             },
             selectionBoundsFromStrokes = selectionBoundsFromStrokesProvider,
+            recordHistory = false,
         )
-        if (transformResult == null) {
+        if (transformResult == null && beforeImages.isEmpty() && beforeMath.isEmpty()) {
             selectionSessionController.cancelSelectionTransform()
             setHistoryHiddenStrokeIds(emptySet())
             activeLassoPageIndexSetter(null)
@@ -376,18 +512,70 @@ internal class CanvasSelectionController(
             return
         }
 
-        persistSelectionMutation(transformResult.removedIds, transformResult.transformedStrokes)
+        val actions = buildList {
+            transformResult?.let { add(HistoryAction.ReplaceStrokes(it.removedStrokes, it.transformedStrokes)) }
+            if (beforeImages != afterImages) add(HistoryAction.ReplaceImageObjects(beforeImages, afterImages))
+            if (beforeMath != afterMath) add(HistoryAction.ReplaceMathWidgets(beforeMath, afterMath))
+        }
+        if (actions.isNotEmpty()) {
+            historyController.addUndoAction(if (actions.size == 1) actions.single() else HistoryAction.Composite(actions))
+            historyController.clearRedo()
+        }
+        transformResult?.let { persistSelectionMutation(it.removedIds, it.transformedStrokes) }
+        if (beforeImages != afterImages) persistImageObjects()
+        if (beforeMath != afterMath) persistMathWidgets()
+        transformStartImages = emptyList()
+        transformStartMathWidgets = emptyList()
+        documentContentViewProvider()?.post {
+            documentContentViewProvider()?.hiddenMathWidgetIds = emptySet()
+        }
+        imageTransformStartObjectSetter(null)
+        selectionController.finishTransform()
+        val transformedBounds = RectF(currentBounds.left, currentBounds.top, currentBounds.right, currentBounds.bottom).also {
+            buildSelectionMatrix(currentBounds, committedTransform).mapRect(it)
+        }
+        selectionController.setSelection(
+            SelectionBounds(transformedBounds.left, transformedBounds.top, transformedBounds.right, transformedBounds.bottom)
+        )
         setHistoryHiddenStrokeIds(emptySet())
         historyRedrawScheduler.requestRedraw(
             reason = "selection-mutated",
-            invalidationScope = HistoryInvalidationScope.strokesReplaced(
-                removed = transformResult.removedStrokes,
-                added = transformResult.transformedStrokes,
-            ),
+            invalidationScope = transformResult?.let {
+                HistoryInvalidationScope.strokesReplaced(it.removedStrokes, it.transformedStrokes)
+            } ?: HistoryInvalidationScope.Full,
         )
-        selectionMenuVisibleSetter(false)
-        selectionMenuAnchorSetter(null)
         activeLassoPageIndexSetter(null)
         refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
+        openSelectionMenu()
     }
+}
+
+internal fun transformMathWidgetForCanvasSelection(
+    source: MathWidget,
+    startBounds: SelectionBounds,
+    transform: SelectionTransform,
+    pageLayout: PageLayout?,
+): MathWidget {
+    val matrix = buildSelectionMatrix(startBounds, transform)
+    val mappedBounds = RectF(source.bounds).also(matrix::mapRect)
+    val contentPivot = source.contentViewportOrDefault()
+    val mappedTransform = Matrix(source.transform).apply {
+        postRotate(transform.rotationDegrees, contentPivot.centerX(), contentPivot.centerY())
+    }
+    val targetPage = pageLayout?.pageSpecForCanvasPoint(mappedBounds.centerX(), mappedBounds.centerY())
+    return source.copy(
+        bounds = mappedBounds,
+        transform = mappedTransform,
+        pageIndex = targetPage?.let { notePageIndexToStoredMathPageIndex(it.index) } ?: source.pageIndex,
+        notePageId = targetPage?.pageId ?: source.notePageId,
+    )
+}
+
+internal fun singleSelectedMathEmbedId(
+    selection: com.lavacrafter.notes.CanvasElementSelection,
+    widgets: List<MathWidget>,
+): Long? {
+    if (selection.size != 1) return null
+    val widgetId = selection.mathWidgetIds.singleOrNull() ?: return null
+    return widgets.firstOrNull { it.id == widgetId && it.isEmbedWidget() }?.id
 }

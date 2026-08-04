@@ -1,0 +1,274 @@
+package com.lavacrafter.notes.automation
+
+import android.graphics.RectF
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.filters.LargeTest
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.SelectionHandle
+import com.lavacrafter.notes.SelectionOverlayView
+import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
+import com.lavacrafter.notes.math.matchesCanvasNotePage
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+@LargeTest
+class MainActivityMathEmbedSelectionE2eTest {
+    @get:Rule
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun lassoedEmbedMovesScalesAndRemainsVisibleAfterCopyPaste() {
+        val fixture = DeviceTestFixture()
+        val testId = "MATH-EMBED-SELECTION-01"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Math embed selection note")
+        val original = fixture.seedMathEmbed(noteId, RectF(247f, 411.5f, 547f, 711.5f))
+
+        openNote(noteId)
+        val initialScreenBounds = mathWidgetScreenBounds(original.id)
+        val center = Offset(initialScreenBounds.centerX(), initialScreenBounds.centerY())
+
+        composeRule.onNodeWithContentDescription("Lasso").performClick()
+        composeRule.waitForIdle()
+        SystemClock.sleep(300L)
+        injectPath(
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            source = InputDevice.SOURCE_STYLUS,
+            points = listOf(
+                Offset(initialScreenBounds.left - 80f, initialScreenBounds.top - 80f),
+                Offset(initialScreenBounds.right + 80f, initialScreenBounds.top - 80f),
+                Offset(initialScreenBounds.right + 80f, initialScreenBounds.bottom + 80f),
+                Offset(initialScreenBounds.left - 80f, initialScreenBounds.bottom + 80f),
+                Offset(initialScreenBounds.left - 80f, initialScreenBounds.top - 80f),
+            ),
+        )
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithText("复制").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("打开源工作区").fetchSemanticsNode()
+
+        val beforeFingerNavigation = fixture.mathWidgets(noteId).single()
+        injectPath(
+            toolType = MotionEvent.TOOL_TYPE_FINGER,
+            source = InputDevice.SOURCE_TOUCHSCREEN,
+            points = listOf(center, Offset(center.x + 120f, center.y)),
+        )
+        SystemClock.sleep(300L)
+        val afterFingerNavigation = fixture.mathWidgets(noteId).single()
+        assertTrue(afterFingerNavigation.bounds == beforeFingerNavigation.bounds)
+
+        // Finger navigation is allowed to clear the selection. Select the embed again with
+        // the stylus, then verify that only the stylus can transform it.
+        val navigatedScreenBounds = mathWidgetScreenBounds(original.id)
+        injectPath(
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            source = InputDevice.SOURCE_STYLUS,
+            points = listOf(
+                Offset(navigatedScreenBounds.left - 80f, navigatedScreenBounds.top - 80f),
+                Offset(navigatedScreenBounds.right + 80f, navigatedScreenBounds.top - 80f),
+                Offset(navigatedScreenBounds.right + 80f, navigatedScreenBounds.bottom + 80f),
+                Offset(navigatedScreenBounds.left - 80f, navigatedScreenBounds.bottom + 80f),
+                Offset(navigatedScreenBounds.left - 80f, navigatedScreenBounds.top - 80f),
+            ),
+        )
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithText("复制").fetchSemanticsNodes().isNotEmpty()
+        }
+        val moveHandle = Offset(navigatedScreenBounds.centerX(), navigatedScreenBounds.centerY())
+        injectPath(
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            source = InputDevice.SOURCE_STYLUS,
+            points = listOf(moveHandle, Offset(moveHandle.x + 120f, moveHandle.y)),
+        )
+        composeRule.waitUntil(15_000L) {
+            runCatching { fixture.mathWidgets(noteId).single().bounds.centerX() > original.bounds.centerX() + 20f }
+                .getOrDefault(false)
+        }
+        val moved = fixture.mathWidgets(noteId).single()
+        val topLeft = selectionHandleScreenPoint(SelectionHandle.TOP_LEFT)
+
+        injectPath(
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            source = InputDevice.SOURCE_STYLUS,
+            points = listOf(topLeft, Offset(topLeft.x - 100f, topLeft.y - 100f)),
+        )
+        composeRule.waitUntil(15_000L) {
+            runCatching { fixture.mathWidgets(noteId).single().bounds.width() > moved.bounds.width() * 1.1f }
+                .getOrDefault(false)
+        }
+
+        composeRule.onNodeWithText("复制").performClick()
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithText("粘贴").fetchSemanticsNodes().any { node ->
+                !node.config.contains(SemanticsProperties.Disabled)
+            }
+        }
+        composeRule.onNodeWithText("粘贴").performClick()
+        composeRule.waitUntil(15_000L) {
+            runCatching { fixture.mathWidgets(noteId).size == 2 }.getOrDefault(false)
+        }
+        val pastedWidgets = fixture.mathWidgets(noteId)
+        assertTrue(pastedWidgets.all { it.bounds.width() > 0f && it.bounds.height() > 0f })
+        assertTrue(pastedWidgets.all { it.matchesCanvasNotePage(original.notePageId!!, 0) })
+        composeRule.onNodeWithText("打开源工作区").fetchSemanticsNode()
+
+        // A successful mixed-element selection used to leave a separate full-screen
+        // input target behind. Switch with the S Pen and verify the very next stroke.
+        val penButtonCenter = composeRule.onNodeWithContentDescription("Pen")
+            .fetchSemanticsNode().boundsInRoot.center
+            .let(::screenPoint)
+        injectPath(
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            source = InputDevice.SOURCE_STYLUS,
+            points = listOf(penButtonCenter, penButtonCenter),
+        )
+        injectPath(
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            source = InputDevice.SOURCE_STYLUS,
+            points = listOf(
+                Offset(center.x - 70f, center.y + 260f),
+                Offset(center.x + 70f, center.y + 280f),
+            ),
+        )
+        composeRule.waitUntil(15_000L) {
+            runCatching { fixture.strokeCount(noteId) == 1 }.getOrDefault(false)
+        }
+    }
+
+    private fun openNote(noteId: Long) {
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("正在加载笔记...").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    private fun injectPath(toolType: Int, source: Int, points: List<Offset>) {
+        require(points.size >= 2)
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val downTime = SystemClock.uptimeMillis()
+        val sampledPoints = buildList {
+            add(points.first())
+            points.zipWithNext().forEach { (start, end) ->
+                for (step in 1..8) {
+                    val fraction = step / 8f
+                    add(
+                        Offset(
+                            x = start.x + (end.x - start.x) * fraction,
+                            y = start.y + (end.y - start.y) * fraction,
+                        )
+                    )
+                }
+            }
+        }
+        sampledPoints.forEachIndexed { index, point ->
+            val action = when (index) {
+                0 -> MotionEvent.ACTION_DOWN
+                sampledPoints.lastIndex -> MotionEvent.ACTION_UP
+                else -> MotionEvent.ACTION_MOVE
+            }
+            val properties = MotionEvent.PointerProperties().apply {
+                id = 0
+                this.toolType = toolType
+            }
+            val coordinates = MotionEvent.PointerCoords().apply {
+                x = point.x
+                y = point.y
+                pressure = if (action == MotionEvent.ACTION_UP) 0f else 0.7f
+                size = 0.1f
+            }
+            val event = MotionEvent.obtain(
+                downTime,
+                downTime + index * 12L,
+                action,
+                1,
+                arrayOf(properties),
+                arrayOf(coordinates),
+                0,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                source,
+                0,
+            )
+            try {
+                assertTrue(automation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun mathWidgetScreenBounds(widgetId: Long): RectF {
+        var result: RectF? = null
+        composeRule.runOnUiThread {
+            val view = findDocumentContentView(composeRule.activity.window.decorView)
+                ?: error("CanvasDocumentContentView is absent")
+            val localBounds = view.mathWidgetScreenBounds(widgetId)
+                ?: error("Math widget $widgetId is absent from the published scene")
+            val location = IntArray(2)
+            view.getLocationOnScreen(location)
+            result = RectF(localBounds).apply { offset(location[0].toFloat(), location[1].toFloat()) }
+        }
+        return requireNotNull(result)
+    }
+
+    private fun selectionHandleScreenPoint(handle: SelectionHandle): Offset {
+        var result: Offset? = null
+        composeRule.runOnUiThread {
+            val view = findSelectionOverlayView(composeRule.activity.window.decorView)
+                ?: error("SelectionOverlayView is absent")
+            val localPoint = view.selectionHandleScreenPoint(handle)
+                ?: error("Selection handle $handle is absent")
+            val location = IntArray(2)
+            view.getLocationOnScreen(location)
+            result = Offset(location[0] + localPoint.x, location[1] + localPoint.y)
+        }
+        return requireNotNull(result)
+    }
+
+    private fun screenPoint(pointInRoot: Offset): Offset {
+        val location = IntArray(2)
+        composeRule.activity.window.decorView.getLocationOnScreen(location)
+        return Offset(location[0] + pointInRoot.x, location[1] + pointInRoot.y)
+    }
+
+    private fun findDocumentContentView(root: View): CanvasDocumentContentView? {
+        if (root is CanvasDocumentContentView) return root
+        if (root !is ViewGroup) return null
+        for (index in 0 until root.childCount) {
+            findDocumentContentView(root.getChildAt(index))?.let { return it }
+        }
+        return null
+    }
+
+    private fun findSelectionOverlayView(root: View): SelectionOverlayView? {
+        if (root is SelectionOverlayView) return root
+        if (root !is ViewGroup) return null
+        for (index in 0 until root.childCount) {
+            findSelectionOverlayView(root.getChildAt(index))?.let { return it }
+        }
+        return null
+    }
+}

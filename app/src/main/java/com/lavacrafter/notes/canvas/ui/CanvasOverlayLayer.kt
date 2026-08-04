@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -93,6 +94,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.constrainOverlayToViewport
 import com.lavacrafter.notes.canvas.input.EraserRadius
+import com.lavacrafter.notes.canvas.clipboard.CanvasPasteMenuState
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteBranchMeta
@@ -214,9 +216,15 @@ internal data class CanvasOverlayUiState(
 @Composable
 internal fun BoxScope.CanvasOverlayLayer(
     state: CanvasOverlayUiState,
+    pasteMenuState: CanvasPasteMenuState?,
+    onPasteFromContextMenu: () -> Unit,
+    onDismissPasteMenu: () -> Unit,
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
+    onPasteSelection: () -> Unit,
+    selectionPasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
+    onOpenSelectedMathEmbedSource: (() -> Unit)? = null,
     onSidebarVisibleChange: (Boolean) -> Unit,
     onPageSelected: (Int) -> Unit,
     onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
@@ -313,7 +321,18 @@ internal fun BoxScope.CanvasOverlayLayer(
             anchor = selectionMenuAnchor,
             onCutSelection = onCutSelection,
             onCopySelection = onCopySelection,
+            onPasteSelection = onPasteSelection,
+            pasteEnabled = selectionPasteEnabled,
             onDeleteSelection = onDeleteSelection,
+            onOpenSelectedMathEmbedSource = onOpenSelectedMathEmbedSource,
+        )
+    }
+
+    if (pasteMenuState != null) {
+        CanvasPasteContextMenu(
+            state = pasteMenuState,
+            onPaste = onPasteFromContextMenu,
+            onDismiss = onDismissPasteMenu,
         )
     }
 
@@ -372,11 +391,64 @@ internal fun BoxScope.CanvasOverlayLayer(
 }
 
 @Composable
+internal fun BoxScope.CanvasPasteContextMenu(
+    state: CanvasPasteMenuState,
+    onPaste: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val density = LocalDensity.current
+    var menuSize by remember { mutableStateOf(IntSize.Zero) }
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(onDismiss) { detectTapGestures(onTap = { onDismiss() }) },
+    ) {
+        val viewportWidthPx = with(density) { maxWidth.toPx() }
+        val viewportHeightPx = with(density) { maxHeight.toPx() }
+        val marginPx = with(density) { 8.dp.toPx() }
+        val gapPx = with(density) { 8.dp.toPx() }
+        val preferredAnchor = Offset(
+            x = state.anchorScreen.x - menuSize.width * 0.5f,
+            y = state.anchorScreen.y - menuSize.height - gapPx,
+        )
+        val menuOffset = constrainOverlayToViewport(
+            anchor = preferredAnchor,
+            overlayWidth = menuSize.width.toFloat(),
+            overlayHeight = menuSize.height.toFloat(),
+            viewportWidth = viewportWidthPx,
+            viewportHeight = viewportHeightPx,
+            margin = marginPx,
+        )
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .offset { androidx.compose.ui.unit.IntOffset(menuOffset.x.toInt(), menuOffset.y.toInt()) }
+                .alpha(if (menuSize == IntSize.Zero) 0f else 1f)
+                .onSizeChanged { menuSize = it },
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 4.dp)) {
+                TextButton(
+                    enabled = state.candidate != null,
+                    onClick = onPaste,
+                ) { Text("粘贴") }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun BoxScope.ConstrainedSelectionActionMenu(
     anchor: Offset,
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
+    onPasteSelection: () -> Unit,
+    pasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
+    onOpenSelectedMathEmbedSource: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
@@ -384,8 +456,13 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
         val viewportWidthPx = with(density) { maxWidth.toPx() }
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val marginPx = with(density) { 8.dp.toPx() }
+        val gapPx = with(density) { 12.dp.toPx() }
+        val preferredAnchor = Offset(
+            x = anchor.x - menuSize.width * 0.5f,
+            y = anchor.y - menuSize.height - gapPx,
+        )
         val menuOffset = constrainOverlayToViewport(
-            anchor = anchor,
+            anchor = preferredAnchor,
             overlayWidth = menuSize.width.toFloat(),
             overlayHeight = menuSize.height.toFloat(),
             viewportWidth = viewportWidthPx,
@@ -410,6 +487,10 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                 Row(modifier = Modifier.padding(horizontal = 4.dp)) {
                     TextButton(onClick = onCutSelection) { Text("剪切") }
                     TextButton(onClick = onCopySelection) { Text("复制") }
+                    TextButton(enabled = pasteEnabled, onClick = onPasteSelection) { Text("粘贴") }
+                    onOpenSelectedMathEmbedSource?.let { onOpenSource ->
+                        TextButton(onClick = onOpenSource) { Text("打开源工作区") }
+                    }
                     TextButton(onClick = onDeleteSelection) { Text("删除") }
                 }
             }

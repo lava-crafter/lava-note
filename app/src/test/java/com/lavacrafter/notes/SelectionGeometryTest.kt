@@ -1,6 +1,7 @@
 package com.lavacrafter.notes
 
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
 import androidx.ink.strokes.Stroke as InkStroke
@@ -9,6 +10,7 @@ import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.data.ImageObjectData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,6 +58,32 @@ class SelectionGeometryTest {
         assertEquals(15_040_394f, bounds.top, 0.001f)
         assertEquals(151f, bounds.right, 0.001f)
         assertEquals(15_040_434f, bounds.bottom, 0.001f)
+    }
+
+    @Test
+    fun pageLocalStrokeTransformRebasesCoordinatesWhenMovedToAnotherPage() {
+        val sourcePage = RectF(0f, 100f, 800f, 1_100f)
+        val targetPage = RectF(0f, 1_200f, 800f, 2_200f)
+        val stroke = testStroke(
+            coordinateSpace = StrokeCoordinateSpace.PageLocal,
+            pageIndex = 0,
+            bounds = RectF(10f, 20f, 30f, 40f),
+        ).copy(pageId = 10L)
+        val matrix = Matrix().apply { setTranslate(0f, 1_100f) }
+
+        val transformedPoints = requireNotNull(
+            transformStrokePointsToTargetSpace(
+                stroke = stroke,
+                matrix = matrix,
+                sourcePageRect = sourcePage,
+                targetPageRect = targetPage,
+            )
+        )
+
+        assertEquals(20f, transformedPoints.first().y, 0.001f)
+        assertEquals(40f, transformedPoints.last().y, 0.001f)
+        assertEquals(1_220f, transformedPoints.first().y + targetPage.top, 0.001f)
+        assertEquals(1_240f, transformedPoints.last().y + targetPage.top, 0.001f)
     }
 
     @Test
@@ -107,6 +135,56 @@ class SelectionGeometryTest {
                 touchRadiusPx = 48f,
             )
         )
+    }
+
+    @Test
+    fun imageSupportsEdgeResizeAndRotationHandles() {
+        assertTrue(isImageTransformHandle(SelectionHandle.LEFT_CENTER))
+        assertTrue(isImageTransformHandle(SelectionHandle.TOP_CENTER))
+        assertTrue(isImageTransformHandle(SelectionHandle.ROTATE))
+    }
+
+    @Test
+    fun imageTransformPersistsRotationAndIndependentEdgeScale() {
+        val image = ImageObjectData(
+            id = 1L,
+            pageIndex = 0,
+            sourcePath = "images/a.webp",
+            xOnPage = 100f,
+            yOnPage = 200f,
+            width = 120f,
+            height = 80f,
+        )
+
+        val transformed = transformImageObject(
+            imageObject = image,
+            startBounds = SelectionBounds(100f, 200f, 220f, 280f),
+            transform = SelectionTransform(scaleX = 1.5f, scaleY = 0.5f, rotationDegrees = 30f),
+            pageLayout = null,
+        )
+
+        assertEquals(180f, transformed.width, 0.001f)
+        assertEquals(40f, transformed.height, 0.001f)
+        assertEquals(30f, transformed.rotationDegrees, 0.001f)
+    }
+
+    @Test
+    fun lassoIntersectsRotatedImagePolygon() {
+        val image = ImageObjectData(
+            id = 1L,
+            pageIndex = 0,
+            sourcePath = "images/a.webp",
+            xOnPage = 100f,
+            yOnPage = 100f,
+            width = 100f,
+            height = 60f,
+            rotationDegrees = 45f,
+        )
+        val lasso = listOf(
+            Offset(80f, 70f), Offset(220f, 70f), Offset(220f, 190f), Offset(80f, 190f),
+        )
+
+        assertTrue(lassoIntersectsPolygon(lasso, imageObjectDocumentPolygon(image, null)))
     }
 
     private fun testStroke(

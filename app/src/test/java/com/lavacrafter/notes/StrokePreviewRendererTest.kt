@@ -104,4 +104,10 @@ class StrokePreviewRendererTest {
         val alpha: Int,
         val strokeWidth: Float,
     )
+
+    @Test
+    fun cachedMeshIsSkippedForHardwareAcceleratedSelectionOverlay() {
+        assertFalse(StrokePreviewRenderer.shouldDrawCachedMesh(isHardwareAccelerated = true))
+        assertTrue(StrokePreviewRenderer.shouldDrawCachedMesh(isHardwareAccelerated = false))
+    }
 }

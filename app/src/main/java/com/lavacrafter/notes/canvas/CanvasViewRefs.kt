@@ -26,6 +26,7 @@ import com.lavacrafter.notes.HistoryCanvasView
 import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.math.MathOverlayView
+import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
 
 @Stable
 internal class CanvasViewRefs {
@@ -33,6 +34,7 @@ internal class CanvasViewRefs {
     val historyCanvasViewRef = mutableStateOf<HistoryCanvasView?>(null)
     val finishedStrokeHandoffOverlayRef = mutableStateOf<FinishedStrokeHandoffOverlayView?>(null)
     val mathOverlayViewRef = mutableStateOf<MathOverlayView?>(null)
+    val documentContentViewRef = mutableStateOf<CanvasDocumentContentView?>(null)
     val selectionOverlayViewRef = mutableStateOf<SelectionOverlayView?>(null)
     val inProgressViewRef = mutableStateOf<InProgressStrokesView?>(null)
     val lowLatencyHostRef = mutableStateOf<LowLatencyInProgressStrokesHost?>(null)

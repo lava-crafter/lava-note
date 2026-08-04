@@ -102,6 +102,8 @@ internal object StrokePreviewRenderer {
         return false
     }
 
+    internal fun shouldDrawCachedMesh(isHardwareAccelerated: Boolean): Boolean = !isHardwareAccelerated
+
     fun drawSelectionShadow(canvas: Canvas, stroke: Stroke, displayScale: Float) {
         val shadowOffset = 3f / displayScale.coerceAtLeast(0.001f)
         canvas.save()

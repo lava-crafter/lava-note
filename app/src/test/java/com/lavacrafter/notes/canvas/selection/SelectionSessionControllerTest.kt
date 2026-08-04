@@ -2,14 +2,25 @@ package com.lavacrafter.notes.canvas.selection
 
 import android.graphics.RectF
 import android.view.MotionEvent
+import android.view.InputDevice
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.SelectionController
+import com.lavacrafter.notes.SelectionBounds
+import com.lavacrafter.notes.CanvasElementClipboardPayload
 import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.PointData
+import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetInteractionMode
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.matchesCanvasNotePage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,6 +30,34 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SelectionSessionControllerTest {
+    @Test
+    fun stylusHoverIsNeverClaimedAsLassoInput() {
+        assertFalse(isLassoGestureAction(MotionEvent.ACTION_HOVER_ENTER))
+        assertFalse(isLassoGestureAction(MotionEvent.ACTION_HOVER_MOVE))
+        assertFalse(isLassoGestureAction(MotionEvent.ACTION_HOVER_EXIT))
+        assertTrue(isLassoGestureAction(MotionEvent.ACTION_DOWN))
+        assertTrue(isLassoGestureAction(MotionEvent.ACTION_MOVE))
+        assertTrue(isLassoGestureAction(MotionEvent.ACTION_UP))
+    }
+
+    @Test
+    fun fingerDoesNotStartLassoWhenStylusOnlyPreferenceIsOff() {
+        val drawingData = DrawingData()
+        val controller = SelectionSessionController(
+            drawingData = drawingData,
+            imageObjects = mutableListOf(),
+            selectionController = SelectionController(),
+            strokeSelectionState = StrokeSelectionState(),
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+        )
+        val event = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+        try {
+            assertFalse(controller.isAllowedLassoInput(event, 0, true, false) { false })
+        } finally {
+            event.recycle()
+        }
+    }
+
     @Test
     fun moveUsesAppendCallbackSoOverlayCanRefresh() {
         val drawingData = DrawingData()
@@ -94,6 +133,7 @@ class SelectionSessionControllerTest {
             targetPageIndex = 1,
             targetPageId = 11L,
             targetPageRect = RectF(100f, 200f, 700f, 1000f),
+            sourcePageRectForIndex = { null },
             selectionBoundsFromStrokeData = { null },
             selectionBoundsFromStrokes = { null },
             buildStrokeFromData = { _, _, _ -> null },
@@ -112,6 +152,146 @@ class SelectionSessionControllerTest {
 
         assertTrue(historyController.performUndo()?.imageObjectsChanged == true)
         assertEquals(listOf(7L), imageObjects.map { it.id })
+    }
+
+    @Test
+    fun applicationClipboardPastesMultipleImagesAsUnifiedSelection() {
+        val drawingData = DrawingData()
+        val imageObjects = mutableListOf<ImageObjectData>()
+        val state = StrokeSelectionState().apply {
+            clipboardElements = CanvasElementClipboardPayload(
+                images = listOf(
+                    ImageObjectData(1L, 0, sourcePath = "images/a.webp", xOnPage = 100f, yOnPage = 120f, width = 40f, height = 30f),
+                    ImageObjectData(2L, 0, sourcePath = "images/b.webp", xOnPage = 180f, yOnPage = 160f, width = 50f, height = 35f),
+                ),
+                sourceBounds = SelectionBounds(100f, 120f, 230f, 195f),
+                copiedAtMillis = 10L,
+            )
+        }
+        val controller = SelectionSessionController(
+            drawingData = drawingData,
+            imageObjects = imageObjects,
+            selectionController = SelectionController(),
+            strokeSelectionState = state,
+            historyController = CanvasHistoryController(drawingData, imageObjects),
+        )
+
+        val result = requireNotNull(controller.pasteSelectionAt(
+            anchorDocument = Offset(400f, 500f),
+            targetPageIndex = 0,
+            targetPageId = 8L,
+            targetPageRect = RectF(0f, 0f, 800f, 1000f),
+            sourcePageRectForIndex = { null },
+            selectionBoundsFromStrokeData = { null },
+            selectionBoundsFromStrokes = { null },
+            buildStrokeFromData = { _, _, _ -> null },
+        ))
+
+        assertEquals(2, result.pastedImageObjects.size)
+        assertEquals(2, state.selectedImageObjectIds.size)
+        assertEquals(2, imageObjects.size)
+    }
+
+    @Test
+    fun applicationClipboardPastesEmbedWithStoredPageOffsetSoItRemainsVisible() {
+        val drawingData = DrawingData()
+        val mathWidgets = mutableListOf<MathWidget>()
+        val state = StrokeSelectionState().apply {
+            clipboardElements = CanvasElementClipboardPayload(
+                mathWidgets = listOf(
+                    MathWidget(
+                        id = 7L,
+                        bounds = RectF(100f, 200f, 300f, 400f),
+                        pageIndex = 1,
+                        notePageId = 10L,
+                        storageRole = MathWidgetStorageRole.EMBED,
+                        interactionMode = MathWidgetInteractionMode.EMBED,
+                    ),
+                ),
+                sourceBounds = SelectionBounds(100f, 200f, 300f, 400f),
+                copiedAtMillis = 10L,
+            )
+        }
+        val controller = SelectionSessionController(
+            drawingData = drawingData,
+            imageObjects = mutableListOf(),
+            mathWidgets = mathWidgets,
+            selectionController = SelectionController(),
+            strokeSelectionState = state,
+            historyController = CanvasHistoryController(drawingData, mutableListOf()),
+        )
+
+        val result = requireNotNull(controller.pasteSelectionAt(
+            anchorDocument = Offset(400f, 1_500f),
+            targetPageIndex = 1,
+            targetPageId = 11L,
+            targetPageRect = RectF(0f, 1_100f, 800f, 2_100f),
+            sourcePageRectForIndex = { null },
+            selectionBoundsFromStrokeData = { null },
+            selectionBoundsFromStrokes = { null },
+            buildStrokeFromData = { _, _, _ -> null },
+        ))
+
+        val pasted = result.pastedMathWidgets.single()
+        assertEquals(2, pasted.pageIndex)
+        assertEquals(11L, pasted.notePageId)
+        assertTrue(pasted.matchesCanvasNotePage(11L, 1))
+        assertEquals(setOf(pasted.id), state.selectedMathWidgetIds)
+        assertEquals(listOf(pasted), mathWidgets)
+    }
+
+    @Test
+    fun applicationClipboardConvertsPageLocalStrokeTranslationAcrossPages() {
+        val drawingData = DrawingData()
+        val imageObjects = mutableListOf<ImageObjectData>()
+        val state = StrokeSelectionState().apply {
+            clipboardElements = CanvasElementClipboardPayload(
+                strokes = listOf(
+                    StrokeData(
+                        id = 1,
+                        points = listOf(PointData(10f, 20f, 1f, 0L)),
+                        color = 0xff000000.toInt(),
+                        width = 2f,
+                        toolType = 0,
+                        pageIndex = 0,
+                        pageId = 10L,
+                        coordinateSpace = StrokeCoordinateSpace.PageLocal,
+                    ),
+                ),
+                images = listOf(
+                    ImageObjectData(2L, 0, sourcePath = "images/a.webp", xOnPage = 10f, yOnPage = 120f, width = 20f, height = 20f),
+                ),
+                sourceBounds = SelectionBounds(10f, 120f, 100f, 200f),
+                copiedAtMillis = 10L,
+            )
+        }
+        val controller = SelectionSessionController(
+            drawingData = drawingData,
+            imageObjects = imageObjects,
+            selectionController = SelectionController(),
+            strokeSelectionState = state,
+            historyController = CanvasHistoryController(drawingData, imageObjects),
+        )
+        var capturedTranslation = Offset.Unspecified
+
+        val result = controller.pasteSelectionAt(
+            anchorDocument = Offset(55f, 1_300f),
+            targetPageIndex = 1,
+            targetPageId = 11L,
+            targetPageRect = RectF(0f, 1_200f, 800f, 2_200f),
+            sourcePageRectForIndex = { RectF(0f, 100f, 800f, 1_100f) },
+            selectionBoundsFromStrokeData = { null },
+            selectionBoundsFromStrokes = { null },
+            buildStrokeFromData = { _, dx, dy ->
+                capturedTranslation = Offset(dx, dy)
+                null
+            },
+        )
+
+        assertTrue(result != null)
+        assertEquals(0f, capturedTranslation.x)
+        assertEquals(40f, capturedTranslation.y)
+        assertEquals(1, result?.pastedImageObjects?.size)
     }
 
     private fun dispatch(
@@ -162,5 +342,5 @@ class SelectionSessionControllerTest {
         x,
         y,
         0,
-    )
+    ).apply { source = InputDevice.SOURCE_STYLUS }
 }

@@ -33,6 +33,8 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
 
 internal data class CanvasSelectionSession(
     val uiController: CanvasSelectionController,
@@ -46,6 +48,7 @@ internal fun rememberCanvasSelectionSession(
     strokeSelectionState: StrokeSelectionState,
     historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
     selectionOverlayViewProvider: () -> SelectionOverlayView?,
+    documentContentViewProvider: () -> CanvasDocumentContentView?,
     selectedImageObjectIdSetter: (Long?) -> Unit,
     imageTransformStartObjectSetter: (ImageObjectData?) -> Unit,
     selectionMenuVisibleSetter: (Boolean) -> Unit,
@@ -64,11 +67,15 @@ internal fun rememberCanvasSelectionSession(
     imageSelectionController: ImageSelectionController,
     historyController: CanvasHistoryController,
     persistImageObjects: () -> Unit,
+    persistMathWidgets: () -> Unit,
+    removeMathWidgetById: (Long) -> Boolean,
+    updateMathWidgetById: (Long, (MathWidget) -> MathWidget) -> Unit,
     persistSelectionMutation: (List<Int>, List<Stroke>) -> Unit,
     currentCanvasScaleProvider: () -> Float,
     currentDocumentHeightProvider: () -> Float?,
     canvasConfigProvider: () -> CanvasConfig,
     imageObjectsProvider: () -> List<ImageObjectData>,
+    mathWidgetsProvider: () -> List<MathWidget>,
     selectedImageObjectIdProvider: () -> Long?,
     selectedImageObjectProvider: () -> ImageObjectData?,
     imageTransformStartObjectProvider: () -> ImageObjectData?,
@@ -83,6 +90,7 @@ internal fun rememberCanvasSelectionSession(
         strokeSelectionState,
         historyCanvasViewProvider,
         selectionOverlayViewProvider,
+        documentContentViewProvider,
         selectedImageObjectIdSetter,
         imageTransformStartObjectSetter,
         selectionMenuVisibleSetter,
@@ -101,8 +109,14 @@ internal fun rememberCanvasSelectionSession(
         imageSelectionController,
         historyController,
         persistImageObjects,
+        persistMathWidgets,
+        removeMathWidgetById,
+        replaceImageObject,
+        updateMathWidgetById,
         persistSelectionMutation,
         historyRedrawScheduler,
+        imageObjectsProvider,
+        mathWidgetsProvider,
     ) {
         CanvasSelectionController(
             selectionController = selectionController,
@@ -110,6 +124,7 @@ internal fun rememberCanvasSelectionSession(
             historyCanvasViewProvider = historyCanvasViewProvider,
             historyRedrawScheduler = historyRedrawScheduler,
             selectionOverlayViewProvider = selectionOverlayViewProvider,
+            documentContentViewProvider = documentContentViewProvider,
             selectedImageObjectIdSetter = selectedImageObjectIdSetter,
             imageTransformStartObjectSetter = imageTransformStartObjectSetter,
             selectionMenuVisibleSetter = selectionMenuVisibleSetter,
@@ -124,9 +139,15 @@ internal fun rememberCanvasSelectionSession(
             selectionBoundsFromStrokeDataProvider = selectionBoundsFromStrokeDataProvider,
             selectionBoundsFromStrokesProvider = selectionBoundsFromStrokesProvider,
             selectedStrokesProvider = selectedStrokesProvider,
+            imageObjectsProvider = imageObjectsProvider,
+            mathWidgetsProvider = mathWidgetsProvider,
             imageSelectionController = imageSelectionController,
             historyController = historyController,
             persistImageObjects = persistImageObjects,
+            persistMathWidgets = persistMathWidgets,
+            removeMathWidgetById = removeMathWidgetById,
+            replaceImageObject = replaceImageObject,
+            updateMathWidgetById = updateMathWidgetById,
             persistSelectionMutation = persistSelectionMutation,
         )
     }
