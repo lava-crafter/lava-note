@@ -147,6 +147,7 @@ internal fun BoxScope.CanvasChromeLayer(
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,
         onAddPage = controller.toolbarActions.onAddPage,
+        onEnterReading = controller.toolbarActions.onEnterReading,
         imageImportInFlight = toolbarUiState.imageImportInFlight,
         onImportImage = controller.importExportActions.onImportImage,
         pdfExportInFlight = toolbarUiState.pdfExportInFlight,
