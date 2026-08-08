@@ -26,15 +26,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+data class MathLineSettingsDraft(
+    val nameText: String,
+    val displayMode: MathMeasurementDisplayMode,
+) {
+    companion object {
+        fun fromWidget(widget: MathWidget, line: GeoObject.LineSegment): MathLineSettingsDraft =
+            MathLineSettingsDraft(line.label ?: widget.label.orEmpty(), widget.measurementDisplayMode)
+    }
+}
+
 @Composable
 fun MathLineSettingsDialog(
     visible: Boolean,
     widget: MathWidget?,
     onPreviewChange: (MathWidget?) -> Unit,
+    onDraftChange: (MathWidget?) -> Unit = {},
     onDismiss: () -> Unit,
     onDelete: () -> Unit,
     onConfirm: (MathWidget) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    retainedDraft: MathLineSettingsDraft? = null,
+    onDraftStateChange: (MathLineSettingsDraft?) -> Unit = {},
 ) {
     if (!visible || widget == null) {
         LaunchedEffect(visible, widget) {
@@ -44,8 +57,20 @@ fun MathLineSettingsDialog(
     }
 
     val line = widget.firstLineSegmentOrNull() ?: return
-    var displayMode by remember(widget.id) { mutableStateOf(widget.measurementDisplayMode) }
-    var nameText by remember(widget.id) { mutableStateOf(line.label ?: widget.label.orEmpty()) }
+    val initialDraft = retainedDraft ?: MathLineSettingsDraft.fromWidget(widget, line)
+    var displayMode by remember(widget.id) { mutableStateOf(initialDraft.displayMode) }
+    var nameText by remember(widget.id) { mutableStateOf(initialDraft.nameText) }
+
+    fun currentDraft() = MathLineSettingsDraft(nameText, displayMode)
+
+    LaunchedEffect(retainedDraft, widget.id) {
+        retainedDraft?.let { draft ->
+            if (draft != currentDraft()) {
+                displayMode = draft.displayMode
+                nameText = draft.nameText
+            }
+        }
+    }
 
     val cleanName = nameText.trim().ifBlank { null }
     val updatedWidget = widget
@@ -61,6 +86,8 @@ fun MathLineSettingsDialog(
     val isDirty = updatedWidget != widget
 
     LaunchedEffect(updatedWidget, isDirty) {
+        onDraftChange(updatedWidget)
+        onDraftStateChange(currentDraft())
         onPreviewChange(if (isDirty) updatedWidget.asPreview() else null)
     }
 
@@ -89,12 +116,18 @@ fun MathLineSettingsDialog(
                     MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
                     MathMeasurementDisplayMode.OFF to "隐藏"
                 ),
-                onSelect = { displayMode = it }
+                onSelect = {
+                    displayMode = it
+                    onDraftStateChange(currentDraft())
+                }
             )
 
             OutlinedTextField(
                 value = nameText,
-                onValueChange = { nameText = it },
+                onValueChange = {
+                    nameText = it
+                    onDraftStateChange(currentDraft())
+                },
                 label = { Text("名称") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -105,6 +138,8 @@ fun MathLineSettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 TextButton(onClick = {
+                    onDraftStateChange(null)
+                    onDraftChange(null)
                     onPreviewChange(null)
                     onDelete()
                 }) {
@@ -112,6 +147,8 @@ fun MathLineSettingsDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
+                        onDraftStateChange(null)
+                        onDraftChange(null)
                         onPreviewChange(null)
                         onDismiss()
                     }) {
@@ -120,6 +157,8 @@ fun MathLineSettingsDialog(
                     Button(
                         enabled = isDirty,
                         onClick = {
+                            onDraftStateChange(null)
+                            onDraftChange(null)
                             onPreviewChange(null)
                             onConfirm(updatedWidget)
                         }

@@ -33,8 +33,18 @@ internal fun WorkspaceBackHandler(
     val context = LocalContext.current
     val stateMachine = remember { WorkspaceBackStateMachine() }
     var singleTabFirstBackAt by remember { androidx.compose.runtime.mutableLongStateOf(Long.MIN_VALUE) }
-    LaunchedEffect(resetSignal) { stateMachine.reset() }
-    ComposeBackHandler(enabled = focusedTab != null) {
+    LaunchedEffect(resetSignal) {
+        stateMachine.reset()
+        singleTabFirstBackAt = Long.MIN_VALUE
+    }
+    LaunchedEffect(focusedPaneId, focusedTab?.tabId, focusedDestination) {
+        stateMachine.reset()
+        singleTabFirstBackAt = Long.MIN_VALUE
+    }
+    // MathPageScreen owns the higher-priority back action.  Keeping this handler
+    // disabled on that destination prevents the workspace's single-tab exit path
+    // from consuming the system back first.
+    ComposeBackHandler(enabled = focusedTab != null && focusedDestination !is PaneDestination.MathPage) {
         if (globalTabCount == 1) {
             val now = SystemClock.uptimeMillis()
             if (now - singleTabFirstBackAt <= 2_000L) {
@@ -46,19 +56,14 @@ internal fun WorkspaceBackHandler(
             }
             return@ComposeBackHandler
         }
-        if (focusedDestination is PaneDestination.MathPage) {
-            stateMachine.reset()
-            workspaceViewModel.showCanvas(focusedPaneId, requireNotNull(focusedTab).noteId)
-        } else {
-            when (val result = stateMachine.onBack(SystemClock.uptimeMillis(), rememberedAction)) {
-                WorkspaceBackResult.FirstBackArmed -> Toast.makeText(context, "再次返回以继续", Toast.LENGTH_SHORT).show()
-                WorkspaceBackResult.ShowChoiceDialog -> onShowChoiceDialog()
-                is WorkspaceBackResult.Execute -> executeWorkspaceBackAction(
-                    result.action, focusedTab, workspaceViewModel,
-                    closeTab = onCloseTab,
-                    closeWorkspace = onCloseWorkspace,
-                )
-            }
+        when (val result = stateMachine.onBack(SystemClock.uptimeMillis(), rememberedAction)) {
+            WorkspaceBackResult.FirstBackArmed -> Toast.makeText(context, "再次返回以继续", Toast.LENGTH_SHORT).show()
+            WorkspaceBackResult.ShowChoiceDialog -> onShowChoiceDialog()
+            is WorkspaceBackResult.Execute -> executeWorkspaceBackAction(
+                result.action, focusedTab, workspaceViewModel,
+                closeTab = onCloseTab,
+                closeWorkspace = onCloseWorkspace,
+            )
         }
     }
 }

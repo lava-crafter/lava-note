@@ -26,15 +26,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+data class MathPointSettingsDraft(
+    val xText: String,
+    val yText: String,
+    val displayMode: MathMeasurementDisplayMode,
+) {
+    companion object {
+        fun fromWidget(widget: MathWidget, point: GeoObject.Point): MathPointSettingsDraft =
+            MathPointSettingsDraft(point.x.toString(), point.y.toString(), widget.measurementDisplayMode)
+    }
+}
+
 @Composable
 fun MathPointSettingsDialog(
     visible: Boolean,
     widget: MathWidget?,
     onPreviewChange: (MathWidget?) -> Unit,
+    onDraftChange: (MathWidget?) -> Unit = {},
     onDismiss: () -> Unit,
     onDelete: () -> Unit,
     onConfirm: (MathWidget) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    retainedDraft: MathPointSettingsDraft? = null,
+    onDraftStateChange: (MathPointSettingsDraft?) -> Unit = {},
 ) {
     if (!visible || widget == null) {
         LaunchedEffect(visible, widget) {
@@ -44,9 +58,22 @@ fun MathPointSettingsDialog(
     }
 
     val point = widget.firstPointOrNull() ?: return
-    var xText by remember(widget.id) { mutableStateOf(point.x.toString()) }
-    var yText by remember(widget.id) { mutableStateOf(point.y.toString()) }
-    var displayMode by remember(widget.id) { mutableStateOf(widget.measurementDisplayMode) }
+    val initialDraft = retainedDraft ?: MathPointSettingsDraft.fromWidget(widget, point)
+    var xText by remember(widget.id) { mutableStateOf(initialDraft.xText) }
+    var yText by remember(widget.id) { mutableStateOf(initialDraft.yText) }
+    var displayMode by remember(widget.id) { mutableStateOf(initialDraft.displayMode) }
+
+    fun currentDraft() = MathPointSettingsDraft(xText, yText, displayMode)
+
+    LaunchedEffect(retainedDraft, widget.id) {
+        retainedDraft?.let { draft ->
+            if (draft != currentDraft()) {
+                xText = draft.xText
+                yText = draft.yText
+                displayMode = draft.displayMode
+            }
+        }
+    }
 
     val updatedPoint = point.copy(
         x = xText.toFloatOrNull() ?: point.x,
@@ -57,6 +84,8 @@ fun MathPointSettingsDialog(
     val isDirty = hasValidCoordinates && updatedWidget != widget
 
     LaunchedEffect(updatedWidget, isDirty) {
+        onDraftChange(updatedWidget)
+        onDraftStateChange(currentDraft())
         onPreviewChange(if (isDirty) updatedWidget.asPreview() else null)
     }
 
@@ -85,12 +114,18 @@ fun MathPointSettingsDialog(
                     MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
                     MathMeasurementDisplayMode.OFF to "隐藏"
                 ),
-                onSelect = { displayMode = it }
+                onSelect = {
+                    displayMode = it
+                    onDraftStateChange(currentDraft())
+                }
             )
 
             OutlinedTextField(
                 value = xText,
-                onValueChange = { xText = it },
+                onValueChange = {
+                    xText = it
+                    onDraftStateChange(currentDraft())
+                },
                 label = { Text("X") },
                 singleLine = true,
                 isError = xText.toFloatOrNull() == null,
@@ -98,7 +133,10 @@ fun MathPointSettingsDialog(
             )
             OutlinedTextField(
                 value = yText,
-                onValueChange = { yText = it },
+                onValueChange = {
+                    yText = it
+                    onDraftStateChange(currentDraft())
+                },
                 label = { Text("Y") },
                 singleLine = true,
                 isError = yText.toFloatOrNull() == null,
@@ -110,6 +148,8 @@ fun MathPointSettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 TextButton(onClick = {
+                    onDraftStateChange(null)
+                    onDraftChange(null)
                     onPreviewChange(null)
                     onDelete()
                 }) {
@@ -117,6 +157,8 @@ fun MathPointSettingsDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
+                        onDraftStateChange(null)
+                        onDraftChange(null)
                         onPreviewChange(null)
                         onDismiss()
                     }) {
@@ -125,6 +167,8 @@ fun MathPointSettingsDialog(
                     Button(
                         enabled = hasValidCoordinates && isDirty,
                         onClick = {
+                            onDraftStateChange(null)
+                            onDraftChange(null)
                             onPreviewChange(null)
                             onConfirm(updatedWidget)
                         }

@@ -26,15 +26,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+data class MathCircleSettingsDraft(
+    val radiusText: String,
+    val displayMode: MathMeasurementDisplayMode,
+) {
+    companion object {
+        fun fromWidget(widget: MathWidget, circle: GeoObject.Circle): MathCircleSettingsDraft =
+            MathCircleSettingsDraft(circle.radius.toString(), widget.measurementDisplayMode)
+    }
+}
+
 @Composable
 fun MathCircleSettingsDialog(
     visible: Boolean,
     widget: MathWidget?,
     onPreviewChange: (MathWidget?) -> Unit,
+    onDraftChange: (MathWidget?) -> Unit = {},
     onDismiss: () -> Unit,
     onDelete: () -> Unit,
     onConfirm: (MathWidget) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    retainedDraft: MathCircleSettingsDraft? = null,
+    onDraftStateChange: (MathCircleSettingsDraft?) -> Unit = {},
 ) {
     if (!visible || widget == null) {
         LaunchedEffect(visible, widget) {
@@ -50,8 +63,20 @@ fun MathCircleSettingsDialog(
         ?: MathCircleDefinitionMode.RADIUS
     val isRadiusCircle = circleMode == MathCircleDefinitionMode.RADIUS
 
-    var displayMode by remember(widget.id) { mutableStateOf(widget.measurementDisplayMode) }
-    var radiusText by remember(widget.id) { mutableStateOf(circle.radius.toString()) }
+    val initialDraft = retainedDraft ?: MathCircleSettingsDraft.fromWidget(widget, circle)
+    var displayMode by remember(widget.id) { mutableStateOf(initialDraft.displayMode) }
+    var radiusText by remember(widget.id) { mutableStateOf(initialDraft.radiusText) }
+
+    fun currentDraft() = MathCircleSettingsDraft(radiusText, displayMode)
+
+    LaunchedEffect(retainedDraft, widget.id) {
+        retainedDraft?.let { draft ->
+            if (draft != currentDraft()) {
+                displayMode = draft.displayMode
+                radiusText = draft.radiusText
+            }
+        }
+    }
 
     val radiusValue = radiusText.toFloatOrNull()
     val hasValidRadius = radiusValue != null && radiusValue > 0f
@@ -75,6 +100,8 @@ fun MathCircleSettingsDialog(
     val canConfirm = if (isRadiusCircle) hasValidRadius && isDirty else isDirty
 
     LaunchedEffect(updatedWidget, canConfirm, isDirty) {
+        onDraftChange(updatedWidget)
+        onDraftStateChange(currentDraft())
         onPreviewChange(if (canConfirm && isDirty) updatedWidget.asPreview() else null)
     }
 
@@ -108,12 +135,18 @@ fun MathCircleSettingsDialog(
                     MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
                     MathMeasurementDisplayMode.OFF to "隐藏"
                 ),
-                onSelect = { displayMode = it }
+                onSelect = {
+                    displayMode = it
+                    onDraftStateChange(currentDraft())
+                }
             )
 
             OutlinedTextField(
                 value = radiusText,
-                onValueChange = { radiusText = it },
+                onValueChange = {
+                    radiusText = it
+                    onDraftStateChange(currentDraft())
+                },
                 label = { Text("半径值") },
                 singleLine = true,
                 enabled = isRadiusCircle,
@@ -126,6 +159,8 @@ fun MathCircleSettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 TextButton(onClick = {
+                    onDraftStateChange(null)
+                    onDraftChange(null)
                     onPreviewChange(null)
                     onDelete()
                 }) {
@@ -133,6 +168,8 @@ fun MathCircleSettingsDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
+                        onDraftStateChange(null)
+                        onDraftChange(null)
                         onPreviewChange(null)
                         onDismiss()
                     }) {
@@ -141,6 +178,8 @@ fun MathCircleSettingsDialog(
                     Button(
                         enabled = canConfirm,
                         onClick = {
+                            onDraftStateChange(null)
+                            onDraftChange(null)
                             onPreviewChange(null)
                             onConfirm(updatedWidget)
                         }

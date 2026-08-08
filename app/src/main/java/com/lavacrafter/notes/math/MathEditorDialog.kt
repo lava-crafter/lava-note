@@ -53,6 +53,115 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
+/** Raw math-editor fields retained separately from the parsed request. */
+data class MathEditorDraft(
+    val request: MathEditorRequest,
+    val operation: MathEditorOperation,
+    val dependencyGroupId: Long,
+    val creationLabel: String,
+    val expression: String,
+    val variableName: String,
+    val pointMode: MathPointDefinitionMode,
+    val lineMode: MathLineDefinitionMode,
+    val circleMode: MathCircleDefinitionMode,
+    val pointConstraintWidgetId: Long?,
+    val pointConstraintLineIndex: Int?,
+    val pointX: String,
+    val pointY: String,
+    val lineStartX: String,
+    val lineStartY: String,
+    val lineEndX: String,
+    val lineEndY: String,
+    val lineAngleDegrees: String,
+    val lineLengthInput: String,
+    val circleCenterX: String,
+    val circleCenterY: String,
+    val circleRadius: String,
+    val circleRadiusPointX: String,
+    val circleRadiusPointY: String,
+    val circlePoint1X: String,
+    val circlePoint1Y: String,
+    val circlePoint2X: String,
+    val circlePoint2Y: String,
+    val circlePoint3X: String,
+    val circlePoint3Y: String,
+    val guessX: String,
+    val guessY: String,
+    val searchStartValue: String,
+    val searchEndValue: String,
+    val searchSelectionMode: MathSearchSelectionMode,
+    val searchRadius: String,
+    val frameWidth: String,
+    val frameHeight: String,
+    val nDivision: String,
+    val angleValue: String,
+    val useRadians: Boolean,
+    val axisStartX: String,
+    val axisStartY: String,
+    val axisEndX: String,
+    val axisEndY: String,
+    val measurementDisplayMode: MathMeasurementDisplayMode,
+    val gridVisible: Boolean,
+    val axisVisible: Boolean,
+) {
+    companion object {
+        fun fromRequest(source: MathEditorRequest): MathEditorDraft {
+            val dependencyGroupId = source.dependencyGroupId ?: nextMathDependencyGroupId()
+            val request = source.copy(dependencyGroupId = dependencyGroupId)
+            return MathEditorDraft(
+                request = request,
+                operation = request.operation,
+                dependencyGroupId = dependencyGroupId,
+                creationLabel = request.label.orEmpty(),
+                expression = request.expression,
+                variableName = request.variableName,
+                pointMode = request.pointMode,
+                lineMode = request.lineMode,
+                circleMode = request.circleMode,
+                pointConstraintWidgetId = request.pointConstraintWidgetId,
+                pointConstraintLineIndex = request.pointConstraintLineIndex,
+                pointX = request.point?.x?.toString().orEmpty(),
+                pointY = request.point?.y?.toString().orEmpty(),
+                lineStartX = request.lineStart?.x?.toString().orEmpty(),
+                lineStartY = request.lineStart?.y?.toString().orEmpty(),
+                lineEndX = request.lineEnd?.x?.toString().orEmpty(),
+                lineEndY = request.lineEnd?.y?.toString().orEmpty(),
+                lineAngleDegrees = request.lineAngleDegrees?.toString().orEmpty(),
+                lineLengthInput = request.lineLength?.toString().orEmpty(),
+                circleCenterX = request.circleCenter?.x?.toString().orEmpty(),
+                circleCenterY = request.circleCenter?.y?.toString().orEmpty(),
+                circleRadius = request.circleRadius?.toString().orEmpty(),
+                circleRadiusPointX = request.circleRadiusPoint?.x?.toString().orEmpty(),
+                circleRadiusPointY = request.circleRadiusPoint?.y?.toString().orEmpty(),
+                circlePoint1X = request.circlePoint1?.x?.toString().orEmpty(),
+                circlePoint1Y = request.circlePoint1?.y?.toString().orEmpty(),
+                circlePoint2X = request.circlePoint2?.x?.toString().orEmpty(),
+                circlePoint2Y = request.circlePoint2?.y?.toString().orEmpty(),
+                circlePoint3X = request.circlePoint3?.x?.toString().orEmpty(),
+                circlePoint3Y = request.circlePoint3?.y?.toString().orEmpty(),
+                guessX = request.guess?.x?.toString().orEmpty(),
+                guessY = request.guess?.y?.toString().orEmpty(),
+                searchStartValue = request.searchStartValue?.toString().orEmpty(),
+                searchEndValue = request.searchEndValue?.toString().orEmpty(),
+                searchSelectionMode = request.searchSelectionMode,
+                searchRadius = request.searchRadius.toString(),
+                frameWidth = request.frameWidthPx.toString(),
+                frameHeight = request.frameHeightPx.toString(),
+                nDivision = request.n.toString(),
+                angleValue = request.angle.toString(),
+                useRadians = request.useRadians,
+                axisStartX = request.axisStart?.x?.toString().orEmpty(),
+                axisStartY = request.axisStart?.y?.toString().orEmpty(),
+                axisEndX = request.axisEnd?.x?.toString().orEmpty(),
+                axisEndY = request.axisEnd?.y?.toString().orEmpty(),
+                measurementDisplayMode = request.measurementDisplayMode,
+                gridVisible = request.gridVisible,
+                axisVisible = request.axisVisible,
+            )
+        }
+    }
+}
+
 @Composable
 fun MathEditorDialog(
     visible: Boolean,
@@ -63,62 +172,65 @@ fun MathEditorDialog(
     onRequestChange: (MathEditorRequest) -> Unit,
     onCreateWidgets: (List<MathWidget>) -> Unit,
     onRenameSelectedWidget: ((String?) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    retainedDraft: MathEditorDraft? = null,
+    onDraftChange: (MathEditorDraft?) -> Unit = {},
 ) {
     if (!visible) {
         return
     }
 
-    var operation by remember { mutableStateOf(request.operation) }
+    val initialDraft = retainedDraft ?: MathEditorDraft.fromRequest(request)
+    var operation by remember { mutableStateOf(initialDraft.operation) }
     var isOperationMenuExpanded by remember { mutableStateOf(false) }
-    var creationLabel by remember { mutableStateOf(request.label.orEmpty()) }
-    var expression by remember { mutableStateOf(request.expression) }
-    var variableName by remember { mutableStateOf(request.variableName) }
-    var pointMode by remember { mutableStateOf(request.pointMode) }
-    var lineMode by remember { mutableStateOf(request.lineMode) }
-    var circleMode by remember { mutableStateOf(request.circleMode) }
-    var pointConstraintWidgetId by remember { mutableStateOf(request.pointConstraintWidgetId) }
-    var pointConstraintLineIndex by remember { mutableStateOf(request.pointConstraintLineIndex) }
-    val dependencyGroupId = remember(request.dependencyGroupId) {
-        request.dependencyGroupId ?: nextMathDependencyGroupId()
+    var creationLabel by remember { mutableStateOf(initialDraft.creationLabel) }
+    var expression by remember { mutableStateOf(initialDraft.expression) }
+    var variableName by remember { mutableStateOf(initialDraft.variableName) }
+    var pointMode by remember { mutableStateOf(initialDraft.pointMode) }
+    var lineMode by remember { mutableStateOf(initialDraft.lineMode) }
+    var circleMode by remember { mutableStateOf(initialDraft.circleMode) }
+    var pointConstraintWidgetId by remember { mutableStateOf(initialDraft.pointConstraintWidgetId) }
+    var pointConstraintLineIndex by remember { mutableStateOf(initialDraft.pointConstraintLineIndex) }
+    var dependencyGroupId by remember(initialDraft.dependencyGroupId) {
+        mutableStateOf(initialDraft.dependencyGroupId)
     }
-    var pointX by remember { mutableStateOf(request.point?.x?.toString().orEmpty()) }
-    var pointY by remember { mutableStateOf(request.point?.y?.toString().orEmpty()) }
-    var lineStartX by remember { mutableStateOf(request.lineStart?.x?.toString().orEmpty()) }
-    var lineStartY by remember { mutableStateOf(request.lineStart?.y?.toString().orEmpty()) }
-    var lineEndX by remember { mutableStateOf(request.lineEnd?.x?.toString().orEmpty()) }
-    var lineEndY by remember { mutableStateOf(request.lineEnd?.y?.toString().orEmpty()) }
-    var lineAngleDegrees by remember { mutableStateOf(request.lineAngleDegrees?.toString().orEmpty()) }
-    var lineLengthInput by remember { mutableStateOf(request.lineLength?.toString().orEmpty()) }
-    var circleCenterX by remember { mutableStateOf(request.circleCenter?.x?.toString().orEmpty()) }
-    var circleCenterY by remember { mutableStateOf(request.circleCenter?.y?.toString().orEmpty()) }
-    var circleRadius by remember { mutableStateOf(request.circleRadius?.toString().orEmpty()) }
-    var circleRadiusPointX by remember { mutableStateOf(request.circleRadiusPoint?.x?.toString().orEmpty()) }
-    var circleRadiusPointY by remember { mutableStateOf(request.circleRadiusPoint?.y?.toString().orEmpty()) }
-    var circlePoint1X by remember { mutableStateOf(request.circlePoint1?.x?.toString().orEmpty()) }
-    var circlePoint1Y by remember { mutableStateOf(request.circlePoint1?.y?.toString().orEmpty()) }
-    var circlePoint2X by remember { mutableStateOf(request.circlePoint2?.x?.toString().orEmpty()) }
-    var circlePoint2Y by remember { mutableStateOf(request.circlePoint2?.y?.toString().orEmpty()) }
-    var circlePoint3X by remember { mutableStateOf(request.circlePoint3?.x?.toString().orEmpty()) }
-    var circlePoint3Y by remember { mutableStateOf(request.circlePoint3?.y?.toString().orEmpty()) }
-    var guessX by remember { mutableStateOf(request.guess?.x?.toString().orEmpty()) }
-    var guessY by remember { mutableStateOf(request.guess?.y?.toString().orEmpty()) }
-    var searchStartValue by remember { mutableStateOf(request.searchStartValue?.toString().orEmpty()) }
-    var searchEndValue by remember { mutableStateOf(request.searchEndValue?.toString().orEmpty()) }
-    var searchSelectionMode by remember { mutableStateOf(request.searchSelectionMode) }
-    var searchRadius by remember { mutableStateOf(request.searchRadius.toString()) }
-    var frameWidth by remember { mutableStateOf(request.frameWidthPx.toString()) }
-    var frameHeight by remember { mutableStateOf(request.frameHeightPx.toString()) }
-    var nDivision by remember { mutableStateOf(request.n.toString()) }
-    var angleValue by remember { mutableStateOf(request.angle.toString()) }
-    var useRadians by remember { mutableStateOf(request.useRadians) }
-    var axisStartX by remember { mutableStateOf(request.axisStart?.x?.toString().orEmpty()) }
-    var axisStartY by remember { mutableStateOf(request.axisStart?.y?.toString().orEmpty()) }
-    var axisEndX by remember { mutableStateOf(request.axisEnd?.x?.toString().orEmpty()) }
-    var axisEndY by remember { mutableStateOf(request.axisEnd?.y?.toString().orEmpty()) }
-    var measurementDisplayMode by remember { mutableStateOf(request.measurementDisplayMode) }
-    var gridVisible by remember { mutableStateOf(request.gridVisible) }
-    var axisVisible by remember { mutableStateOf(request.axisVisible) }
+    var pointX by remember { mutableStateOf(initialDraft.pointX) }
+    var pointY by remember { mutableStateOf(initialDraft.pointY) }
+    var lineStartX by remember { mutableStateOf(initialDraft.lineStartX) }
+    var lineStartY by remember { mutableStateOf(initialDraft.lineStartY) }
+    var lineEndX by remember { mutableStateOf(initialDraft.lineEndX) }
+    var lineEndY by remember { mutableStateOf(initialDraft.lineEndY) }
+    var lineAngleDegrees by remember { mutableStateOf(initialDraft.lineAngleDegrees) }
+    var lineLengthInput by remember { mutableStateOf(initialDraft.lineLengthInput) }
+    var circleCenterX by remember { mutableStateOf(initialDraft.circleCenterX) }
+    var circleCenterY by remember { mutableStateOf(initialDraft.circleCenterY) }
+    var circleRadius by remember { mutableStateOf(initialDraft.circleRadius) }
+    var circleRadiusPointX by remember { mutableStateOf(initialDraft.circleRadiusPointX) }
+    var circleRadiusPointY by remember { mutableStateOf(initialDraft.circleRadiusPointY) }
+    var circlePoint1X by remember { mutableStateOf(initialDraft.circlePoint1X) }
+    var circlePoint1Y by remember { mutableStateOf(initialDraft.circlePoint1Y) }
+    var circlePoint2X by remember { mutableStateOf(initialDraft.circlePoint2X) }
+    var circlePoint2Y by remember { mutableStateOf(initialDraft.circlePoint2Y) }
+    var circlePoint3X by remember { mutableStateOf(initialDraft.circlePoint3X) }
+    var circlePoint3Y by remember { mutableStateOf(initialDraft.circlePoint3Y) }
+    var guessX by remember { mutableStateOf(initialDraft.guessX) }
+    var guessY by remember { mutableStateOf(initialDraft.guessY) }
+    var searchStartValue by remember { mutableStateOf(initialDraft.searchStartValue) }
+    var searchEndValue by remember { mutableStateOf(initialDraft.searchEndValue) }
+    var searchSelectionMode by remember { mutableStateOf(initialDraft.searchSelectionMode) }
+    var searchRadius by remember { mutableStateOf(initialDraft.searchRadius) }
+    var frameWidth by remember { mutableStateOf(initialDraft.frameWidth) }
+    var frameHeight by remember { mutableStateOf(initialDraft.frameHeight) }
+    var nDivision by remember { mutableStateOf(initialDraft.nDivision) }
+    var angleValue by remember { mutableStateOf(initialDraft.angleValue) }
+    var useRadians by remember { mutableStateOf(initialDraft.useRadians) }
+    var axisStartX by remember { mutableStateOf(initialDraft.axisStartX) }
+    var axisStartY by remember { mutableStateOf(initialDraft.axisStartY) }
+    var axisEndX by remember { mutableStateOf(initialDraft.axisEndX) }
+    var axisEndY by remember { mutableStateOf(initialDraft.axisEndY) }
+    var measurementDisplayMode by remember { mutableStateOf(initialDraft.measurementDisplayMode) }
+    var gridVisible by remember { mutableStateOf(initialDraft.gridVisible) }
+    var axisVisible by remember { mutableStateOf(initialDraft.axisVisible) }
 
     fun buildRequest(): MathEditorRequest {
         val effectivePointMode = if (
@@ -154,7 +266,7 @@ fun MathEditorDialog(
             circlePoint2 = circlePoint2X.toFloatOrNull()?.let { x -> circlePoint2Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
             circlePoint3 = circlePoint3X.toFloatOrNull()?.let { x -> circlePoint3Y.toFloatOrNull()?.let { y -> Offset(x, y) } },
             expression = expression,
-            variableName = variableName,
+            variableName = variableName.ifBlank { "x" },
             label = creationLabel.trim().ifBlank { null },
             frameWidthPx = frameWidth.toFloatOrNull() ?: 640f,
             frameHeightPx = frameHeight.toFloatOrNull() ?: 420f,
@@ -176,8 +288,113 @@ fun MathEditorDialog(
         )
     }
 
+    fun buildDraft(nextRequest: MathEditorRequest = buildRequest()): MathEditorDraft {
+        return MathEditorDraft(
+            request = nextRequest,
+            operation = operation,
+            dependencyGroupId = dependencyGroupId,
+            creationLabel = creationLabel,
+            expression = expression,
+            variableName = variableName,
+            pointMode = pointMode,
+            lineMode = lineMode,
+            circleMode = circleMode,
+            pointConstraintWidgetId = pointConstraintWidgetId,
+            pointConstraintLineIndex = pointConstraintLineIndex,
+            pointX = pointX,
+            pointY = pointY,
+            lineStartX = lineStartX,
+            lineStartY = lineStartY,
+            lineEndX = lineEndX,
+            lineEndY = lineEndY,
+            lineAngleDegrees = lineAngleDegrees,
+            lineLengthInput = lineLengthInput,
+            circleCenterX = circleCenterX,
+            circleCenterY = circleCenterY,
+            circleRadius = circleRadius,
+            circleRadiusPointX = circleRadiusPointX,
+            circleRadiusPointY = circleRadiusPointY,
+            circlePoint1X = circlePoint1X,
+            circlePoint1Y = circlePoint1Y,
+            circlePoint2X = circlePoint2X,
+            circlePoint2Y = circlePoint2Y,
+            circlePoint3X = circlePoint3X,
+            circlePoint3Y = circlePoint3Y,
+            guessX = guessX,
+            guessY = guessY,
+            searchStartValue = searchStartValue,
+            searchEndValue = searchEndValue,
+            searchSelectionMode = searchSelectionMode,
+            searchRadius = searchRadius,
+            frameWidth = frameWidth,
+            frameHeight = frameHeight,
+            nDivision = nDivision,
+            angleValue = angleValue,
+            useRadians = useRadians,
+            axisStartX = axisStartX,
+            axisStartY = axisStartY,
+            axisEndX = axisEndX,
+            axisEndY = axisEndY,
+            measurementDisplayMode = measurementDisplayMode,
+            gridVisible = gridVisible,
+            axisVisible = axisVisible,
+        )
+    }
+
+    fun applyDraft(draft: MathEditorDraft) {
+        operation = draft.operation
+        creationLabel = draft.creationLabel
+        expression = draft.expression
+        variableName = draft.variableName
+        pointMode = draft.pointMode
+        lineMode = draft.lineMode
+        circleMode = draft.circleMode
+        pointConstraintWidgetId = draft.pointConstraintWidgetId
+        pointConstraintLineIndex = draft.pointConstraintLineIndex
+        dependencyGroupId = draft.dependencyGroupId
+        pointX = draft.pointX
+        pointY = draft.pointY
+        lineStartX = draft.lineStartX
+        lineStartY = draft.lineStartY
+        lineEndX = draft.lineEndX
+        lineEndY = draft.lineEndY
+        lineAngleDegrees = draft.lineAngleDegrees
+        lineLengthInput = draft.lineLengthInput
+        circleCenterX = draft.circleCenterX
+        circleCenterY = draft.circleCenterY
+        circleRadius = draft.circleRadius
+        circleRadiusPointX = draft.circleRadiusPointX
+        circleRadiusPointY = draft.circleRadiusPointY
+        circlePoint1X = draft.circlePoint1X
+        circlePoint1Y = draft.circlePoint1Y
+        circlePoint2X = draft.circlePoint2X
+        circlePoint2Y = draft.circlePoint2Y
+        circlePoint3X = draft.circlePoint3X
+        circlePoint3Y = draft.circlePoint3Y
+        guessX = draft.guessX
+        guessY = draft.guessY
+        searchStartValue = draft.searchStartValue
+        searchEndValue = draft.searchEndValue
+        searchSelectionMode = draft.searchSelectionMode
+        searchRadius = draft.searchRadius
+        frameWidth = draft.frameWidth
+        frameHeight = draft.frameHeight
+        nDivision = draft.nDivision
+        angleValue = draft.angleValue
+        useRadians = draft.useRadians
+        axisStartX = draft.axisStartX
+        axisStartY = draft.axisStartY
+        axisEndX = draft.axisEndX
+        axisEndY = draft.axisEndY
+        measurementDisplayMode = draft.measurementDisplayMode
+        gridVisible = draft.gridVisible
+        axisVisible = draft.axisVisible
+    }
+
     fun emitRequest() {
-        onRequestChange(buildRequest())
+        val nextRequest = buildRequest()
+        onRequestChange(nextRequest)
+        onDraftChange(buildDraft(nextRequest))
     }
 
     val currentRequest = buildRequest()
@@ -190,56 +407,20 @@ fun MathEditorDialog(
             currentRequest.point == null
     )
 
-    LaunchedEffect(request) {
-        if (request == currentRequest) {
-            return@LaunchedEffect
+    LaunchedEffect(request, retainedDraft) {
+        if (retainedDraft != null) {
+            if (retainedDraft != buildDraft()) {
+                applyDraft(retainedDraft)
+            }
+        } else if (request != currentRequest) {
+            val requestDraft = MathEditorDraft.fromRequest(request)
+            applyDraft(
+                requestDraft.copy(
+                    request = request.copy(dependencyGroupId = dependencyGroupId),
+                    dependencyGroupId = dependencyGroupId,
+                )
+            )
         }
-        operation = request.operation
-        creationLabel = request.label.orEmpty()
-        expression = request.expression
-        variableName = request.variableName
-        pointMode = request.pointMode
-        lineMode = request.lineMode
-        circleMode = request.circleMode
-        pointConstraintWidgetId = request.pointConstraintWidgetId
-        pointConstraintLineIndex = request.pointConstraintLineIndex
-        pointX = request.point?.x?.toString().orEmpty()
-        pointY = request.point?.y?.toString().orEmpty()
-        lineStartX = request.lineStart?.x?.toString().orEmpty()
-        lineStartY = request.lineStart?.y?.toString().orEmpty()
-        lineEndX = request.lineEnd?.x?.toString().orEmpty()
-        lineEndY = request.lineEnd?.y?.toString().orEmpty()
-        lineAngleDegrees = request.lineAngleDegrees?.toString().orEmpty()
-        lineLengthInput = request.lineLength?.toString().orEmpty()
-        circleCenterX = request.circleCenter?.x?.toString().orEmpty()
-        circleCenterY = request.circleCenter?.y?.toString().orEmpty()
-        circleRadius = request.circleRadius?.toString().orEmpty()
-        circleRadiusPointX = request.circleRadiusPoint?.x?.toString().orEmpty()
-        circleRadiusPointY = request.circleRadiusPoint?.y?.toString().orEmpty()
-        circlePoint1X = request.circlePoint1?.x?.toString().orEmpty()
-        circlePoint1Y = request.circlePoint1?.y?.toString().orEmpty()
-        circlePoint2X = request.circlePoint2?.x?.toString().orEmpty()
-        circlePoint2Y = request.circlePoint2?.y?.toString().orEmpty()
-        circlePoint3X = request.circlePoint3?.x?.toString().orEmpty()
-        circlePoint3Y = request.circlePoint3?.y?.toString().orEmpty()
-        guessX = request.guess?.x?.toString().orEmpty()
-        guessY = request.guess?.y?.toString().orEmpty()
-        searchStartValue = request.searchStartValue?.toString().orEmpty()
-        searchEndValue = request.searchEndValue?.toString().orEmpty()
-        searchSelectionMode = request.searchSelectionMode
-        searchRadius = request.searchRadius.toString()
-        frameWidth = request.frameWidthPx.toString()
-        frameHeight = request.frameHeightPx.toString()
-        nDivision = request.n.toString()
-        angleValue = request.angle.toString()
-        useRadians = request.useRadians
-        axisStartX = request.axisStart?.x?.toString().orEmpty()
-        axisStartY = request.axisStart?.y?.toString().orEmpty()
-        axisEndX = request.axisEnd?.x?.toString().orEmpty()
-        axisEndY = request.axisEnd?.y?.toString().orEmpty()
-        measurementDisplayMode = request.measurementDisplayMode
-        gridVisible = request.gridVisible
-        axisVisible = request.axisVisible
     }
     val pointPlacementOperations = listOf(
         MathEditorOperation.POINT,
@@ -572,7 +753,7 @@ fun MathEditorDialog(
                 OutlinedTextField(
                     value = variableName,
                     onValueChange = {
-                        variableName = it.ifBlank { "x" }
+                        variableName = it
                         emitRequest()
                     },
                     label = { Text("变量名") },
@@ -742,7 +923,10 @@ fun MathEditorDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = {
+                    onDraftChange(null)
+                    onDismiss()
+                }) {
                     Text("取消")
                 }
                 Button(
@@ -750,6 +934,7 @@ fun MathEditorDialog(
                         if (canCreate) {
                             onCreateWidgets(previewWidgets)
                         }
+                        onDraftChange(null)
                         onDismiss()
                     },
                     enabled = canCreate
@@ -761,15 +946,33 @@ fun MathEditorDialog(
     }
 }
 
+data class MathFunctionSettingsDraft(
+    val expressionText: String,
+    val variableText: String,
+    val displayMode: MathMeasurementDisplayMode,
+) {
+    companion object {
+        fun fromWidget(widget: MathWidget, graph: GeoObject.FunctionGraph): MathFunctionSettingsDraft =
+            MathFunctionSettingsDraft(
+                widget.dependency?.expression ?: graph.expression,
+                (widget.dependency?.variableName ?: graph.variableName).ifBlank { "x" },
+                widget.measurementDisplayMode,
+            )
+    }
+}
+
 @Composable
 fun MathFunctionSettingsDialog(
     visible: Boolean,
     widget: MathWidget?,
     onPreviewChange: (MathWidget?) -> Unit,
+    onDraftChange: (MathWidget?) -> Unit = {},
     onDismiss: () -> Unit,
     onDelete: () -> Unit,
     onConfirm: (MathWidget) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    retainedDraft: MathFunctionSettingsDraft? = null,
+    onDraftStateChange: (MathFunctionSettingsDraft?) -> Unit = {},
 ) {
     if (!visible || widget == null) {
         LaunchedEffect(visible, widget) {
@@ -779,9 +982,22 @@ fun MathFunctionSettingsDialog(
     }
 
     val graph = widget.firstFunctionGraphOrNull() ?: return
-    var displayMode by remember(widget.id) { mutableStateOf(widget.measurementDisplayMode) }
-    var expressionText by remember(widget.id) { mutableStateOf(widget.dependency?.expression ?: graph.expression) }
-    var variableText by remember(widget.id) { mutableStateOf((widget.dependency?.variableName ?: graph.variableName).ifBlank { "x" }) }
+    val initialDraft = retainedDraft ?: MathFunctionSettingsDraft.fromWidget(widget, graph)
+    var displayMode by remember(widget.id) { mutableStateOf(initialDraft.displayMode) }
+    var expressionText by remember(widget.id) { mutableStateOf(initialDraft.expressionText) }
+    var variableText by remember(widget.id) { mutableStateOf(initialDraft.variableText) }
+
+    fun currentDraft() = MathFunctionSettingsDraft(expressionText, variableText, displayMode)
+
+    LaunchedEffect(retainedDraft, widget.id) {
+        retainedDraft?.let { draft ->
+            if (draft != currentDraft()) {
+                displayMode = draft.displayMode
+                expressionText = draft.expressionText
+                variableText = draft.variableText
+            }
+        }
+    }
 
     val parsedGraph = parseGraphInput(expressionText, variableText.ifBlank { "x" })
     val normalizedExpression = normalizeMathExpression(parsedGraph.expression, parsedGraph.variableName)
@@ -804,6 +1020,8 @@ fun MathFunctionSettingsDialog(
     val isDirty = hasValidFunction && updatedWidget != widget
 
     LaunchedEffect(updatedWidget, isDirty) {
+        onDraftChange(updatedWidget)
+        onDraftStateChange(currentDraft())
         onPreviewChange(if (isDirty) updatedWidget.asPreview() else null)
     }
 
@@ -832,13 +1050,19 @@ fun MathFunctionSettingsDialog(
                     MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
                     MathMeasurementDisplayMode.OFF to "隐藏"
                 ),
-                onSelect = { displayMode = it }
+                onSelect = {
+                    displayMode = it
+                    onDraftStateChange(currentDraft())
+                }
             )
 
             LatexFormulaPreview(expressionText)
             OutlinedTextField(
                 value = expressionText,
-                onValueChange = { expressionText = it },
+                onValueChange = {
+                    expressionText = it
+                    onDraftStateChange(currentDraft())
+                },
                 label = { Text("LaTeX / 方程") },
                 singleLine = false,
                 isError = !hasValidFunction,
@@ -846,7 +1070,10 @@ fun MathFunctionSettingsDialog(
             )
             OutlinedTextField(
                 value = variableText,
-                onValueChange = { variableText = it.ifBlank { "x" } },
+                onValueChange = {
+                    variableText = it
+                    onDraftStateChange(currentDraft())
+                },
                 label = { Text("变量名") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -857,6 +1084,8 @@ fun MathFunctionSettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 TextButton(onClick = {
+                    onDraftStateChange(null)
+                    onDraftChange(null)
                     onPreviewChange(null)
                     onDelete()
                 }) {
@@ -864,6 +1093,8 @@ fun MathFunctionSettingsDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
+                        onDraftStateChange(null)
+                        onDraftChange(null)
                         onPreviewChange(null)
                         onDismiss()
                     }) {
@@ -872,6 +1103,8 @@ fun MathFunctionSettingsDialog(
                     Button(
                         enabled = isDirty,
                         onClick = {
+                            onDraftStateChange(null)
+                            onDraftChange(null)
                             onPreviewChange(null)
                             onConfirm(updatedWidget)
                         }
