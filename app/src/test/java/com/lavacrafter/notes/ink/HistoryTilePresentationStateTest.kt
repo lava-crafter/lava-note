@@ -133,24 +133,28 @@ class HistoryTilePresentationStateTest {
     fun expandedRequiredSetHoldsExactSubsetUntilWholeExactSetArrives() {
         val state = HistoryTilePresentationState<String, String>()
         state.select(key, setOf("a"), mapOf("a" to "a"), mapOf("a" to "a"))
+        val appendKey = key.copy(contentRevision = key.contentRevision + 1)
 
         val partial = state.select(
-            key = key,
+            key = appendKey,
             requiredTiles = setOf("a", "b"),
             coverageSnapshots = mapOf("a" to "a"),
             exactSnapshots = mapOf("a" to "a"),
+            retainCurrentForTransition = true,
         )
 
         assertEquals(1L, partial.generation)
         assertFalse(partial.currentCoverageComplete)
         assertEquals(HistoryTilePresentationState.Mode.HoldCoverage, partial.mode)
+        assertTrue(partial.transitionHoldActive)
         assertTrue(state.protectedSnapshots().contains("a"))
 
         val complete = state.select(
-            key = key,
+            key = appendKey,
             requiredTiles = setOf("a", "b"),
             coverageSnapshots = mapOf("a" to "a", "b" to "b"),
             exactSnapshots = mapOf("a" to "a", "b" to "b"),
+            retainCurrentForTransition = true,
         )
         assertEquals(2L, complete.generation)
         assertTrue(complete.currentCoverageComplete)
