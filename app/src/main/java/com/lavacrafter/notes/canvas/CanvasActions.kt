@@ -52,6 +52,7 @@ internal data class CanvasToolbarActions(
     val onUndo: () -> Unit,
     val onRedo: () -> Unit,
     val onAddPage: () -> Unit,
+    val onEnterReading: () -> Unit,
 )
 
 internal data class CanvasToolChangeActions(
@@ -328,6 +329,7 @@ internal fun rememberCanvasToolbarActions(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
+    onEnterReading: () -> Unit = {},
     documentMutationBlocked: Boolean = false,
     documentMutationBlockedMessage: String = "Please wait for the current operation to finish.",
     showToast: (String) -> Unit = {},
@@ -340,6 +342,7 @@ internal fun rememberCanvasToolbarActions(
     val latestUndo = rememberUpdatedState(onUndo)
     val latestRedo = rememberUpdatedState(onRedo)
     val latestAddPage = rememberUpdatedState(onAddPage)
+    val latestEnterReading = rememberUpdatedState(onEnterReading)
     val latestMutationBlocked = rememberUpdatedState(documentMutationBlocked)
     val latestBlockedMessage = rememberUpdatedState(documentMutationBlockedMessage)
     val latestShowToast = rememberUpdatedState(showToast)
@@ -375,6 +378,7 @@ internal fun rememberCanvasToolbarActions(
             // Page actions own the authoritative mutation gate and already read its latest state.
             // Gating here as well can retain a stale loading value in workspace-hosted chrome.
             onAddPage = { latestAddPage.value() },
+            onEnterReading = { latestEnterReading.value() },
         )
     }
 }

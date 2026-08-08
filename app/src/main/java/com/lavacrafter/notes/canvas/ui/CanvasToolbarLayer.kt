@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,6 +66,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.PdfImportInsertionPoint
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
 import com.lavacrafter.notes.model.ToolType
@@ -108,6 +111,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
+    onEnterReading: () -> Unit,
     imageImportInFlight: Boolean,
     onImportImage: () -> Unit,
     pdfExportInFlight: Boolean,
@@ -293,6 +297,12 @@ internal fun BoxScope.CanvasToolbarLayer(
 
         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
             DropdownMenuItem(text = { Text("Add page") }, onClick = { onAddPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Add, null) })
+            DropdownMenuItem(
+                text = { Text("阅读") },
+                onClick = { onEnterReading(); showMoreMenu = false },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
+                modifier = Modifier.automationTag(AutomationTags.readingEnter),
+            )
             DropdownMenuItem(text = { Text("Import PDF") }, onClick = { onOpenPdfImport(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) })
             DropdownMenuItem(
                 text = { Text(if (imageImportInFlight) "Importing image..." else "Import Image") },

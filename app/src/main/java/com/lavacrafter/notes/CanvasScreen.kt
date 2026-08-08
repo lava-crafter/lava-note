@@ -2178,6 +2178,11 @@ internal fun CanvasScreen(
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
                 onAddPage = ::addNextPage,
+                onEnterReading = {
+                    setReadingMode(true)
+                    readingControlsVisible = true
+                    showReadingPage(currentPageIndex)
+                },
                 documentMutationBlocked = documentMutationBlocked,
                 documentMutationBlockedMessage = documentMutationBlockedMessage,
                 showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
@@ -2285,16 +2290,6 @@ internal fun CanvasScreen(
                     currentMathPageWidgets = mathController.currentMathPageWidgets(),
                 ),
             )
-            if (!readingMode) {
-                FilledTonalButton(
-                    onClick = {
-                        setReadingMode(true)
-                        readingControlsVisible = true
-                        showReadingPage(currentPageIndex)
-                    },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp).automationTag(AutomationTags.readingEnter),
-                ) { Text("阅读") }
-            }
             when {
                 noteLoading -> CanvasBlockingStatusOverlay("正在加载笔记...")
                 pdfImport.inFlight -> CanvasBlockingStatusOverlay("正在导入 PDF...")

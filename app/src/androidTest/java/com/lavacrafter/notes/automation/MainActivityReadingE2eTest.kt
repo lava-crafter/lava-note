@@ -6,7 +6,8 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.filters.LargeTest
@@ -30,6 +31,10 @@ class MainActivityReadingE2eTest {
             composeRule.onAllNodesWithTag("note-card:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("note-card:$noteId").performClick()
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
+            composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription("More options").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("reading-enter").fetchSemanticsNodes().isNotEmpty()
         }
@@ -58,6 +63,13 @@ class MainActivityReadingE2eTest {
             up()
         }
         composeRule.onNodeWithTag("reading-exit").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
+            composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
+            composeRule.onAllNodesWithTag("reading-enter").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("reading-enter").assertIsDisplayed()
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "exit-confirmed")
         fixture.writeStateSnapshot(TestRun.runId, testId, "reading-e2e")
