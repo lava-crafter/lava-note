@@ -728,6 +728,81 @@ class TiledInkHistoryRendererTest {
     }
 
     @Test
+    fun appendMutationExpandingRequiredTilesRetainsOldPresentationUntilTargetCommits() {
+        val renderer = TiledInkHistoryRenderer(CountingHistoryRenderer(), tileSizePx = 100, maxCacheSizeKb = 1024)
+        val tracker = HistoryDirtyRegionTracker()
+        val drawingData = DrawingData().apply {
+            strokes.add(testStroke(id = 1, bounds = RectF(10f, 10f, 20f, 20f)))
+        }
+        val initialCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+        renderer.render(
+            initialCanvas,
+            renderState(
+                contentRevision = drawingData.contentRevision,
+                tracker = tracker,
+                drawingData = drawingData,
+                canvasDimensions = Size(200, 100),
+                viewportRect = RectF(0f, 0f, 200f, 100f),
+            ),
+        )
+        val retainedTileBitmap = initialCanvas.drawnBitmaps.single()
+
+        val appendedStroke = testStroke(id = 2, bounds = RectF(90f, 10f, 110f, 20f))
+        val baseRevision = drawingData.contentRevision
+        drawingData.strokes.add(appendedStroke)
+        val targetRevision = drawingData.contentRevision
+        tracker.recordDirtyRects(listOf(RectF(90f, 0f, 110f, 50f)), targetRevision)
+        var diagnostics: HistoryTileFrameDiagnostics? = null
+        val appendState = renderState(
+            contentRevision = targetRevision,
+            tracker = tracker,
+            drawingData = drawingData,
+            deferCacheMisses = true,
+            canvasDimensions = Size(200, 100),
+            viewportRect = RectF(0f, 0f, 200f, 100f),
+            appendMutation = HistoryTileAppendMutation(
+                addedStrokes = listOf(appendedStroke),
+                baseContentRevision = baseRevision,
+                targetContentRevision = targetRevision,
+            ),
+            onHistoryTileFrameDiagnostics = { diagnostics = it },
+        )
+
+        repeat(2) { frame ->
+            val holdCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+            renderer.render(holdCanvas, appendState.copy(historyFrameId = (frame + 1).toLong()))
+
+            assertEquals(listOf(retainedTileBitmap), holdCanvas.drawnBitmaps)
+            assertTrue(diagnostics?.transitionHoldActive == true)
+            assertFalse(diagnostics?.replacementCommitted == true)
+            assertEquals(2, diagnostics?.targetRequiredTileCount)
+            assertTrue((diagnostics?.targetExactCandidateCount ?: 0) < 2)
+        }
+
+        var committedCanvas: RecordingBitmapCanvas? = null
+        repeat(8) { frame ->
+            val exactCanvas = RecordingBitmapCanvas(Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888))
+            renderer.render(
+                exactCanvas,
+                appendState.copy(
+                    deferCacheMisses = false,
+                    historyFrameId = (frame + 3).toLong(),
+                ),
+            )
+            if (diagnostics?.replacementCommitted == true) {
+                committedCanvas = exactCanvas
+                return@repeat
+            }
+        }
+
+        val committed = committedCanvas ?: throw AssertionError("Expected expanded append presentation commit")
+        assertFalse(diagnostics?.transitionHoldActive == true)
+        assertEquals(2, committed.drawnBitmaps.size)
+        assertNotSame(retainedTileBitmap, committed.drawnBitmaps[0])
+        assertNotSame(retainedTileBitmap, committed.drawnBitmaps[1])
+    }
+
+    @Test
     fun consecutiveAppendsRetainAtomicPresentationWhenUnchangedTilesWereReused() {
         val renderer = TiledInkHistoryRenderer(CountingHistoryRenderer(), tileSizePx = 100, maxCacheSizeKb = 1024)
         val tracker = HistoryDirtyRegionTracker()

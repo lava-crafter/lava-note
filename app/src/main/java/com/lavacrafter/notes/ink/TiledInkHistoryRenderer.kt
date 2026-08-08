@@ -4724,8 +4724,8 @@ class TiledInkHistoryRenderer(
                 "presentationBaseRevisionMismatch(presentation=${currentKey.contentRevision},base=${transition.baseContentRevision})"
             currentKey.scaleBucketBits != scaleBucket.toBits() ->
                 "presentationScaleMismatch(presentationBits=${currentKey.scaleBucketBits},targetBits=${scaleBucket.toBits()})"
-            !currentSnapshots.keys.containsAll(requiredTileKeys) ->
-                "presentationGeometryMismatch(missingRequired=${requiredTileKeys.count { it !in currentSnapshots }})"
+            !requiredTileKeys.containsAll(currentSnapshots.keys) ->
+                "presentationGeometryMismatch(outsideRequired=${currentSnapshots.keys.count { it !in requiredTileKeys }})"
             else -> currentSnapshots.values
                 .mapNotNull { snapshot -> appendPresentationSnapshotRejectionReason(state, snapshot) }
                 .firstOrNull()
