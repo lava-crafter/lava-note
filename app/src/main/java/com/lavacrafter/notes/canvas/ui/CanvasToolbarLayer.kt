@@ -106,7 +106,9 @@ internal fun BoxScope.CanvasToolbarLayer(
     onNavigateToMathPage: () -> Unit,
     onOpenMathEditor: (MathEditorOperation) -> Unit,
     selectedShapeMode: ShapeToolMode,
+    regularShapeEnabled: Boolean,
     onSelectedShapeModeChange: (ShapeToolMode) -> Unit,
+    onRegularShapeEnabledChange: (Boolean) -> Unit,
     onFlushPendingShapeStrokesForModeChange: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -255,9 +257,14 @@ internal fun BoxScope.CanvasToolbarLayer(
                 ) {
                     ShapeSettingsPanel(
                         selectedMode = selectedShapeMode,
+                        regularShapeEnabled = regularShapeEnabled,
                         onModeSelected = {
                             onFlushPendingShapeStrokesForModeChange()
                             onSelectedShapeModeChange(it)
+                        },
+                        onRegularShapeEnabledChange = {
+                            onFlushPendingShapeStrokesForModeChange()
+                            onRegularShapeEnabledChange(it)
                         },
                         onClose = { onActiveMenuToolChange(null) }
                     )

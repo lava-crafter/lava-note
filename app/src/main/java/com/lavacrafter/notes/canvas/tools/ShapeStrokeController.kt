@@ -27,20 +27,23 @@ import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.RecognizedShapeType
 import com.lavacrafter.notes.shape.ShapeDebugRecorder
+import com.lavacrafter.notes.shape.ShapeRecognitionOptions
+import com.lavacrafter.notes.shape.ShapeRecognitionOutcome
+import com.lavacrafter.notes.shape.ShapeRecognitionPipeline
 import com.lavacrafter.notes.shape.ShapeRecognizer
 import com.lavacrafter.notes.shape.ShapeToolMode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.hypot
+import kotlin.math.max
 
-private const val SHAPE_RECOGNITION_IDLE_MS = 2_000L
-
-internal data class RegularizedShapeStroke(
-    val recognizedType: RecognizedShapeType,
-    val stroke: Stroke,
-)
+private const val MULTI_STROKE_IDLE_MS = 250L
+private const val MAX_GROUPED_STROKES = 3
 
 internal class ShapeStrokeController(
     private val noteId: Long,
@@ -53,30 +56,25 @@ internal class ShapeStrokeController(
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val shapeRecognitionScope: CoroutineScope,
     private val selectedShapeModeProvider: () -> ShapeToolMode,
+    private val regularShapeEnabledProvider: () -> Boolean,
     private val noteContentFileStoreProvider: () -> NoteContentFileStore?,
     private val commitFinishedStroke: (Stroke, String) -> Unit,
+    private val commitFinishedStrokes: (List<Stroke>, String) -> Unit,
 ) {
-    fun regularizeShapeStrokes(strokes: List<Stroke>, mode: ShapeToolMode): RegularizedShapeStroke? {
-        val firstStroke = strokes.firstOrNull() ?: return null
-        if (firstStroke.brush.type != ToolType.SHAPES) {
-            return null
-        }
-        val result = ShapeRecognizer.recognizeStrokes(strokes.map { it.points }, mode)
-        val regularizedStroke = strokeManager.buildStrokeFromPoints(
-            strokeId = firstStroke.id,
-            brush = firstStroke.brush.copy(type = ToolType.PEN),
-            points = result.points,
-            pageIndex = firstStroke.pageIndex,
-            strokeUnitLengthCm = firstStroke.strokeUnitLengthCm,
-            coordinateSpace = firstStroke.coordinateSpace,
-        ) ?: firstStroke.copy(brush = firstStroke.brush.copy(type = ToolType.PEN), points = result.points)
-        return RegularizedShapeStroke(
-            recognizedType = result.type,
-            stroke = regularizedStroke,
-        )
-    }
+    private data class ActiveRecognition(
+        val strokes: List<Stroke>,
+        val branchId: String,
+        val job: Job,
+    )
+
+    private var nextRecognitionId = 1L
+    private val activeRecognitions = mutableMapOf<Long, ActiveRecognition>()
 
     fun flush(reason: String = "manual") {
+        if (isSynchronousFlushReason(reason)) {
+            commitAllCapturedInkAsRaw()
+            return
+        }
         if (pendingShapeStrokes.isEmpty()) {
             state.pendingShapeRecognitionJob?.cancel()
             state.pendingShapeRecognitionJob = null
@@ -84,47 +82,57 @@ internal class ShapeStrokeController(
         }
 
         val strokesToRecognize = pendingShapeStrokes.toList()
-        val capturedBranchId = pendingShapeBranchIds[strokesToRecognize.first().id]
-            ?: return
-        val mode = state.pendingShapeMode ?: selectedShapeModeProvider()
+        val branchId = pendingShapeBranchIds[strokesToRecognize.first().id] ?: return
+        val options = ShapeRecognitionOptions(
+            mode = state.pendingShapeMode ?: selectedShapeModeProvider(),
+            regularShapeEnabled = state.pendingShapeRegularEnabled ?: regularShapeEnabledProvider(),
+        )
         state.pendingShapeRecognitionJob?.cancel()
         state.pendingShapeRecognitionJob = null
         pendingShapeStrokes.clear()
         strokesToRecognize.forEach { pendingShapeBranchIds.remove(it.id) }
-        state.pendingShapeMode = null
-        state.pendingShapeBrush = null
-        state.pendingShapePageIndex = null
+        clearPendingContext()
 
-        synchronized(drawingData.lock) {
-            historyController.removeStrokesById(strokesToRecognize)
-        }
-        val recognition = regularizeShapeStrokes(strokesToRecognize, mode)
-        val recognizedStroke = recognition?.stroke
-        recordShapeDebugSession(
-            reason = reason,
-            mode = mode,
-            inputStrokes = strokesToRecognize,
-            recognizedType = recognition?.recognizedType,
-            outputStroke = recognizedStroke,
-        )
-        if (recognizedStroke != null) {
-            historyRedrawScheduler.requestRedraw(
-                reason = "shape-source-strokes-removed",
-                invalidationScope = HistoryInvalidationScope.strokesRemoved(strokesToRecognize),
+        val recognitionId = nextRecognitionId++
+        val job = shapeRecognitionScope.launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+            val pipelineResult = ShapeRecognitionPipeline.recognize(
+                strokes = strokesToRecognize.map { it.points },
+                options = options,
             )
-            commitFinishedStroke(recognizedStroke, capturedBranchId)
-        } else {
-            historyRedrawScheduler.requestRedraw(
-                reason = "shape-recognition-failed",
-                invalidationScope = HistoryInvalidationScope.strokesRemoved(strokesToRecognize),
-            )
+            withContext(Dispatchers.Main.immediate) {
+                if (activeRecognitions.remove(recognitionId) == null) return@withContext
+                val accepted = pipelineResult.outcome as? ShapeRecognitionOutcome.Accepted
+                val outputStroke = accepted?.let { buildRecognizedStroke(strokesToRecognize.first(), it) }
+                synchronized(drawingData.lock) {
+                    historyController.removeStrokesById(strokesToRecognize)
+                }
+                historyRedrawScheduler.recordInvalidation(HistoryInvalidationScope.strokesRemoved(strokesToRecognize))
+
+                if (outputStroke != null) {
+                    recordShapeDebugSession(reason, options.mode, strokesToRecognize, accepted.type, outputStroke)
+                    commitFinishedStroke(outputStroke, branchId)
+                } else {
+                    recordShapeDebugSession(reason, options.mode, strokesToRecognize, null, null)
+                    // Recognition rejection is lossless: commit the captured ink as ordinary pen strokes.
+                    commitFinishedStrokes(
+                        strokesToRecognize.map { source -> source.copy(brush = source.brush.copy(type = ToolType.PEN)) },
+                        branchId,
+                    )
+                }
+                historyRedrawScheduler.requestRedraw(
+                    reason = if (outputStroke != null) "shape-recognized" else "shape-recognition-rejected",
+                    invalidationScope = HistoryInvalidationScope.None,
+                )
+            }
         }
+        activeRecognitions[recognitionId] = ActiveRecognition(strokesToRecognize, branchId, job)
+        job.start()
     }
 
-    fun scheduleRecognition() {
+    fun scheduleRecognition(delayMillis: Long = MULTI_STROKE_IDLE_MS) {
         state.pendingShapeRecognitionJob?.cancel()
         state.pendingShapeRecognitionJob = shapeRecognitionScope.launch {
-            delay(SHAPE_RECOGNITION_IDLE_MS)
+            delay(delayMillis)
             flush("idle")
         }
     }
@@ -134,31 +142,102 @@ internal class ShapeStrokeController(
             commitFinishedStroke(stroke, branchId)
             return
         }
-        if (
-            pendingShapeStrokes.isNotEmpty() &&
-            (
-                state.pendingShapeMode != selectedShapeModeProvider() ||
-                    state.pendingShapeBrush != stroke.brush ||
-                    state.pendingShapePageIndex != stroke.pageIndex ||
-                    pendingShapeBranchIds[pendingShapeStrokes.first().id] != branchId
+        val currentMode = selectedShapeModeProvider()
+        val currentRegular = regularShapeEnabledProvider()
+        val contextChanged = pendingShapeStrokes.isNotEmpty() && (
+            state.pendingShapeMode != currentMode ||
+                state.pendingShapeRegularEnabled != currentRegular ||
+                state.pendingShapeBrush != stroke.brush ||
+                state.pendingShapePageIndex != stroke.pageIndex ||
+                pendingShapeBranchIds[pendingShapeStrokes.first().id] != branchId ||
+                pendingShapeStrokes.size >= MAX_GROUPED_STROKES ||
+                !isSpatiallyRelated(pendingShapeStrokes, stroke)
             )
-        ) {
-            flush("shape-context-changed")
-        }
+        if (contextChanged) flush("shape-context-changed")
 
-        state.pendingShapeMode = selectedShapeModeProvider()
+        state.pendingShapeMode = currentMode
+        state.pendingShapeRegularEnabled = currentRegular
         state.pendingShapeBrush = stroke.brush
         state.pendingShapePageIndex = stroke.pageIndex
         pendingShapeStrokes.add(stroke)
         pendingShapeBranchIds[stroke.id] = branchId
-        synchronized(drawingData.lock) {
-            drawingData.strokes.add(stroke)
-        }
+        synchronized(drawingData.lock) { drawingData.strokes.add(stroke) }
         historyRedrawScheduler.requestRedraw(
             reason = "shape-queued-stroke",
             invalidationScope = HistoryInvalidationScope.strokeAdded(stroke),
         )
-        scheduleRecognition()
+
+        val immediate = when (currentMode) {
+            ShapeToolMode.ARROW -> false
+            ShapeToolMode.AUTO -> ShapeRecognizer.isClearlyClosed(stroke.points)
+            else -> true
+        }
+        if (immediate) flush("stroke-finished") else scheduleRecognition()
+    }
+
+    private fun buildRecognizedStroke(
+        source: Stroke,
+        accepted: ShapeRecognitionOutcome.Accepted,
+    ): Stroke? = strokeManager.buildStrokeFromPoints(
+        strokeId = source.id,
+        brush = source.brush.copy(type = ToolType.PEN),
+        points = accepted.points,
+        pageIndex = source.pageIndex,
+        strokeUnitLengthCm = source.strokeUnitLengthCm,
+        coordinateSpace = source.coordinateSpace,
+    )
+
+    private fun isSpatiallyRelated(existing: List<Stroke>, incoming: Stroke): Boolean {
+        val existingBounds = existing.mapNotNull { it.bounds }
+        val next = incoming.bounds ?: return false
+        if (existingBounds.isEmpty()) return false
+        val left = existingBounds.minOf { it.left }
+        val top = existingBounds.minOf { it.top }
+        val right = existingBounds.maxOf { it.right }
+        val bottom = existingBounds.maxOf { it.bottom }
+        val dx = max(0f, max(left - next.right, next.left - right))
+        val dy = max(0f, max(top - next.bottom, next.top - bottom))
+        val diagonal = max(hypot(right - left, bottom - top), hypot(next.width(), next.height())).coerceAtLeast(1f)
+        return hypot(dx, dy) <= diagonal * 0.75f + incoming.brush.size * 4f
+    }
+
+    private fun clearPendingContext() {
+        state.pendingShapeMode = null
+        state.pendingShapeRegularEnabled = null
+        state.pendingShapeBrush = null
+        state.pendingShapePageIndex = null
+    }
+
+    private fun isSynchronousFlushReason(reason: String): Boolean =
+        reason == "undo" || reason == "redo" || reason == "dispose" || reason.startsWith("lifecycle-")
+
+    private fun commitAllCapturedInkAsRaw() {
+        state.pendingShapeRecognitionJob?.cancel()
+        state.pendingShapeRecognitionJob = null
+        val batches = mutableListOf<Pair<List<Stroke>, String>>()
+        if (pendingShapeStrokes.isNotEmpty()) {
+            val pending = pendingShapeStrokes.toList()
+            val branchId = pendingShapeBranchIds[pending.first().id]
+            if (branchId != null) batches += pending to branchId
+        }
+        activeRecognitions.values.forEach { active ->
+            active.job.cancel()
+            batches += active.strokes to active.branchId
+        }
+        activeRecognitions.clear()
+        pendingShapeStrokes.clear()
+        pendingShapeBranchIds.clear()
+        clearPendingContext()
+
+        batches.groupBy { it.second }.forEach { (branchId, branchBatches) ->
+            val strokes = branchBatches.flatMap { it.first }.distinctBy(Stroke::id)
+            synchronized(drawingData.lock) { historyController.removeStrokesById(strokes) }
+            historyRedrawScheduler.recordInvalidation(HistoryInvalidationScope.strokesRemoved(strokes))
+            commitFinishedStrokes(
+                strokes.map { source -> source.copy(brush = source.brush.copy(type = ToolType.PEN)) },
+                branchId,
+            )
+        }
     }
 
     private fun recordShapeDebugSession(
@@ -169,20 +248,10 @@ internal class ShapeStrokeController(
         outputStroke: Stroke?,
     ) {
         val fileStore = noteContentFileStoreProvider() ?: return
-        if (!ShapeDebugRecorder.isEnabled(fileStore)) {
-            return
-        }
+        if (!ShapeDebugRecorder.isEnabled(fileStore)) return
         shapeRecognitionScope.launch(Dispatchers.IO) {
             runCatching {
-                ShapeDebugRecorder.appendSession(
-                    noteId = noteId,
-                    fileStore = fileStore,
-                    reason = reason,
-                    mode = mode,
-                    inputStrokes = inputStrokes,
-                    recognizedType = recognizedType,
-                    outputStroke = outputStroke,
-                )
+                ShapeDebugRecorder.appendSession(noteId, fileStore, reason, mode, inputStrokes, recognizedType, outputStroke)
             }.onFailure { throwable ->
                 android.util.Log.w("CanvasScreen", "recordShapeDebugSession failed noteId=$noteId reason=$reason", throwable)
             }

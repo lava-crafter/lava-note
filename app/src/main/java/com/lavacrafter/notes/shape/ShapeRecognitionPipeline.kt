@@ -18,50 +18,37 @@ limitations under the License.
 
 import com.lavacrafter.notes.manager.StrokePoint
 
-internal data class ShapeRecognitionCandidate(
-    val result: ShapeRecognitionResult,
-    val confidence: Float,
-)
-
 internal data class ShapeRecognitionDebugTrace(
     val strokeCount: Int,
     val pointCount: Int,
-    val preferredMode: ShapeToolMode,
-    val selectedType: RecognizedShapeType,
+    val options: ShapeRecognitionOptions,
+    val selectedType: RecognizedShapeType?,
     val confidence: Float,
+    val rejectionReason: String?,
 )
 
 internal data class ShapeRecognitionPipelineResult(
-    val candidate: ShapeRecognitionCandidate,
+    val outcome: ShapeRecognitionOutcome,
     val debugTrace: ShapeRecognitionDebugTrace,
 )
 
 internal object ShapeRecognitionPipeline {
     fun recognize(
         strokes: List<List<StrokePoint>>,
-        preferredMode: ShapeToolMode,
+        options: ShapeRecognitionOptions,
     ): ShapeRecognitionPipelineResult {
-        val result = ShapeRecognizer.recognizeStrokes(
-            strokes = strokes,
-            preferredMode = preferredMode,
-        )
-        val pointCount = strokes.sumOf { it.size }
-        val confidence = when {
-            pointCount < 8 -> 0.4f
-            preferredMode != ShapeToolMode.AUTO -> 0.95f
-            else -> 0.8f
-        }
+        val outcome = ShapeRecognizer.recognizeStrokes(strokes, options)
+        val accepted = outcome as? ShapeRecognitionOutcome.Accepted
+        val rejected = outcome as? ShapeRecognitionOutcome.Rejected
         return ShapeRecognitionPipelineResult(
-            candidate = ShapeRecognitionCandidate(
-                result = result,
-                confidence = confidence,
-            ),
+            outcome = outcome,
             debugTrace = ShapeRecognitionDebugTrace(
                 strokeCount = strokes.size,
-                pointCount = pointCount,
-                preferredMode = preferredMode,
-                selectedType = result.type,
-                confidence = confidence,
+                pointCount = strokes.sumOf { it.size },
+                options = options,
+                selectedType = accepted?.type,
+                confidence = accepted?.confidence ?: 0f,
+                rejectionReason = rejected?.reason,
             ),
         )
     }

@@ -50,6 +50,7 @@ internal data class CanvasToolbarUiState(
     val interactionKey: Any?,
     val pdfImportInFlight: Boolean,
     val selectedShapeMode: ShapeToolMode,
+    val regularShapeEnabled: Boolean,
     val imageImportInFlight: Boolean,
     val pdfExportInFlight: Boolean,
 ) {
@@ -78,6 +79,7 @@ internal data class CanvasToolbarUiState(
                 interactionKey = interactionKey,
                 pdfImportInFlight = pdfImportInFlight,
                 selectedShapeMode = routeBindings.selectedShapeMode,
+                regularShapeEnabled = routeBindings.regularShapeEnabled,
                 imageImportInFlight = imageImportInFlight,
                 pdfExportInFlight = pdfExportInFlight,
             )
@@ -142,7 +144,9 @@ internal fun BoxScope.CanvasChromeLayer(
         onNavigateToMathPage = controller.mathActions.onNavigateToMathPage,
         onOpenMathEditor = controller.mathActions.onOpenMathEditor,
         selectedShapeMode = toolbarUiState.selectedShapeMode,
+        regularShapeEnabled = toolbarUiState.regularShapeEnabled,
         onSelectedShapeModeChange = controller.mathActions.onSelectedShapeModeChange,
+        onRegularShapeEnabledChange = controller.mathActions.onRegularShapeEnabledChange,
         onFlushPendingShapeStrokesForModeChange = controller.mathActions.onFlushPendingShapeStrokesForModeChange,
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,

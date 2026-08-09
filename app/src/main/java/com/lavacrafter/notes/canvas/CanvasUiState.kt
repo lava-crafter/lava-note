@@ -72,6 +72,7 @@ internal class CanvasToolState(private val state: CanvasUiState) {
     var sidebarVisible by state::sidebarVisible
     var selectedToolType by state::selectedToolType
     var selectedShapeMode by state::selectedShapeMode
+    var regularShapeEnabled by state::regularShapeEnabled
     var selectedPenPresetId by state::selectedPenPresetId
     var selectedHighlighterPresetId by state::selectedHighlighterPresetId
     var brushSettingsLoaded by state::brushSettingsLoaded
@@ -170,6 +171,7 @@ internal class CanvasUiState(
     var inProgressOverlayVisible by mutableStateOf(false)
 
     var pendingShapeMode by mutableStateOf<ShapeToolMode?>(null)
+    var pendingShapeRegularEnabled by mutableStateOf<Boolean?>(null)
     var pendingShapeBrush by mutableStateOf<Brush?>(null)
     var pendingShapePageIndex by mutableStateOf<Int?>(null)
     var pendingShapeRecognitionJob by mutableStateOf<Job?>(null)
@@ -199,6 +201,7 @@ internal class CanvasUiState(
     var selectedPenPresetId by mutableStateOf(BrushPresetId.PEN_1)
     var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.HIGHLIGHTER_1)
     var selectedShapeMode by mutableStateOf(ShapeToolMode.AUTO)
+    var regularShapeEnabled by mutableStateOf(false)
     var brushSettingsLoaded by mutableStateOf(false)
 
     var cursorPosition by mutableStateOf<Offset?>(null)
