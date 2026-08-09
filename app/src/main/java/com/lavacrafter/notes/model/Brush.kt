@@ -22,7 +22,9 @@ enum class PenMode(val storageValue: Int) {
     FOUNTAIN_PEN(0),
     BALLPOINT_PEN(1),
     PENCIL(2),
-    FIXED(3);
+    FIXED(3),
+    /** Fixed-width, square-tipped brush used only for recognized geometric outlines. */
+    SHARP_SHAPE(4);
 
     companion object {
         fun fromStorageValue(value: Int): PenMode {

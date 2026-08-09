@@ -122,6 +122,13 @@ internal class CanvasStrokeController(
         val cleanupEvent: MotionEvent?,
     )
 
+    private data class SupersededRealtimeStroke(
+        val strokeId: Int,
+        val inkId: InProgressStrokeId,
+        val cleanupEvent: MotionEvent?,
+        val inkView: InProgressStrokesView?,
+    )
+
     private val committedInkIdOrder = ArrayDeque<InProgressStrokeId>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hideOverlayAfterHandoffRunnable = Runnable { hideOverlayAfterHandoffIfIdle() }
@@ -380,6 +387,39 @@ internal class CanvasStrokeController(
                 reason = "handoff-overlay-rendered",
             )
         }
+    }
+
+    /** Releases source ink after shape recognition replaces it with a new stroke ID. */
+    fun discardSupersededShapeSourceStrokes(strokeIds: Set<Int>) {
+        if (strokeIds.isEmpty()) return
+        val targets = strokeIds.mapNotNull { strokeId ->
+            pendingRealtimeRemovalByStrokeId[strokeId]?.let { removal ->
+                SupersededRealtimeStroke(strokeId, removal.inkId, removal.cleanupEvent, pendingRealtimeRemovalInkView)
+            } ?: pendingRealtimeCleanupByStrokeId[strokeId]?.let { cleanup ->
+                SupersededRealtimeStroke(strokeId, cleanup.inkId, cleanup.cleanupEvent, pendingRealtimeCleanupInkView)
+            }
+        }.distinctBy { it.inkId }
+
+        targets.forEach { target ->
+            if (target.inkView != null) {
+                removeOrCancelRealtimeInkStroke(
+                    inkView = target.inkView,
+                    inkId = target.inkId,
+                    strokeId = target.strokeId,
+                    cleanupEvent = target.cleanupEvent,
+                    reason = "shape-source-superseded",
+                )
+            } else {
+                clearFinishedInkTrackingAfterRemove(target.inkId)
+                recycleCleanupEvent(target.cleanupEvent)
+            }
+            clearPendingRealtimeTracking(target.strokeId, target.inkId, recycleEvents = false)
+        }
+        onHandoffStrokeRemoveRequested(strokeIds)
+        completeHandoffRecords(strokeIds)
+        clearHandoffTracking(strokeIds)
+        logHandoffDebug("shapeSourceSuperseded: strokeIds=$strokeIds realtimeTargets=${targets.size}")
+        logHandoffState("discardSupersededShapeSourceStrokes")
     }
 
     fun clearHandoffState() {

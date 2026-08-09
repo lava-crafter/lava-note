@@ -546,9 +546,42 @@ class StrokeManager {
         )
     }
 
+    /**
+     * Recognized geometry uses the same tip and pressure/width behavior as handwriting,
+     * but bypasses the input spring model. The spring model is useful for handwriting but
+     * rounds a generated polyline several pixels before and after every vertex. Passing the
+     * generated samples through unchanged preserves the exact fitted corner without making
+     * the stroke wider.
+     */
+    private val sharpShapeFamily: BrushFamily by lazy {
+        val pressureSource = SourceNode(
+            source = SourceNode.Source.NORMALIZED_PRESSURE,
+            sourceValueRangeStart = 0f,
+            sourceValueRangeEnd = 1f,
+        )
+        val stylusPressure = ToolTypeFilterNode(
+            enabledToolTypes = setOf(InputToolType.STYLUS),
+            input = pressureSource,
+        )
+        val pressureBehavior = BrushBehavior(
+            TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = MIN_SIZE_RATIO,
+                targetModifierRangeEnd = 1f,
+                input = stylusPressure,
+            )
+        )
+        BrushFamily(
+            tip = BrushTip(behaviors = listOf(pressureBehavior)),
+            paint = BrushPaint(),
+            inputModel = BrushFamily.InputModel.PASSTHROUGH_MODEL,
+        )
+    }
+
     fun createInkBrush(brush: Brush): InkBrush {
         val family = when (inkBrushFamilyKind(brush)) {
             InkBrushFamilyKind.PRESSURE_PEN -> pressurePenFamily
+            InkBrushFamilyKind.SHARP_SHAPE -> sharpShapeFamily
             InkBrushFamilyKind.HIGHLIGHTER -> StockBrushes.highlighter()
             InkBrushFamilyKind.MARKER -> StockBrushes.marker()
         }
@@ -760,6 +793,7 @@ internal fun buildCompatibilityStrokePoints(
 
 internal enum class InkBrushFamilyKind {
     PRESSURE_PEN,
+    SHARP_SHAPE,
     HIGHLIGHTER,
     MARKER,
 }
@@ -771,6 +805,7 @@ internal fun inkBrushFamilyKind(brush: Brush): InkBrushFamilyKind {
             PenMode.BALLPOINT_PEN,
             PenMode.PENCIL,
             PenMode.FIXED -> InkBrushFamilyKind.PRESSURE_PEN
+            PenMode.SHARP_SHAPE -> InkBrushFamilyKind.SHARP_SHAPE
         }
         ToolType.HIGHLIGHTER -> InkBrushFamilyKind.HIGHLIGHTER
         ToolType.ERASER, ToolType.LASSO -> InkBrushFamilyKind.MARKER

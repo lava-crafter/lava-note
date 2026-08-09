@@ -23,6 +23,7 @@ import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.shape.ShapeToolMode
+import com.lavacrafter.notes.shape.ShapeDebugRecorder
 import kotlinx.coroutines.CoroutineScope
 
 @Stable
@@ -110,6 +111,7 @@ internal class CanvasStrokeSession(
         noteContentFileStoreProvider = noteContentFileStoreProvider,
         commitFinishedStroke = { stroke, branchId -> commitFinishedStroke(stroke, branchId) },
         commitFinishedStrokes = { strokes, branchId -> commitFinishedStrokes(strokes, branchId) },
+        discardSupersededSourceStrokes = strokeController::discardSupersededShapeSourceStrokes,
     )
 
     val strokeInputController: CanvasStrokeInputController = CanvasStrokeInputController(
@@ -203,6 +205,10 @@ internal class CanvasStrokeSession(
 
     fun commitOrQueueFinishedStroke(stroke: Stroke, metadata: PendingInkStrokeMetadata) {
         if (stroke.brush.type == com.lavacrafter.notes.model.ToolType.SHAPES) {
+            ShapeDebugRecorder.log(
+                "input_routed_to_shape",
+                "strokeId=${stroke.id} branch=${metadata.branchId} page=${stroke.pageIndex} points=${stroke.points.size}",
+            )
             shapeStrokeController.queueStroke(stroke, metadata.branchId)
         } else {
             commitFinishedStroke(stroke, metadata.branchId)

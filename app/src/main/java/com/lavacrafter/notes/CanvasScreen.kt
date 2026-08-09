@@ -2210,8 +2210,14 @@ internal fun CanvasScreen(
             val mathActions = rememberCanvasMathActions(
                 onNavigateToMathPage = { openMathWorkspaceFromCanvas() },
                 onOpenMathEditor = ::openMathEditor,
-                onSelectedShapeModeChange = { selectedShapeMode = it },
-                onRegularShapeEnabledChange = { regularShapeEnabled = it },
+                onSelectedShapeModeChange = {
+                    com.lavacrafter.notes.shape.ShapeDebugRecorder.log("mode_changed", "mode=$it")
+                    selectedShapeMode = it
+                },
+                onRegularShapeEnabledChange = {
+                    com.lavacrafter.notes.shape.ShapeDebugRecorder.log("regular_changed", "enabled=$it mode=$selectedShapeMode")
+                    regularShapeEnabled = it
+                },
                 onFlushPendingShapeStrokesForModeChange = { strokeSession.flushPendingShapeStrokes("shape-mode-changed") },
                 onDismissMathEditor = {
                     mathController.onMathEditorDismissed()
