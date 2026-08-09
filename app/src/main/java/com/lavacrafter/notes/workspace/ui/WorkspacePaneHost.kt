@@ -221,6 +221,8 @@ internal fun WorkspacePaneHost(
                             onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
                             sharedSession = retainedDocument.mathWorkspaceSession(destination.workspaceId, destination.workspacePageId),
                             retainedViewportState = retainedPane.mathViewport(noteId, destination.workspaceId, destination.workspacePageId),
+                            retainedMathDraftState = retainedPane.mathDraft(noteId, destination.workspaceId, destination.workspacePageId),
+                            focused = focused,
                             manageWindowExperience = false,
                         )
                     }
