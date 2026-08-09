@@ -447,7 +447,13 @@ internal fun MathPageScreen(
             hideMathFloat()
             return
         }
-        if (!mathWidgetsLoaded || mathDraftState.returnInFlight) {
+        if (mathDraftState.returnInFlight) {
+            return
+        }
+        if (!mathWidgetsLoaded) {
+            if (mathWidgetsLoadFailed) {
+                onNavigateBack()
+            }
             return
         }
         mathDraftState.returnInFlight = true
@@ -458,14 +464,14 @@ internal fun MathPageScreen(
                 val previewPath = persistConfirmedMathWidgets(snapshot)
                 onPreviewPathUpdated(previewPath)
                 onNavigateBack()
-                mathDraftState.returnInFlight = false
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
                 }
                 android.util.Log.e("MathPageScreen", "returnFromMathPage failed noteId=$noteId", t)
-                mathDraftState.returnInFlight = false
                 mathDraftState.saveErrorMessage = "数学页面保存失败，请重试"
+            } finally {
+                mathDraftState.returnInFlight = false
             }
         }
     }
@@ -859,7 +865,7 @@ internal fun MathPageScreen(
         selectedWidgetIndex = workspaceWidgets.lastIndex.takeIf { workspaceWidgets.isNotEmpty() }
         mathWidgetsLoaded = !mathWidgetsLoadFailed
         if (mathWidgetsLoadFailed) {
-            mathDraftState.saveErrorMessage = "数学页面加载失败，请重试"
+            mathDraftState.saveErrorMessage = "加载失败"
         }
         refreshOverlay()
     }
