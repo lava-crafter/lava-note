@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -128,7 +129,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             ToolbarAction.PEN -> {
                 ToolButtonWithMenu(
                     icon = Icons.Default.Draw,
-                    contentDescription = "Pen",
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_pen),
                     isSelected = selectedToolType == ToolType.PEN,
                     onClick = {
                         if (selectedToolType == ToolType.PEN) onActiveMenuToolChange(ToolType.PEN)
@@ -162,6 +163,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             ToolbarAction.HIGHLIGHTER -> {
                 ToolButtonWithMenu(
                     icon = Icons.Default.Brush,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_highlighter),
                     isSelected = selectedToolType == ToolType.HIGHLIGHTER,
                     onClick = {
                         if (selectedToolType == ToolType.HIGHLIGHTER) onActiveMenuToolChange(ToolType.HIGHLIGHTER)
@@ -194,6 +196,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             ToolbarAction.ERASER -> {
                 ToolButtonWithMenu(
                     icon = MaterialInkEraser,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_eraser),
                     isSelected = selectedToolType == ToolType.ERASER,
                     onClick = {
                         if (selectedToolType == ToolType.ERASER) onActiveMenuToolChange(ToolType.ERASER)
@@ -208,7 +211,11 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.ADD_PAGE -> {
                 IconButton(onClick = onAddPage) {
-                    Icon(Icons.Default.Add, contentDescription = "Add next page", tint = ComposeColor.White)
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_add_next_page),
+                        tint = ComposeColor.White,
+                    )
                 }
             }
 
@@ -217,7 +224,11 @@ internal fun BoxScope.CanvasToolbarLayer(
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = ComposeColor.White)
                 } else {
                     IconButton(onClick = onOpenPdfImport) {
-                        Icon(Icons.Filled.PictureAsPdf, contentDescription = "Import PDF", tint = ComposeColor.White)
+                        Icon(
+                            Icons.Filled.PictureAsPdf,
+                            contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf),
+                            tint = ComposeColor.White,
+                        )
                     }
                 }
             }
@@ -227,25 +238,38 @@ internal fun BoxScope.CanvasToolbarLayer(
                     checked = selectedToolType == ToolType.LASSO,
                     onCheckedChange = { checked -> onSelectedToolTypeChange(if (checked) ToolType.LASSO else ToolType.PEN) }
                 ) {
-                    Icon(imageVector = MaterialLassoSelect, contentDescription = "Lasso", tint = if (selectedToolType == ToolType.LASSO) MaterialTheme.colorScheme.primary else ComposeColor.White)
+                    Icon(
+                        imageVector = MaterialLassoSelect,
+                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_lasso),
+                        tint = if (selectedToolType == ToolType.LASSO) MaterialTheme.colorScheme.primary else ComposeColor.White,
+                    )
                 }
             }
 
             ToolbarAction.MATH_PAGE -> {
                 IconButton(onClick = onNavigateToMathPage) {
-                    Icon(Icons.Default.Functions, contentDescription = "数学页", tint = ComposeColor.White)
+                    Icon(
+                        Icons.Default.Functions,
+                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page),
+                        tint = ComposeColor.White,
+                    )
                 }
             }
 
             ToolbarAction.MATH_EDITOR -> {
                 IconButton(onClick = { onOpenMathEditor(MathEditorOperation.FUNCTION) }) {
-                    Icon(Icons.Default.Calculate, contentDescription = "数学编辑", tint = ComposeColor.White)
+                    Icon(
+                        Icons.Default.Calculate,
+                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_editor),
+                        tint = ComposeColor.White,
+                    )
                 }
             }
 
             ToolbarAction.SHAPES -> {
                 ToolButtonWithMenu(
                     icon = Icons.Default.Hexagon,
+                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_shapes),
                     isSelected = selectedToolType == ToolType.SHAPES,
                     onClick = {
                         if (selectedToolType == ToolType.SHAPES) onActiveMenuToolChange(ToolType.SHAPES)
@@ -273,13 +297,21 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.UNDO -> {
                 IconButton(onClick = onUndo) {
-                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = ComposeColor.White)
+                    Icon(
+                        Icons.AutoMirrored.Filled.Undo,
+                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
+                        tint = ComposeColor.White,
+                    )
                 }
             }
 
             ToolbarAction.REDO -> {
                 IconButton(onClick = onRedo) {
-                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = ComposeColor.White)
+                    Icon(
+                        Icons.AutoMirrored.Filled.Redo,
+                        contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
+                        tint = ComposeColor.White,
+                    )
                 }
             }
         }
@@ -299,20 +331,41 @@ internal fun BoxScope.CanvasToolbarLayer(
             contentColor = ComposeColor.White,
             modifier = Modifier.size(48.dp)
         ) {
-            Icon(Icons.Default.MoreVert, contentDescription = "More options")
+            Icon(
+                Icons.Default.MoreVert,
+                contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options),
+            )
         }
 
         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-            DropdownMenuItem(text = { Text("Add page") }, onClick = { onAddPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Add, null) })
             DropdownMenuItem(
-                text = { Text("阅读") },
+                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_add_page)) },
+                onClick = { onAddPage(); showMoreMenu = false },
+                leadingIcon = { Icon(Icons.Default.Add, null) },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_menu_reading)) },
                 onClick = { onEnterReading(); showMoreMenu = false },
                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
                 modifier = Modifier.automationTag(AutomationTags.readingEnter),
             )
-            DropdownMenuItem(text = { Text("Import PDF") }, onClick = { onOpenPdfImport(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) })
             DropdownMenuItem(
-                text = { Text(if (imageImportInFlight) "Importing image..." else "Import Image") },
+                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf)) },
+                onClick = { onOpenPdfImport(); showMoreMenu = false },
+                leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        stringResource(
+                            if (imageImportInFlight) {
+                                com.lavacrafter.notes.R.string.canvas_menu_importing_image
+                            } else {
+                                com.lavacrafter.notes.R.string.canvas_menu_import_image
+                            },
+                        ),
+                    )
+                },
                 onClick = { onImportImage(); showMoreMenu = false },
                 enabled = !imageImportInFlight,
                 leadingIcon = {
@@ -324,7 +377,17 @@ internal fun BoxScope.CanvasToolbarLayer(
                 }
             )
             DropdownMenuItem(
-                text = { Text(if (pdfExportInFlight) "Exporting PDF..." else "Export PDF") },
+                text = {
+                    Text(
+                        stringResource(
+                            if (pdfExportInFlight) {
+                                com.lavacrafter.notes.R.string.canvas_menu_exporting_pdf
+                            } else {
+                                com.lavacrafter.notes.R.string.canvas_menu_export_pdf
+                            },
+                        ),
+                    )
+                },
                 onClick = { onOpenPdfExport(); showMoreMenu = false },
                 enabled = !pdfExportInFlight,
                 leadingIcon = {
@@ -335,7 +398,11 @@ internal fun BoxScope.CanvasToolbarLayer(
                     }
                 }
             )
-            DropdownMenuItem(text = { Text("Math page") }, onClick = { onNavigateToMathPage(); showMoreMenu = false }, leadingIcon = { Icon(Icons.Default.Functions, null) })
+            DropdownMenuItem(
+                text = { Text(stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page)) },
+                onClick = { onNavigateToMathPage(); showMoreMenu = false },
+                leadingIcon = { Icon(Icons.Default.Functions, null) },
+            )
         }
     }
 }
@@ -355,9 +422,16 @@ private fun EraserSettingsPanel(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        Text("橡皮擦设置", style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(com.lavacrafter.notes.R.string.canvas_eraser_settings),
+            style = MaterialTheme.typography.titleSmall,
+        )
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-        Text("大小: ${eraserSize.toInt()}", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        Text(
+            stringResource(com.lavacrafter.notes.R.string.canvas_eraser_size, eraserSize.toInt()),
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
         Slider(value = eraserSize, onValueChange = onEraserSizeChange, valueRange = 10f..100f)
     }
 }

@@ -85,7 +85,7 @@ data class ReadingPageViewportState(
 
 data class WorkspaceDocument(
     val noteId: Long,
-    val title: String = "笔记 $noteId",
+    val title: String = "",
 )
 
 data class WorkspacePaneState(
@@ -98,7 +98,7 @@ data class WorkspacePaneState(
 data class WorkspaceTabState(
     val tabId: TabId,
     val noteId: Long,
-    val title: String = "笔记 $noteId",
+    val title: String = "",
     val persistedViewState: PaneDocumentViewState = PaneDocumentViewState(),
     val tabOrderKey: Long = 0L,
     val availability: WorkspaceTabAvailability = WorkspaceTabAvailability.Available,
@@ -107,7 +107,7 @@ data class WorkspaceTabState(
 enum class WorkspaceTabAvailability { Available, InTrash }
 
 data class WorkspaceMetadata(
-    val name: String = "Workspace",
+    val name: String = "",
     val isPinned: Boolean = false,
     val createdAtUtcMillis: Long = System.currentTimeMillis(),
     val updatedAtUtcMillis: Long = createdAtUtcMillis,

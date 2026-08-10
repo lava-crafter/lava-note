@@ -75,6 +75,14 @@ internal data class CanvasImportExportLaunchActions(
     val onPdfExportResult: (Uri?) -> Unit,
 )
 
+internal data class CanvasImportExportText(
+    val pdfImportAlreadyInProgress: String,
+    val pdfImportStillInProgress: String,
+    val imageImported: String,
+    val pdfImportCompleted: String,
+    val pdfExported: String,
+)
+
 internal fun activateImportedImageInteraction(
     imageObject: com.lavacrafter.notes.data.ImageObjectData,
     selectTool: (ToolType) -> Unit,
@@ -116,6 +124,7 @@ internal fun rememberCanvasImportExportLaunchActions(
     pdfImport: PdfImportDialogState,
     imageImport: ImageImportDialogState,
     pdfExport: PdfExportDialogState,
+    text: CanvasImportExportText,
     pdfImportController: CanvasPdfImportController,
     imageImportController: CanvasImageImportController,
     pdfExportController: CanvasPdfExportController,
@@ -129,6 +138,7 @@ internal fun rememberCanvasImportExportLaunchActions(
         pdfImport,
         imageImport,
         pdfExport,
+        text,
         pdfImportController,
         imageImportController,
         pdfExportController,
@@ -142,7 +152,7 @@ internal fun rememberCanvasImportExportLaunchActions(
             onPdfImportResult = { uri ->
                 val selectedUri = uri ?: return@CanvasImportExportLaunchActions
                 if (pdfImport.inFlight) {
-                    showToast("PDF import is already in progress.")
+                    showToast(text.pdfImportAlreadyInProgress)
                     return@CanvasImportExportLaunchActions
                 }
                 pdfImportController.importPdf(
@@ -155,9 +165,9 @@ internal fun rememberCanvasImportExportLaunchActions(
                         pdfImport.inFlight = true
                         pdfImport.errorMessage = null
                     },
-                    onImported = { successMessage ->
+                    onImported = { _ ->
                         pdfImport.refreshToken += 1
-                        showToast(successMessage)
+                        showToast(text.pdfImportCompleted)
                     },
                     onError = { errorMessage ->
                         pdfImport.errorMessage = errorMessage
@@ -170,7 +180,7 @@ internal fun rememberCanvasImportExportLaunchActions(
             onImageImportResult = { uri ->
                 val selectedUri = uri ?: return@CanvasImportExportLaunchActions
                 if (pdfImport.inFlight) {
-                    showToast("PDF import is still in progress.")
+                    showToast(text.pdfImportStillInProgress)
                     return@CanvasImportExportLaunchActions
                 }
                 imageImportController.importImage(
@@ -184,7 +194,7 @@ internal fun rememberCanvasImportExportLaunchActions(
                     },
                     onImported = { imageObject ->
                         onImageImported(imageObject)
-                        showToast("Image imported.")
+                        showToast(text.imageImported)
                     },
                     onError = { errorMessage ->
                         imageImport.errorMessage = errorMessage
@@ -197,7 +207,7 @@ internal fun rememberCanvasImportExportLaunchActions(
             onPdfExportResult = { uri ->
                 val targetUri = uri ?: return@CanvasImportExportLaunchActions
                 if (pdfImport.inFlight) {
-                    showToast("PDF import is still in progress.")
+                    showToast(text.pdfImportStillInProgress)
                     return@CanvasImportExportLaunchActions
                 }
                 pdfExportController.exportToUri(
@@ -208,7 +218,7 @@ internal fun rememberCanvasImportExportLaunchActions(
                         pdfExport.errorMessage = null
                     },
                     onSuccess = {
-                        showToast("PDF exported.")
+                        showToast(text.pdfExported)
                         pdfExport.showExportScreen = false
                     },
                     onError = { errorMessage ->
@@ -238,6 +248,7 @@ internal data class CanvasImportExportUiState(
     val launchPdfExport: (String) -> Unit,
     val documentMutationBlocked: Boolean,
     val documentMutationBlockedMessage: String,
+    val unableToResolveCurrentPageMessage: String,
     val showToast: (String) -> Unit,
 ) {
     companion object {
@@ -255,6 +266,7 @@ internal data class CanvasImportExportUiState(
             launchPdfExport: (String) -> Unit,
             documentMutationBlocked: Boolean,
             documentMutationBlockedMessage: String,
+            unableToResolveCurrentPageMessage: String,
             showToast: (String) -> Unit,
         ): CanvasImportExportUiState {
             return CanvasImportExportUiState(
@@ -271,6 +283,7 @@ internal data class CanvasImportExportUiState(
                 launchPdfExport = launchPdfExport,
                 documentMutationBlocked = documentMutationBlocked,
                 documentMutationBlockedMessage = documentMutationBlockedMessage,
+                unableToResolveCurrentPageMessage = unableToResolveCurrentPageMessage,
                 showToast = showToast,
             )
         }
@@ -334,7 +347,7 @@ internal fun rememberCanvasToolbarActions(
     onAddPage: () -> Unit,
     onEnterReading: () -> Unit = {},
     documentMutationBlocked: Boolean = false,
-    documentMutationBlockedMessage: String = "Please wait for the current operation to finish.",
+    documentMutationBlockedMessage: String,
     showToast: (String) -> Unit = {},
 ): CanvasToolbarActions {
     val latestToolbarConfig = rememberUpdatedState(toolbarConfig)
@@ -415,7 +428,7 @@ internal fun rememberCanvasImportExportActions(
             if (blockIfNeeded()) return@CanvasImportExportActions
             val targetPageSpec = uiState.pageLayoutProvider()?.pageSpec(uiState.currentPageIndex)
             if (targetPageSpec == null) {
-                uiState.imageImport.errorMessage = "Unable to resolve current page."
+                uiState.imageImport.errorMessage = uiState.unableToResolveCurrentPageMessage
             } else {
                 uiState.imageImport.anchorPageIndex = targetPageSpec.index
                 uiState.imageImport.anchorPageWidth = targetPageSpec.widthPx

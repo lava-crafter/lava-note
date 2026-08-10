@@ -51,7 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 
 /** Raw math-editor fields retained separately from the parsed request. */
 data class MathEditorDraft(
@@ -398,7 +400,7 @@ fun MathEditorDialog(
     }
 
     val currentRequest = buildRequest()
-    val selectionHint = remember(currentRequest, widgets) { currentRequest.selectionHint(widgets) }
+    val selectionHint = selectionHintFor(currentRequest, widgets)
     val previewWidgets = remember(currentRequest, widgets, pageIndex) { buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex) }
     val canPreview = previewWidgets.isNotEmpty()
     val canCreate = canPreview && !(
@@ -464,13 +466,13 @@ fun MathEditorDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("显示", style = MaterialTheme.typography.labelLarge)
+            Text(stringResource(R.string.math_display), style = MaterialTheme.typography.labelLarge)
             ModeRow(
                 current = measurementDisplayMode,
                 labels = listOf(
-                    MathMeasurementDisplayMode.ALWAYS_ON to "常驻",
-                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
-                    MathMeasurementDisplayMode.OFF to "隐藏"
+                    MathMeasurementDisplayMode.ALWAYS_ON to stringResource(R.string.math_display_always_on),
+                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to stringResource(R.string.math_display_hover_tap),
+                    MathMeasurementDisplayMode.OFF to stringResource(R.string.math_display_off)
                 ),
                 onSelect = {
                     measurementDisplayMode = it
@@ -479,10 +481,10 @@ fun MathEditorDialog(
             )
             Text(
                 text = when (operation) {
-                    MathEditorOperation.LINE -> "常驻显示长度；悬浮只在选中或预览时显示；隐藏永不显示长度。"
-                    MathEditorOperation.CIRCLE -> "常驻显示半径；悬浮只在选中或预览时显示；隐藏永不显示半径。"
-                    MathEditorOperation.FUNCTION -> "常驻显示函数方程；悬浮只在选中或预览时显示；隐藏永不显示方程。"
-                    else -> "常驻显示点坐标括号；悬浮只在笔尖悬浮或点按预览时显示；隐藏永不显示坐标。"
+                    MathEditorOperation.LINE -> stringResource(R.string.math_display_line_description)
+                    MathEditorOperation.CIRCLE -> stringResource(R.string.math_display_circle_description)
+                    MathEditorOperation.FUNCTION -> stringResource(R.string.math_display_function_description)
+                    else -> stringResource(R.string.math_display_point_description)
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -503,7 +505,7 @@ fun MathEditorDialog(
             HorizontalDivider()
 
             if (operation != MathEditorOperation.LINE && operation != MathEditorOperation.CIRCLE && operation != MathEditorOperation.FUNCTION) {
-                Text("工具", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.math_tools), style = MaterialTheme.typography.labelLarge)
                 BoxedOperationMenu(
                     operation = operation,
                     onOperationChange = {
@@ -521,7 +523,7 @@ fun MathEditorDialog(
 
             if (selectedWidget != null && operation != MathEditorOperation.LINE && operation != MathEditorOperation.CIRCLE && operation != MathEditorOperation.FUNCTION) {
                 HorizontalDivider()
-                Text("已选对象", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.math_selected_object), style = MaterialTheme.typography.labelLarge)
                 Text(
                     text = definitionSummary(selectedWidget),
                     style = MaterialTheme.typography.bodySmall,
@@ -530,7 +532,7 @@ fun MathEditorDialog(
                 OutlinedTextField(
                     value = selectedWidget.label.orEmpty(),
                     onValueChange = { newValue -> onRenameSelectedWidget?.invoke(newValue.trim().ifBlank { null }) },
-                    label = { Text("名称") },
+                    label = { Text(stringResource(R.string.math_name)) },
                     singleLine = true,
                     enabled = onRenameSelectedWidget != null,
                     modifier = Modifier.fillMaxWidth()
@@ -539,13 +541,13 @@ fun MathEditorDialog(
 
             if (operation == MathEditorOperation.POINT) {
                 Text(
-                    text = "点默认按坐标放置；整点会取整数坐标；交点会以笔尖位置为中心寻找最近交点。",
+                    text = stringResource(R.string.math_point_instruction),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (pointConstraintWidgetId != null) {
                     Text(
-                        text = "当前点会继续约束在选中的直线上。",
+                        text = stringResource(R.string.math_point_constraint),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -553,9 +555,9 @@ fun MathEditorDialog(
                 ModeRow(
                     current = pointMode,
                     labels = listOf(
-                        MathPointDefinitionMode.COORDINATE to "坐标",
-                        MathPointDefinitionMode.INTEGER to "整点",
-                        MathPointDefinitionMode.INTERSECTION to "交点"
+                        MathPointDefinitionMode.COORDINATE to stringResource(R.string.math_point_mode_coordinate),
+                        MathPointDefinitionMode.INTEGER to stringResource(R.string.math_point_mode_integer),
+                        MathPointDefinitionMode.INTERSECTION to stringResource(R.string.math_point_mode_intersection)
                     ),
                     onSelect = {
                         pointMode = it
@@ -576,7 +578,7 @@ fun MathEditorDialog(
                         pointX = it
                         emitRequest()
                     },
-                    label = { Text("X") },
+                    label = { Text(stringResource(R.string.math_x)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -586,7 +588,7 @@ fun MathEditorDialog(
                         pointY = it
                         emitRequest()
                     },
-                    label = { Text("Y") },
+                    label = { Text(stringResource(R.string.math_y)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -594,17 +596,17 @@ fun MathEditorDialog(
 
             if (operation == MathEditorOperation.LINE) {
                 Text(
-                    text = "依次点选两个已经放置的点。",
+                    text = stringResource(R.string.math_line_instruction),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 ModeRow(
                     current = lineMode,
                     labels = listOf(
-                        MathLineDefinitionMode.SEGMENT to "线段",
-                        MathLineDefinitionMode.RAY to "射线",
-                        MathLineDefinitionMode.LINE to "直线",
-                        MathLineDefinitionMode.ANGLE to "角度"
+                        MathLineDefinitionMode.SEGMENT to stringResource(R.string.math_line_mode_segment),
+                        MathLineDefinitionMode.RAY to stringResource(R.string.math_line_mode_ray),
+                        MathLineDefinitionMode.LINE to stringResource(R.string.math_line_mode_line),
+                        MathLineDefinitionMode.ANGLE to stringResource(R.string.math_line_mode_angle)
                     ),
                     onSelect = {
                         lineMode = it
@@ -616,17 +618,29 @@ fun MathEditorDialog(
                     }
                 )
                 Text(
-                    text = "已选对象 1：${pointSelectionSummary(selectedLinePointWidgets.getOrNull(0))}",
+                    text = stringResource(
+                        R.string.math_selected_object_slot,
+                        1,
+                        pointSelectionSummary(selectedLinePointWidgets.getOrNull(0))
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "已选对象 2：${pointSelectionSummary(selectedLinePointWidgets.getOrNull(1))}",
+                    text = stringResource(
+                        R.string.math_selected_object_slot,
+                        2,
+                        pointSelectionSummary(selectedLinePointWidgets.getOrNull(1))
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "长度：${selectedLineLength?.let { formatLength(it) } ?: "选择两个点后显示"}",
+                    text = stringResource(
+                        R.string.math_length_value,
+                        selectedLineLength?.let(::formatLength)
+                            ?: stringResource(R.string.math_length_requires_two_points)
+                    ),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 if (lineMode == MathLineDefinitionMode.ANGLE) {
@@ -636,7 +650,7 @@ fun MathEditorDialog(
                             lineAngleDegrees = it
                             emitRequest()
                         },
-                        label = { Text("角度") },
+                        label = { Text(stringResource(R.string.math_angle)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -646,7 +660,7 @@ fun MathEditorDialog(
                             lineLengthInput = it
                             emitRequest()
                         },
-                        label = { Text("长度") },
+                        label = { Text(stringResource(R.string.math_length)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -657,7 +671,7 @@ fun MathEditorDialog(
                         creationLabel = it
                         emitRequest()
                     },
-                    label = { Text("名称") },
+                    label = { Text(stringResource(R.string.math_name)) },
                     singleLine = true,
                     enabled = selectedLinePoints.size == 2 || (lineMode == MathLineDefinitionMode.ANGLE && lineEndX.isNotBlank() && lineEndY.isNotBlank()),
                     modifier = Modifier.fillMaxWidth()
@@ -666,15 +680,15 @@ fun MathEditorDialog(
 
             if (operation == MathEditorOperation.CIRCLE) {
                 Text(
-                    text = "半径模式先点选已放置点作为圆心，再点空白处或其他点确定半径；三点模式依次点选三个圆上点。",
+                    text = stringResource(R.string.math_circle_instruction),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 ModeRow(
                     current = circleMode,
                     labels = listOf(
-                        MathCircleDefinitionMode.RADIUS to "半径",
-                        MathCircleDefinitionMode.THREE_POINT to "三点"
+                        MathCircleDefinitionMode.RADIUS to stringResource(R.string.math_circle_mode_radius),
+                        MathCircleDefinitionMode.THREE_POINT to stringResource(R.string.math_circle_mode_three_point)
                     ),
                     onSelect = {
                         circleMode = it
@@ -690,7 +704,7 @@ fun MathEditorDialog(
                             circleRadiusPointY = ""
                             emitRequest()
                         },
-                        label = { Text("半径值") },
+                        label = { Text(stringResource(R.string.math_radius_value)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -704,7 +718,7 @@ fun MathEditorDialog(
                         frameWidth = it
                         emitRequest()
                     },
-                    label = { Text("宽度") },
+                    label = { Text(stringResource(R.string.math_width)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -714,7 +728,7 @@ fun MathEditorDialog(
                         frameHeight = it
                         emitRequest()
                     },
-                    label = { Text("高度") },
+                    label = { Text(stringResource(R.string.math_height)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -723,19 +737,19 @@ fun MathEditorDialog(
                         gridVisible = it
                         emitRequest()
                     })
-                    Text("网格")
+                    Text(stringResource(R.string.math_grid))
                     Spacer(modifier = Modifier.width(12.dp))
                     Checkbox(checked = axisVisible, onCheckedChange = {
                         axisVisible = it
                         emitRequest()
                     })
-                    Text("坐标轴")
+                    Text(stringResource(R.string.math_axes))
                 }
             }
 
             if (operation == MathEditorOperation.FUNCTION) {
                 Text(
-                    text = "函数直接绘制在坐标系上。",
+                    text = stringResource(R.string.math_function_instruction),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -746,7 +760,7 @@ fun MathEditorDialog(
                         expression = it
                         emitRequest()
                     },
-                    label = { Text("LaTeX / 方程") },
+                    label = { Text(stringResource(R.string.math_latex_equation)) },
                     singleLine = false,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -756,7 +770,7 @@ fun MathEditorDialog(
                         variableName = it
                         emitRequest()
                     },
-                    label = { Text("变量名") },
+                    label = { Text(stringResource(R.string.math_variable_name)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -785,9 +799,9 @@ fun MathEditorDialog(
                 )) {
                 Text(
                     text = if (isSequentialSearchOperation) {
-                        "依次选择图元、左边界、右边界，再放猜测点。"
+                        stringResource(R.string.math_search_sequential_instruction)
                     } else {
-                        "先输入边界和猜测点，再在画布上确认。"
+                        stringResource(R.string.math_search_instruction)
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -796,9 +810,9 @@ fun MathEditorDialog(
                     ModeRow(
                         current = searchSelectionMode,
                         labels = listOf(
-                            MathSearchSelectionMode.START_BOUNDARY to "左边界",
-                            MathSearchSelectionMode.END_BOUNDARY to "右边界",
-                            MathSearchSelectionMode.GUESS to "猜测点"
+                            MathSearchSelectionMode.START_BOUNDARY to stringResource(R.string.math_search_start_boundary),
+                            MathSearchSelectionMode.END_BOUNDARY to stringResource(R.string.math_search_end_boundary),
+                            MathSearchSelectionMode.GUESS to stringResource(R.string.math_search_guess)
                         ),
                         onSelect = {
                             searchSelectionMode = it
@@ -812,7 +826,7 @@ fun MathEditorDialog(
                         searchStartValue = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }
                         emitRequest()
                     },
-                    label = { Text("左边界 / 起始值") },
+                    label = { Text(stringResource(R.string.math_search_start_value)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -822,7 +836,7 @@ fun MathEditorDialog(
                         searchEndValue = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }
                         emitRequest()
                     },
-                    label = { Text("右边界 / 结束值") },
+                    label = { Text(stringResource(R.string.math_search_end_value)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -832,7 +846,7 @@ fun MathEditorDialog(
                         guessX = it
                         emitRequest()
                     },
-                    label = { Text("猜测 X") },
+                    label = { Text(stringResource(R.string.math_guess_x)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -842,7 +856,7 @@ fun MathEditorDialog(
                         guessY = it
                         emitRequest()
                     },
-                    label = { Text("猜测 Y") },
+                    label = { Text(stringResource(R.string.math_guess_y)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -855,7 +869,7 @@ fun MathEditorDialog(
                         angleValue = it
                         emitRequest()
                     },
-                    label = { Text("角度") },
+                    label = { Text(stringResource(R.string.math_angle)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -864,7 +878,7 @@ fun MathEditorDialog(
                         useRadians = it
                         emitRequest()
                     })
-                    Text("弧度制")
+                    Text(stringResource(R.string.math_use_radians))
                 }
             }
 
@@ -875,7 +889,7 @@ fun MathEditorDialog(
                         axisStartX = it
                         emitRequest()
                     },
-                    label = { Text("轴起点 X") },
+                    label = { Text(stringResource(R.string.math_axis_start_x)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -885,7 +899,7 @@ fun MathEditorDialog(
                         axisStartY = it
                         emitRequest()
                     },
-                    label = { Text("轴起点 Y") },
+                    label = { Text(stringResource(R.string.math_axis_start_y)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -895,7 +909,7 @@ fun MathEditorDialog(
                         axisEndX = it
                         emitRequest()
                     },
-                    label = { Text("轴终点 X") },
+                    label = { Text(stringResource(R.string.math_axis_end_x)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -905,7 +919,7 @@ fun MathEditorDialog(
                         axisEndY = it
                         emitRequest()
                     },
-                    label = { Text("轴终点 Y") },
+                    label = { Text(stringResource(R.string.math_axis_end_y)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -913,7 +927,7 @@ fun MathEditorDialog(
 
             if (!canCreate) {
                 Text(
-                    text = "当前配置还不能生成图元。",
+                    text = stringResource(R.string.math_cannot_create),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.labelSmall
                 )
@@ -927,7 +941,7 @@ fun MathEditorDialog(
                     onDraftChange(null)
                     onDismiss()
                 }) {
-                    Text("取消")
+                    Text(stringResource(R.string.math_cancel))
                 }
                 Button(
                     onClick = {
@@ -939,7 +953,7 @@ fun MathEditorDialog(
                     },
                     enabled = canCreate
                 ) {
-                    Text("放入页面")
+                    Text(stringResource(R.string.math_add_to_page))
                 }
             }
         }
@@ -1040,15 +1054,15 @@ fun MathFunctionSettingsDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("函数设置", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.math_function_settings), style = MaterialTheme.typography.titleMedium)
 
-            Text("显示标签", style = MaterialTheme.typography.labelLarge)
+            Text(stringResource(R.string.math_display_labels), style = MaterialTheme.typography.labelLarge)
             ModeRow(
                 current = displayMode,
                 labels = listOf(
-                    MathMeasurementDisplayMode.ALWAYS_ON to "常驻",
-                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to "悬浮",
-                    MathMeasurementDisplayMode.OFF to "隐藏"
+                    MathMeasurementDisplayMode.ALWAYS_ON to stringResource(R.string.math_display_always_on),
+                    MathMeasurementDisplayMode.HOVER_TAP_ONLY to stringResource(R.string.math_display_hover_tap),
+                    MathMeasurementDisplayMode.OFF to stringResource(R.string.math_display_off)
                 ),
                 onSelect = {
                     displayMode = it
@@ -1063,7 +1077,7 @@ fun MathFunctionSettingsDialog(
                     expressionText = it
                     onDraftStateChange(currentDraft())
                 },
-                label = { Text("LaTeX / 方程") },
+                label = { Text(stringResource(R.string.math_latex_equation)) },
                 singleLine = false,
                 isError = !hasValidFunction,
                 modifier = Modifier.fillMaxWidth()
@@ -1074,7 +1088,7 @@ fun MathFunctionSettingsDialog(
                     variableText = it
                     onDraftStateChange(currentDraft())
                 },
-                label = { Text("变量名") },
+                label = { Text(stringResource(R.string.math_variable_name)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1089,7 +1103,7 @@ fun MathFunctionSettingsDialog(
                     onPreviewChange(null)
                     onDelete()
                 }) {
-                    Text("删除")
+                    Text(stringResource(R.string.math_delete))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
@@ -1098,7 +1112,7 @@ fun MathFunctionSettingsDialog(
                         onPreviewChange(null)
                         onDismiss()
                     }) {
-                        Text("取消")
+                        Text(stringResource(R.string.math_cancel))
                     }
                     Button(
                         enabled = isDirty,
@@ -1109,7 +1123,7 @@ fun MathFunctionSettingsDialog(
                             onConfirm(updatedWidget)
                         }
                     ) {
-                        Text("确认修改")
+                        Text(stringResource(R.string.math_confirm_changes))
                     }
                 }
             }
@@ -1163,118 +1177,261 @@ private fun BoxedOperationMenu(
     }
 }
 
+@Composable
+private fun selectionHintFor(request: MathEditorRequest, widgets: List<MathWidget>): String {
+    val selectedWidgets = request.selectedWidgetIds.mapNotNull { widgetId ->
+        widgets.firstOrNull { it.id == widgetId }
+    }
+    val selectedLine = selectedWidgets.mapNotNull { it.firstLineSegmentOrNull() }.firstOrNull()
+    val selectedSearchWidget = selectedWidgets.firstOrNull { widget ->
+        widget.geoObjects.any {
+            it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph
+        }
+    }
+    val searchStageHint = when {
+        selectedSearchWidget == null -> stringResource(R.string.math_hint_search_no_object)
+        request.searchSelectionMode == MathSearchSelectionMode.START_BOUNDARY -> stringResource(R.string.math_hint_search_start)
+        request.searchSelectionMode == MathSearchSelectionMode.END_BOUNDARY -> stringResource(R.string.math_hint_search_end)
+        request.guess == null -> stringResource(R.string.math_hint_search_guess)
+        else -> stringResource(R.string.math_hint_search_ready)
+    }
+
+    return when (request.operation) {
+        MathEditorOperation.NEW_PAGE -> stringResource(R.string.math_hint_new_page)
+        MathEditorOperation.POINT -> when (request.pointMode) {
+            MathPointDefinitionMode.COORDINATE -> stringResource(R.string.math_hint_point_coordinate)
+            MathPointDefinitionMode.INTEGER -> stringResource(R.string.math_hint_point_integer)
+            MathPointDefinitionMode.INTERSECTION -> if (request.point == null) {
+                stringResource(R.string.math_hint_point_intersection_empty)
+            } else {
+                stringResource(R.string.math_hint_point_intersection_ready)
+            }
+            MathPointDefinitionMode.EXTREMUM_MIN,
+            MathPointDefinitionMode.EXTREMUM_MAX -> if (selectedWidgets.isEmpty()) {
+                stringResource(R.string.math_hint_function_missing)
+            } else {
+                stringResource(R.string.math_hint_function_ready)
+            }
+        }
+        MathEditorOperation.LINE -> when (request.selectedWidgetIds.size) {
+            0 -> stringResource(R.string.math_hint_line_first)
+            1 -> stringResource(R.string.math_hint_line_second)
+            else -> stringResource(R.string.math_hint_line_ready)
+        }
+        MathEditorOperation.CIRCLE -> when (request.circleMode) {
+            MathCircleDefinitionMode.RADIUS -> when {
+                request.circleCenter == null -> stringResource(R.string.math_hint_circle_center)
+                request.circleRadiusPoint == null -> stringResource(R.string.math_hint_circle_radius_point)
+                else -> stringResource(R.string.math_hint_circle_radius_ready)
+            }
+            MathCircleDefinitionMode.THREE_POINT -> when {
+                request.circlePoint1 == null -> stringResource(R.string.math_hint_circle_three_point_first)
+                request.circlePoint2 == null -> stringResource(R.string.math_hint_circle_three_point_second)
+                request.circlePoint3 == null -> stringResource(R.string.math_hint_circle_three_point_third)
+                else -> stringResource(R.string.math_hint_circle_three_point_ready)
+            }
+        }
+        MathEditorOperation.FUNCTION -> stringResource(R.string.math_hint_function)
+        MathEditorOperation.INTERSECTION,
+        MathEditorOperation.ZERO,
+        MathEditorOperation.EXTREMUM_MIN,
+        MathEditorOperation.EXTREMUM_MAX -> searchStageHint
+        MathEditorOperation.MIDPOINT -> stringResource(R.string.math_hint_midpoint)
+        MathEditorOperation.N_DIVISION -> stringResource(R.string.math_hint_n_division)
+        MathEditorOperation.PARALLEL,
+        MathEditorOperation.PERPENDICULAR -> if (selectedLine == null) {
+            stringResource(R.string.math_hint_reference_line_missing)
+        } else {
+            stringResource(R.string.math_hint_reference_line_through_point)
+        }
+        MathEditorOperation.PERPENDICULAR_BISECTOR -> if (selectedLine == null) {
+            stringResource(R.string.math_hint_reference_line_missing)
+        } else {
+            stringResource(R.string.math_hint_reference_line_confirm)
+        }
+        MathEditorOperation.EXTEND_LINE -> if (selectedLine == null) {
+            stringResource(R.string.math_hint_reference_line_missing)
+        } else {
+            stringResource(R.string.math_hint_reference_line_ready)
+        }
+        MathEditorOperation.TANGENT -> if (request.selectedWidgetIds.isEmpty()) {
+            stringResource(R.string.math_hint_tangent_first)
+        } else {
+            stringResource(R.string.math_hint_tangent_second)
+        }
+        MathEditorOperation.ANGLE_BISECTOR -> stringResource(R.string.math_hint_angle_bisector)
+        MathEditorOperation.ROTATE -> when {
+            request.selectedWidgetIds.isEmpty() -> stringResource(R.string.math_hint_rotate_first)
+            request.guess == null -> stringResource(R.string.math_hint_rotate_second)
+            else -> stringResource(R.string.math_hint_rotate_ready)
+        }
+        MathEditorOperation.MIRROR_CENTER -> when {
+            request.selectedWidgetIds.isEmpty() -> stringResource(R.string.math_hint_mirror_center_first)
+            request.guess == null -> stringResource(R.string.math_hint_mirror_center_second)
+            else -> stringResource(R.string.math_hint_mirror_center_ready)
+        }
+        MathEditorOperation.MIRROR_AXIS -> when {
+            request.selectedWidgetIds.isEmpty() -> stringResource(R.string.math_hint_mirror_axis_first)
+            request.axisStart == null -> stringResource(R.string.math_hint_mirror_axis_second)
+            request.axisEnd == null -> stringResource(R.string.math_hint_mirror_axis_third)
+            else -> stringResource(R.string.math_hint_mirror_axis_ready)
+        }
+    }
+}
+
+@Composable
 private fun definitionSummary(widget: MathWidget): String {
-    val dependency = widget.dependency ?: return "直接图元"
+    val dependency = widget.dependency ?: return stringResource(R.string.math_definition_direct)
     return when (dependency.operation) {
         MathEditorOperation.POINT -> {
             when (dependency.pointMode) {
                 MathPointDefinitionMode.COORDINATE -> if (dependency.pointConstraintWidgetId != null) {
-                    "点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f}), 约束于直线"
+                    stringResource(
+                        R.string.math_definition_point_constrained,
+                        stringResource(R.string.math_operation_point),
+                        (dependency.pointX ?: 0f).toString(),
+                        (dependency.pointY ?: 0f).toString()
+                    )
                 } else {
-                    "点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f})"
+                    stringResource(
+                        R.string.math_definition_point,
+                        stringResource(R.string.math_operation_point),
+                        (dependency.pointX ?: 0f).toString(),
+                        (dependency.pointY ?: 0f).toString()
+                    )
                 }
                 MathPointDefinitionMode.INTEGER -> if (dependency.pointConstraintWidgetId != null) {
-                    "整点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f}), 约束于直线"
+                    stringResource(
+                        R.string.math_definition_point_constrained,
+                        stringResource(R.string.math_point_mode_integer),
+                        (dependency.pointX ?: 0f).toString(),
+                        (dependency.pointY ?: 0f).toString()
+                    )
                 } else {
-                    "整点: (${dependency.pointX ?: 0f}, ${dependency.pointY ?: 0f})"
+                    stringResource(
+                        R.string.math_definition_point,
+                        stringResource(R.string.math_point_mode_integer),
+                        (dependency.pointX ?: 0f).toString(),
+                        (dependency.pointY ?: 0f).toString()
+                    )
                 }
-                MathPointDefinitionMode.INTERSECTION -> "交点定义"
-                MathPointDefinitionMode.EXTREMUM_MIN -> "极小值定义"
-                MathPointDefinitionMode.EXTREMUM_MAX -> "极大值定义"
+                MathPointDefinitionMode.INTERSECTION -> stringResource(R.string.math_definition_intersection)
+                MathPointDefinitionMode.EXTREMUM_MIN -> stringResource(R.string.math_definition_minimum)
+                MathPointDefinitionMode.EXTREMUM_MAX -> stringResource(R.string.math_definition_maximum)
             }
         }
         MathEditorOperation.LINE -> {
             val kind = when (dependency.lineMode) {
-                MathLineDefinitionMode.SEGMENT -> "线段"
-                MathLineDefinitionMode.RAY -> "射线"
-                MathLineDefinitionMode.LINE -> "直线"
-                MathLineDefinitionMode.ANGLE -> "角度线段"
+                MathLineDefinitionMode.SEGMENT -> stringResource(R.string.math_line_mode_segment)
+                MathLineDefinitionMode.RAY -> stringResource(R.string.math_line_mode_ray)
+                MathLineDefinitionMode.LINE -> stringResource(R.string.math_line_mode_line)
+                MathLineDefinitionMode.ANGLE -> stringResource(R.string.math_line_definition_angle)
             }
-            "$kind: (${dependency.lineStartX ?: 0f}, ${dependency.lineStartY ?: 0f}) -> (${dependency.lineEndX ?: 0f}, ${dependency.lineEndY ?: 0f})"
+            stringResource(
+                R.string.math_definition_line,
+                kind,
+                (dependency.lineStartX ?: 0f).toString(),
+                (dependency.lineStartY ?: 0f).toString(),
+                (dependency.lineEndX ?: 0f).toString(),
+                (dependency.lineEndY ?: 0f).toString()
+            )
         }
         MathEditorOperation.CIRCLE -> {
             when (dependency.circleMode) {
-                MathCircleDefinitionMode.RADIUS -> "圆: 圆心(${dependency.circleCenterX ?: 0f}, ${dependency.circleCenterY ?: 0f}), 半径${dependency.circleRadius ?: 0f}"
-                MathCircleDefinitionMode.THREE_POINT -> "圆: 三点定义"
+                MathCircleDefinitionMode.RADIUS -> stringResource(
+                    R.string.math_definition_circle_radius,
+                    (dependency.circleCenterX ?: 0f).toString(),
+                    (dependency.circleCenterY ?: 0f).toString(),
+                    (dependency.circleRadius ?: 0f).toString()
+                )
+                MathCircleDefinitionMode.THREE_POINT -> stringResource(R.string.math_definition_circle_three_point)
             }
         }
-        MathEditorOperation.FUNCTION -> "函数: ${dependency.expression}"
-        MathEditorOperation.INTERSECTION -> "交点: 计算定义"
-        MathEditorOperation.ZERO -> "零点: 计算定义"
-        MathEditorOperation.EXTREMUM_MIN -> "极小值: 计算定义"
-        MathEditorOperation.EXTREMUM_MAX -> "极大值: 计算定义"
-        MathEditorOperation.MIDPOINT -> "中点: 计算定义"
-        MathEditorOperation.N_DIVISION -> "n 等分点: 计算定义"
-        MathEditorOperation.PARALLEL -> "平行线: 计算定义"
-        MathEditorOperation.PERPENDICULAR -> "垂线: 计算定义"
-        MathEditorOperation.PERPENDICULAR_BISECTOR -> "中垂线: 计算定义"
-        MathEditorOperation.EXTEND_LINE -> "延长线: 计算定义"
-        MathEditorOperation.TANGENT -> "切线: 计算定义"
-        MathEditorOperation.ANGLE_BISECTOR -> "角平分线: 计算定义"
-        MathEditorOperation.ROTATE -> "旋转: 变换定义"
-        MathEditorOperation.MIRROR_CENTER -> "中心对称: 变换定义"
-        MathEditorOperation.MIRROR_AXIS -> "轴对称: 变换定义"
-        MathEditorOperation.NEW_PAGE -> "新页面"
+        MathEditorOperation.FUNCTION -> stringResource(R.string.math_definition_function, dependency.expression)
+        MathEditorOperation.INTERSECTION -> stringResource(R.string.math_definition_intersection_calculated)
+        MathEditorOperation.ZERO -> stringResource(R.string.math_definition_zero_calculated)
+        MathEditorOperation.EXTREMUM_MIN -> stringResource(R.string.math_definition_minimum_calculated)
+        MathEditorOperation.EXTREMUM_MAX -> stringResource(R.string.math_definition_maximum_calculated)
+        MathEditorOperation.MIDPOINT -> stringResource(R.string.math_definition_midpoint_calculated)
+        MathEditorOperation.N_DIVISION -> stringResource(R.string.math_definition_n_division_calculated)
+        MathEditorOperation.PARALLEL -> stringResource(R.string.math_definition_parallel_calculated)
+        MathEditorOperation.PERPENDICULAR -> stringResource(R.string.math_definition_perpendicular_calculated)
+        MathEditorOperation.PERPENDICULAR_BISECTOR -> stringResource(R.string.math_definition_perpendicular_bisector_calculated)
+        MathEditorOperation.EXTEND_LINE -> stringResource(R.string.math_definition_extend_line_calculated)
+        MathEditorOperation.TANGENT -> stringResource(R.string.math_definition_tangent_calculated)
+        MathEditorOperation.ANGLE_BISECTOR -> stringResource(R.string.math_definition_angle_bisector_calculated)
+        MathEditorOperation.ROTATE -> stringResource(R.string.math_definition_rotate)
+        MathEditorOperation.MIRROR_CENTER -> stringResource(R.string.math_definition_mirror_center)
+        MathEditorOperation.MIRROR_AXIS -> stringResource(R.string.math_definition_mirror_axis)
+        MathEditorOperation.NEW_PAGE -> stringResource(R.string.math_title_new_page)
     }
 }
 
+@Composable
 private fun titleFor(operation: MathEditorOperation): String {
     return when (operation) {
-        MathEditorOperation.NEW_PAGE -> "新页面"
-        MathEditorOperation.POINT -> "添加点"
-        MathEditorOperation.LINE -> "添加线段"
-        MathEditorOperation.CIRCLE -> "添加圆"
-        MathEditorOperation.FUNCTION -> "函数 / 方程"
-        MathEditorOperation.INTERSECTION -> "交点"
-        MathEditorOperation.ZERO -> "零点"
-        MathEditorOperation.EXTREMUM_MIN -> "极小值"
-        MathEditorOperation.EXTREMUM_MAX -> "极大值"
-        MathEditorOperation.MIDPOINT -> "中点"
-        MathEditorOperation.N_DIVISION -> "n 等分点"
-        MathEditorOperation.PARALLEL -> "平行线"
-        MathEditorOperation.PERPENDICULAR -> "垂线"
-        MathEditorOperation.PERPENDICULAR_BISECTOR -> "中垂线"
-        MathEditorOperation.EXTEND_LINE -> "延长线"
-        MathEditorOperation.TANGENT -> "切线"
-        MathEditorOperation.ANGLE_BISECTOR -> "角平分线"
-        MathEditorOperation.ROTATE -> "旋转"
-        MathEditorOperation.MIRROR_CENTER -> "中心对称"
-        MathEditorOperation.MIRROR_AXIS -> "轴对称"
+        MathEditorOperation.NEW_PAGE -> stringResource(R.string.math_title_new_page)
+        MathEditorOperation.POINT -> stringResource(R.string.math_title_add_point)
+        MathEditorOperation.LINE -> stringResource(R.string.math_title_add_line)
+        MathEditorOperation.CIRCLE -> stringResource(R.string.math_title_add_circle)
+        MathEditorOperation.FUNCTION -> stringResource(R.string.math_title_function)
+        MathEditorOperation.INTERSECTION -> stringResource(R.string.math_title_intersection)
+        MathEditorOperation.ZERO -> stringResource(R.string.math_title_zero)
+        MathEditorOperation.EXTREMUM_MIN -> stringResource(R.string.math_title_minimum)
+        MathEditorOperation.EXTREMUM_MAX -> stringResource(R.string.math_title_maximum)
+        MathEditorOperation.MIDPOINT -> stringResource(R.string.math_title_midpoint)
+        MathEditorOperation.N_DIVISION -> stringResource(R.string.math_title_n_division)
+        MathEditorOperation.PARALLEL -> stringResource(R.string.math_title_parallel)
+        MathEditorOperation.PERPENDICULAR -> stringResource(R.string.math_title_perpendicular)
+        MathEditorOperation.PERPENDICULAR_BISECTOR -> stringResource(R.string.math_title_perpendicular_bisector)
+        MathEditorOperation.EXTEND_LINE -> stringResource(R.string.math_title_extend_line)
+        MathEditorOperation.TANGENT -> stringResource(R.string.math_title_tangent)
+        MathEditorOperation.ANGLE_BISECTOR -> stringResource(R.string.math_title_angle_bisector)
+        MathEditorOperation.ROTATE -> stringResource(R.string.math_title_rotate)
+        MathEditorOperation.MIRROR_CENTER -> stringResource(R.string.math_title_mirror_center)
+        MathEditorOperation.MIRROR_AXIS -> stringResource(R.string.math_title_mirror_axis)
     }
 }
 
+@Composable
 private fun operationLabel(operation: MathEditorOperation): String {
     return when (operation) {
-        MathEditorOperation.NEW_PAGE -> "新页面"
-        MathEditorOperation.POINT -> "点"
-        MathEditorOperation.LINE -> "线段"
-        MathEditorOperation.CIRCLE -> "圆"
-        MathEditorOperation.FUNCTION -> "函数 / 方程"
-        MathEditorOperation.INTERSECTION -> "交点"
-        MathEditorOperation.ZERO -> "零点"
-        MathEditorOperation.EXTREMUM_MIN -> "极小值"
-        MathEditorOperation.EXTREMUM_MAX -> "极大值"
-        MathEditorOperation.MIDPOINT -> "中点"
-        MathEditorOperation.N_DIVISION -> "n 等分点"
-        MathEditorOperation.PARALLEL -> "平行线"
-        MathEditorOperation.PERPENDICULAR -> "垂线"
-        MathEditorOperation.PERPENDICULAR_BISECTOR -> "中垂线"
-        MathEditorOperation.EXTEND_LINE -> "延长线"
-        MathEditorOperation.TANGENT -> "切线"
-        MathEditorOperation.ANGLE_BISECTOR -> "角平分线"
-        MathEditorOperation.ROTATE -> "旋转"
-        MathEditorOperation.MIRROR_CENTER -> "中心对称"
-        MathEditorOperation.MIRROR_AXIS -> "轴对称"
+        MathEditorOperation.NEW_PAGE -> stringResource(R.string.math_operation_new_page)
+        MathEditorOperation.POINT -> stringResource(R.string.math_operation_point)
+        MathEditorOperation.LINE -> stringResource(R.string.math_operation_line)
+        MathEditorOperation.CIRCLE -> stringResource(R.string.math_operation_circle)
+        MathEditorOperation.FUNCTION -> stringResource(R.string.math_operation_function)
+        MathEditorOperation.INTERSECTION -> stringResource(R.string.math_operation_intersection)
+        MathEditorOperation.ZERO -> stringResource(R.string.math_operation_zero)
+        MathEditorOperation.EXTREMUM_MIN -> stringResource(R.string.math_operation_minimum)
+        MathEditorOperation.EXTREMUM_MAX -> stringResource(R.string.math_operation_maximum)
+        MathEditorOperation.MIDPOINT -> stringResource(R.string.math_operation_midpoint)
+        MathEditorOperation.N_DIVISION -> stringResource(R.string.math_operation_n_division)
+        MathEditorOperation.PARALLEL -> stringResource(R.string.math_operation_parallel)
+        MathEditorOperation.PERPENDICULAR -> stringResource(R.string.math_operation_perpendicular)
+        MathEditorOperation.PERPENDICULAR_BISECTOR -> stringResource(R.string.math_operation_perpendicular_bisector)
+        MathEditorOperation.EXTEND_LINE -> stringResource(R.string.math_operation_extend_line)
+        MathEditorOperation.TANGENT -> stringResource(R.string.math_operation_tangent)
+        MathEditorOperation.ANGLE_BISECTOR -> stringResource(R.string.math_operation_angle_bisector)
+        MathEditorOperation.ROTATE -> stringResource(R.string.math_operation_rotate)
+        MathEditorOperation.MIRROR_CENTER -> stringResource(R.string.math_operation_mirror_center)
+        MathEditorOperation.MIRROR_AXIS -> stringResource(R.string.math_operation_mirror_axis)
     }
 }
 
+@Composable
 private fun pointSelectionSummary(widget: MathWidget?): String {
     val pointObject = widget?.geoObjects?.firstOrNull { it is GeoObject.Point } as? GeoObject.Point
-    val point = widget.firstPointDocumentOrNull() ?: return "未选择"
+    val point = widget.firstPointDocumentOrNull() ?: return stringResource(R.string.math_not_selected)
     val label = widget?.label?.takeIf { it.isNotBlank() }
         ?: pointObject?.label?.takeIf { it.isNotBlank() }
-        ?: "点"
-    return "$label (${formatLength(point.x)}, ${formatLength(point.y)})"
+        ?: stringResource(R.string.math_operation_point)
+    return stringResource(
+        R.string.math_point_selection_summary,
+        label,
+        formatLength(point.x),
+        formatLength(point.y)
+    )
 }
 
 private fun MathWidget?.firstPointDocumentOrNull(): Offset? {

@@ -33,8 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -49,10 +51,13 @@ fun FloatingToolbarSettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Customize Toolbar") },
+                title = { Text(stringResource(R.string.toolbar_customize_title)) },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.common_back),
+                        )
                     }
                 }
             )
@@ -73,7 +78,7 @@ fun FloatingToolbarSettingsScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Preview",
+                    text = stringResource(R.string.toolbar_preview),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.TopStart)
@@ -91,7 +96,7 @@ fun FloatingToolbarSettingsScreen(
                 item {
                     Spacer(modifier = Modifier.height(24.dp))
                     Text(
-                        text = "Configuration",
+                        text = stringResource(R.string.toolbar_configuration),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(bottom = 16.dp)
@@ -105,7 +110,7 @@ fun FloatingToolbarSettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(24.dp))
                     Text(
-                        text = "Active Buttons",
+                        text = stringResource(R.string.toolbar_active_buttons),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(bottom = 8.dp)
@@ -127,7 +132,7 @@ fun FloatingToolbarSettingsScreen(
                 item {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
                     Text(
-                        text = "Available Buttons",
+                        text = stringResource(R.string.toolbar_available_buttons),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(bottom = 8.dp)
@@ -151,7 +156,7 @@ fun FloatingToolbarSettingsScreen(
                             ) {
                                 Icon(
                                     imageVector = getToolbarActionIcon(action),
-                                    contentDescription = getToolbarActionLabel(action),
+                                    contentDescription = toolbarActionLabel(action),
                                     modifier = Modifier.size(24.dp),
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
@@ -163,20 +168,20 @@ fun FloatingToolbarSettingsScreen(
                 item {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
                     Text(
-                        text = "Default Position",
+                        text = stringResource(R.string.toolbar_default_position),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(bottom = 16.dp)
                     )
                     
                     PositionSlider(
-                        label = "Horizontal (X)",
+                        label = stringResource(R.string.toolbar_horizontal_x),
                         value = config.position.x,
                         onValueChange = { viewModel.setToolbarPosition(it, config.position.y) }
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     PositionSlider(
-                        label = "Vertical (Y)",
+                        label = stringResource(R.string.toolbar_vertical_y),
                         value = config.position.y,
                         onValueChange = { viewModel.setToolbarPosition(config.position.x, it) }
                     )
@@ -189,7 +194,7 @@ fun FloatingToolbarSettingsScreen(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Reset to Defaults")
+                        Text(stringResource(R.string.toolbar_reset_defaults))
                     }
                     Spacer(modifier = Modifier.height(32.dp))
                 }
@@ -210,13 +215,13 @@ fun ToolbarOrientationSection(
         FilterChip(
             selected = orientation == ToolbarOrientation.HORIZONTAL,
             onClick = { onOrientationChange(ToolbarOrientation.HORIZONTAL) },
-            label = { Text("Horizontal") },
+            label = { Text(stringResource(R.string.toolbar_horizontal)) },
             modifier = Modifier.weight(1f)
         )
         FilterChip(
             selected = orientation == ToolbarOrientation.VERTICAL,
             onClick = { onOrientationChange(ToolbarOrientation.VERTICAL) },
-            label = { Text("Vertical") },
+            label = { Text(stringResource(R.string.toolbar_vertical)) },
             modifier = Modifier.weight(1f)
         )
     }
@@ -241,21 +246,35 @@ fun ToolbarActionItem(
                     contentDescription = null,
                     modifier = Modifier.size(20.dp).padding(end = 8.dp)
                 )
-                Text(getToolbarActionLabel(action))
+                Text(toolbarActionLabel(action))
             }
         },
         supportingContent = {
-            Text(if (isEssential) "Essential" else if (isHidden) "Hidden" else "Active")
+            Text(
+                stringResource(
+                    when {
+                        isEssential -> R.string.toolbar_essential
+                        isHidden -> R.string.toolbar_hidden
+                        else -> R.string.toolbar_active
+                    }
+                )
+            )
         },
         trailingContent = {
             Column(horizontalAlignment = Alignment.End) {
                 if (!isHidden) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(enabled = canMoveUp, onClick = onMoveUp) {
-                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move Up")
+                            Icon(
+                                Icons.Default.KeyboardArrowUp,
+                                contentDescription = stringResource(R.string.toolbar_move_up),
+                            )
                         }
                         IconButton(enabled = canMoveDown, onClick = onMoveDown) {
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move Down")
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.toolbar_move_down),
+                            )
                         }
                     }
                 }
@@ -281,7 +300,10 @@ fun PositionSlider(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text("${(value * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                stringResource(R.string.toolbar_percentage, (value * 100).toInt()),
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
         Slider(
             value = value,
@@ -329,3 +351,20 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
         }
     }
 }
+
+@Composable
+private fun toolbarActionLabel(action: ToolbarAction): String = stringResource(
+    when (action) {
+        ToolbarAction.PEN -> R.string.toolbar_action_pen
+        ToolbarAction.HIGHLIGHTER -> R.string.toolbar_action_highlighter
+        ToolbarAction.ERASER -> R.string.toolbar_action_eraser
+        ToolbarAction.LASSO -> R.string.toolbar_action_lasso
+        ToolbarAction.ADD_PAGE -> R.string.toolbar_action_add_page
+        ToolbarAction.PDF_IMPORT -> R.string.toolbar_action_pdf_import
+        ToolbarAction.MATH_PAGE -> R.string.toolbar_action_math_page
+        ToolbarAction.MATH_EDITOR -> R.string.toolbar_action_math_editor
+        ToolbarAction.SHAPES -> R.string.toolbar_action_shapes
+        ToolbarAction.UNDO -> R.string.toolbar_action_undo
+        ToolbarAction.REDO -> R.string.toolbar_action_redo
+    }
+)

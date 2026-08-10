@@ -80,9 +80,11 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathCircleDefinitionMode
@@ -171,6 +173,8 @@ internal fun MathPageScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val mathSaveFailedMessage = stringResource(R.string.math_save_failed)
+    val mathLoadFailedMessage = stringResource(R.string.math_load_failed)
     val activity = context as? ComponentActivity
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     val density = LocalDensity.current
@@ -430,7 +434,7 @@ internal fun MathPageScreen(
                     throw t
                 }
                 android.util.Log.e("MathPageScreen", "saveMathWidgets failed noteId=$noteId", t)
-                mathDraftState.saveErrorMessage = "数学页面保存失败，请重试"
+                mathDraftState.saveErrorMessage = mathSaveFailedMessage
             }
         }
     }
@@ -469,7 +473,7 @@ internal fun MathPageScreen(
                     throw t
                 }
                 android.util.Log.e("MathPageScreen", "returnFromMathPage failed noteId=$noteId", t)
-                mathDraftState.saveErrorMessage = "数学页面保存失败，请重试"
+                mathDraftState.saveErrorMessage = mathSaveFailedMessage
             } finally {
                 mathDraftState.returnInFlight = false
             }
@@ -865,7 +869,7 @@ internal fun MathPageScreen(
         selectedWidgetIndex = workspaceWidgets.lastIndex.takeIf { workspaceWidgets.isNotEmpty() }
         mathWidgetsLoaded = !mathWidgetsLoadFailed
         if (mathWidgetsLoadFailed) {
-            mathDraftState.saveErrorMessage = "加载失败"
+            mathDraftState.saveErrorMessage = mathLoadFailedMessage
         }
         refreshOverlay()
     }
@@ -1338,7 +1342,7 @@ internal fun MathPageScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "返回",
+                            contentDescription = stringResource(R.string.math_back),
                             tint = ComposeColor.White
                         )
                     }
@@ -1346,11 +1350,11 @@ internal fun MathPageScreen(
                         Text(message, color = ComposeColor(0xFFFFB4AB))
                     }
 
-                    mathToolbarAction("新页", Icons.Default.Add) { openMathEditor(MathEditorOperation.NEW_PAGE) }
-                    mathToolbarAction("点", Icons.Default.FiberManualRecord) { openMathEditor(MathEditorOperation.POINT) }
-                    mathToolbarAction("线段", Icons.Default.HorizontalRule) { openMathEditor(MathEditorOperation.LINE) }
-                    mathToolbarAction("圆", Icons.Default.Circle) { openMathEditor(MathEditorOperation.CIRCLE) }
-                    mathToolbarAction("函数", Icons.Default.Functions) { openMathEditor(MathEditorOperation.FUNCTION) }
+                    mathToolbarAction(stringResource(R.string.math_toolbar_new_page), Icons.Default.Add) { openMathEditor(MathEditorOperation.NEW_PAGE) }
+                    mathToolbarAction(stringResource(R.string.math_toolbar_point), Icons.Default.FiberManualRecord) { openMathEditor(MathEditorOperation.POINT) }
+                    mathToolbarAction(stringResource(R.string.math_toolbar_line), Icons.Default.HorizontalRule) { openMathEditor(MathEditorOperation.LINE) }
+                    mathToolbarAction(stringResource(R.string.math_toolbar_circle), Icons.Default.Circle) { openMathEditor(MathEditorOperation.CIRCLE) }
+                    mathToolbarAction(stringResource(R.string.math_toolbar_function), Icons.Default.Functions) { openMathEditor(MathEditorOperation.FUNCTION) }
                     FilledTonalButton(
                         onClick = {
                             if (!mathDraftState.returnInFlight) {
@@ -1365,8 +1369,8 @@ internal fun MathPageScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier.heightIn(min = 44.dp),
                     ) {
-                        Icon(imageVector = Icons.Default.ZoomIn, contentDescription = "嵌入", modifier = Modifier.padding(end = 8.dp))
-                        Text("嵌入")
+                        Icon(imageVector = Icons.Default.ZoomIn, contentDescription = stringResource(R.string.math_toolbar_embed), modifier = Modifier.padding(end = 8.dp))
+                        Text(stringResource(R.string.math_toolbar_embed))
                     }
                     Box {
                         FilledTonalButton(
@@ -1374,8 +1378,8 @@ internal fun MathPageScreen(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier.heightIn(min = 44.dp)
                         ) {
-                            Icon(imageVector = Icons.Default.GridOn, contentDescription = "坐标轴", modifier = Modifier.padding(end = 8.dp))
-                            Text("坐标轴")
+                            Icon(imageVector = Icons.Default.GridOn, contentDescription = stringResource(R.string.math_toolbar_axes), modifier = Modifier.padding(end = 8.dp))
+                            Text(stringResource(R.string.math_toolbar_axes))
                         }
                         DropdownMenu(
                             expanded = axisMenuExpanded,
@@ -1392,10 +1396,10 @@ internal fun MathPageScreen(
                             }
                         }
                     }
-                    mathToolbarAction("变换", Icons.Default.Transform) {
+                    mathToolbarAction(stringResource(R.string.math_toolbar_transform), Icons.Default.Transform) {
                         openMathEditor(MathEditorOperation.ROTATE)
                     }
-                    mathToolbarAction("清空", Icons.Default.DeleteSweep) {
+                    mathToolbarAction(stringResource(R.string.math_toolbar_clear), Icons.Default.DeleteSweep) {
                         if (!mathDraftState.returnInFlight) {
                             mathWidgets.clear()
                             selectedWidgetIndex = null
@@ -1557,13 +1561,13 @@ internal fun MathPageScreen(
                                 },
                                 enabled = currentEmbedSelectionRect() != null && returnTarget != null,
                             ) {
-                                Text("确认")
+                                Text(stringResource(R.string.math_confirm))
                             }
                             FilledTonalButton(onClick = { resetEmbedSelectionState(keepMode = true) }) {
-                                Text("重选")
+                                Text(stringResource(R.string.math_reselect))
                             }
                             FilledTonalButton(onClick = { resetEmbedSelectionState() }) {
-                                Text("取消")
+                                Text(stringResource(R.string.math_cancel))
                             }
                         }
                     }

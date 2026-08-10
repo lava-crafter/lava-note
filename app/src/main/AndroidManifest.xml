@@ -5,7 +5,7 @@
     <application
         android:name="com.lavacrafter.notes.LavaNoteApplication"
         android:allowBackup="true"
-        android:label="Lava Note"
+        android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.LavaNote"
         android:hardwareAccelerated="true">
