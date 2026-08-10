@@ -11,12 +11,19 @@ class StrokeManagerPostStrokeCorrectionTest {
     private val pen = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f)
 
     @Test
-    fun allLegacyPenModesUseThePublicPressurePenFamily() {
-        PenMode.entries.forEach { penMode ->
+    fun handwritingPenModesUseThePublicPressurePenFamily() {
+        PenMode.entries.filterNot { it == PenMode.SHARP_SHAPE }.forEach { penMode ->
             val brush = pen.copy(penMode = penMode)
 
             assertEquals(InkBrushFamilyKind.PRESSURE_PEN, inkBrushFamilyKind(brush))
         }
+    }
+
+    @Test
+    fun recognizedShapesUseDedicatedSharpTipFamily() {
+        val brush = pen.copy(penMode = PenMode.SHARP_SHAPE)
+
+        assertEquals(InkBrushFamilyKind.SHARP_SHAPE, inkBrushFamilyKind(brush))
     }
 
     @Test

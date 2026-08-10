@@ -13,14 +13,17 @@ import com.lavacrafter.notes.canvas.history.HistoryRedrawScheduler
 import com.lavacrafter.notes.canvas.stroke.CanvasStrokeController
 import com.lavacrafter.notes.canvas.tools.ShapeStrokeController
 import com.lavacrafter.notes.ink.InkInputBackend
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.RenderedStrokeConfirmation
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.shape.ShapeToolMode
+import com.lavacrafter.notes.shape.ShapeDebugRecorder
 import kotlinx.coroutines.CoroutineScope
 
 @Stable
@@ -35,8 +38,8 @@ internal class CanvasStrokeSession(
     val touchNavigationController: TouchNavigationController,
     noteId: Long,
     state: CanvasUiState,
-    drawingData: DrawingData,
-    historyController: CanvasHistoryController,
+    private val drawingData: DrawingData,
+    private val historyController: CanvasHistoryController,
     val historyRedrawScheduler: HistoryRedrawScheduler,
     currentBrushProvider: () -> Brush,
     eraserSizeProvider: () -> Float,
@@ -44,8 +47,8 @@ internal class CanvasStrokeSession(
     private val currentBranchIdProvider: () -> String,
     currentSceneGenerationProvider: () -> Long,
     currentViewportGenerationProvider: () -> Long,
-    onCommittedContentChanged: () -> Unit,
-    persistStrokeAdded: (String, Stroke) -> Unit,
+    private val onCommittedContentChanged: () -> Unit,
+    private val persistStrokeAdded: (String, Stroke) -> Unit,
     persistRemovedStrokeIds: (String, List<Int>) -> Unit,
     onRealtimeInputStarted: () -> Unit,
     onRealtimeInputEnded: () -> Unit,
@@ -53,6 +56,7 @@ internal class CanvasStrokeSession(
     noteContentFileStoreProvider: () -> NoteContentFileStore?,
     pageLayoutProvider: () -> PageLayout?,
     selectedShapeModeProvider: () -> ShapeToolMode,
+    regularShapeEnabledProvider: () -> Boolean,
     onRefreshInProgressOverlayVisibility: () -> Unit,
     strokePredictionEnabledProvider: () -> Boolean,
     viewportProvider: () -> com.lavacrafter.notes.model.CanvasViewportTransform,
@@ -103,8 +107,11 @@ internal class CanvasStrokeSession(
         historyRedrawScheduler = historyRedrawScheduler,
         shapeRecognitionScope = shapeRecognitionScope,
         selectedShapeModeProvider = selectedShapeModeProvider,
+        regularShapeEnabledProvider = regularShapeEnabledProvider,
         noteContentFileStoreProvider = noteContentFileStoreProvider,
         commitFinishedStroke = { stroke, branchId -> commitFinishedStroke(stroke, branchId) },
+        commitFinishedStrokes = { strokes, branchId -> commitFinishedStrokes(strokes, branchId) },
+        discardSupersededSourceStrokes = strokeController::discardSupersededShapeSourceStrokes,
     )
 
     val strokeInputController: CanvasStrokeInputController = CanvasStrokeInputController(
@@ -173,12 +180,35 @@ internal class CanvasStrokeSession(
         strokeController.commitFinishedStroke(stroke, branchId)
     }
 
+    private fun commitFinishedStrokes(strokes: List<Stroke>, branchId: String) {
+        if (strokes.isEmpty()) return
+        check(currentBranchIdProvider() == branchId) { "Refusing to commit shape strokes to inactive branch $branchId" }
+        synchronized(drawingData.lock) {
+            drawingData.strokes.addAll(strokes)
+            val actions = strokes.map(HistoryAction::AddStroke)
+            historyController.addUndoAction(if (actions.size == 1) actions.single() else HistoryAction.Composite(actions))
+            historyController.clearRedo()
+        }
+        val invalidation = HistoryInvalidationScope.strokesAdded(strokes)
+        historyRedrawScheduler.recordInvalidation(invalidation)
+        onCommittedContentChanged()
+        historyRedrawScheduler.requestRedrawAfterInputIdle(
+            reason = "shape-strokes-committed",
+            invalidationScope = HistoryInvalidationScope.None,
+        )
+        strokes.forEach { persistStrokeAdded(branchId, it) }
+    }
+
     fun flushPendingShapeStrokes(reason: String) {
         shapeStrokeController.flush(reason)
     }
 
     fun commitOrQueueFinishedStroke(stroke: Stroke, metadata: PendingInkStrokeMetadata) {
         if (stroke.brush.type == com.lavacrafter.notes.model.ToolType.SHAPES) {
+            ShapeDebugRecorder.log(
+                "input_routed_to_shape",
+                "strokeId=${stroke.id} branch=${metadata.branchId} page=${stroke.pageIndex} points=${stroke.points.size}",
+            )
             shapeStrokeController.queueStroke(stroke, metadata.branchId)
         } else {
             commitFinishedStroke(stroke, metadata.branchId)

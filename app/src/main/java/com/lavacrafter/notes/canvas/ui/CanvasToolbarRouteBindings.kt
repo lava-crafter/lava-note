@@ -32,6 +32,7 @@ internal class CanvasToolbarRouteBindings(
     var shapesModeEnabled by toolState::shapesModeEnabled
     var sidebarVisible by toolState::sidebarVisible
     var selectedShapeMode by toolState::selectedShapeMode
+    var regularShapeEnabled by toolState::regularShapeEnabled
 
     var selectedPenPresetId by brushState::selectedPenPresetId
     var selectedHighlighterPresetId by brushState::selectedHighlighterPresetId

@@ -37,13 +37,13 @@ import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Pentagon
 import androidx.compose.material.icons.filled.Rectangle
-import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -57,20 +57,21 @@ internal fun ShapeToolMode.label(): String {
     return when (this) {
         ShapeToolMode.AUTO -> "自动识别"
         ShapeToolMode.LINE -> "直线"
-        ShapeToolMode.ARROW -> "单向箭头"
-        ShapeToolMode.DOUBLE_ARROW -> "双向箭头"
-        ShapeToolMode.RECTANGLE -> "矩形"
-        ShapeToolMode.CIRCLE -> "圆/椭圆"
+        ShapeToolMode.ARROW -> "箭头"
+        ShapeToolMode.RECTANGLE -> "长方形"
+        ShapeToolMode.ELLIPSE -> "椭圆"
         ShapeToolMode.TRIANGLE -> "三角形"
-        ShapeToolMode.PENTAGON -> "正五边形"
-        ShapeToolMode.HEXAGON -> "正六边形"
+        ShapeToolMode.PENTAGON -> "五边形"
+        ShapeToolMode.HEXAGON -> "六边形"
     }
 }
 
 @Composable
 internal fun ShapeSettingsPanel(
     selectedMode: ShapeToolMode,
+    regularShapeEnabled: Boolean,
     onModeSelected: (ShapeToolMode) -> Unit,
+    onRegularShapeEnabledChange: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
     val configuration = LocalConfiguration.current
@@ -81,9 +82,8 @@ internal fun ShapeSettingsPanel(
             ShapeToolMode.AUTO to Icons.Default.AutoFixHigh,
             ShapeToolMode.LINE to Icons.Default.HorizontalRule,
             ShapeToolMode.ARROW to Icons.AutoMirrored.Filled.ArrowForward,
-            ShapeToolMode.DOUBLE_ARROW to Icons.Default.SyncAlt,
             ShapeToolMode.RECTANGLE to Icons.Default.Rectangle,
-            ShapeToolMode.CIRCLE to Icons.Default.Circle,
+            ShapeToolMode.ELLIPSE to Icons.Default.Circle,
             ShapeToolMode.TRIANGLE to Icons.Default.ChangeHistory,
             ShapeToolMode.PENTAGON to Icons.Default.Pentagon,
             ShapeToolMode.HEXAGON to Icons.Default.Hexagon,
@@ -102,8 +102,15 @@ internal fun ShapeSettingsPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("图形设置", style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = onClose) {
-                Text("完成")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("正型", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Switch(
+                    checked = regularShapeEnabled,
+                    onCheckedChange = onRegularShapeEnabledChange,
+                )
+                TextButton(onClick = onClose) {
+                    Text("完成")
+                }
             }
         }
         HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
@@ -128,5 +135,10 @@ internal fun ShapeSettingsPanel(
                 }
             }
         }
+        Text(
+            "正型仅影响长方形、椭圆和三角形；五边形、六边形始终输出为正多边形。",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

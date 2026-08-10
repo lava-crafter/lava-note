@@ -427,6 +427,7 @@ internal fun CanvasScreen(
 
     var selectedToolType by toolbarRouteBindings::selectedToolType
     var selectedShapeMode by toolbarRouteBindings::selectedShapeMode
+    var regularShapeEnabled by toolbarRouteBindings::regularShapeEnabled
     var brushSettingsLoaded by toolState::brushSettingsLoaded
 
     var initialViewportSet by routeViewportState::initialViewportSet
@@ -624,6 +625,7 @@ internal fun CanvasScreen(
         noteContentFileStore = noteContentFileStore,
         pageLayoutProvider = { session.viewportController.currentPageLayout() },
         selectedShapeMode = selectedShapeMode,
+        regularShapeEnabled = regularShapeEnabled,
         onRefreshInProgressOverlayVisibility = ::refreshInProgressOverlayVisibility,
         strokePredictionEnabledProvider = { latestStrokePredictionEnabled.value },
         viewportProvider = {
@@ -2208,7 +2210,14 @@ internal fun CanvasScreen(
             val mathActions = rememberCanvasMathActions(
                 onNavigateToMathPage = { openMathWorkspaceFromCanvas() },
                 onOpenMathEditor = ::openMathEditor,
-                onSelectedShapeModeChange = { selectedShapeMode = it },
+                onSelectedShapeModeChange = {
+                    com.lavacrafter.notes.shape.ShapeDebugRecorder.log("mode_changed", "mode=$it")
+                    selectedShapeMode = it
+                },
+                onRegularShapeEnabledChange = {
+                    com.lavacrafter.notes.shape.ShapeDebugRecorder.log("regular_changed", "enabled=$it mode=$selectedShapeMode")
+                    regularShapeEnabled = it
+                },
                 onFlushPendingShapeStrokesForModeChange = { strokeSession.flushPendingShapeStrokes("shape-mode-changed") },
                 onDismissMathEditor = {
                     mathController.onMathEditorDismissed()

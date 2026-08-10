@@ -37,6 +37,7 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
+import com.lavacrafter.notes.shape.ShapeDebugRecorder
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
 
@@ -94,6 +95,7 @@ internal fun rememberCanvasToolChangeActions(
     return remember(strokeSession, selectionUiController, setShapesModeEnabled, resetLassoState, resetLassoInputState) {
         CanvasToolChangeActions(
             onToolChanged = { selectedToolType ->
+                ShapeDebugRecorder.log("tool_changed", "tool=$selectedToolType")
                 strokeSession.resetInputRoutingState()
                 if (selectedToolType != ToolType.SHAPES) {
                     strokeSession.flushPendingShapeStrokes("tool-changed")
@@ -279,6 +281,7 @@ internal data class CanvasMathActions(
     val onNavigateToMathPage: () -> Unit,
     val onOpenMathEditor: (com.lavacrafter.notes.math.MathEditorOperation) -> Unit,
     val onSelectedShapeModeChange: (ShapeToolMode) -> Unit,
+    val onRegularShapeEnabledChange: (Boolean) -> Unit,
     val onFlushPendingShapeStrokesForModeChange: () -> Unit,
     val onDismissMathEditor: () -> Unit,
     val onMathEditorRequestChange: (MathEditorRequest) -> Unit,
@@ -448,6 +451,7 @@ internal fun rememberCanvasMathActions(
     onNavigateToMathPage: () -> Unit,
     onOpenMathEditor: (com.lavacrafter.notes.math.MathEditorOperation) -> Unit,
     onSelectedShapeModeChange: (ShapeToolMode) -> Unit,
+    onRegularShapeEnabledChange: (Boolean) -> Unit,
     onFlushPendingShapeStrokesForModeChange: () -> Unit,
     onDismissMathEditor: () -> Unit,
     onMathEditorRequestChange: (MathEditorRequest) -> Unit,
@@ -458,6 +462,7 @@ internal fun rememberCanvasMathActions(
         onNavigateToMathPage = onNavigateToMathPage,
         onOpenMathEditor = onOpenMathEditor,
         onSelectedShapeModeChange = onSelectedShapeModeChange,
+        onRegularShapeEnabledChange = onRegularShapeEnabledChange,
         onFlushPendingShapeStrokesForModeChange = onFlushPendingShapeStrokesForModeChange,
         onDismissMathEditor = onDismissMathEditor,
         onMathEditorRequestChange = onMathEditorRequestChange,
