@@ -1817,14 +1817,9 @@ internal class PdfRenderCoordinator private constructor(
                 pageIndex = request.identity.pageIndex,
                 widthPx = request.widthPx,
                 heightPx = request.heightPx,
-                highQuality = request.quality.usesHighQualityRaster,
                 renderScale = request.actualScaleBucket,
                 offsetX = request.offsetX,
                 offsetY = request.offsetY,
-                pageLocalLeft = request.pageLocalLeft,
-                pageLocalTop = request.pageLocalTop,
-                nativeWidthPoints = request.nativeWidthPoints,
-                nativeHeightPoints = request.nativeHeightPoints,
                 isCanceled = { renderJob?.isActive != true || !isCurrent(versionedKey, version) },
             )
             val backendResult = PdfBackendRenderResultPolicy.discardIfStale(

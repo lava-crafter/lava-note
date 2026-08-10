@@ -87,10 +87,7 @@ internal class PdfOverviewDiskCache private constructor(context: Context) {
                             pageIndex = pageIndex,
                             widthPx = ceil(size.width * scale).toInt().coerceAtLeast(1),
                             heightPx = ceil(size.height * scale).toInt().coerceAtLeast(1),
-                            highQuality = false,
                             renderScale = scale,
-                            nativeWidthPoints = size.width.toInt(),
-                            nativeHeightPoints = size.height.toInt(),
                         )
                         val bitmap = (renderResult as? PdfBackendRenderResult.Success)?.bitmap ?: return@forEach
                         try {

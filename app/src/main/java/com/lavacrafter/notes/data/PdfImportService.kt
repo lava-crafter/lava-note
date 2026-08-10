@@ -26,8 +26,7 @@ internal class PdfiumSourceInspector(context: Context) : PdfSourceInspector {
         val handle = backend.openDocument(file) ?: return null
         return try {
             if (handle.pageCount <= 0) return null
-            (0 until handle.pageCount).map { pageIndex ->
-                val size = backend.getPageDimensions(handle, pageIndex) ?: return null
+            backend.getPageDimensions(handle, (0 until handle.pageCount).toList())?.map { size ->
                 val width = size.width.toFloat()
                 val height = size.height.toFloat()
                 if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return null
