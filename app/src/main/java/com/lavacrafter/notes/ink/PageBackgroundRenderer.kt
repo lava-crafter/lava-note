@@ -161,6 +161,7 @@ class PageBackgroundRenderer(context: Context) {
     private val lastPdfDrawOutcomeSignatureByPage = LinkedHashMap<String, String>()
     private val pdfDrawPerformanceTrackersByPage = LinkedHashMap<String, PdfDrawPerformanceTracker>()
     private val lastPdfTileScheduleSignatureByKey = LinkedHashMap<String, String>()
+    private val lastPdfDemandPlanSignatureByPage = LinkedHashMap<String, String>()
     private var lastPdfScheduleSignature: String? = null
     private val pdfDisplayLeaseManager = PdfDisplayLeaseManager()
     private val pdfPresentedHighQualityRegistry = PdfPresentedHighQualityRegistry()
@@ -173,6 +174,7 @@ class PageBackgroundRenderer(context: Context) {
         lastPdfDrawOutcomeSignatureByPage.clear()
         pdfDrawPerformanceTrackersByPage.clear()
         lastPdfTileScheduleSignatureByKey.clear()
+        lastPdfDemandPlanSignatureByPage.clear()
         lastPdfScheduleSignature = null
         pdfDisplayLeaseManager.clear()
         pdfPresentedHighQualityRegistry.clear()
@@ -2025,9 +2027,62 @@ class PageBackgroundRenderer(context: Context) {
         val timingWindow = timingSummary?.let { summary ->
             " timingSamples=${summary.sampleCount} timingP50Ms=${summary.p50Ms} timingP95Ms=${summary.p95Ms} timingMaxMs=${summary.maxMs} timingOver16Ms=${summary.over16MsCount} timingOver32Ms=${summary.over32MsCount}"
         }.orEmpty()
+        logPdfDemandIfNeeded(
+            noteId = noteId,
+            sourcePath = sourcePath,
+            sourcePageIndex = sourcePageIndex,
+            demandRevision = viewportGeneration,
+            visibleTileCount = highRequestCount,
+            cachedVisibleTileCount = highQualityCacheHits,
+            missingVisibleTileCount = missingHighQualityTiles,
+            guardTileCount = nearHighCoverageCandidates,
+            targetScale = targetScale,
+            effectiveScale = effectiveScale,
+            tileSizePx = tileSizePx,
+        )
         Log.d(
             TAG,
-            "pdfDrawResult noteId=$noteId page=$sourcePageIndex viewportGeneration=$viewportGeneration historyFrameId=$historyFrameId targetScale=$targetScale effectiveScale=$effectiveScale tileSizePx=$tileSizePx coverageSnapshotReads=$coverageSnapshotReads coverageSnapshotCount=$coverageSnapshotCount highCoverageCandidates=$highCoverageCandidates nearHighCoverageCandidates=$nearHighCoverageCandidates drawDurationMs=$drawDurationMs outcome=$outcome fallbackSource=${fallbackSource.logValue} highCacheHits=$highQualityCacheHits missingHighTiles=$missingHighQualityTiles lowRequests=$lowRequestCount mediumRequests=$mediumRequestCount highRequests=$highRequestCount highSkipReason=$highQualitySkipReason catchUpReason=$catchUpReason cacheMissDeferred=$cacheMissDeferred$timingWindow",
+            "pdfDrawResult noteId=$noteId page=$sourcePageIndex viewportGeneration=$viewportGeneration historyFrameId=$historyFrameId targetScale=$targetScale effectiveScale=$effectiveScale tileSizePx=$tileSizePx visibleTileCount=$highRequestCount cachedVisibleTileCount=$highQualityCacheHits missingVisibleTileCount=$missingHighQualityTiles guardTileCount=$nearHighCoverageCandidates baseDrawCount=${if (fallbackSource != PdfFallbackSource.NONE) 1 else 0} highTileDrawCount=$highQualityCacheHits coverageSnapshotReads=$coverageSnapshotReads coverageSnapshotCount=$coverageSnapshotCount highCoverageCandidates=$highCoverageCandidates nearHighCoverageCandidates=$nearHighCoverageCandidates drawDurationMs=$drawDurationMs outcome=$outcome fallbackSource=${fallbackSource.logValue} highCacheHits=$highQualityCacheHits missingHighTiles=$missingHighQualityTiles lowRequests=$lowRequestCount mediumRequests=$mediumRequestCount highRequests=$highRequestCount highSkipReason=$highQualitySkipReason catchUpReason=$catchUpReason cacheMissDeferred=$cacheMissDeferred$timingWindow",
+        )
+    }
+
+    private fun logPdfDemandIfNeeded(
+        noteId: Long,
+        sourcePath: String,
+        sourcePageIndex: Int,
+        demandRevision: Long,
+        visibleTileCount: Int,
+        cachedVisibleTileCount: Int,
+        missingVisibleTileCount: Int,
+        guardTileCount: Int,
+        targetScale: Float,
+        effectiveScale: Float,
+        tileSizePx: Int,
+    ) {
+        val demandKey = "$noteId|$sourcePath|$sourcePageIndex"
+        val planSignature = listOf(
+            demandRevision,
+            visibleTileCount,
+            guardTileCount,
+            targetScale,
+            effectiveScale,
+            tileSizePx,
+        ).joinToString("|")
+        val observedUptimeMs = SystemClock.elapsedRealtime()
+        if (lastPdfDemandPlanSignatureByPage[demandKey] != planSignature) {
+            lastPdfDemandPlanSignatureByPage[demandKey] = planSignature
+            Log.d(
+                TAG,
+                "pdfDemand phase=plan demandRevision=$demandRevision demandPublishedUptimeMs=$observedUptimeMs " +
+                    "visibleTileCount=$visibleTileCount guardTileCount=$guardTileCount targetScale=$targetScale " +
+                    "effectiveScale=$effectiveScale tileSizePx=$tileSizePx",
+            )
+        }
+        Log.d(
+            TAG,
+            "pdfDemand phase=progress demandRevision=$demandRevision observedUptimeMs=$observedUptimeMs " +
+                "visibleTileCount=$visibleTileCount cachedVisibleTileCount=$cachedVisibleTileCount " +
+                "missingVisibleTileCount=$missingVisibleTileCount guardTileCount=$guardTileCount",
         )
     }
 

@@ -10,6 +10,7 @@ import java.io.File
 object DebugTestDiagnostics {
     private const val LOG_TAG = "LavaTest"
     private const val FILE_NAME = "events.jsonl"
+    private const val PDF_PERFORMANCE_FILE_NAME = "pdf-performance.jsonl"
 
     @Synchronized
     fun record(
@@ -33,9 +34,35 @@ object DebugTestDiagnostics {
         eventFile(context).appendText(line + "\n")
     }
 
+    @Synchronized
+    fun recordPdfPerformance(
+        context: Context,
+        runId: String,
+        testId: String,
+        event: String,
+        values: Map<String, Any?> = emptyMap(),
+    ) {
+        val payload = JSONObject()
+            .put("runId", runId)
+            .put("testId", testId)
+            .put("step", "pdf-tile-raster-benchmark")
+            .put("event", event)
+            .put("elapsedRealtimeMs", SystemClock.elapsedRealtime())
+            .put("wallTimeUtcMillis", System.currentTimeMillis())
+        values.forEach { (key, value) -> payload.put(key, JSONObject.wrap(value)) }
+        val line = payload.toString()
+        Log.i(LOG_TAG, line)
+        pdfPerformanceEventFile(context).appendText(line + "\n")
+    }
+
     fun eventFile(context: Context): File = File(
         File(context.filesDir, "test-artifacts").apply { mkdirs() },
         FILE_NAME,
+    )
+
+    fun pdfPerformanceEventFile(context: Context): File = File(
+        File(context.filesDir, "test-artifacts").apply { mkdirs() },
+        PDF_PERFORMANCE_FILE_NAME,
     )
 
     fun reset(context: Context) {

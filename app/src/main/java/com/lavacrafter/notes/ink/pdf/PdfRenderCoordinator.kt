@@ -407,6 +407,42 @@ internal class PdfRenderCoordinator private constructor(
         if (logLine != null) Log.d(TAG, logLine)
     }
 
+    private fun debugPdfRasterEvent(
+        request: PdfRenderRequest,
+        outcome: String,
+        durationMs: Long,
+        bytes: Long,
+        nativeCall: Boolean,
+        canceledBeforeStart: Boolean = false,
+    ) {
+        if (!BuildConfig.DEBUG || !Log.isLoggable(TAG, Log.DEBUG)) return
+        Log.d(
+            TAG,
+            "pdfRasterEvent noteId=${request.identity.noteId} page=${request.identity.pageIndex} " +
+                "quality=${request.quality} outcome=$outcome durationMs=${durationMs.coerceAtLeast(0L)} " +
+                "bytes=${bytes.coerceAtLeast(0L)} nativeCall=$nativeCall " +
+                "canceledBeforeStart=$canceledBeforeStart",
+        )
+    }
+
+    private fun debugPdfCacheEvent(
+        noteId: Long,
+        quality: PdfRenderQuality,
+        event: String,
+        bytes: Long = 0L,
+        evicted: Boolean = false,
+        protectedEvictionAttempt: Boolean = false,
+    ) {
+        if (!BuildConfig.DEBUG || !Log.isLoggable(TAG, Log.DEBUG)) return
+        val counters = cacheCounters.getValue(quality)
+        Log.d(
+            TAG,
+            "pdfCacheEvent noteId=$noteId quality=$quality event=$event bytes=${bytes.coerceAtLeast(0L)} " +
+                "entries=${counters.entries.get().coerceAtLeast(0L)} cacheBytes=${counters.bytes.get().coerceAtLeast(0L)} " +
+                "evicted=$evicted protectedEvictionAttempt=$protectedEvictionAttempt",
+        )
+    }
+
     private fun debugDecisionLog(message: () -> String) {
         if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(TAG, message())
@@ -900,17 +936,21 @@ internal class PdfRenderCoordinator private constructor(
         if (exactSnapshot != null) {
             visibleHighQualityRejections.remove(exactKey)
             snapshotCacheHitCounter.incrementAndGet()
+            debugPdfCacheEvent(normalizedRequest.identity.noteId, normalizedRequest.quality, "hit")
             return PdfSnapshotRequestResult(PdfSnapshotRequestStatus.CACHE_HIT, exactSnapshot)
         }
         reusableLowWholePageSnapshot(normalizedRequest)?.let { snapshot ->
             visibleHighQualityRejections.remove(exactKey)
             snapshotCacheHitCounter.incrementAndGet()
+            debugPdfCacheEvent(normalizedRequest.identity.noteId, normalizedRequest.quality, "hit")
             return PdfSnapshotRequestResult(PdfSnapshotRequestStatus.CACHE_HIT, snapshot)
         }
+        debugPdfCacheEvent(normalizedRequest.identity.noteId, normalizedRequest.quality, "miss")
         val scheduled = schedule(normalizedRequest, cacheMissKnown = true)
         if (scheduled.status == PdfSnapshotRequestStatus.CACHE_HIT) {
             visibleHighQualityRejections.remove(exactKey)
             snapshotCacheHitCounter.incrementAndGet()
+            debugPdfCacheEvent(normalizedRequest.identity.noteId, normalizedRequest.quality, "hit")
         }
         val failureAt = failureCooldowns[exactKey]
         val result = PdfSnapshotRequestResult(
@@ -1805,9 +1845,25 @@ internal class PdfRenderCoordinator private constructor(
         return renderSemaphore.withPermit {
             withContext(Dispatchers.IO) {
             if (!isCurrent(versionedKey, version)) {
+                debugPdfRasterEvent(
+                    request = request,
+                    outcome = "canceled",
+                    durationMs = 0L,
+                    bytes = 0L,
+                    nativeCall = false,
+                    canceledBeforeStart = true,
+                )
                 return@withContext PdfRenderTaskResult.StaleOrCanceled
             }
             if (!currentCoroutineContext().isActive) {
+                debugPdfRasterEvent(
+                    request = request,
+                    outcome = "canceled",
+                    durationMs = 0L,
+                    bytes = 0L,
+                    nativeCall = false,
+                    canceledBeforeStart = true,
+                )
                 return@withContext PdfRenderTaskResult.StaleOrCanceled
             }
             val renderStartMs = SystemClock.elapsedRealtime()
@@ -1831,6 +1887,21 @@ internal class PdfRenderCoordinator private constructor(
                 if (previous == null) renderDurationMs.toDouble() else previous * 0.8 + renderDurationMs * 0.2
             }
             val renderedBytes = (backendResult as? PdfBackendRenderResult.Success)?.bitmap?.byteCount ?: 0
+            val rasterOutcome = when (backendResult) {
+                is PdfBackendRenderResult.Success -> "completed"
+                PdfBackendRenderResult.StaleOrCanceled -> "canceled"
+                PdfBackendRenderResult.InvalidSourceOrPage,
+                PdfBackendRenderResult.OutOfMemory,
+                is PdfBackendRenderResult.RenderError,
+                -> "failed"
+            }
+            debugPdfRasterEvent(
+                request = request,
+                outcome = rasterOutcome,
+                durationMs = renderDurationMs,
+                bytes = renderedBytes.toLong(),
+                nativeCall = true,
+            )
             debugRenderBatchEvent(
                 noteId = request.identity.noteId,
                 quality = request.quality,
@@ -2018,6 +2089,12 @@ internal class PdfRenderCoordinator private constructor(
         trimCacheByDistance(snapshot.cacheKey.quality, cache, cache.maxSize())
         snapshotRevisionCounter.incrementAndGet()
         recordVisibleHighQualityAdmission(request)
+        debugPdfCacheEvent(
+            noteId = snapshot.cacheKey.identity.noteId,
+            quality = snapshot.cacheKey.quality,
+            event = "put",
+            bytes = snapshot.bitmap.byteCount.toLong(),
+        )
         return PdfCacheAdmissionResult.ADMITTED
     }
 
@@ -2416,6 +2493,12 @@ internal class PdfRenderCoordinator private constructor(
             }
             PdfRenderRetryDirective.RecomputeWorkingSetNow -> {
                 protectedBudgetCounter.incrementAndGet()
+                debugPdfCacheEvent(
+                    noteId = request.identity.noteId,
+                    quality = request.quality,
+                    event = "protectedEvictionAttempt",
+                    protectedEvictionAttempt = true,
+                )
                 failureCooldowns.remove(key)
                 if (!scheduleSmallerVisibleRetries(request, generation)) {
                     scheduleDelayedRetry(request, generation, PdfRenderRetryPolicy.backoffDelayMs(attempt), reason)
@@ -2660,6 +2743,13 @@ internal class PdfRenderCoordinator private constructor(
                 if (oldValue !== newValue) {
                     bitmapRecycleGuard.retire(oldValue.bitmap)
                 }
+                debugPdfCacheEvent(
+                    noteId = key.identity.noteId,
+                    quality = quality,
+                    event = "eviction",
+                    bytes = oldValue.bitmap.byteCount.toLong(),
+                    evicted = evicted,
+                )
             }
         }
     }
