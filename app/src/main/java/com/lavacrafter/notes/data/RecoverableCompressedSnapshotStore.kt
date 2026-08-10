@@ -10,6 +10,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.SyncFailedException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -32,6 +33,15 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
         serializer: KSerializer<T>,
         versionOf: ((T) -> Int?)? = null,
         supportedVersions: Set<Int> = emptySet(),
+    ): SnapshotReadResult<T> = synchronized(lockFor(target)) {
+        readUnlocked(target, serializer, versionOf, supportedVersions)
+    }
+
+    private fun <T> readUnlocked(
+        target: File,
+        serializer: KSerializer<T>,
+        versionOf: ((T) -> Int?)?,
+        supportedVersions: Set<Int>,
     ): SnapshotReadResult<T> {
         val pendingNew = File("${target.path}.new")
         if (pendingNew.isFile) {
@@ -61,7 +71,11 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
         return primary
     }
 
-    fun <T> write(target: File, serializer: KSerializer<T>, value: T) {
+    fun <T> write(target: File, serializer: KSerializer<T>, value: T) = synchronized(lockFor(target)) {
+        writeUnlocked(target, serializer, value)
+    }
+
+    private fun <T> writeUnlocked(target: File, serializer: KSerializer<T>, value: T) {
         target.parentFile?.mkdirs() ?: throw IOException("Snapshot file missing parent: $target")
         val atomicFile = AtomicFile(target)
         var output: FileOutputStream? = null
@@ -83,6 +97,15 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
             output?.let(atomicFile::failWrite)
             throw t
         }
+    }
+
+    private fun lockFor(target: File): Any = pathLocks.computeIfAbsent(target.absolutePath) { Any() }
+
+    private companion object {
+        // AtomicFile's .new is an active writer while the file is being replaced. All
+        // snapshot store instances in the app/test process must coordinate before a reader
+        // attempts recovery, otherwise it can steal the writer's .new file.
+        val pathLocks = ConcurrentHashMap<String, Any>()
     }
 
     private fun <T> decode(

@@ -1056,9 +1056,6 @@ internal fun CanvasScreen(
     )
 
     val pageLayout = viewportController.currentPageLayout()
-    LaunchedEffect(viewportScale, offsetX, offsetY, pageLayout?.renderSignature, activeBranchId) {
-        pasteMenuState = null
-    }
     val canvasDimensions = pageLayout?.let {
         android.util.Size(it.documentWidthPx.roundToInt(), it.documentHeightPx.roundToInt())
     } ?: if (savedCanvasWidth != null && savedCanvasHeight != null) {
@@ -1154,8 +1151,8 @@ internal fun CanvasScreen(
                 viewportHeightPx = maxHeight,
             )
             readingViewports[spec.pageId] = viewport
-            onReadingViewportChanged(viewport)
             readingPageIndex = spec.index
+            onReadingViewportChanged(viewport)
             canvasUiState.updateViewport(
                 PreciseViewportPosition(
                     scale = viewport.scale,
@@ -1454,7 +1451,10 @@ internal fun CanvasScreen(
             onRealtimeInkInputActivity = ::markRealtimeInputActive,
         )
 
-        val canvasLongPressDetector = remember(context, noteId, pageLayout, viewportTransform) {
+        val latestLongPressPageLayout = rememberUpdatedState(pageLayout)
+        val latestLongPressViewportTransform = rememberUpdatedState(viewportTransform)
+        val latestLongPressPasteCandidate = rememberUpdatedState(currentPasteCandidate())
+        val canvasLongPressDetector = remember(context, noteId) {
             GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
                 override fun onDown(e: MotionEvent): Boolean =
                     e.pointerCount == 1 && e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
@@ -1463,9 +1463,10 @@ internal fun CanvasScreen(
                     if (e.pointerCount != 1 || e.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER) return
                     if (selectionController.mode == SelectionMode.TRANSFORMING) return
                     if (selectionController.hasSelection()) return
-                    val layout = pageLayout ?: return
-                    val documentPoint = viewportTransform.screenToDocument(Offset(e.x, e.y))
-                    val pageSpec = layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y) ?: return
+                    val layout = latestLongPressPageLayout.value ?: return
+                    val documentPoint = latestLongPressViewportTransform.value.screenToDocument(Offset(e.x, e.y))
+                    val pageSpec = layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y)
+                    pageSpec ?: return
                     val pageRect = layout.pageRect(pageSpec)
                     if (selectionController.mode == SelectionMode.LASSOING) {
                         selectionUiController.clearSelectionUi()
@@ -1481,7 +1482,7 @@ internal fun CanvasScreen(
                         pageHeightPx = pageSpec.heightPx,
                         centerXOnPage = documentPoint.x - pageRect.left,
                         centerYOnPage = documentPoint.y - pageRect.top,
-                        candidate = currentPasteCandidate(),
+                        candidate = latestLongPressPasteCandidate.value,
                     )
                 }
             })
@@ -2165,31 +2166,41 @@ internal fun CanvasScreen(
                             color = ComposeColor(0xDD303030),
                             shape = MaterialTheme.shapes.large,
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Button(onClick = { setReadingMode(false) }, modifier = Modifier.automationTag(AutomationTags.readingExit)) {
-                                    Text(stringResource(R.string.canvas_reading_exit))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Button(onClick = { setReadingMode(false) }, modifier = Modifier.automationTag(AutomationTags.readingExit)) {
+                                        Text(stringResource(R.string.canvas_reading_exit))
+                                    }
+                                    Text(
+                                        stringResource(R.string.canvas_reading_page_indicator, readingPageIndex + 1, pageCount),
+                                        color = ComposeColor.White,
+                                        modifier = Modifier.automationTag(AutomationTags.readingPageIndicator),
+                                    )
+                                    FilledTonalButton(
+                                        onClick = { showReadingPage(readingPageIndex, forceFit = true) },
+                                        modifier = Modifier.automationTag(AutomationTags.readingFit),
+                                    ) { Text(stringResource(R.string.canvas_reading_fit_page)) }
                                 }
-                                Text(
-                                    stringResource(R.string.canvas_reading_page_indicator, readingPageIndex + 1, pageCount),
-                                    color = ComposeColor.White,
-                                    modifier = Modifier.automationTag(AutomationTags.readingPageIndicator),
-                                )
-                                FilledTonalButton(
-                                    onClick = { showReadingPage(readingPageIndex, forceFit = true) },
-                                    modifier = Modifier.automationTag(AutomationTags.readingFit),
-                                ) { Text(stringResource(R.string.canvas_reading_fit_page)) }
-                                Button(
-                                    onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
-                                    modifier = Modifier.automationTag(AutomationTags.readingPrevious),
-                                ) { Text(stringResource(R.string.canvas_reading_previous_page)) }
-                                Button(
-                                    onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
-                                    modifier = Modifier.automationTag(AutomationTags.readingNext),
-                                ) { Text(stringResource(R.string.canvas_reading_next_page)) }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Button(
+                                        onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
+                                        modifier = Modifier.automationTag(AutomationTags.readingPrevious),
+                                    ) { Text(stringResource(R.string.canvas_reading_previous_page)) }
+                                    Button(
+                                        onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
+                                        modifier = Modifier.automationTag(AutomationTags.readingNext),
+                                    ) { Text(stringResource(R.string.canvas_reading_next_page)) }
+                                }
                             }
                         }
                     }

@@ -7,17 +7,22 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
@@ -43,7 +48,7 @@ class MainActivityMathEmbedSelectionE2eTest {
         val initialScreenBounds = mathWidgetScreenBounds(original.id)
         val center = Offset(initialScreenBounds.centerX(), initialScreenBounds.centerY())
 
-        composeRule.onNodeWithContentDescription("Lasso").performClick()
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
         composeRule.waitForIdle()
         SystemClock.sleep(300L)
         injectPath(
@@ -58,9 +63,9 @@ class MainActivityMathEmbedSelectionE2eTest {
             ),
         )
         composeRule.waitUntil(15_000L) {
-            composeRule.onAllNodesWithText("复制").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText(text(R.string.canvas_copy)).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("打开源工作区").fetchSemanticsNode()
+        composeRule.onNodeWithText(text(R.string.canvas_open_source_workspace)).fetchSemanticsNode()
 
         val beforeFingerNavigation = fixture.mathWidgets(noteId).single()
         injectPath(
@@ -87,7 +92,7 @@ class MainActivityMathEmbedSelectionE2eTest {
             ),
         )
         composeRule.waitUntil(15_000L) {
-            composeRule.onAllNodesWithText("复制").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText(text(R.string.canvas_copy)).fetchSemanticsNodes().isNotEmpty()
         }
         val moveHandle = Offset(navigatedScreenBounds.centerX(), navigatedScreenBounds.centerY())
         injectPath(
@@ -112,24 +117,37 @@ class MainActivityMathEmbedSelectionE2eTest {
                 .getOrDefault(false)
         }
 
-        composeRule.onNodeWithText("复制").performClick()
+        composeRule.onNodeWithText(text(R.string.canvas_copy))
+            .assertIsDisplayed()
+            .assertHasClickAction()
+        composeRule.onNodeWithText(text(R.string.canvas_copy))
+            .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitUntil(15_000L) {
-            composeRule.onAllNodesWithText("粘贴").fetchSemanticsNodes().any { node ->
+            composeRule.onAllNodesWithText(text(R.string.canvas_paste)).fetchSemanticsNodes().any { node ->
                 !node.config.contains(SemanticsProperties.Disabled)
             }
         }
-        composeRule.onNodeWithText("粘贴").performClick()
+        val pasteText = text(R.string.canvas_paste)
+        val pasteNodes = composeRule.onAllNodesWithText(pasteText).fetchSemanticsNodes()
+        val enabledPasteIndex = pasteNodes.indexOfFirst { node ->
+            !node.config.contains(SemanticsProperties.Disabled)
+        }
+        check(enabledPasteIndex >= 0) { "Enabled Paste action was not found" }
+        composeRule.onAllNodesWithText(pasteText)[enabledPasteIndex]
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithText(pasteText)[enabledPasteIndex]
+            .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitUntil(15_000L) {
             runCatching { fixture.mathWidgets(noteId).size == 2 }.getOrDefault(false)
         }
         val pastedWidgets = fixture.mathWidgets(noteId)
         assertTrue(pastedWidgets.all { it.bounds.width() > 0f && it.bounds.height() > 0f })
         assertTrue(pastedWidgets.all { it.matchesCanvasNotePage(original.notePageId!!, 0) })
-        composeRule.onNodeWithText("打开源工作区").fetchSemanticsNode()
+        composeRule.onNodeWithText(text(R.string.canvas_open_source_workspace)).fetchSemanticsNode()
 
         // A successful mixed-element selection used to leave a separate full-screen
         // input target behind. Switch with the S Pen and verify the very next stroke.
-        val penButtonCenter = composeRule.onNodeWithContentDescription("Pen")
+        val penButtonCenter = composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_pen))
             .fetchSemanticsNode().boundsInRoot.center
             .let(::screenPoint)
         injectPath(
@@ -157,7 +175,7 @@ class MainActivityMathEmbedSelectionE2eTest {
         composeRule.onNodeWithTag("note-card:$noteId").performClick()
         composeRule.waitUntil(30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText("正在加载笔记...").fetchSemanticsNodes().isEmpty()
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
         }
     }
 
@@ -271,4 +289,6 @@ class MainActivityMathEmbedSelectionE2eTest {
         }
         return null
     }
+
+    private fun text(resourceId: Int): String = composeRule.activity.getString(resourceId)
 }

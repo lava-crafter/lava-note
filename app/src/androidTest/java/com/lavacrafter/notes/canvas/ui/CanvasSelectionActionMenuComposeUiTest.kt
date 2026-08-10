@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -47,7 +48,12 @@ class CanvasSelectionActionMenuComposeUiTest {
 
         val viewport = composeRule.onNodeWithTag("selection-menu-viewport")
             .fetchSemanticsNode().boundsInRoot
-        listOf("剪切", "复制", "粘贴", "删除").forEach { label ->
+        listOf(
+            R.string.canvas_cut,
+            R.string.canvas_copy,
+            R.string.canvas_paste,
+            R.string.canvas_delete,
+        ).map(composeRule.activity::getString).forEach { label ->
             composeRule.onNodeWithText(label).assertIsEnabled()
             val item = composeRule.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
             assertTrue("$label exceeds right edge: $item vs $viewport", item.right <= viewport.right)
@@ -55,7 +61,7 @@ class CanvasSelectionActionMenuComposeUiTest {
             assertTrue("$label exceeds left edge: $item vs $viewport", item.left >= viewport.left)
             assertTrue("$label exceeds top edge: $item vs $viewport", item.top >= viewport.top)
         }
-        composeRule.onNodeWithText("粘贴").performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_paste)).performClick()
         composeRule.runOnIdle { assertTrue(pasteClicks == 1) }
     }
 
@@ -74,7 +80,7 @@ class CanvasSelectionActionMenuComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText("粘贴").assertIsNotEnabled()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_paste)).assertIsNotEnabled()
     }
 
     @Test
@@ -89,7 +95,7 @@ class CanvasSelectionActionMenuComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText("粘贴").assertIsNotEnabled()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_paste)).assertIsNotEnabled()
     }
 
     @Test
@@ -114,8 +120,9 @@ class CanvasSelectionActionMenuComposeUiTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("粘贴").assertIsEnabled()
-        val bounds = composeRule.onNodeWithText("粘贴").fetchSemanticsNode().boundsInRoot
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_paste)).assertIsEnabled()
+        val bounds = composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_paste))
+            .fetchSemanticsNode().boundsInRoot
         val viewport = composeRule.onNodeWithTag("paste-menu-viewport").fetchSemanticsNode().boundsInRoot
         assertTrue("menu must be above anchor: $bounds", bounds.bottom < viewport.top + anchorY)
     }
