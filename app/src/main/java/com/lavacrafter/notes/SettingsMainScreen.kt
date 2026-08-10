@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -52,6 +53,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import com.lavacrafter.notes.data.PaperStyle
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasFormat
@@ -69,6 +72,7 @@ fun SettingsMainScreen(
     val backupUiState by backupViewModel.uiState.collectAsState()
     var showPaperDialog by remember { mutableStateOf(false) }
     var showColorPicker by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
     var canvasDropdownExpanded by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
@@ -120,6 +124,16 @@ fun SettingsMainScreen(
                         checked = uiState.isDarkMode,
                         onCheckedChange = viewModel::toggleDarkMode,
                     )
+                    SettingsClickableItem(
+                        stringResource(R.string.settings_language),
+                        stringResource(
+                            R.string.settings_current_value,
+                            stringResource(languageLabelResource(currentLanguageTag())),
+                        ),
+                        Icons.Default.Language,
+                    ) {
+                        showLanguageDialog = true
+                    }
                     val paperStyle = PaperStyle.fromStored(uiState.gridType)
                     SettingsClickableItem(
                         stringResource(R.string.settings_paper_style),
@@ -183,6 +197,68 @@ fun SettingsMainScreen(
             showColorPicker = false
         }
     }
+    if (showLanguageDialog) {
+        LanguageDialog(
+            currentLanguageTag = currentLanguageTag(),
+            onDismiss = { showLanguageDialog = false },
+            onSelect = { languageTag ->
+                showLanguageDialog = false
+                AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(languageTag))
+            },
+        )
+    }
+}
+
+private fun currentLanguageTag(): String {
+    val applicationTags = AppCompatDelegate.getApplicationLocales().toLanguageTags()
+    return when {
+        applicationTags.startsWith("zh", ignoreCase = true) -> "zh-Hans"
+        applicationTags.isNotBlank() -> "en"
+        java.util.Locale.getDefault().language.equals("zh", ignoreCase = true) -> "zh-Hans"
+        else -> "en"
+    }
+}
+
+private fun languageLabelResource(languageTag: String): Int = when (languageTag) {
+    "zh-Hans" -> R.string.settings_language_chinese
+    else -> R.string.settings_language_english
+}
+
+@Composable
+private fun LanguageDialog(
+    currentLanguageTag: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    val options = listOf(
+        "en" to R.string.settings_language_english,
+        "zh-Hans" to R.string.settings_language_chinese,
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_select_language)) },
+        text = {
+            Column {
+                options.forEach { (languageTag, labelResource) ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(languageTag) }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = languageTag == currentLanguageTag,
+                            onClick = { onSelect(languageTag) },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(labelResource))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+    )
 }
 
 private data class DefaultCanvasOption(
