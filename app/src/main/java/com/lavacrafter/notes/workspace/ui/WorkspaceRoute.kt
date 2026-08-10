@@ -33,6 +33,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.unit.dp
@@ -41,6 +42,7 @@ import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.WorkspaceBackAction
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
@@ -307,11 +309,11 @@ internal fun WorkspaceRoute(
                 rememberBackChoice = false
                 backResetSignal += 1
             },
-            title = { Text("关闭工作区") },
+            title = { Text(stringResource(R.string.workspace_back_title)) },
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = rememberBackChoice, onCheckedChange = { rememberBackChoice = it })
-                    Text("不再询问")
+                    Text(stringResource(R.string.workspace_back_do_not_ask))
                 }
             },
             confirmButton = {
@@ -326,7 +328,7 @@ internal fun WorkspaceRoute(
                             closeTab = workspaceViewModel::closeAfterViewportFlush,
                             closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
                         )
-                    }) { Text("关闭当前 tab") }
+                    }) { Text(stringResource(R.string.workspace_close_current_tab)) }
                     Button(onClick = {
                         if (rememberBackChoice) workspaceViewModel.rememberBackAction(WorkspaceBackAction.CloseWorkspace)
                         showBackChoiceDialog = false
@@ -337,7 +339,7 @@ internal fun WorkspaceRoute(
                             closeTab = workspaceViewModel::closeAfterViewportFlush,
                             closeWorkspace = workspaceViewModel::closeWorkspaceAfterViewportFlush,
                         )
-                    }) { Text("关闭工作区") }
+                    }) { Text(stringResource(R.string.workspace_close_workspace)) }
                 }
             },
             dismissButton = {
@@ -345,7 +347,7 @@ internal fun WorkspaceRoute(
                     showBackChoiceDialog = false
                     rememberBackChoice = false
                     backResetSignal += 1
-                }) { Text("取消") }
+                }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }

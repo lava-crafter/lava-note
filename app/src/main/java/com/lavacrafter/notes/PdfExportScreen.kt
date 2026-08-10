@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.DrawingData
@@ -74,7 +75,10 @@ private const val MIN_CUSTOM_DPI = 72
 private const val MAX_CUSTOM_DPI = 1200
 
 @Stable
-class PdfExportScreenState(defaultFileName: String) {
+class PdfExportScreenState(
+    defaultFileName: String,
+    private val blankFileNameFallback: String,
+) {
     var pageSelectionInput by mutableStateOf("all")
     var fileNameInput by mutableStateOf(defaultFileName)
     var selectedDpiPreset by mutableStateOf(PdfExportDpiPreset.DPI_300)
@@ -83,7 +87,7 @@ class PdfExportScreenState(defaultFileName: String) {
     var colorMode by mutableStateOf(PdfExportColorMode.COLOR)
 
     fun resolvedFileName(): String {
-        val trimmed = fileNameInput.trim().ifBlank { "note.pdf" }
+        val trimmed = fileNameInput.trim().ifBlank { blankFileNameFallback }
         return if (trimmed.endsWith(".pdf", ignoreCase = true)) trimmed else "$trimmed.pdf"
     }
 
@@ -109,11 +113,20 @@ fun PdfExportScreen(
     onConfirm: (String, NotePdfExportOptions) -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
-    val state = remember(defaultFileName) { PdfExportScreenState(defaultFileName) }
+    val blankFileNameFallback = stringResource(R.string.canvas_pdf_default_file_name)
+    val state = remember(defaultFileName, blankFileNameFallback) {
+        PdfExportScreenState(defaultFileName, blankFileNameFallback)
+    }
     val pageSelectionResult = parsePdfPageSelection(state.pageSelectionInput, pageLayout.pageCount)
-    val pageSelectionError = pageSelectionResult.exceptionOrNull()?.message
+    val pageSelectionError = pageSelectionResult.exceptionOrNull()?.let {
+        stringResource(R.string.canvas_pdf_invalid_page_selection)
+    }
     val dpi = state.resolvedDpi()
-    val dpiError = if (dpi == null) "Custom DPI must be $MIN_CUSTOM_DPI-$MAX_CUSTOM_DPI." else null
+    val dpiError = if (dpi == null) {
+        stringResource(R.string.canvas_pdf_dpi_error, MIN_CUSTOM_DPI, MAX_CUSTOM_DPI)
+    } else {
+        null
+    }
     val canExport = !exporting && pageSelectionResult.isSuccess && dpi != null && state.resolvedFileName().isNotBlank()
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -125,16 +138,19 @@ fun PdfExportScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onDismiss, enabled = !exporting) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.canvas_pdf_export_back),
+                    )
                 }
                 Text(
-                    text = "Export PDF",
+                    text = stringResource(R.string.canvas_pdf_export_title),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onDismiss, enabled = !exporting) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.canvas_cancel))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
@@ -154,7 +170,7 @@ fun PdfExportScreen(
                     if (exporting) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
-                        Text("Export")
+                        Text(stringResource(R.string.canvas_pdf_export))
                     }
                 }
             }
@@ -178,7 +194,11 @@ fun PdfExportScreen(
                             )
                         }
                         item {
-                            Text("Preview", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                stringResource(R.string.canvas_pdf_preview),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                         items(pageSelectionResult.getOrNull()?.pageIndices ?: emptyList()) { pageIndex ->
                             pageLayout.pageSpec(pageIndex)?.let { pageSpec ->
@@ -251,37 +271,55 @@ private fun PdfExportForm(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Pages", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            stringResource(R.string.canvas_pdf_pages),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         OutlinedTextField(
             value = state.pageSelectionInput,
             onValueChange = { state.pageSelectionInput = it },
-            label = { Text("Page range") },
+            label = { Text(stringResource(R.string.canvas_pdf_page_range)) },
             supportingText = {
-                Text(pageSelectionError ?: "Examples: all, only odds, only even, 1-3, 1,2,3")
+                Text(pageSelectionError ?: stringResource(R.string.canvas_pdf_page_range_examples))
             },
             isError = pageSelectionError != null,
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
-            text = pageSelectionResult?.let { "Selected ${it.pageIndices.size} of $pageCount pages: ${it.normalizedText}" }
-                ?: "Document has $pageCount pages.",
+            text = pageSelectionResult?.let {
+                stringResource(
+                    R.string.canvas_pdf_selected_pages,
+                    it.pageIndices.size,
+                    pageCount,
+                    it.normalizedText,
+                )
+            } ?: stringResource(R.string.canvas_pdf_document_pages, pageCount),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         HorizontalDivider()
-        Text("File", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            stringResource(R.string.canvas_pdf_file),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         OutlinedTextField(
             value = state.fileNameInput,
             onValueChange = { state.fileNameInput = it },
-            label = { Text("File name") },
+            label = { Text(stringResource(R.string.canvas_pdf_file_name)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
 
         HorizontalDivider()
-        Text("Quality", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            stringResource(R.string.canvas_pdf_quality),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         PdfExportDpiPreset.entries.forEach { preset ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(
@@ -291,7 +329,7 @@ private fun PdfExportForm(
                         state.selectedDpiPreset = preset
                     },
                 )
-                Text("${preset.dpi} DPI")
+                Text(stringResource(R.string.canvas_pdf_dpi_value, preset.dpi))
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -299,14 +337,16 @@ private fun PdfExportForm(
                 checked = state.customDpiEnabled,
                 onCheckedChange = { state.customDpiEnabled = it },
             )
-            Text("Custom DPI")
+            Text(stringResource(R.string.canvas_pdf_custom_dpi))
         }
         if (state.customDpiEnabled) {
             OutlinedTextField(
                 value = state.customDpiInput,
                 onValueChange = { value -> state.customDpiInput = value.filter { it.isDigit() }.take(4) },
-                label = { Text("DPI") },
-                supportingText = { Text(dpiError ?: "$MIN_CUSTOM_DPI-$MAX_CUSTOM_DPI") },
+                label = { Text(stringResource(R.string.canvas_pdf_dpi)) },
+                supportingText = {
+                    Text(dpiError ?: stringResource(R.string.canvas_pdf_dpi_range, MIN_CUSTOM_DPI, MAX_CUSTOM_DPI))
+                },
                 isError = dpiError != null,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -314,20 +354,24 @@ private fun PdfExportForm(
         }
 
         HorizontalDivider()
-        Text("Color", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            stringResource(R.string.canvas_pdf_color),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             RadioButton(
                 selected = state.colorMode == PdfExportColorMode.COLOR,
                 onClick = { state.colorMode = PdfExportColorMode.COLOR },
             )
-            Text("Color")
+            Text(stringResource(R.string.canvas_pdf_color))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             RadioButton(
                 selected = state.colorMode == PdfExportColorMode.GRAYSCALE,
                 onClick = { state.colorMode = PdfExportColorMode.GRAYSCALE },
             )
-            Text("Grayscale")
+            Text(stringResource(R.string.canvas_pdf_grayscale))
         }
     }
 }
@@ -356,7 +400,7 @@ private fun PdfExportPreviewList(
     ) {
         item {
             Text(
-                "Preview",
+                stringResource(R.string.canvas_pdf_preview),
                 color = Color.White,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
@@ -437,7 +481,7 @@ private fun PdfExportPreviewPage(
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            "Page ${pageSpec.index + 1}",
+            stringResource(R.string.canvas_page_label, pageSpec.index + 1),
             color = labelColor,
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(bottom = 8.dp),
@@ -462,7 +506,10 @@ private fun PdfExportPreviewPage(
                 } else {
                     Image(
                         bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "Page ${pageSpec.index + 1} preview",
+                        contentDescription = stringResource(
+                            R.string.canvas_pdf_page_preview_description,
+                            pageSpec.index + 1,
+                        ),
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

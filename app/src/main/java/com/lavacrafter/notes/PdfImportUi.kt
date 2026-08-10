@@ -29,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 
 enum class PdfImportInsertionPoint {
@@ -63,25 +64,31 @@ fun PdfImportDialog(
 ) {
     val safeCurrentPageNumber: Int = currentPageIndex.coerceAtLeast(0) + 1
     val safePageCount: Int = pageCount.coerceAtLeast(0)
-    val beforeCurrentPageLabel: String = "Before page $safeCurrentPageNumber"
-    val afterCurrentPageLabel: String = "After page $safeCurrentPageNumber"
+    val beforeCurrentPageLabel: String = stringResource(
+        R.string.canvas_pdf_import_before_page,
+        safeCurrentPageNumber,
+    )
+    val afterCurrentPageLabel: String = stringResource(
+        R.string.canvas_pdf_import_after_page,
+        safeCurrentPageNumber,
+    )
     val appendToEndLabel: String = if (safePageCount > 0) {
-        "Append to end (after page $safePageCount)"
+        stringResource(R.string.canvas_pdf_import_append_after_page, safePageCount)
     } else {
-        "Append to end"
+        stringResource(R.string.canvas_pdf_import_append_to_end)
     }
 
     AlertDialog(
         onDismissRequest = onDismissRequest,
         title = {
-            Text(text = "Import PDF")
+            Text(text = stringResource(R.string.canvas_pdf_import_title))
         },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Choose where to insert the imported pages.",
+                    text = stringResource(R.string.canvas_pdf_import_location_description),
                 )
 
                 PdfImportInsertionPointOption(
@@ -113,14 +120,14 @@ fun PdfImportDialog(
             TextButton(
                 onClick = onChoosePdf,
             ) {
-                Text(text = "Choose PDF")
+                Text(text = stringResource(R.string.canvas_pdf_choose))
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismissRequest,
             ) {
-                Text(text = "Cancel")
+                Text(text = stringResource(R.string.canvas_cancel))
             }
         },
     )

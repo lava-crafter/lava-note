@@ -66,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.automation.AutomationTags
@@ -109,7 +110,7 @@ fun AppSidebar(
         ) {
             if (isExpanded) {
                 Text(
-                    text = "Lava Note",
+                    text = stringResource(R.string.home_app_name),
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -130,26 +131,31 @@ fun AppSidebar(
         }
 
         NavigationDrawerItem(
-            label = { if (isExpanded) Text("All Notes") },
+            label = { if (isExpanded) Text(stringResource(R.string.home_all_notes)) },
             selected = selectedFolderId == null,
             onClick = { onFolderSelected(null) },
-            icon = { Icon(Icons.AutoMirrored.Filled.Note, contentDescription = "All Notes") },
+            icon = {
+                Icon(
+                    Icons.AutoMirrored.Filled.Note,
+                    contentDescription = stringResource(R.string.home_all_notes),
+                )
+            },
             modifier = itemsPadding,
         )
 
         NavigationDrawerItem(
-            label = { if (isExpanded) Text("Recent") },
+            label = { if (isExpanded) Text(stringResource(R.string.home_recent)) },
             selected = selectedFolderId == -1L,
             onClick = { onFolderSelected(-1L) },
-            icon = { Icon(Icons.Default.Schedule, contentDescription = "Recent") },
+            icon = { Icon(Icons.Default.Schedule, contentDescription = stringResource(R.string.home_recent)) },
             modifier = itemsPadding,
         )
 
         NavigationDrawerItem(
-            label = { if (isExpanded) Text("Trash") },
+            label = { if (isExpanded) Text(stringResource(R.string.home_trash)) },
             selected = selectedFolderId == -2L,
             onClick = { onFolderSelected(-2L) },
-            icon = { Icon(Icons.Default.Delete, contentDescription = "Trash") },
+            icon = { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.home_trash)) },
             modifier = itemsPadding,
         )
 
@@ -163,7 +169,7 @@ fun AppSidebar(
                     .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             ) {
                 Text(
-                    text = "Folders",
+                    text = stringResource(R.string.home_folders),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -174,7 +180,7 @@ fun AppSidebar(
                 }) {
                     Icon(
                         Icons.Default.Add,
-                        contentDescription = "Add Folder",
+                        contentDescription = stringResource(R.string.home_add_folder),
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -223,17 +229,17 @@ fun AppSidebar(
                         addFolderParentId = null
                         showAddFolderDialog = true
                     }) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Folder")
+                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.home_add_folder))
                     }
                 }
             }
         }
 
         NavigationDrawerItem(
-            label = { if (isExpanded) Text("Settings") },
+            label = { if (isExpanded) Text(stringResource(R.string.settings_title)) },
             selected = false,
             onClick = onSettingsClick,
-            icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+            icon = { Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title)) },
             modifier = itemsPadding.padding(bottom = 8.dp),
         )
     }
@@ -315,7 +321,10 @@ private fun FolderTreeRow(
                 ) {
                     Icon(
                         Icons.Default.Add,
-                        contentDescription = "Add subfolder to ${node.folder.name}",
+                        contentDescription = stringResource(
+                            R.string.home_add_subfolder,
+                            node.folder.name,
+                        ),
                         modifier = Modifier.size(16.dp),
                         tint = contentColor,
                     )
@@ -417,9 +426,9 @@ private fun FolderTreeGuide(
                         Icons.Default.KeyboardArrowDown
                     },
                     contentDescription = if (isCollapsed) {
-                        "Expand ${node.folder.name}"
+                        stringResource(R.string.home_expand_folder, node.folder.name)
                     } else {
-                        "Collapse ${node.folder.name}"
+                        stringResource(R.string.home_collapse_folder, node.folder.name)
                     },
                     modifier = Modifier.size(20.dp),
                     tint = iconColor,
@@ -448,7 +457,7 @@ private fun AddFolderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Folder") },
+        title = { Text(stringResource(R.string.home_new_folder)) },
         text = {
             Column(
                 modifier = Modifier
@@ -459,21 +468,29 @@ private fun AddFolderDialog(
                 TextField(
                     value = newFolderName,
                     onValueChange = { newFolderName = it },
-                    placeholder = { Text("Folder name") },
+                    placeholder = { Text(stringResource(R.string.home_folder_name)) },
                     singleLine = true,
-                    supportingText = { Text("$nameCodePoints / 30") },
+                    supportingText = {
+                        Text(
+                            stringResource(
+                                R.string.home_name_code_points,
+                                nameCodePoints,
+                                30,
+                            )
+                        )
+                    },
                     isError = nameCodePoints > 30,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Parent", style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.home_parent), style = MaterialTheme.typography.labelMedium)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { selectedParentId = null },
                     verticalAlignment = Alignment.CenterVertically
-                ) {
+                    ) {
                     RadioButton(selected = selectedParentId == null, onClick = { selectedParentId = null })
-                    Text("Top level")
+                    Text(stringResource(R.string.home_top_level))
                 }
                 folderTree.forEach { node ->
                     Row(
@@ -511,12 +528,12 @@ private fun AddFolderDialog(
                 onClick = { onAddFolder(trimmedName, selectedParentId, selectedIconName, selectedIconColor) },
                 enabled = trimmedName.isNotBlank() && nameCodePoints <= 30 && selectedParentDepth < 9,
             ) {
-                Text("Create")
+                Text(stringResource(R.string.home_create))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(stringResource(R.string.common_cancel))
             }
         }
     )

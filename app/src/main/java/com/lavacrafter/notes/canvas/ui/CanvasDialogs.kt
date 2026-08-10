@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.stringResource
 import com.lavacrafter.notes.NotePdfExportOptions
 import com.lavacrafter.notes.PdfExportScreen
 import com.lavacrafter.notes.PdfImportDialog
@@ -108,11 +109,11 @@ internal fun BoxScope.CanvasDialogs(
     if (pdfImportErrorMessage != null) {
         AlertDialog(
             onDismissRequest = onDismissPdfImportError,
-            title = { Text(text = "PDF import failed") },
+            title = { Text(text = stringResource(com.lavacrafter.notes.R.string.canvas_pdf_import_failed)) },
             text = { Text(text = pdfImportErrorMessage) },
             confirmButton = {
                 TextButton(onClick = onDismissPdfImportError) {
-                    Text(text = "OK")
+                    Text(text = stringResource(com.lavacrafter.notes.R.string.canvas_ok))
                 }
             },
         )
@@ -121,11 +122,11 @@ internal fun BoxScope.CanvasDialogs(
     if (imageImportErrorMessage != null) {
         AlertDialog(
             onDismissRequest = onDismissImageImportError,
-            title = { Text(text = "Image import failed") },
+            title = { Text(text = stringResource(com.lavacrafter.notes.R.string.canvas_image_import_failed)) },
             text = { Text(text = imageImportErrorMessage) },
             confirmButton = {
                 TextButton(onClick = onDismissImageImportError) {
-                    Text(text = "OK")
+                    Text(text = stringResource(com.lavacrafter.notes.R.string.canvas_ok))
                 }
             },
         )
@@ -134,11 +135,11 @@ internal fun BoxScope.CanvasDialogs(
     if (pdfExportErrorMessage != null) {
         AlertDialog(
             onDismissRequest = onDismissPdfExportError,
-            title = { Text(text = "PDF export failed") },
+            title = { Text(text = stringResource(com.lavacrafter.notes.R.string.canvas_pdf_export_failed)) },
             text = { Text(text = pdfExportErrorMessage) },
             confirmButton = {
                 TextButton(onClick = onDismissPdfExportError) {
-                    Text(text = "OK")
+                    Text(text = stringResource(com.lavacrafter.notes.R.string.canvas_ok))
                 }
             },
         )

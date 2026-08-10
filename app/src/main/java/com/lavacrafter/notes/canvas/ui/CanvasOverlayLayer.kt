@@ -90,8 +90,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.constrainOverlayToViewport
 import com.lavacrafter.notes.canvas.input.EraserRadius
 import com.lavacrafter.notes.canvas.clipboard.CanvasPasteMenuState
@@ -434,7 +436,7 @@ internal fun BoxScope.CanvasPasteContextMenu(
                 TextButton(
                     enabled = state.candidate != null,
                     onClick = onPaste,
-                ) { Text("粘贴") }
+                ) { Text(stringResource(R.string.canvas_paste)) }
             }
         }
     }
@@ -485,13 +487,13 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
                 shadowElevation = 6.dp,
             ) {
                 Row(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    TextButton(onClick = onCutSelection) { Text("剪切") }
-                    TextButton(onClick = onCopySelection) { Text("复制") }
-                    TextButton(enabled = pasteEnabled, onClick = onPasteSelection) { Text("粘贴") }
+                    TextButton(onClick = onCutSelection) { Text(stringResource(R.string.canvas_cut)) }
+                    TextButton(onClick = onCopySelection) { Text(stringResource(R.string.canvas_copy)) }
+                    TextButton(enabled = pasteEnabled, onClick = onPasteSelection) { Text(stringResource(R.string.canvas_paste)) }
                     onOpenSelectedMathEmbedSource?.let { onOpenSource ->
-                        TextButton(onClick = onOpenSource) { Text("打开源工作区") }
+                        TextButton(onClick = onOpenSource) { Text(stringResource(R.string.canvas_open_source_workspace)) }
                     }
-                    TextButton(onClick = onDeleteSelection) { Text("删除") }
+                    TextButton(onClick = onDeleteSelection) { Text(stringResource(R.string.canvas_delete)) }
                 }
             }
         }
@@ -588,7 +590,7 @@ internal fun BoxScope.CanvasSidebarToggle(
     ) {
         Icon(
             Icons.Default.GridView,
-            contentDescription = "Toggle Sidebar",
+            contentDescription = stringResource(R.string.canvas_toggle_sidebar),
             tint = MaterialTheme.colorScheme.onSurface,
         )
     }
@@ -659,13 +661,13 @@ private fun PageThumbnailList(
     if (deleteTarget != null) {
         AlertDialog(
             onDismissRequest = { if (!pageActionInFlight) deleteTargetId = null },
-            title = { Text("Delete page?") },
+            title = { Text(stringResource(R.string.canvas_delete_page_title)) },
             text = {
                 Text(
                     if (pageLayout.pageCount == 1) {
-                        "This is the only page. Deleting it creates a new blank page."
+                        stringResource(R.string.canvas_delete_only_page_message)
                     } else {
-                        "All strokes, images, and page-bound content on this page will be deleted."
+                        stringResource(R.string.canvas_delete_page_message)
                     },
                 )
             },
@@ -676,10 +678,13 @@ private fun PageThumbnailList(
                         deleteTargetId = null
                     },
                     enabled = !pageActionInFlight,
-                ) { Text("Delete") }
+                ) { Text(stringResource(R.string.canvas_delete)) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTargetId = null }, enabled = !pageActionInFlight) { Text("Cancel") }
+                TextButton(
+                    onClick = { deleteTargetId = null },
+                    enabled = !pageActionInFlight,
+                ) { Text(stringResource(R.string.canvas_cancel)) }
             },
         )
     }
@@ -702,7 +707,7 @@ private fun PageThumbnailList(
     ) {
         item {
             Text(
-                text = "New page defaults",
+                text = stringResource(R.string.canvas_new_page_defaults),
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -907,7 +912,7 @@ private fun PageThumbnailItem(
             if (bitmapState.value != null) {
                 Image(
                     bitmap = bitmapState.value!!.asImageBitmap(),
-                    contentDescription = "Page ${spec.index + 1} thumbnail",
+                    contentDescription = stringResource(R.string.canvas_page_thumbnail_description, spec.index + 1),
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -921,18 +926,22 @@ private fun PageThumbnailItem(
             Box(modifier = Modifier.align(Alignment.BottomEnd)) {
                 var menuExpanded by remember(spec.pageId) { mutableStateOf(false) }
                 IconButton(onClick = { menuExpanded = true }, enabled = !pageActionInFlight && !isDragged) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Page actions", tint = ComposeColor.DarkGray)
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = stringResource(R.string.canvas_page_actions),
+                        tint = ComposeColor.DarkGray,
+                    )
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(text = { Text("Insert page after") }, onClick = {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.canvas_insert_page_after)) }, onClick = {
                         menuExpanded = false
                         onInsertAfter()
                     })
-                    DropdownMenuItem(text = { Text("Duplicate") }, onClick = {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.canvas_duplicate)) }, onClick = {
                         menuExpanded = false
                         onDuplicate()
                     })
-                    DropdownMenuItem(text = { Text("Delete") }, onClick = {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.canvas_delete)) }, onClick = {
                         menuExpanded = false
                         onDelete()
                     })
@@ -940,7 +949,7 @@ private fun PageThumbnailItem(
             }
         }
         Text(
-            text = "Page ${spec.index + 1}",
+            text = stringResource(R.string.canvas_page_label, spec.index + 1),
             style = MaterialTheme.typography.labelSmall,
         )
         if (com.lavacrafter.notes.BuildConfig.DEBUG) {
@@ -983,11 +992,11 @@ private fun PageDefaultsDialog(
     if (!visible) return
     var widthText by remember(defaults) { mutableStateOf(defaults.defaultPageSize.width.toString()) }
     var heightText by remember(defaults) { mutableStateOf(defaults.defaultPageSize.height.toString()) }
-    var selectedSizeLabel by remember(defaults) {
+    var selectedSizePreset by remember(defaults) {
         mutableStateOf(
             PageSizePresets.firstOrNull {
                 it.width == defaults.defaultPageSize.width && it.height == defaults.defaultPageSize.height
-            }?.label ?: "Custom",
+            },
         )
     }
     var selectedKind by remember(defaults) {
@@ -999,9 +1008,10 @@ private fun PageDefaultsDialog(
     val width = widthText.toFloatOrNull()
     val height = heightText.toFloatOrNull()
     val valid = width != null && height != null && width.isFinite() && height.isFinite() && width > 0f && height > 0f
+    val customLabel = stringResource(R.string.canvas_custom)
     AlertDialog(
         onDismissRequest = { if (enabled) onDismiss() },
-        title = { Text("New page defaults") },
+        title = { Text(stringResource(R.string.canvas_new_page_defaults)) },
         text = {
             Column(
                 modifier = Modifier
@@ -1009,38 +1019,51 @@ private fun PageDefaultsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Only future standard pages use these values. Existing pages are unchanged.")
-                Text("Size", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.canvas_new_page_defaults_description))
+                Text(stringResource(R.string.canvas_size), style = MaterialTheme.typography.labelLarge)
                 PageSizePresets.forEach { preset ->
+                    val label = stringResource(preset.labelResId)
                     TextButton(
                         onClick = {
-                            selectedSizeLabel = preset.label
+                            selectedSizePreset = preset
                             widthText = preset.width.toString()
                             heightText = preset.height.toString()
                         },
                         enabled = enabled,
                     ) {
-                        Text(if (preset.label == selectedSizeLabel) "✓ ${preset.label}" else preset.label)
+                        Text(
+                            if (preset == selectedSizePreset) {
+                                stringResource(R.string.canvas_selected_option, label)
+                            } else {
+                                label
+                            },
+                        )
                     }
                 }
                 TextButton(
-                    onClick = { selectedSizeLabel = "Custom" },
+                    onClick = { selectedSizePreset = null },
                     enabled = enabled,
                 ) {
-                    Text(if (selectedSizeLabel == "Custom") "✓ Custom" else "Custom")
+                    Text(
+                        if (selectedSizePreset == null) {
+                            stringResource(R.string.canvas_selected_option, customLabel)
+                        } else {
+                            customLabel
+                        },
+                    )
                 }
-                if (selectedSizeLabel == "Custom") {
+                if (selectedSizePreset == null) {
                     OutlinedTextField(
                         value = widthText,
                         onValueChange = { widthText = it },
-                        label = { Text("Default width (canvas px)") },
+                        label = { Text(stringResource(R.string.canvas_default_width)) },
                         singleLine = true,
                         enabled = enabled,
                     )
                     OutlinedTextField(
                         value = heightText,
                         onValueChange = { heightText = it },
-                        label = { Text("Default height (canvas px)") },
+                        label = { Text(stringResource(R.string.canvas_default_height)) },
                         singleLine = true,
                         enabled = enabled,
                     )
@@ -1059,9 +1082,13 @@ private fun PageDefaultsDialog(
                     )
                 },
                 enabled = enabled && valid,
-            ) { Text("Apply") }
+            ) { Text(stringResource(R.string.canvas_apply)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = enabled) { Text("Cancel") } },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = enabled) {
+                Text(stringResource(R.string.canvas_cancel))
+            }
+        },
     )
 }
 
@@ -1072,32 +1099,39 @@ private fun PageTemplatePicker(
     onSelected: (PageBackgroundKind) -> Unit,
 ) {
     Column {
-        Text("Template", style = MaterialTheme.typography.labelLarge)
+        Text(stringResource(R.string.canvas_template), style = MaterialTheme.typography.labelLarge)
         listOf(
-            PageBackgroundKind.DOT to "Dots",
-            PageBackgroundKind.LINED to "Lined",
-            PageBackgroundKind.GRID to "Graph",
-        ).forEach { (kind, label) ->
+            PageBackgroundKind.DOT to R.string.canvas_template_dots,
+            PageBackgroundKind.LINED to R.string.canvas_template_lined,
+            PageBackgroundKind.GRID to R.string.canvas_template_graph,
+        ).forEach { (kind, labelResId) ->
+            val label = stringResource(labelResId)
             TextButton(onClick = { onSelected(kind) }, enabled = enabled) {
-                Text(if (kind == selectedKind) "✓ $label" else label)
+                Text(
+                    if (kind == selectedKind) {
+                        stringResource(R.string.canvas_selected_option, label)
+                    } else {
+                        label
+                    },
+                )
             }
         }
     }
 }
 
 private data class PageSizePreset(
-    val label: String,
+    val labelResId: Int,
     val width: Float,
     val height: Float,
 )
 
 private val PageSizePresets = listOf(
-    PageSizePreset("A4 portrait", 794f, 1123f),
-    PageSizePreset("A4 landscape", 1123f, 794f),
-    PageSizePreset("US Letter portrait", 816f, 1056f),
-    PageSizePreset("US Letter landscape", 1056f, 816f),
-    PageSizePreset("US Legal portrait", 816f, 1344f),
-    PageSizePreset("US Legal landscape", 1344f, 816f),
+    PageSizePreset(R.string.canvas_size_a4_portrait, 794f, 1123f),
+    PageSizePreset(R.string.canvas_size_a4_landscape, 1123f, 794f),
+    PageSizePreset(R.string.canvas_size_us_letter_portrait, 816f, 1056f),
+    PageSizePreset(R.string.canvas_size_us_letter_landscape, 1056f, 816f),
+    PageSizePreset(R.string.canvas_size_us_legal_portrait, 816f, 1344f),
+    PageSizePreset(R.string.canvas_size_us_legal_landscape, 1344f, 816f),
 )
 
 private val AllowedDefaultPageTemplates = setOf(

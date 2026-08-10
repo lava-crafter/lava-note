@@ -47,6 +47,7 @@ import android.view.WindowManager
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemBars
@@ -63,6 +64,7 @@ import com.lavacrafter.notes.canvas.CanvasHistoryRuntimeEffect
 import com.lavacrafter.notes.canvas.CanvasMathRefreshEffect
 import com.lavacrafter.notes.canvas.CanvasStrokeSessionReferenceEffect
 import com.lavacrafter.notes.canvas.CanvasWindowExperienceEffect
+import com.lavacrafter.notes.canvas.CanvasImportExportText
 import com.lavacrafter.notes.canvas.rememberCanvasPageDefaultsState
 import com.lavacrafter.notes.canvas.rememberCanvasController
 import com.lavacrafter.notes.canvas.CanvasImportExportUiState
@@ -190,6 +192,23 @@ internal fun CanvasScreen(
     // drawingData holds the current set of strokes and history (undo/redo) for the active note.
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val noteLoadingWaitMessage = stringResource(R.string.canvas_note_loading_wait)
+    val pdfImportWaitMessage = stringResource(R.string.canvas_pdf_import_wait)
+    val operationWaitMessage = stringResource(R.string.canvas_operation_wait)
+    val canvasImportExportText = CanvasImportExportText(
+        pdfImportAlreadyInProgress = stringResource(R.string.canvas_pdf_import_already_in_progress),
+        pdfImportStillInProgress = stringResource(R.string.canvas_pdf_import_still_in_progress),
+        imageImported = stringResource(R.string.canvas_image_imported),
+        pdfImportCompleted = stringResource(R.string.canvas_pdf_import_completed),
+        pdfExported = stringResource(R.string.canvas_pdf_exported),
+    )
+    val unableToResolveCurrentPageMessage = stringResource(R.string.canvas_unable_resolve_current_page)
+    val importInProgressMessage = stringResource(R.string.canvas_import_in_progress)
+    val imagePastedMessage = stringResource(R.string.canvas_image_pasted)
+    val pasteFailedMessage = stringResource(R.string.canvas_paste_failed)
+    val copyImageFailedMessage = stringResource(R.string.canvas_copy_image_failed)
+    val firstPageMessage = stringResource(R.string.canvas_first_page)
+    val lastPageMessage = stringResource(R.string.canvas_last_page)
     var clipboardRevision by remember { mutableIntStateOf(0) }
     val clipboardReader = remember(context) {
         CanvasClipboardReader(context, onChanged = { clipboardRevision += 1 })
@@ -391,9 +410,9 @@ internal fun CanvasScreen(
     var noteLoading by remember(noteId, activeBranchId) { mutableStateOf(true) }
     val documentMutationBlocked = noteLoading || pdfImport.inFlight
     val documentMutationBlockedMessage = when {
-        noteLoading -> "笔记还没加载好，请稍候。"
-        pdfImport.inFlight -> "PDF 正在导入，请稍候。"
-        else -> "当前操作尚未完成，请稍候。"
+        noteLoading -> noteLoadingWaitMessage
+        pdfImport.inFlight -> pdfImportWaitMessage
+        else -> operationWaitMessage
     }
     val modalUiVisible =
         documentMutationBlocked ||
@@ -563,8 +582,8 @@ internal fun CanvasScreen(
 
     fun notifyIfDocumentMutationBlocked(): Boolean {
         val currentMessage = when {
-            noteLoading -> "笔记还没加载好，请稍候。"
-            pdfImport.inFlight -> "PDF 正在导入，请稍候。"
+            noteLoading -> noteLoadingWaitMessage
+            pdfImport.inFlight -> pdfImportWaitMessage
             else -> null
         }
         if (currentMessage == null) return false
@@ -949,6 +968,7 @@ internal fun CanvasScreen(
         pdfImport = pdfImport,
         imageImport = imageImport,
         pdfExport = pdfExport,
+        text = canvasImportExportText,
         pdfImportController = pdfImportController,
         imageImportController = imageImportController,
         pdfExportController = pdfExportController,
@@ -1793,7 +1813,7 @@ internal fun CanvasScreen(
                     val candidate = request.candidate ?: return@CanvasOverlayLayer
                     pasteMenuState = null
                     if (pdfImport.inFlight || imageImport.inFlight) {
-                        Toast.makeText(context, "导入仍在进行中", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, importInProgressMessage, Toast.LENGTH_SHORT).show()
                         return@CanvasOverlayLayer
                     }
                     when (candidate) {
@@ -1816,7 +1836,7 @@ internal fun CanvasScreen(
                                     selectTool = ::selectCanvasTool,
                                     selectImageObject = { selectionUiController.selectImageObject(it, showMenu = true) },
                                 )
-                                Toast.makeText(context, "图片已粘贴", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, imagePastedMessage, Toast.LENGTH_SHORT).show()
                             },
                             onError = { errorMessage -> imageImport.errorMessage = errorMessage },
                             onFinished = { imageImport.inFlight = false },
@@ -1837,7 +1857,7 @@ internal fun CanvasScreen(
                                     inkBackend.buildStrokeFromData(data, inkBackend.allocateStrokeId(), dx, dy)
                                 },
                             )
-                            if (!pasted) Toast.makeText(context, "无法粘贴所选内容", Toast.LENGTH_SHORT).show()
+                            if (!pasted) Toast.makeText(context, pasteFailedMessage, Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
@@ -1850,7 +1870,7 @@ internal fun CanvasScreen(
                                 selectionSessionController.clearClipboard()
                                 selectionUiController.deleteSelection(selectedImageObjectId, keepClipboard = true)
                             }
-                            .onFailure { Toast.makeText(context, "无法复制图片", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
                     } else if (selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)) {
                         clipboardRevision += 1
                         selectionUiController.deleteSelection(selectedImageObjectId, keepClipboard = true)
@@ -1864,7 +1884,7 @@ internal fun CanvasScreen(
                                 selectionSessionController.clearClipboard()
                                 selectionUiController.openSelectionMenu()
                             }
-                            .onFailure { Toast.makeText(context, "无法复制图片", Toast.LENGTH_SHORT).show() }
+                            .onFailure { Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
                     } else {
                         selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)
                         clipboardRevision += 1
@@ -2109,7 +2129,11 @@ internal fun CanvasScreen(
                                 if (edgeDrag.pageDelta != 0) {
                                     val next = readingPageIndex + edgeDrag.pageDelta
                                     if (next in 0 until pageCount) showReadingPage(next)
-                                    else Toast.makeText(context, if (next < 0) "已经是第一页" else "已经是最后一页", Toast.LENGTH_SHORT).show()
+                                    else Toast.makeText(
+                                        context,
+                                        if (next < 0) firstPageMessage else lastPageMessage,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                     return@detectTransformGestures
                                 }
                                 val viewport = transform.viewport
@@ -2125,7 +2149,11 @@ internal fun CanvasScreen(
                                 onTap = { position ->
                                     val next = if (position.x < size.width / 2f) readingPageIndex - 1 else readingPageIndex + 1
                                     if (next !in 0 until pageCount) {
-                                        Toast.makeText(context, if (next < 0) "已经是第一页" else "已经是最后一页", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            if (next < 0) firstPageMessage else lastPageMessage,
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
                                     } else showReadingPage(next)
                                 },
                             )
@@ -2142,20 +2170,26 @@ internal fun CanvasScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Button(onClick = { setReadingMode(false) }, modifier = Modifier.automationTag(AutomationTags.readingExit)) { Text("退出") }
-                                Text("${readingPageIndex + 1} / $pageCount", color = ComposeColor.White, modifier = Modifier.automationTag(AutomationTags.readingPageIndicator))
+                                Button(onClick = { setReadingMode(false) }, modifier = Modifier.automationTag(AutomationTags.readingExit)) {
+                                    Text(stringResource(R.string.canvas_reading_exit))
+                                }
+                                Text(
+                                    stringResource(R.string.canvas_reading_page_indicator, readingPageIndex + 1, pageCount),
+                                    color = ComposeColor.White,
+                                    modifier = Modifier.automationTag(AutomationTags.readingPageIndicator),
+                                )
                                 FilledTonalButton(
                                     onClick = { showReadingPage(readingPageIndex, forceFit = true) },
                                     modifier = Modifier.automationTag(AutomationTags.readingFit),
-                                ) { Text("适配页面") }
+                                ) { Text(stringResource(R.string.canvas_reading_fit_page)) }
                                 Button(
                                     onClick = { if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1) },
                                     modifier = Modifier.automationTag(AutomationTags.readingPrevious),
-                                ) { Text("上一页") }
+                                ) { Text(stringResource(R.string.canvas_reading_previous_page)) }
                                 Button(
                                     onClick = { if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1) },
                                     modifier = Modifier.automationTag(AutomationTags.readingNext),
-                                ) { Text("下一页") }
+                                ) { Text(stringResource(R.string.canvas_reading_next_page)) }
                             }
                         }
                     }
@@ -2201,10 +2235,11 @@ internal fun CanvasScreen(
                     imageImportLauncher = { mimeTypes -> imageImportLauncher.launch(mimeTypes) },
                     pdfExportController = pdfExportController,
                     setPendingPdfExportOptions = { pendingPdfExportOptions = it },
-                    launchPdfExport = { exportFileName -> pdfExportLauncher.launch(exportFileName) },
-                    documentMutationBlocked = documentMutationBlocked,
-                    documentMutationBlockedMessage = documentMutationBlockedMessage,
-                    showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
+                     launchPdfExport = { exportFileName -> pdfExportLauncher.launch(exportFileName) },
+                     documentMutationBlocked = documentMutationBlocked,
+                     documentMutationBlockedMessage = documentMutationBlockedMessage,
+                     unableToResolveCurrentPageMessage = unableToResolveCurrentPageMessage,
+                     showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
                 ),
             )
             val mathActions = rememberCanvasMathActions(
@@ -2300,8 +2335,8 @@ internal fun CanvasScreen(
                 ),
             )
             when {
-                noteLoading -> CanvasBlockingStatusOverlay("正在加载笔记...")
-                pdfImport.inFlight -> CanvasBlockingStatusOverlay("正在导入 PDF...")
+                noteLoading -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_note_loading))
+                pdfImport.inFlight -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_pdf_importing))
             }
             }
             if (hostWorkspaceChrome) {

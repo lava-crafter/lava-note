@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotTouch
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -49,8 +50,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
+import com.lavacrafter.notes.data.PaperStyle
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.model.CanvasOrientation
@@ -67,14 +72,18 @@ fun SettingsMainScreen(
     val backupUiState by backupViewModel.uiState.collectAsState()
     var showPaperDialog by remember { mutableStateOf(false) }
     var showColorPicker by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
     var canvasDropdownExpanded by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text(stringResource(R.string.settings_title)) },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.common_back),
+                        )
                     }
                 },
             )
@@ -82,24 +91,24 @@ fun SettingsMainScreen(
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
             item {
-                SettingsGroup("Input") {
+                SettingsGroup(stringResource(R.string.settings_input)) {
                     SettingsSwitchItem(
-                        title = "Stylus Only Mode",
-                        description = "Prevent finger drawing on canvas",
+                        title = stringResource(R.string.settings_stylus_only_mode),
+                        description = stringResource(R.string.settings_stylus_only_description),
                         icon = Icons.Default.DoNotTouch,
                         checked = uiState.isStylusOnly,
                         onCheckedChange = viewModel::toggleStylusOnly,
                     )
                     SettingsSwitchItem(
-                        title = "Post-stroke correction",
-                        description = "Use pressure smoothing and speed-based width correction",
+                        title = stringResource(R.string.settings_post_stroke_correction),
+                        description = stringResource(R.string.settings_post_stroke_description),
                         icon = Icons.Default.Tune,
                         checked = uiState.postStrokeCorrectionEnabled,
                         onCheckedChange = viewModel::setPostStrokeCorrectionEnabled,
                     )
                     SettingsSwitchItem(
-                        title = "Stroke prediction",
-                        description = "Reduce stylus latency with predicted input samples",
+                        title = stringResource(R.string.settings_stroke_prediction),
+                        description = stringResource(R.string.settings_stroke_prediction_description),
                         icon = Icons.Default.Tune,
                         checked = uiState.strokePredictionEnabled,
                         onCheckedChange = viewModel::setStrokePredictionEnabled,
@@ -107,22 +116,44 @@ fun SettingsMainScreen(
                 }
             }
             item {
-                SettingsGroup("Display") {
+                SettingsGroup(stringResource(R.string.settings_display)) {
                     SettingsSwitchItem(
-                        title = "Dark Mode",
-                        description = "Use dark theme across the app",
+                        title = stringResource(R.string.settings_dark_mode),
+                        description = stringResource(R.string.settings_dark_mode_description),
                         icon = Icons.Default.DarkMode,
                         checked = uiState.isDarkMode,
                         onCheckedChange = viewModel::toggleDarkMode,
                     )
-                    SettingsClickableItem("Paper Style", "Current: ${uiState.gridType}", Icons.Default.GridOn) {
+                    SettingsClickableItem(
+                        stringResource(R.string.settings_language),
+                        stringResource(
+                            R.string.settings_current_value,
+                            stringResource(languageLabelResource(currentLanguageTag())),
+                        ),
+                        Icons.Default.Language,
+                    ) {
+                        showLanguageDialog = true
+                    }
+                    val paperStyle = PaperStyle.fromStored(uiState.gridType)
+                    SettingsClickableItem(
+                        stringResource(R.string.settings_paper_style),
+                        stringResource(
+                            R.string.settings_current_value,
+                            stringResource(paperStyleLabelResource(paperStyle)),
+                        ),
+                        Icons.Default.GridOn,
+                    ) {
                         showPaperDialog = true
                     }
-                    SettingsClickableItem("Accent Color", "Current: ${uiState.accentColor}", Icons.Default.Palette) {
+                    SettingsClickableItem(
+                        stringResource(R.string.settings_accent_color),
+                        stringResource(R.string.settings_current_value, uiState.accentColor),
+                        Icons.Default.Palette,
+                    ) {
                         showColorPicker = true
                     }
                     SettingsCanvasDropdownItem(
-                        title = "Default Canvas",
+                        title = stringResource(R.string.settings_default_canvas),
                         icon = Icons.Default.AspectRatio,
                         selectedConfig = uiState.defaultCanvasConfig,
                         expanded = canvasDropdownExpanded,
@@ -135,10 +166,10 @@ fun SettingsMainScreen(
                 }
             }
             item {
-                SettingsGroup("Toolbar") {
+                SettingsGroup(stringResource(R.string.settings_toolbar)) {
                     SettingsClickableItem(
-                        "Customize Floating Toolbar",
-                        "Rearrange buttons and adjust position",
+                        stringResource(R.string.settings_customize_toolbar),
+                        stringResource(R.string.settings_customize_toolbar_description),
                         Icons.Default.Tune,
                         onClick = onNavigateToToolbarCustomization,
                     )
@@ -155,8 +186,8 @@ fun SettingsMainScreen(
         }
     }
     if (showPaperDialog) {
-        PaperStyleDialog(uiState.gridType, { showPaperDialog = false }) {
-            viewModel.setGridType(it)
+        PaperStyleDialog(PaperStyle.fromStored(uiState.gridType), { showPaperDialog = false }) {
+            viewModel.setGridType(it.storageId)
             showPaperDialog = false
         }
     }
@@ -166,17 +197,91 @@ fun SettingsMainScreen(
             showColorPicker = false
         }
     }
+    if (showLanguageDialog) {
+        LanguageDialog(
+            currentLanguageTag = currentLanguageTag(),
+            onDismiss = { showLanguageDialog = false },
+            onSelect = { languageTag ->
+                showLanguageDialog = false
+                AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(languageTag))
+            },
+        )
+    }
 }
 
-private val defaultCanvasOptions = listOf(
-    "Infinite" to CanvasConfig(CanvasFormat.INFINITE, CanvasOrientation.PORTRAIT),
-    "A4 (Portrait)" to CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
-    "A4 (Landscape)" to CanvasConfig(CanvasFormat.A4, CanvasOrientation.LANDSCAPE),
-    "US Letter (Portrait)" to CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.PORTRAIT),
-    "US Letter (Landscape)" to CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.LANDSCAPE),
-    "US Legal (Portrait)" to CanvasConfig(CanvasFormat.US_LEGAL, CanvasOrientation.PORTRAIT),
-    "US Legal (Landscape)" to CanvasConfig(CanvasFormat.US_LEGAL, CanvasOrientation.LANDSCAPE),
+private fun currentLanguageTag(): String {
+    val applicationTags = AppCompatDelegate.getApplicationLocales().toLanguageTags()
+    return when {
+        applicationTags.startsWith("zh", ignoreCase = true) -> "zh-Hans"
+        applicationTags.isNotBlank() -> "en"
+        java.util.Locale.getDefault().language.equals("zh", ignoreCase = true) -> "zh-Hans"
+        else -> "en"
+    }
+}
+
+private fun languageLabelResource(languageTag: String): Int = when (languageTag) {
+    "zh-Hans" -> R.string.settings_language_chinese
+    else -> R.string.settings_language_english
+}
+
+@Composable
+private fun LanguageDialog(
+    currentLanguageTag: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    val options = listOf(
+        "en" to R.string.settings_language_english,
+        "zh-Hans" to R.string.settings_language_chinese,
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_select_language)) },
+        text = {
+            Column {
+                options.forEach { (languageTag, labelResource) ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(languageTag) }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = languageTag == currentLanguageTag,
+                            onClick = { onSelect(languageTag) },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(labelResource))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+    )
+}
+
+private data class DefaultCanvasOption(
+    val config: CanvasConfig,
+    val labelResource: Int,
 )
+
+private val defaultCanvasOptions = listOf(
+    DefaultCanvasOption(CanvasConfig(CanvasFormat.INFINITE, CanvasOrientation.PORTRAIT), R.string.settings_canvas_infinite),
+    DefaultCanvasOption(CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT), R.string.settings_canvas_a4_portrait),
+    DefaultCanvasOption(CanvasConfig(CanvasFormat.A4, CanvasOrientation.LANDSCAPE), R.string.settings_canvas_a4_landscape),
+    DefaultCanvasOption(CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.PORTRAIT), R.string.settings_canvas_us_letter_portrait),
+    DefaultCanvasOption(CanvasConfig(CanvasFormat.US_LETTER, CanvasOrientation.LANDSCAPE), R.string.settings_canvas_us_letter_landscape),
+    DefaultCanvasOption(CanvasConfig(CanvasFormat.US_LEGAL, CanvasOrientation.PORTRAIT), R.string.settings_canvas_us_legal_portrait),
+    DefaultCanvasOption(CanvasConfig(CanvasFormat.US_LEGAL, CanvasOrientation.LANDSCAPE), R.string.settings_canvas_us_legal_landscape),
+)
+
+private fun paperStyleLabelResource(style: PaperStyle): Int = when (style) {
+    PaperStyle.Blank -> R.string.settings_paper_blank
+    PaperStyle.Lined -> R.string.settings_paper_lined
+    PaperStyle.Grid -> R.string.settings_paper_grid
+    PaperStyle.Dots -> R.string.settings_paper_dots
+}
 
 @Composable
 fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -231,40 +336,40 @@ fun SettingsClickableItem(
 }
 
 @Composable
-fun PaperStyleDialog(currentType: String, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
+fun PaperStyleDialog(currentType: PaperStyle, onDismiss: () -> Unit, onSelect: (PaperStyle) -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Select Paper Style") },
+        title = { Text(stringResource(R.string.settings_select_paper_style)) },
         text = {
             Column {
-                listOf("Blank", "Lined", "Grid", "Dots").forEach { type ->
+                PaperStyle.entries.forEach { type ->
                     Row(
                         Modifier.fillMaxWidth().clickable { onSelect(type) }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(selected = type == currentType, onClick = { onSelect(type) })
                         Spacer(Modifier.width(8.dp))
-                        Text(type)
+                        Text(stringResource(paperStyleLabelResource(type)))
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
 @Composable
 fun AccentColorPickerDialog(currentColor: String, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
     val colors = listOf(
-        "#1976D2" to "Blue",
-        "#42A5F5" to "Light Blue",
-        "#3F51B5" to "Indigo Blue",
-        "#0097A7" to "Cyan Blue",
-        "#0D47A1" to "Deep Blue",
+        "#1976D2" to R.string.settings_color_blue,
+        "#42A5F5" to R.string.settings_color_light_blue,
+        "#3F51B5" to R.string.settings_color_indigo_blue,
+        "#0097A7" to R.string.settings_color_cyan_blue,
+        "#0D47A1" to R.string.settings_color_deep_blue,
     )
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Select Accent Color") },
+        title = { Text(stringResource(R.string.settings_select_accent_color)) },
         text = {
             Column {
                 colors.forEach { (hex, name) ->
@@ -276,12 +381,12 @@ fun AccentColorPickerDialog(currentColor: String, onDismiss: () -> Unit, onSelec
                         Spacer(Modifier.width(8.dp))
                         RadioButton(selected = hex == currentColor, onClick = { onSelect(hex) })
                         Spacer(Modifier.width(8.dp))
-                        Text(name)
+                        Text(stringResource(name))
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -301,7 +406,10 @@ fun SettingsCanvasDropdownItem(
         supportingContent = {
             ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = onExpandedChange) {
                 OutlinedTextField(
-                    value = defaultCanvasOptions.firstOrNull { it.second == selectedConfig }?.first ?: "Infinite",
+                    value = defaultCanvasOptions
+                        .firstOrNull { it.config == selectedConfig }
+                        ?.let { stringResource(it.labelResource) }
+                        ?: stringResource(R.string.settings_canvas_infinite),
                     onValueChange = {},
                     readOnly = true,
                     singleLine = true,
@@ -312,10 +420,10 @@ fun SettingsCanvasDropdownItem(
                     expanded = expanded,
                     onDismissRequest = { onExpandedChange(false) },
                 ) {
-                    defaultCanvasOptions.forEach { (label, config) ->
+                    defaultCanvasOptions.forEach { option ->
                         androidx.compose.material3.DropdownMenuItem(
-                            text = { Text(label) },
-                            onClick = { onSelect(config) },
+                            text = { Text(stringResource(option.labelResource)) },
+                            onClick = { onSelect(option.config) },
                         )
                     }
                 }

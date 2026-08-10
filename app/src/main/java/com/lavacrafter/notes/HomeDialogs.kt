@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
@@ -58,22 +59,36 @@ fun NoteOptionsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (note.deletedAt != null) "Trash Options" else "Note Options") },
+        title = {
+            Text(
+                stringResource(
+                    if (note.deletedAt != null) {
+                        R.string.home_trash_options
+                    } else {
+                        R.string.home_note_options
+                    }
+                )
+            )
+        },
         text = {
             Column {
                 if (note.deletedAt == null) {
-                    DialogOption("Rename", onRename)
-                    DialogOption("Duplicate", onDuplicate)
-                    DialogOption("Move", onMove)
-                    DialogOption("Copy to folder", onCopy)
-                    DialogOption("Move to Trash", onDelete, isDestructive = true)
+                    DialogOption(stringResource(R.string.home_rename), onRename)
+                    DialogOption(stringResource(R.string.home_duplicate), onDuplicate)
+                    DialogOption(stringResource(R.string.home_move), onMove)
+                    DialogOption(stringResource(R.string.home_copy_to_folder), onCopy)
+                    DialogOption(stringResource(R.string.home_move_to_trash), onDelete, isDestructive = true)
                 } else {
-                    DialogOption("Restore", onRestore)
-                    DialogOption("Delete Permanently", onDelete, isDestructive = true)
+                    DialogOption(stringResource(R.string.home_restore), onRestore)
+                    DialogOption(
+                        stringResource(R.string.home_delete_permanently),
+                        onDelete,
+                        isDestructive = true,
+                    )
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -90,23 +105,27 @@ fun FolderOptionsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Folder Options") },
+        title = { Text(stringResource(R.string.home_folder_options)) },
         text = {
             Column {
                 Text(folder.name, style = MaterialTheme.typography.titleMedium)
-                DialogOption("Rename", onRename)
-                DialogOption("Change icon/color", onChangeAppearance)
-                DialogOption("Move", onMove)
+                DialogOption(stringResource(R.string.home_rename), onRename)
+                DialogOption(stringResource(R.string.home_change_icon_color), onChangeAppearance)
+                DialogOption(stringResource(R.string.home_move), onMove)
                 DialogOption(
-                    label = "Duplicate",
+                    label = stringResource(R.string.home_duplicate),
                     onClick = onDuplicate,
                     enabled = !duplicateInProgress,
-                    supportingText = if (duplicateInProgress) "In progress" else null,
+                    supportingText = if (duplicateInProgress) {
+                        stringResource(R.string.home_in_progress)
+                    } else {
+                        null
+                    },
                 )
-                DialogOption("Delete", onDelete, isDestructive = true)
+                DialogOption(stringResource(R.string.home_delete), onDelete, isDestructive = true)
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -123,13 +142,16 @@ private fun DialogOption(
         isDestructive -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val actionDescription = stringResource(R.string.home_action_description, label)
     ListItem(
         headlineContent = { Text(label, color = textColor) },
         supportingContent = supportingText?.let { text ->
             { Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         },
         modifier = Modifier
-            .semantics { contentDescription = "Action $label" }
+            .semantics {
+                contentDescription = actionDescription
+            }
             .clickable(enabled = enabled, onClick = onClick),
     )
 }
@@ -151,7 +173,7 @@ fun NoteNameDialog(
             OutlinedTextField(
                 value = noteName,
                 onValueChange = { noteName = it },
-                label = { Text("Note name") },
+                label = { Text(stringResource(R.string.home_note_name)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -161,7 +183,7 @@ fun NoteNameDialog(
                 Text(confirmLabel)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -176,13 +198,21 @@ fun FolderNameDialog(
     val nameCodePoints = trimmedName.folderNameCodePointCount()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Rename Folder") },
+        title = { Text(stringResource(R.string.home_rename_folder)) },
         text = {
             OutlinedTextField(
                 value = folderName,
                 onValueChange = { folderName = it },
-                label = { Text("Folder name") },
-                supportingText = { Text("$nameCodePoints / $MAX_FOLDER_NAME_CODE_POINTS") },
+                label = { Text(stringResource(R.string.home_folder_name)) },
+                supportingText = {
+                    Text(
+                        stringResource(
+                            R.string.home_name_code_points,
+                            nameCodePoints,
+                            MAX_FOLDER_NAME_CODE_POINTS,
+                        )
+                    )
+                },
                 isError = nameCodePoints > MAX_FOLDER_NAME_CODE_POINTS,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -195,10 +225,10 @@ fun FolderNameDialog(
                     nameCodePoints <= MAX_FOLDER_NAME_CODE_POINTS &&
                     trimmedName != folder.name,
             ) {
-                Text("Rename")
+                Text(stringResource(R.string.home_rename))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -216,7 +246,7 @@ fun FolderAppearanceDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Change Folder Appearance") },
+        title = { Text(stringResource(R.string.home_change_folder_appearance)) },
         text = {
             Column(
                 modifier = Modifier
@@ -237,10 +267,10 @@ fun FolderAppearanceDialog(
                 onClick = { onConfirm(selectedIconName, selectedIconColor) },
                 enabled = selectedIconName != folder.iconName || selectedIconColor != folder.iconColor,
             ) {
-                Text("Save")
+                Text(stringResource(R.string.common_save))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -251,11 +281,15 @@ internal fun FolderAppearancePicker(
     onIconSelected: (String) -> Unit,
     onColorSelected: (String) -> Unit,
 ) {
-    Text("Icon", style = MaterialTheme.typography.labelMedium)
+    Text(stringResource(R.string.home_icon), style = MaterialTheme.typography.labelMedium)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FolderIconOptions.chunked(2).forEach { rowOptions ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowOptions.forEach { option ->
+                    val iconDescription = stringResource(
+                        R.string.home_folder_icon_description,
+                        folderIconLabel(option.name),
+                    )
                     FilterChip(
                         selected = selectedIconName == option.name,
                         onClick = { onIconSelected(option.name) },
@@ -269,18 +303,22 @@ internal fun FolderAppearancePicker(
                             )
                         },
                         modifier = Modifier.semantics {
-                            contentDescription = "Folder icon ${option.label}"
+                            contentDescription = iconDescription
                         },
                     )
                 }
             }
         }
     }
-    Text("Color", style = MaterialTheme.typography.labelMedium)
+    Text(stringResource(R.string.home_color), style = MaterialTheme.typography.labelMedium)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FolderIconColors.chunked(4).forEach { colors ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 colors.forEach { colorValue ->
+                    val colorDescription = stringResource(
+                        R.string.home_folder_color_description,
+                        colorValue,
+                    )
                     FilterChip(
                         selected = selectedIconColor == colorValue,
                         onClick = { onColorSelected(colorValue) },
@@ -293,7 +331,7 @@ internal fun FolderAppearancePicker(
                             )
                         },
                         modifier = Modifier.semantics {
-                            contentDescription = "Folder color $colorValue"
+                            contentDescription = colorDescription
                         },
                     )
                 }
@@ -318,13 +356,13 @@ fun MoveFolderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Move Folder") },
+        title = { Text(stringResource(R.string.home_move_folder)) },
         text = {
             Box(modifier = Modifier.heightIn(max = 400.dp)) {
                 LazyColumn {
                     item {
                         ListItem(
-                            headlineContent = { Text("Top level") },
+                            headlineContent = { Text(stringResource(R.string.home_top_level)) },
                             leadingContent = {
                                 RadioButton(
                                     selected = selectedParentId == null,
@@ -364,10 +402,10 @@ fun MoveFolderDialog(
                 onClick = { onConfirm(selectedParentId) },
                 enabled = selectedTargetIsValid && selectedParentId != folder.parentId,
             ) {
-                Text("Move")
+                Text(stringResource(R.string.home_move))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -379,19 +417,18 @@ fun DeleteFolderConfirmationDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete ${folder.name}?") },
+        title = { Text(stringResource(R.string.home_delete_folder_title, folder.name)) },
         text = {
             Text(
-                "This folder, all subfolders, and their notes will be removed. " +
-                    "Notes will be moved to Trash.",
+                stringResource(R.string.home_delete_folder_message),
             )
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("Delete", color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.home_delete), color = MaterialTheme.colorScheme.error)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
 
@@ -404,13 +441,13 @@ fun FolderPickerDialog(
     val folderTree = remember(folders) { buildFolderTree(folders) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Select Target Folder") },
+        title = { Text(stringResource(R.string.home_select_target_folder)) },
         text = {
             Box(modifier = Modifier.heightIn(max = 400.dp)) {
                 LazyColumn {
                     item {
                         ListItem(
-                            headlineContent = { Text("None (All Notes)") },
+                            headlineContent = { Text(stringResource(R.string.home_none_all_notes)) },
                             leadingContent = { Icon(Icons.Default.Folder, null) },
                             modifier = Modifier.clickable { onFolderSelected(null) },
                         )
@@ -435,6 +472,20 @@ fun FolderPickerDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
+}
+
+@Composable
+private fun folderIconLabel(iconName: String): String = when (iconName) {
+    "work" -> stringResource(R.string.home_folder_icon_work)
+    "school" -> stringResource(R.string.home_folder_icon_school)
+    "archive" -> stringResource(R.string.home_folder_icon_archive)
+    "star" -> stringResource(R.string.home_folder_icon_star)
+    "book" -> stringResource(R.string.home_folder_icon_book)
+    "edit" -> stringResource(R.string.home_folder_icon_edit)
+    "science" -> stringResource(R.string.home_folder_icon_science)
+    "home" -> stringResource(R.string.home_folder_icon_home)
+    "favorite" -> stringResource(R.string.home_folder_icon_favorite)
+    else -> stringResource(R.string.home_folder_icon_folder)
 }

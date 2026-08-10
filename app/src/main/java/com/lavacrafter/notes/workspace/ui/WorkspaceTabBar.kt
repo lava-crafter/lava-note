@@ -36,7 +36,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
 import com.lavacrafter.notes.workspace.WorkspaceManagerState
@@ -67,7 +69,10 @@ internal fun WorkspaceTabBar(
     if (collapsed) {
         Surface(modifier = modifier.padding(top = 6.dp), shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
             IconButton(onClick = { onCollapsedChange(false) }) {
-                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "展开标签栏")
+                Icon(
+                    Icons.Default.KeyboardArrowDown,
+                    contentDescription = stringResource(R.string.workspace_expand_tab_bar),
+                )
             }
         }
         return
@@ -101,9 +106,12 @@ internal fun WorkspaceTabBar(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            workspace.metadata.name,
+                ) {
+                    val workspaceName = workspace.metadata.name
+                        .takeIf(String::isNotBlank)
+                        ?: stringResource(R.string.workspace_default_name)
+                    Text(
+                            workspaceName,
                             color = if (workspace.workspaceId == managerState.activeWorkspaceId) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.inverseOnSurface,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 6.dp),
@@ -117,7 +125,9 @@ internal fun WorkspaceTabBar(
                 var dragPointer by remember(tab.tabId) { mutableStateOf(Offset.Zero) }
                 var dragStarted by remember(tab.tabId) { mutableStateOf(false) }
                 var dragDistance by remember(tab.tabId) { mutableStateOf(0f) }
-                val title = workspace.tabs[tab.tabId]?.title ?: "笔记 ${tab.noteId}"
+                val title = workspace.tabs[tab.tabId]?.title
+                    ?.takeIf(String::isNotBlank)
+                    ?: stringResource(R.string.workspace_note_fallback, tab.noteId)
                 Row(
                     modifier = Modifier
                         .widthIn(min = 100.dp, max = 210.dp)
@@ -172,17 +182,20 @@ internal fun WorkspaceTabBar(
                         onClick = { onClose(tab) },
                         modifier = Modifier.automationTag(AutomationTags.workspaceTabClose(tab.tabId.value)),
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭标签")
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.workspace_close_tab),
+                        )
                     }
                 }
                 DropdownMenu(expanded = menuTab == tab, onDismissRequest = { menuTab = null }) {
                     DropdownMenuItem(
-                        text = { Text("Duplicate") },
+                        text = { Text(stringResource(R.string.workspace_duplicate)) },
                         onClick = { menuTab = null; onDuplicate(tab) },
                         modifier = Modifier.automationTag(AutomationTags.workspaceTabDuplicate(tab.tabId.value)),
                     )
                     DropdownMenuItem(
-                        text = { Text("Close") },
+                        text = { Text(stringResource(R.string.workspace_close_tab)) },
                         onClick = { menuTab = null; onClose(tab) },
                     )
                 }
@@ -191,7 +204,10 @@ internal fun WorkspaceTabBar(
                 }
             }
             IconButton(onClick = { onCollapsedChange(true) }) {
-                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "折叠标签栏")
+                Icon(
+                    Icons.Default.KeyboardArrowUp,
+                    contentDescription = stringResource(R.string.workspace_collapse_tab_bar),
+                )
             }
         }
     }

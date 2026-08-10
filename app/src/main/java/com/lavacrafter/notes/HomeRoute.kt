@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
@@ -89,7 +90,10 @@ fun HomeRoute(
                     title = { Text(homeTitle(selectedFolderId, folders)) },
                     navigationIcon = {
                         IconButton(onClick = onToggleSidebar) {
-                            Icon(Icons.Default.Menu, contentDescription = "Toggle Sidebar")
+                            Icon(
+                                Icons.Default.Menu,
+                                contentDescription = stringResource(R.string.home_toggle_sidebar),
+                            )
                         }
                     },
                     colors = TopAppBarDefaults.largeTopAppBarColors(
@@ -99,7 +103,7 @@ fun HomeRoute(
             },
             floatingActionButton = {
                 FloatingActionButton(onClick = { showCreateNoteDialog = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "New Note")
+                    Icon(Icons.Default.Add, contentDescription = stringResource(R.string.home_new_note))
                 }
             },
         ) { padding ->
@@ -114,13 +118,24 @@ fun HomeRoute(
                             compareByDescending<com.lavacrafter.notes.workspace.WorkspaceState> { it.metadata.isPinned }
                                 .thenByDescending { it.metadata.updatedAtUtcMillis }
                         )
-                        Text("Workspaces", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp))
-                        listOf(true to "Saved", false to "Recent").forEach { (pinned, heading) ->
+                        Text(
+                            stringResource(R.string.home_workspaces),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
+                        )
+                        listOf(true to R.string.home_saved, false to R.string.home_recent).forEach { (pinned, headingRes) ->
                             val section = orderedWorkspaces.filter { it.metadata.isPinned == pinned }
                             if (section.isNotEmpty()) {
-                                Text(heading, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                                Text(
+                                    stringResource(headingRes),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                )
                                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
                                     items(section, key = { it.workspaceId.value }) { workspace ->
+                                        val workspaceName = workspace.metadata.name
+                                            .takeIf(String::isNotBlank)
+                                            ?: stringResource(R.string.workspace_default_name)
                                         Card(
                                             modifier = Modifier
                                                 .padding(end = 10.dp)
@@ -128,17 +143,38 @@ fun HomeRoute(
                                                 .clickable { onNavigateToWorkspace(workspace.workspaceId) },
                                         ) {
                                             Column(modifier = Modifier.padding(14.dp)) {
-                                                Text(workspace.metadata.name, style = MaterialTheme.typography.titleMedium)
+                                                Text(workspaceName, style = MaterialTheme.typography.titleMedium)
                                                 Text(DateFormat.getDateTimeInstance().format(Date(workspace.metadata.updatedAtUtcMillis)))
-                                                Text("${workspace.panes.size} panes · ${workspace.tabs.values.joinToString { it.title }.take(80)}", maxLines = 2)
+                                                Text(
+                                                    stringResource(
+                                                        R.string.home_workspace_summary,
+                                                        workspace.panes.size,
+                                                        workspace.tabs.values.joinToString { it.title }.take(80),
+                                                    ),
+                                                    maxLines = 2,
+                                                )
                                                 androidx.compose.foundation.layout.Row {
                                                     androidx.compose.material3.TextButton(onClick = {
                                                         workspaceViewModel.setWorkspacePinned(workspace.workspaceId, !workspace.metadata.isPinned)
-                                                    }) { Text(if (workspace.metadata.isPinned) "Unpin" else "Pin") }
-                                                    if (workspace.metadata.isPinned) {
-                                                        androidx.compose.material3.TextButton(onClick = { workspaceForRename = workspace }) { Text("Rename") }
+                                                    }) {
+                                                        Text(
+                                                            stringResource(
+                                                                if (workspace.metadata.isPinned) {
+                                                                    R.string.home_unpin
+                                                                } else {
+                                                                    R.string.home_pin
+                                                                }
+                                                            )
+                                                        )
                                                     }
-                                                    androidx.compose.material3.TextButton(onClick = { workspaceViewModel.deleteWorkspace(workspace.workspaceId) }) { Text("Delete") }
+                                                    if (workspace.metadata.isPinned) {
+                                                        androidx.compose.material3.TextButton(onClick = { workspaceForRename = workspace }) {
+                                                            Text(stringResource(R.string.home_rename))
+                                                        }
+                                                    }
+                                                    androidx.compose.material3.TextButton(onClick = { workspaceViewModel.deleteWorkspace(workspace.workspaceId) }) {
+                                                        Text(stringResource(R.string.home_delete))
+                                                    }
                                                 }
                                             }
                                         }
@@ -152,7 +188,11 @@ fun HomeRoute(
                         .filter { selectedFolder != null && selectedFolder >= 0L && it.parentId == selectedFolder }
                         .sortedBy { it.name.lowercase() }
                     if (childFolders.isNotEmpty()) {
-                        Text("Folders", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp))
+                        Text(
+                            stringResource(R.string.home_folders),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
+                        )
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         ) {
@@ -277,9 +317,9 @@ fun HomeRoute(
 
     if (showCreateNoteDialog) {
         NoteNameDialog(
-            title = "New Note",
-            initialName = "New Note",
-            confirmLabel = "Create",
+            title = stringResource(R.string.home_new_note),
+            initialName = stringResource(R.string.home_new_note),
+            confirmLabel = stringResource(R.string.home_create),
             onDismiss = { showCreateNoteDialog = false },
             onConfirm = { noteTitle ->
                 showCreateNoteDialog = false
@@ -293,9 +333,9 @@ fun HomeRoute(
 
     noteForRename?.let { note ->
         NoteNameDialog(
-            title = "Rename Note",
+            title = stringResource(R.string.home_rename_note),
             initialName = note.title,
-            confirmLabel = "Rename",
+            confirmLabel = stringResource(R.string.home_rename),
             onDismiss = { noteForRename = null },
             onConfirm = { title -> viewModel.renameNote(note, title); noteForRename = null },
         )
@@ -320,9 +360,9 @@ fun HomeRoute(
     }
     workspaceForRename?.let { workspace ->
         NoteNameDialog(
-            title = "Rename Workspace",
+            title = stringResource(R.string.home_rename_workspace),
             initialName = workspace.metadata.name,
-            confirmLabel = "Rename",
+            confirmLabel = stringResource(R.string.home_rename),
             onDismiss = { workspaceForRename = null },
             onConfirm = { name ->
                 workspaceViewModel.renameWorkspace(workspace.workspaceId, name)
@@ -332,11 +372,13 @@ fun HomeRoute(
     }
 }
 
+@Composable
 private fun homeTitle(selectedFolderId: Long?, folders: List<com.lavacrafter.notes.data.FolderEntity>): String = when (selectedFolderId) {
-    null -> "All Notes"
-    RECENT_FOLDER_ID -> "Recent"
-    TRASH_FOLDER_ID -> "Trash"
-    else -> folders.find { it.id == selectedFolderId }?.name ?: "Folder"
+    null -> stringResource(R.string.home_all_notes)
+    RECENT_FOLDER_ID -> stringResource(R.string.home_recent)
+    TRASH_FOLDER_ID -> stringResource(R.string.home_trash)
+    else -> folders.find { it.id == selectedFolderId }?.name
+        ?: stringResource(R.string.home_folder_fallback)
 }
 
 private const val RECENT_FOLDER_ID = -1L
