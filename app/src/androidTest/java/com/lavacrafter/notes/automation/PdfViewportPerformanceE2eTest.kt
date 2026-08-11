@@ -108,7 +108,12 @@ class PdfViewportPerformanceE2eTest {
         var pinchCount = 0
         while (highZoomScale < MIN_ACCEPTED_HIGH_ZOOM_SCALE && pinchCount < MAX_HIGH_ZOOM_PINCHES) {
             pinchCount++
-            val completed = performPinch(surface)
+            val requestedFactor = if (highZoomScale > TARGET_HIGH_ZOOM_SCALE / PINCH_FACTOR) {
+                TARGET_HIGH_ZOOM_SCALE / highZoomScale
+            } else {
+                PINCH_FACTOR
+            }
+            val completed = performPinch(surface, requestedFactor)
             Thread.sleep(PINCH_SETTLE_WAIT_MS)
             highZoomScale = awaitPersistedScaleAfterGesture(fixture, noteId, highZoomScale)
             record(
@@ -117,7 +122,7 @@ class PdfViewportPerformanceE2eTest {
                 "pinch",
                 mapOf(
                     "pinchIndex" to pinchCount,
-                    "requestedFactor" to PINCH_FACTOR,
+                    "requestedFactor" to requestedFactor,
                     "persistentViewportScale" to highZoomScale,
                     "gestureCompleted" to completed,
                 ),
@@ -158,18 +163,40 @@ class PdfViewportPerformanceE2eTest {
         repeat(HIGH_ZOOM_FORWARD_PANS) {
             if (!performPan(surface, -HIGH_ZOOM_PAN_DISTANCE_PX, 280L)) inputFlushTimeouts++
         }
-        waitForSettled(HIGH_ZOOM_PRE_SETTLE_PAUSE_MS)
-        record(
-            fixture,
-            testId,
-            "high-zoom-settled-start",
-            mapOf(
-                "forwardPans" to HIGH_ZOOM_FORWARD_PANS,
-                "targetScale" to TARGET_HIGH_ZOOM_SCALE,
-                "persistentViewportScale" to highZoomScale,
-                "inputFlushTimeouts" to inputFlushTimeouts,
-            ),
+        val finalAnchorPanCompleted = performPan(
+            surface = surface,
+            verticalDistance = -SMALL_SCROLL_DISTANCE_PX,
+            delayMillis = 240L,
+            afterUp = {
+                record(
+                    fixture,
+                    testId,
+                    "high-zoom-settled-start",
+                    mapOf(
+                        "forwardPans" to HIGH_ZOOM_FORWARD_PANS,
+                        "finalAnchorPan" to true,
+                        "targetScale" to TARGET_HIGH_ZOOM_SCALE,
+                        "persistentViewportScale" to highZoomScale,
+                        "inputFlushTimeouts" to inputFlushTimeouts,
+                    ),
+                )
+            },
         )
+        if (!finalAnchorPanCompleted) {
+            inputFlushTimeouts++
+            record(
+                fixture,
+                testId,
+                "high-zoom-settled-start",
+                mapOf(
+                    "forwardPans" to HIGH_ZOOM_FORWARD_PANS,
+                    "finalAnchorPan" to false,
+                    "targetScale" to TARGET_HIGH_ZOOM_SCALE,
+                    "persistentViewportScale" to highZoomScale,
+                    "inputFlushTimeouts" to inputFlushTimeouts,
+                ),
+            )
+        }
         Thread.sleep(SETTLED_OBSERVATION_MS)
         record(
             fixture,
@@ -204,13 +231,23 @@ class PdfViewportPerformanceE2eTest {
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-viewport-performance-e2e")
     }
 
-    private fun performPan(surface: SemanticsNodeInteraction, verticalDistance: Float, delayMillis: Long): Boolean {
+    private fun waitForSettled(waitMillis: Long) {
+        Thread.sleep(waitMillis)
+    }
+
+    private fun performPan(
+        surface: SemanticsNodeInteraction,
+        verticalDistance: Float,
+        delayMillis: Long,
+        afterUp: (() -> Unit)? = null,
+    ): Boolean {
         return try {
             surface.performTouchInput {
                 down(center)
                 moveBy(Offset(0f, verticalDistance), delayMillis = delayMillis)
                 advanceEventTime(160L)
                 up()
+                afterUp?.invoke()
             }
             true
         } catch (_: AppNotIdleException) {
@@ -218,12 +255,12 @@ class PdfViewportPerformanceE2eTest {
         }
     }
 
-    private fun performPinch(surface: SemanticsNodeInteraction): Boolean {
+    private fun performPinch(surface: SemanticsNodeInteraction, factor: Float): Boolean {
         return try {
             surface.performTouchInput {
                 val anchor = center
                 val initialHalfSpan = PINCH_INITIAL_HALF_SPAN_PX
-                val finalHalfSpan = initialHalfSpan * PINCH_FACTOR
+                val finalHalfSpan = initialHalfSpan * factor
                 down(0, anchor + Offset(-initialHalfSpan, 0f))
                 down(1, anchor + Offset(initialHalfSpan, 0f))
                 advanceEventTime(80L)
@@ -259,10 +296,6 @@ class PdfViewportPerformanceE2eTest {
                 WorkspaceSnapshotCodec.decodeTabViewState(cursor.getBlob(0))?.canvasViewport?.scale
             }
         }
-    }
-
-    private fun waitForSettled(waitMillis: Long) {
-        Thread.sleep(waitMillis)
     }
 
     private fun awaitPersistedScaleAfterGesture(
@@ -353,7 +386,6 @@ class PdfViewportPerformanceE2eTest {
         const val HIGH_ZOOM_REVERSE_PANS = 8
         const val REVISIT_PANS = 3
         const val SMALL_SCROLL_DISTANCE_PX = 180f
-        const val HIGH_ZOOM_PRE_SETTLE_PAUSE_MS = 5_000L
         const val SETTLED_OBSERVATION_MS = 15_000L
         const val REVISIT_SETTLED_PAUSE_MS = 1_000L
     }

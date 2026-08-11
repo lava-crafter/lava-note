@@ -46,6 +46,7 @@ TARGET_HIGH_ZOOM_SCALE = 6.75
 MIN_ACCEPTED_HIGH_ZOOM_SCALE = 6.50
 MAX_ACCEPTED_HIGH_ZOOM_SCALE = 7.00
 SETTLED_OBSERVATION_MS = 15_000
+OBSERVATION_EVENT_GRACE_MS = 250
 REQUIRED_TILE_FIXTURES = frozenset(("TEXT_VECTOR", "SCAN_LIKE", "MIXED"))
 REQUIRED_TILE_EDGES = frozenset((384, 512, 768, 1024))
 LOG_FIELD_RE = re.compile(r"(?P<key>[A-Za-z][A-Za-z0-9_]*)=(?P<value>\"[^\"]*\"|[^\s]+)")
@@ -394,7 +395,7 @@ def _demand_report(
         "demandRevision": state.get("demandRevision"),
         "publishedUptimeMs": published,
         "observationWindowMs": (
-            observation_end - observation_start
+            SETTLED_OBSERVATION_MS
             if observation_start is not None and observation_end is not None
             else None
         ),
@@ -436,7 +437,9 @@ def _convergence_metrics(
     revisions: dict[object, dict[str, object]],
     observation_start: int | None = None,
     observation_end: int | None = None,
+    candidate_end: int | None = None,
 ) -> dict[str, object]:
+    candidate_end = observation_end if candidate_end is None else candidate_end
     all_reports = [
         _demand_report(state)
         for _, state in sorted(revisions.items(), key=lambda item: str(item[0]))
@@ -451,7 +454,7 @@ def _convergence_metrics(
         )
         if state.get("publishedUptimeMs") is not None
         and (observation_start is None or int(state["publishedUptimeMs"]) >= observation_start)
-        and (observation_end is None or int(state["publishedUptimeMs"]) <= observation_end)
+        and (candidate_end is None or int(state["publishedUptimeMs"]) <= candidate_end)
     ]
     for report in candidate_reports:
         if _representative_eligible(report):
@@ -941,6 +944,7 @@ def validate_pdf_benchmark(
             or int(declared_window) != SETTLED_OBSERVATION_MS
             or end_uptime < start_uptime
             or end_uptime - start_uptime < SETTLED_OBSERVATION_MS
+            or end_uptime - start_uptime > SETTLED_OBSERVATION_MS + OBSERVATION_EVENT_GRACE_MS
         ):
             reasons.append("invalid_high_zoom_observation_window")
         start_scale = _json_number(start_event.get("persistentViewportScale")) if isinstance(start_event, dict) else None
@@ -954,11 +958,8 @@ def validate_pdf_benchmark(
     convergence = _convergence_metrics(
         demand_states,
         observation_start=start_uptime,
-        observation_end=(
-            start_uptime + SETTLED_OBSERVATION_MS
-            if start_uptime is not None
-            else end_uptime
-        ),
+        observation_end=(end_uptime + OBSERVATION_EVENT_GRACE_MS if end_uptime is not None else None),
+        candidate_end=end_uptime,
     )
     parsed_log["metrics"]["convergence"] = convergence
     parsed_log["convergence"] = convergence
