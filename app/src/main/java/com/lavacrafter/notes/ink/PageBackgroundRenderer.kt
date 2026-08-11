@@ -730,6 +730,7 @@ class PageBackgroundRenderer(context: Context) {
             tileSizePx = workingSet.tileSizePx,
             viewportId = state.pdfViewportId,
             viewportGeneration = state.viewportGeneration,
+            motionState = state.pdfMotion.state,
             sceneGeneration = state.sceneGeneration,
             historyFrameId = state.historyFrameId,
             isFastScrolling = state.isFastScrolling,
@@ -759,6 +760,7 @@ class PageBackgroundRenderer(context: Context) {
         tileSizePx: Int,
         viewportId: Long,
         viewportGeneration: Long,
+        motionState: PdfViewportMotionState,
         sceneGeneration: Long,
         historyFrameId: Long,
         isFastScrolling: Boolean,
@@ -943,7 +945,9 @@ class PageBackgroundRenderer(context: Context) {
                 highQualitySkipReason = policy.highQualitySkipReason,
                 catchUpReason = catchUpReason,
                 cacheMissDeferred = deferredCacheMissTriggered,
+                viewportId = viewportId,
                 viewportGeneration = viewportGeneration,
+                motionState = motionState,
                 historyFrameId = historyFrameId,
                 targetScale = requiredScaleBucket,
                 effectiveScale = actualScaleBucket,
@@ -1079,7 +1083,9 @@ class PageBackgroundRenderer(context: Context) {
             highQualitySkipReason = if (missingHighQualityTiles > 0) policy.highQualitySkipReason else null,
             catchUpReason = catchUpReason,
             cacheMissDeferred = deferredCacheMissTriggered,
+            viewportId = viewportId,
             viewportGeneration = viewportGeneration,
+            motionState = motionState,
             historyFrameId = historyFrameId,
             targetScale = requiredScaleBucket,
             effectiveScale = actualScaleBucket,
@@ -1976,7 +1982,9 @@ class PageBackgroundRenderer(context: Context) {
         highQualitySkipReason: String?,
         catchUpReason: String?,
         cacheMissDeferred: Boolean,
+        viewportId: Long,
         viewportGeneration: Long,
+        motionState: PdfViewportMotionState,
         historyFrameId: Long,
         targetScale: Float,
         effectiveScale: Float,
@@ -1991,7 +1999,7 @@ class PageBackgroundRenderer(context: Context) {
         if (!isPdfPerformanceDiagnosticsEnabled()) {
             return
         }
-        val pageKey = "$noteId|$sourcePath|$sourcePageIndex|outcome"
+        val pageKey = "$noteId|$sourcePath|$sourcePageIndex|$viewportId|outcome"
         val outcome = when {
             highQualityCacheHits > 0 && fallbackSource != PdfFallbackSource.NONE -> "cache_plus_fallback_hit"
             highQualityCacheHits > 0 -> "cache_hit"
@@ -2031,6 +2039,9 @@ class PageBackgroundRenderer(context: Context) {
             noteId = noteId,
             sourcePath = sourcePath,
             sourcePageIndex = sourcePageIndex,
+            viewportId = viewportId,
+            viewportGeneration = viewportGeneration,
+            motionState = motionState,
             demandRevision = viewportGeneration,
             visibleTileCount = highRequestCount,
             cachedVisibleTileCount = highQualityCacheHits,
@@ -2042,7 +2053,7 @@ class PageBackgroundRenderer(context: Context) {
         )
         Log.d(
             TAG,
-            "pdfDrawResult noteId=$noteId page=$sourcePageIndex viewportGeneration=$viewportGeneration historyFrameId=$historyFrameId targetScale=$targetScale effectiveScale=$effectiveScale tileSizePx=$tileSizePx visibleTileCount=$highRequestCount cachedVisibleTileCount=$highQualityCacheHits missingVisibleTileCount=$missingHighQualityTiles guardTileCount=$nearHighCoverageCandidates baseDrawCount=${if (fallbackSource != PdfFallbackSource.NONE) 1 else 0} highTileDrawCount=$highQualityCacheHits coverageSnapshotReads=$coverageSnapshotReads coverageSnapshotCount=$coverageSnapshotCount highCoverageCandidates=$highCoverageCandidates nearHighCoverageCandidates=$nearHighCoverageCandidates drawDurationMs=$drawDurationMs outcome=$outcome fallbackSource=${fallbackSource.logValue} highCacheHits=$highQualityCacheHits missingHighTiles=$missingHighQualityTiles lowRequests=$lowRequestCount mediumRequests=$mediumRequestCount highRequests=$highRequestCount highSkipReason=$highQualitySkipReason catchUpReason=$catchUpReason cacheMissDeferred=$cacheMissDeferred$timingWindow",
+            "pdfDrawResult noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$viewportGeneration historyFrameId=$historyFrameId targetScale=$targetScale effectiveScale=$effectiveScale tileSizePx=$tileSizePx visibleTileCount=$highRequestCount cachedVisibleTileCount=$highQualityCacheHits missingVisibleTileCount=$missingHighQualityTiles guardTileCount=$nearHighCoverageCandidates baseDrawCount=${if (fallbackSource != PdfFallbackSource.NONE) 1 else 0} highTileDrawCount=$highQualityCacheHits coverageSnapshotReads=$coverageSnapshotReads coverageSnapshotCount=$coverageSnapshotCount highCoverageCandidates=$highCoverageCandidates nearHighCoverageCandidates=$nearHighCoverageCandidates drawDurationMs=$drawDurationMs outcome=$outcome fallbackSource=${fallbackSource.logValue} highCacheHits=$highQualityCacheHits missingHighTiles=$missingHighQualityTiles lowRequests=$lowRequestCount mediumRequests=$mediumRequestCount highRequests=$highRequestCount highSkipReason=$highQualitySkipReason catchUpReason=$catchUpReason cacheMissDeferred=$cacheMissDeferred$timingWindow",
         )
     }
 
@@ -2050,6 +2061,9 @@ class PageBackgroundRenderer(context: Context) {
         noteId: Long,
         sourcePath: String,
         sourcePageIndex: Int,
+        viewportId: Long,
+        viewportGeneration: Long,
+        motionState: PdfViewportMotionState,
         demandRevision: Long,
         visibleTileCount: Int,
         cachedVisibleTileCount: Int,
@@ -2059,7 +2073,7 @@ class PageBackgroundRenderer(context: Context) {
         effectiveScale: Float,
         tileSizePx: Int,
     ) {
-        val demandKey = "$noteId|$sourcePath|$sourcePageIndex"
+        val demandKey = "$noteId|$sourcePath|$sourcePageIndex|$viewportId"
         val planSignature = listOf(
             demandRevision,
             visibleTileCount,
@@ -2073,17 +2087,34 @@ class PageBackgroundRenderer(context: Context) {
             lastPdfDemandPlanSignatureByPage[demandKey] = planSignature
             Log.d(
                 TAG,
-                "pdfDemand phase=plan demandRevision=$demandRevision demandPublishedUptimeMs=$observedUptimeMs " +
-                    "visibleTileCount=$visibleTileCount guardTileCount=$guardTileCount targetScale=$targetScale " +
-                    "effectiveScale=$effectiveScale tileSizePx=$tileSizePx",
+                "pdfDemand phase=plan noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +
+                    "viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$demandRevision " +
+                    "demandPublishedUptimeMs=$observedUptimeMs targetScale=$targetScale requiredScale=$targetScale " +
+                    "effectiveScale=$effectiveScale visibleTileCount=$visibleTileCount " +
+                    "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
+                    "guardTileCount=$guardTileCount tileSizePx=$tileSizePx",
             )
         }
         Log.d(
             TAG,
-            "pdfDemand phase=progress demandRevision=$demandRevision observedUptimeMs=$observedUptimeMs " +
-                "visibleTileCount=$visibleTileCount cachedVisibleTileCount=$cachedVisibleTileCount " +
-                "missingVisibleTileCount=$missingVisibleTileCount guardTileCount=$guardTileCount",
+            "pdfDemand phase=progress noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +
+                "viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$demandRevision " +
+                "targetScale=$targetScale requiredScale=$targetScale effectiveScale=$effectiveScale " +
+                "observedUptimeMs=$observedUptimeMs visibleTileCount=$visibleTileCount " +
+                "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
+                "guardTileCount=$guardTileCount tileSizePx=$tileSizePx",
         )
+        if (visibleTileCount > 0 && cachedVisibleTileCount >= visibleTileCount && missingVisibleTileCount == 0) {
+            Log.d(
+                TAG,
+                "pdfDemand phase=complete noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +
+                    "viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$demandRevision " +
+                    "targetScale=$targetScale requiredScale=$targetScale effectiveScale=$effectiveScale " +
+                    "observedUptimeMs=$observedUptimeMs visibleTileCount=$visibleTileCount " +
+                    "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
+                    "guardTileCount=$guardTileCount tileSizePx=$tileSizePx",
+            )
+        }
     }
 
     private fun visibleRectTiles(

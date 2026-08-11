@@ -17,7 +17,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -46,9 +45,22 @@ class PdfTileRasterBenchmarkDeviceTest {
             try {
                 CANDIDATE_TILE_EDGES.forEach { edge ->
                     CANDIDATE_SCALES.forEach { scale ->
-                        val sample = benchmarkTiles(backend, handle, kind, edge, scale)
+                        val sample = benchmarkTiles(backend, handle, kind, edge, scale, coverageScope = "FULL_PAGE")
                         record("tile-sample", sample)
                     }
+                }
+                val viewport = deviceViewport()
+                CANDIDATE_TILE_EDGES.forEach { edge ->
+                    val sample = benchmarkTiles(
+                        backend = backend,
+                        handle = handle,
+                        kind = kind,
+                        tileEdge = edge,
+                        scale = HIGH_ZOOM_SCALE,
+                        coverageScope = "VIEWPORT",
+                        viewport = viewport,
+                    )
+                    record("tile-sample", sample)
                 }
             } finally {
                 handle.close()
@@ -88,11 +100,14 @@ class PdfTileRasterBenchmarkDeviceTest {
         kind: FixtureKind,
         tileEdge: Int,
         scale: Float,
+        coverageScope: String,
+        viewport: Viewport? = null,
     ): Map<String, Any> {
-        val tiles = tilesFor(scale, tileEdge)
+        val tiles = if (viewport == null) tilesFor(scale, tileEdge) else tilesForViewport(scale, tileEdge, viewport)
         val durations = ArrayList<Float>(tiles.size)
         var completed = 0
         var failed = 0
+        var oomCount = 0
         var totalBitmapBytes = 0L
         var maxSingleBitmapBytes = 0L
         val wallStart = SystemClock.elapsedRealtimeNanos()
@@ -116,7 +131,10 @@ class PdfTileRasterBenchmarkDeviceTest {
                     completed++
                     result.bitmap.recycle()
                 }
-                PdfBackendRenderResult.OutOfMemory,
+                PdfBackendRenderResult.OutOfMemory -> {
+                    failed++
+                    oomCount++
+                }
                 PdfBackendRenderResult.InvalidSourceOrPage,
                 PdfBackendRenderResult.StaleOrCanceled,
                 is PdfBackendRenderResult.RenderError,
@@ -124,18 +142,32 @@ class PdfTileRasterBenchmarkDeviceTest {
             }
             durations += (SystemClock.elapsedRealtimeNanos() - tileStart) / 1_000_000f
         }
-        assertEquals("all native tile renders must complete for $kind edge=$tileEdge scale=$scale", tiles.size, completed)
-        assertEquals(0, failed)
+        val viewportValues = viewport?.let {
+            mapOf<String, Any>(
+                "viewportWidthPx" to it.widthPx,
+                "viewportHeightPx" to it.heightPx,
+                "viewportLeftPx" to it.leftPx,
+                "viewportTopPx" to it.topPx,
+                "pageScaledWidthPx" to it.pageWidthPx,
+                "pageScaledHeightPx" to it.pageHeightPx,
+            )
+        }.orEmpty()
         return mapOf(
             "fixture" to kind.logName,
+            "fixtureKind" to kind.logName,
+            "coverageScope" to coverageScope,
             "tileEdge" to tileEdge,
             "scale" to scale,
             "visibleTileCount" to tiles.size,
+            "tileCount" to tiles.size,
             "totalRasterWallMs" to elapsedMs(wallStart),
             "sumRasterMs" to durations.sum(),
             "perTileP50" to percentile(durations, 0.50f),
             "perTileP95" to percentile(durations, 0.95f),
             "maxTileMs" to (durations.maxOrNull() ?: 0f),
+            "rasterP50Ms" to percentile(durations, 0.50f),
+            "rasterP95Ms" to percentile(durations, 0.95f),
+            "rasterMaxMs" to (durations.maxOrNull() ?: 0f),
             "totalBitmapBytes" to totalBitmapBytes,
             "maxSingleBitmapBytes" to maxSingleBitmapBytes,
             "rasterRequestCount" to tiles.size,
@@ -143,7 +175,9 @@ class PdfTileRasterBenchmarkDeviceTest {
             "rasterCanceledBeforeStartCount" to 0,
             "rasterFailedCount" to failed,
             "nativeRenderFailureCount" to failed,
-        )
+            "nativeFailureCount" to failed,
+            "oomCount" to oomCount,
+        ) + viewportValues
     }
 
     private fun benchmarkBase(
@@ -291,6 +325,31 @@ class PdfTileRasterBenchmarkDeviceTest {
         }
     }
 
+    private fun tilesForViewport(scale: Float, edge: Int, viewport: Viewport): List<Tile> {
+        val right = viewport.leftPx + viewport.widthPx
+        val bottom = viewport.topPx + viewport.heightPx
+        return tilesFor(scale, edge).filter { tile ->
+            tile.leftPx < right && tile.leftPx + tile.widthPx > viewport.leftPx &&
+                tile.topPx < bottom && tile.topPx + tile.heightPx > viewport.topPx
+        }
+    }
+
+    private fun deviceViewport(): Viewport {
+        val metrics = context.resources.displayMetrics
+        val pageWidthPx = (PAGE_WIDTH * HIGH_ZOOM_SCALE).roundToInt()
+        val pageHeightPx = (PAGE_HEIGHT * HIGH_ZOOM_SCALE).roundToInt()
+        val width = metrics.widthPixels.coerceAtMost(pageWidthPx).coerceAtLeast(1)
+        val height = metrics.heightPixels.coerceAtMost(pageHeightPx).coerceAtLeast(1)
+        return Viewport(
+            widthPx = width,
+            heightPx = height,
+            leftPx = (pageWidthPx - width) / 2,
+            topPx = (pageHeightPx - height) / 2,
+            pageWidthPx = pageWidthPx,
+            pageHeightPx = pageHeightPx,
+        )
+    }
+
     private fun elapsedMs(startNanos: Long): Float =
         (SystemClock.elapsedRealtimeNanos() - startNanos).coerceAtLeast(0L) / 1_000_000f
 
@@ -319,11 +378,21 @@ class PdfTileRasterBenchmarkDeviceTest {
 
     private data class Tile(val leftPx: Int, val topPx: Int, val widthPx: Int, val heightPx: Int)
 
+    private data class Viewport(
+        val widthPx: Int,
+        val heightPx: Int,
+        val leftPx: Int,
+        val topPx: Int,
+        val pageWidthPx: Int,
+        val pageHeightPx: Int,
+    )
+
     private companion object {
         const val PAGE_WIDTH = 612
         const val PAGE_HEIGHT = 792
         val CANDIDATE_TILE_EDGES = intArrayOf(384, 512, 768, 1024)
         val CANDIDATE_SCALES = floatArrayOf(1.0f, 2.0f, 4.0f, 6.75f)
+        const val HIGH_ZOOM_SCALE = 6.75f
         val BASE_SCALES = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
         const val MIN_EDGE_CONTRAST = 10f
         const val MIN_TEXT_VARIANCE = 1f

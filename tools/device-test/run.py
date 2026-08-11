@@ -42,6 +42,12 @@ PDF_PERFORMANCE_LOG_TAGS = (
     "PageBackgroundRenderer",
     "PdfRenderCoordinator",
 )
+TARGET_HIGH_ZOOM_SCALE = 6.75
+MIN_ACCEPTED_HIGH_ZOOM_SCALE = 6.50
+MAX_ACCEPTED_HIGH_ZOOM_SCALE = 7.00
+SETTLED_OBSERVATION_MS = 15_000
+REQUIRED_TILE_FIXTURES = frozenset(("TEXT_VECTOR", "SCAN_LIKE", "MIXED"))
+REQUIRED_TILE_EDGES = frozenset((384, 512, 768, 1024))
 LOG_FIELD_RE = re.compile(r"(?P<key>[A-Za-z][A-Za-z0-9_]*)=(?P<value>\"[^\"]*\"|[^\s]+)")
 SKIPPED_FRAMES_RE = re.compile(r"\bSkipped\s+(?P<count>\d+)\s+frames?\b", re.IGNORECASE)
 JANKED_FRAMES_RE = re.compile(r"\bJanky frames:\s*(?P<count>\d+)", re.IGNORECASE)
@@ -60,6 +66,7 @@ def empty_pdf_metrics() -> dict[str, dict[str, object]]:
             "sampleCount": 0,
         },
         "convergence": {
+            "timeToFirstNewHighMs": None,
             "timeToFirstHighMs": None,
             "timeTo50PercentHighMs": None,
             "timeTo80PercentHighMs": None,
@@ -67,7 +74,9 @@ def empty_pdf_metrics() -> dict[str, dict[str, object]]:
             "settledDemandRevisionCount": 0,
             "completeDemandRevisionCount": 0,
             "incompleteDemandRevisionCount": 0,
+            "allDemandRevisions": [],
             "demandRevisions": [],
+            "representative": {"highZoomSettled": None},
         },
         "raster": {
             "rasterRequestCount": 0,
@@ -196,77 +205,272 @@ def _revision_timestamp(fields: dict[str, str]) -> int | None:
     )
 
 
-def _convergence_metrics(revisions: dict[int, dict[str, object]]) -> dict[str, object]:
-    revision_reports: list[dict[str, object]] = []
-    first_high: list[float] = []
-    high_50: list[float] = []
-    high_80: list[float] = []
-    high_100: list[float] = []
-    complete_count = 0
+def _within_high_zoom_scale(value: float | None) -> bool:
+    return value is not None and MIN_ACCEPTED_HIGH_ZOOM_SCALE <= value <= MAX_ACCEPTED_HIGH_ZOOM_SCALE
 
-    for revision, state in sorted(revisions.items()):
-        published = state.get("publishedUptimeMs")
-        plan_visible = int(state.get("visibleTileCount") or 0)
-        samples = state.get("samples") or []
-        sample_list = list(samples) if isinstance(samples, list) else []
-        visible = max(
-            [plan_visible]
-            + [int(sample.get("visibleTileCount") or 0) for sample in sample_list if isinstance(sample, dict)]
-        )
-        thresholds: dict[str, float | None] = {
-            "timeToFirstHighMs": None,
-            "timeTo50PercentHighMs": None,
-            "timeTo80PercentHighMs": None,
-            "timeTo100PercentHighMs": None,
-        }
-        if published is not None and visible > 0:
-            for sample in sorted(sample_list, key=lambda item: int(item.get("uptimeMs") or 0)):
-                uptime = sample.get("uptimeMs")
-                cached = int(sample.get("cachedVisibleTileCount") or 0)
-                missing = int(sample.get("missingVisibleTileCount") or 0)
-                has_missing = sample.get("hasMissingVisibleTileCount", True) is True
-                if uptime is None:
-                    continue
-                duration = max(0, int(uptime) - int(published))
-                ratio = cached / visible
-                if thresholds["timeToFirstHighMs"] is None and cached > 0:
-                    thresholds["timeToFirstHighMs"] = float(duration)
-                if thresholds["timeTo50PercentHighMs"] is None and ratio >= 0.5:
-                    thresholds["timeTo50PercentHighMs"] = float(duration)
-                if thresholds["timeTo80PercentHighMs"] is None and ratio >= 0.8:
-                    thresholds["timeTo80PercentHighMs"] = float(duration)
-                if thresholds["timeTo100PercentHighMs"] is None and ((has_missing and missing == 0) or cached >= visible):
-                    thresholds["timeTo100PercentHighMs"] = float(duration)
 
-        is_complete = thresholds["timeTo100PercentHighMs"] is not None
-        if is_complete:
-            complete_count += 1
-        for key, values in (
-            ("timeToFirstHighMs", first_high),
-            ("timeTo50PercentHighMs", high_50),
-            ("timeTo80PercentHighMs", high_80),
-            ("timeTo100PercentHighMs", high_100),
-        ):
-            value = thresholds[key]
-            if value is not None:
-                values.append(value)
-        revision_reports.append({
-            "demandRevision": revision,
-            "publishedUptimeMs": published,
-            "visibleTileCount": visible,
-            **thresholds,
-            "status": "complete" if is_complete else "incomplete",
-        })
+def _demand_identity(fields: dict[str, str]) -> tuple[object, ...] | None:
+    note_id = _int_field(fields, "noteId")
+    viewport_id = _int_field(fields, "viewportId")
+    page_index = _int_field(fields, "pageIndex", "page")
+    demand_revision = _int_field(fields, "demandRevision")
+    if viewport_id is None or page_index is None or demand_revision is None:
+        return None
+    # noteId is an additional collision guard; the required parser identity remains
+    # viewportId + pageIndex + demandRevision.
+    return (note_id, viewport_id, page_index, demand_revision)
 
+
+def _new_demand_state(fields: dict[str, str]) -> dict[str, object]:
     return {
-        "timeToFirstHighMs": _rounded(statistics.median(first_high)) if first_high else None,
-        "timeTo50PercentHighMs": _rounded(statistics.median(high_50)) if high_50 else None,
-        "timeTo80PercentHighMs": _rounded(statistics.median(high_80)) if high_80 else None,
-        "timeTo100PercentHighMs": _rounded(statistics.median(high_100)) if high_100 else None,
-        "settledDemandRevisionCount": len(revision_reports),
-        "completeDemandRevisionCount": complete_count,
-        "incompleteDemandRevisionCount": len(revision_reports) - complete_count,
-        "demandRevisions": revision_reports,
+        "noteId": _int_field(fields, "noteId"),
+        "pageIndex": _int_field(fields, "pageIndex", "page"),
+        "viewportId": _int_field(fields, "viewportId"),
+        "viewportGeneration": _int_field(fields, "viewportGeneration"),
+        "motionState": fields.get("motionState"),
+        "demandRevision": _int_field(fields, "demandRevision"),
+        "targetScale": _float_field(fields, "targetScale", "requiredScale"),
+        "effectiveScale": _float_field(fields, "effectiveScale"),
+        "visibleTileCount": None,
+        "initialCachedVisibleTileCount": None,
+        "initialMissingVisibleTileCount": None,
+        "guardTileCount": None,
+        "publishedUptimeMs": None,
+        "samples": [],
+        "identityComplete": all(
+            value is not None
+            for value in (
+                _int_field(fields, "noteId"),
+                _int_field(fields, "pageIndex", "page"),
+                _int_field(fields, "viewportId"),
+                _int_field(fields, "viewportGeneration"),
+                fields.get("motionState"),
+                _int_field(fields, "demandRevision"),
+                _float_field(fields, "targetScale", "requiredScale"),
+                _float_field(fields, "effectiveScale"),
+            )
+        ),
+        "inconsistentVisibleDemand": False,
+        "inconsistentScale": False,
+        "inconsistentIdentity": False,
+    }
+
+
+def _merge_demand_identity(state: dict[str, object], fields: dict[str, str]) -> None:
+    for key, value in (
+        ("noteId", _int_field(fields, "noteId")),
+        ("pageIndex", _int_field(fields, "pageIndex", "page")),
+        ("viewportId", _int_field(fields, "viewportId")),
+        ("viewportGeneration", _int_field(fields, "viewportGeneration")),
+        ("motionState", fields.get("motionState")),
+        ("demandRevision", _int_field(fields, "demandRevision")),
+        ("targetScale", _float_field(fields, "targetScale", "requiredScale")),
+        ("effectiveScale", _float_field(fields, "effectiveScale")),
+    ):
+        if value is None:
+            continue
+        current = state.get(key)
+        if current is None:
+            state[key] = value
+        elif key in {"targetScale", "effectiveScale"} and float(current) != float(value):
+            state["inconsistentScale"] = True
+        elif key == "motionState":
+            # Motion classification can settle while the viewport generation remains
+            # unchanged. It is diagnostic state, not denominator identity.
+            state[key] = value
+        elif current != value:
+            state["inconsistentIdentity"] = True
+    state["identityComplete"] = all(
+        state.get(key) is not None
+        for key in (
+            "noteId",
+            "pageIndex",
+            "viewportId",
+            "viewportGeneration",
+            "motionState",
+            "demandRevision",
+            "targetScale",
+            "effectiveScale",
+        )
+    )
+
+
+def _merge_visible_count(state: dict[str, object], visible: int | None) -> None:
+    if visible is None:
+        return
+    visible = max(0, visible)
+    current = state.get("visibleTileCount")
+    if current is None:
+        state["visibleTileCount"] = visible
+    elif int(current) != visible:
+        state["inconsistentVisibleDemand"] = True
+
+
+def _demand_report(
+    state: dict[str, object],
+    observation_start: int | None = None,
+    observation_end: int | None = None,
+) -> dict[str, object]:
+    published = state.get("publishedUptimeMs")
+    required = int(state.get("visibleTileCount") or 0)
+    initial_cached = state.get("initialCachedVisibleTileCount")
+    initial_missing = state.get("initialMissingVisibleTileCount")
+    initial_cached_int = int(initial_cached) if initial_cached is not None else None
+    initial_missing_int = int(initial_missing) if initial_missing is not None else (
+        max(0, required - initial_cached_int) if initial_cached_int is not None else None
+    )
+    raw_samples = state.get("samples") or []
+    samples = [sample for sample in raw_samples if isinstance(sample, dict)]
+    samples = sorted(samples, key=lambda item: int(item.get("uptimeMs") or 0))
+    if published is not None:
+        samples = [sample for sample in samples if int(sample.get("uptimeMs") or 0) >= int(published)]
+    if observation_start is not None:
+        samples = [sample for sample in samples if int(sample.get("uptimeMs") or 0) >= observation_start]
+    if observation_end is not None:
+        samples = [sample for sample in samples if int(sample.get("uptimeMs") or 0) <= observation_end]
+    observed_motion_states = [
+        sample.get("motionState")
+        for sample in samples
+        if sample.get("motionState") is not None
+    ]
+    motion_state = (
+        "SETTLED"
+        if "SETTLED" in observed_motion_states
+        else observed_motion_states[-1]
+        if observed_motion_states
+        else state.get("motionState")
+    )
+
+    thresholds: dict[str, float | None] = {
+        "timeToFirstNewHighMs": None,
+        "timeToFirstHighMs": None,
+        "timeTo50PercentHighMs": None,
+        "timeTo80PercentHighMs": None,
+        "timeTo100PercentHighMs": None,
+    }
+    first_at_end_cached = initial_cached_int
+    first_at_end_missing = initial_missing_int
+    if published is not None and required > 0:
+        initial_for_first = initial_cached_int
+        if initial_cached_int is not None and initial_cached_int >= math.ceil(required * 0.50):
+            thresholds["timeTo50PercentHighMs"] = 0.0
+        if initial_cached_int is not None and initial_cached_int >= math.ceil(required * 0.80):
+            thresholds["timeTo80PercentHighMs"] = 0.0
+        if initial_cached_int is not None and initial_missing_int == 0 and initial_cached_int >= required:
+            thresholds["timeTo100PercentHighMs"] = 0.0
+        for sample in samples:
+            uptime = _int_field({"value": str(sample.get("uptimeMs"))}, "value")
+            if uptime is None:
+                continue
+            cached_value = _int_field({"value": str(sample.get("cachedVisibleTileCount"))}, "value")
+            if cached_value is None:
+                continue
+            cached = max(0, cached_value)
+            missing_raw = sample.get("missingVisibleTileCount")
+            missing = None if missing_raw is None else max(0, int(missing_raw))
+            first_at_end_cached = cached
+            first_at_end_missing = missing if missing is not None else max(0, required - cached)
+            duration = max(0, uptime - int(published))
+            if thresholds["timeToFirstNewHighMs"] is None and initial_for_first is not None and cached > initial_for_first:
+                thresholds["timeToFirstNewHighMs"] = float(duration)
+                thresholds["timeToFirstHighMs"] = float(duration)
+            if thresholds["timeTo50PercentHighMs"] is None and cached >= math.ceil(required * 0.50):
+                thresholds["timeTo50PercentHighMs"] = float(duration)
+            if thresholds["timeTo80PercentHighMs"] is None and cached >= math.ceil(required * 0.80):
+                thresholds["timeTo80PercentHighMs"] = float(duration)
+            if thresholds["timeTo100PercentHighMs"] is None and missing is not None and missing == 0 and cached >= required:
+                thresholds["timeTo100PercentHighMs"] = float(duration)
+
+    is_complete = thresholds["timeTo100PercentHighMs"] is not None
+    completion_ratio = None
+    if required > 0 and first_at_end_cached is not None:
+        completion_ratio = round(min(1.0, max(0.0, first_at_end_cached / required)), 6)
+    report = {
+        "noteId": state.get("noteId"),
+        "viewportId": state.get("viewportId"),
+        "pageIndex": state.get("pageIndex"),
+        "viewportGeneration": state.get("viewportGeneration"),
+        "motionState": motion_state,
+        "demandRevision": state.get("demandRevision"),
+        "publishedUptimeMs": published,
+        "observationWindowMs": (
+            observation_end - observation_start
+            if observation_start is not None and observation_end is not None
+            else None
+        ),
+        "targetScale": state.get("targetScale"),
+        "effectiveScale": state.get("effectiveScale"),
+        "visibleTileCount": required,
+        "initialCached": initial_cached_int,
+        "initialMissing": initial_missing_int,
+        "cachedVisibleTileCount": initial_cached_int,
+        "missingVisibleTileCount": initial_missing_int,
+        "cachedAtObservationEnd": first_at_end_cached,
+        "missingAtObservationEnd": first_at_end_missing,
+        "completionRatioAtObservationEnd": completion_ratio,
+        "identityComplete": state.get("identityComplete") is True,
+        "identityConsistent": state.get("inconsistentIdentity") is not True,
+        "visibleDemandConsistent": state.get("inconsistentVisibleDemand") is not True,
+        "scaleConsistent": state.get("inconsistentScale") is not True,
+        "scaleValid": _within_high_zoom_scale(_float_field({"value": str(state.get("effectiveScale"))}, "value")) and
+        _within_high_zoom_scale(_float_field({"value": str(state.get("targetScale"))}, "value")),
+        **thresholds,
+        "status": "complete" if is_complete else "timeout",
+    }
+    return report
+
+
+def _representative_eligible(report: dict[str, object]) -> bool:
+    return (
+        report.get("identityComplete") is True
+        and report.get("motionState") == "SETTLED"
+        and report.get("scaleValid") is True
+        and report.get("visibleDemandConsistent") is True
+        and report.get("scaleConsistent") is True
+        and report.get("identityConsistent") is True
+        and int(report.get("visibleTileCount") or 0) > 4
+    )
+
+
+def _convergence_metrics(
+    revisions: dict[object, dict[str, object]],
+    observation_start: int | None = None,
+    observation_end: int | None = None,
+) -> dict[str, object]:
+    all_reports = [
+        _demand_report(state)
+        for _, state in sorted(revisions.items(), key=lambda item: str(item[0]))
+    ]
+    all_complete_count = sum(report.get("status") == "complete" for report in all_reports)
+    representative: dict[str, object] | None = None
+    candidate_reports = [
+        _demand_report(state, observation_start, observation_end)
+        for _, state in sorted(
+            revisions.items(),
+            key=lambda item: int(item[1].get("publishedUptimeMs") or 0),
+        )
+        if state.get("publishedUptimeMs") is not None
+        and (observation_start is None or int(state["publishedUptimeMs"]) >= observation_start)
+        and (observation_end is None or int(state["publishedUptimeMs"]) <= observation_end)
+    ]
+    for report in candidate_reports:
+        if _representative_eligible(report):
+            representative = report
+            break
+
+    representative_metrics = representative or {}
+    return {
+        "timeToFirstNewHighMs": representative_metrics.get("timeToFirstNewHighMs"),
+        "timeToFirstHighMs": representative_metrics.get("timeToFirstNewHighMs"),
+        "timeTo50PercentHighMs": representative_metrics.get("timeTo50PercentHighMs"),
+        "timeTo80PercentHighMs": representative_metrics.get("timeTo80PercentHighMs"),
+        "timeTo100PercentHighMs": representative_metrics.get("timeTo100PercentHighMs"),
+        "settledDemandRevisionCount": len(all_reports),
+        "completeDemandRevisionCount": int(all_complete_count),
+        "incompleteDemandRevisionCount": len(all_reports) - int(all_complete_count),
+        "allDemandRevisions": all_reports,
+        "demandRevisions": all_reports,
+        "representative": {"highZoomSettled": representative},
     }
 
 
@@ -274,13 +478,14 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
     """Parse architecture-neutral demand/raster/draw/cache observations from logcat."""
     metrics = empty_pdf_metrics()
     demand_samples: list[dict[str, int]] = []
-    revisions: dict[int, dict[str, object]] = {}
+    revisions: dict[object, dict[str, object]] = {}
     raster_durations: list[float] = []
     draw_durations: list[float] = []
     raster_event_seen = False
     cache_event_seen = False
     raster_summary_fallback: list[dict[str, float | int]] = []
     malformed_lines = 0
+    malformed_required_lines = 0
 
     for line in logcat.splitlines():
         if not line.strip():
@@ -298,6 +503,7 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
         )
         if is_pdf_line and not fields:
             malformed_lines += 1
+            malformed_required_lines += 1
             continue
 
         if "Skipped" in line:
@@ -311,6 +517,26 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
             cached = _int_field(fields, "cachedVisibleTileCount", "cached")
             missing = _int_field(fields, "missingVisibleTileCount", "missing")
             guard = _int_field(fields, "guardTileCount", "guard")
+            revision = _int_field(fields, "demandRevision")
+            timestamp = _revision_timestamp(fields)
+            required_fields_present = (
+                phase in {"plan", "progress", "complete"}
+                and revision is not None
+                and _int_field(fields, "noteId") is not None
+                and _int_field(fields, "pageIndex", "page") is not None
+                and _int_field(fields, "viewportId") is not None
+                and _int_field(fields, "viewportGeneration") is not None
+                and fields.get("motionState") is not None
+                and _float_field(fields, "targetScale", "requiredScale") is not None
+                and _float_field(fields, "effectiveScale") is not None
+                and visible is not None
+                and guard is not None
+                and timestamp is not None
+            )
+            if phase in {"progress", "complete"} and (cached is None or missing is None):
+                required_fields_present = False
+            if not required_fields_present:
+                malformed_required_lines += 1
             if visible is not None or cached is not None or missing is not None or guard is not None:
                 sample = {
                     "visibleTileCount": max(0, visible or 0),
@@ -319,30 +545,37 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
                     "guardTileCount": max(0, guard or 0),
                 }
                 demand_samples.append(sample)
-            revision = _int_field(fields, "demandRevision")
-            timestamp = _revision_timestamp(fields)
             if revision is not None and revision >= 0:
-                state = revisions.setdefault(
-                    revision,
-                    {"publishedUptimeMs": None, "visibleTileCount": 0, "samples": []},
-                )
+                identity = _demand_identity(fields)
+                key: object = identity if identity is not None else ("legacy", revision)
+                state = revisions.setdefault(key, _new_demand_state(fields))
+                _merge_demand_identity(state, fields)
+                _merge_visible_count(state, visible)
+                if guard is not None and state.get("guardTileCount") is None:
+                    state["guardTileCount"] = max(0, guard)
                 if phase == "plan" and timestamp is not None:
                     current = state.get("publishedUptimeMs")
                     state["publishedUptimeMs"] = timestamp if current is None else min(int(current), timestamp)
-                    state["visibleTileCount"] = max(int(state.get("visibleTileCount") or 0), visible or 0)
-                if phase == "progress" and timestamp is not None:
+                    if cached is not None and state.get("initialCachedVisibleTileCount") is None:
+                        state["initialCachedVisibleTileCount"] = max(0, cached)
+                    if missing is not None and state.get("initialMissingVisibleTileCount") is None:
+                        state["initialMissingVisibleTileCount"] = max(0, missing)
+                if phase in {"progress", "complete"} and timestamp is not None:
                     sample = {
                         "uptimeMs": timestamp,
-                        "visibleTileCount": max(0, visible or 0),
-                        "cachedVisibleTileCount": max(0, cached or 0),
-                        "missingVisibleTileCount": max(0, missing or 0),
+                        "visibleTileCount": max(0, visible or 0) if visible is not None else None,
+                        "cachedVisibleTileCount": max(0, cached or 0) if cached is not None else None,
+                        "missingVisibleTileCount": max(0, missing or 0) if missing is not None else None,
                         "hasMissingVisibleTileCount": missing is not None,
+                        "motionState": fields.get("motionState"),
                     }
                     state_samples = state.get("samples")
                     if isinstance(state_samples, list):
                         state_samples.append(sample)
 
         if "pdfDrawResult " in line:
+            if not fields:
+                malformed_required_lines += 1
             visible = _int_field(fields, "visibleTileCount")
             cached = _int_field(fields, "cachedVisibleTileCount")
             missing = _int_field(fields, "missingVisibleTileCount")
@@ -365,6 +598,8 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
             )
 
         if "pdfRasterEvent " in line:
+            if not fields:
+                malformed_required_lines += 1
             raster_event_seen = True
             raster = metrics["raster"]
             native_call = fields.get("nativeCall", "true").lower() == "true"
@@ -392,6 +627,8 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
             })
 
         if "pdfCacheEvent " in line:
+            if not fields:
+                malformed_required_lines += 1
             cache_event_seen = True
             cache = metrics["cache"]
             event = fields.get("event", "")
@@ -451,10 +688,22 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
     draw["drawOver16Count"] = sum(duration > 16.0 for duration in draw_durations)
     draw["drawOver32Count"] = sum(duration > 32.0 for duration in draw_durations)
 
-    metrics["convergence"].update(_convergence_metrics(revisions))
+    convergence = _convergence_metrics(revisions)
+    metrics["convergence"].update(convergence)
+    inconsistent_keys = [
+        state.get("demandRevision")
+        for state in revisions.values()
+        if state.get("inconsistentVisibleDemand") is True
+    ]
     result: dict[str, object] = {
         "metrics": metrics,
         "malformedLogLineCount": malformed_lines,
+        "malformedBenchmarkLogLineCount": malformed_required_lines,
+        "benchmarkDiagnostics": {
+            "inconsistentVisibleDemandRevisions": inconsistent_keys,
+            "demandIdentityCount": len(revisions),
+        },
+        "_demandStates": revisions,
     }
     # Keep the metric groups at the top level as well: this makes the report easy to inspect and
     # preserves the small parser API used by earlier device-test scripts.
@@ -480,7 +729,9 @@ def parse_pdf_performance_events(events_text: str) -> dict[str, object]:
     """Parse structured benchmark events emitted by the opt-in Android tests."""
     tile_samples: list[dict[str, object]] = []
     base_samples: list[dict[str, object]] = []
+    workload_events: list[dict[str, object]] = []
     malformed = 0
+    malformed_required = 0
     for line in events_text.splitlines():
         if not line.strip():
             continue
@@ -488,6 +739,8 @@ def parse_pdf_performance_events(events_text: str) -> dict[str, object]:
             payload = json.loads(line)
         except json.JSONDecodeError:
             malformed += 1
+            if "pdf-viewport-performance" in line or "high-zoom" in line:
+                malformed_required += 1
             continue
         if not isinstance(payload, dict):
             malformed += 1
@@ -498,63 +751,117 @@ def parse_pdf_performance_events(events_text: str) -> dict[str, object]:
             tile_samples.append(payload)
         elif step == "pdf-tile-raster-benchmark" and event == "base-sample":
             base_samples.append(payload)
+        elif step == "pdf-viewport-performance":
+            workload_events.append(payload)
 
-    high_edge = select_high_tile_edge(tile_samples)
+    final_scale_events = [event for event in workload_events if event.get("event") == "high-zoom-final-scale"]
+    settled_start_events = [event for event in workload_events if event.get("event") == "high-zoom-settled-start"]
+    settled_end_events = [event for event in workload_events if event.get("event") == "high-zoom-settled-end"]
+    workload = {
+        "events": workload_events,
+        "highZoomFinalScale": final_scale_events[-1] if final_scale_events else None,
+        "highZoomSettledStart": settled_start_events[-1] if settled_start_events else None,
+        "highZoomSettledEnd": settled_end_events[-1] if settled_end_events else None,
+    }
+    required_events = (
+        (final_scale_events[-1] if final_scale_events else None, {"actualScale", "targetScale", "withinTolerance"}),
+        (settled_start_events[-1] if settled_start_events else None, {"targetScale", "persistentViewportScale"}),
+        (settled_end_events[-1] if settled_end_events else None, {"observationWindowMs", "targetScale", "persistentViewportScale"}),
+    )
+    for event_payload, required_fields in required_events:
+        if event_payload is None or any(
+            field not in event_payload or event_payload.get(field) is None
+            for field in required_fields
+        ):
+            malformed_required += 1
+
+    high_edge, selection_reason = select_high_tile_edge_with_reason(tile_samples)
     base_scale = select_base_scale(base_samples)
     return {
         "tileRasterSamples": tile_samples,
         "baseSamples": base_samples,
+        "workload": workload,
         "selectedHighTileEdge": high_edge,
+        "highTileSelectionReason": selection_reason,
         "selectedBaseScale": base_scale,
         "malformedEventLineCount": malformed,
+        "malformedRequiredEventLineCount": malformed_required,
     }
 
 
 def select_high_tile_edge(samples: list[dict[str, object]]) -> int | None:
-    """Apply Phase 3's safety, visible-count, and near-optimal-time decision rule."""
-    grouped: dict[int, list[dict[str, object]]] = {}
-    for sample in samples:
+    return select_high_tile_edge_with_reason(samples)[0]
+
+
+def select_high_tile_edge_with_reason(samples: list[dict[str, object]]) -> tuple[int | None, str]:
+    """Select HIGH edge from viewport-only raster samples using the Phase 3 rule."""
+    explicit_viewport_samples = [sample for sample in samples if sample.get("coverageScope") == "VIEWPORT"]
+    # Keep old host fixtures readable while making an explicit FULL_PAGE sample
+    # ineligible. New device samples always carry coverageScope.
+    legacy_samples = not explicit_viewport_samples
+    viewport_samples = explicit_viewport_samples or [
+        sample for sample in samples if "coverageScope" not in sample
+    ]
+    grouped: dict[int, dict[str, list[dict[str, object]]]] = {}
+    for sample in viewport_samples:
         edge_number = _json_number(sample.get("tileEdge"))
         scale = _json_number(sample.get("scale"))
-        if edge_number is None or scale is None or scale < 6.5:
-            continue
-        grouped.setdefault(int(edge_number), []).append(sample)
-    candidates: list[tuple[int, float]] = []
-    for edge, entries in grouped.items():
-        if not entries:
-            continue
-        if any(
-            _json_number(entry.get(field)) is None
-            for entry in entries
-            for field in (
-                "visibleTileCount",
-                "totalRasterWallMs",
-                "rasterFailedCount",
-                "nativeRenderFailureCount",
-                "maxSingleBitmapBytes",
-            )
+        fixture = sample.get("fixture")
+        if (
+            edge_number is None
+            or scale is None
+            or not MIN_ACCEPTED_HIGH_ZOOM_SCALE <= scale <= MAX_ACCEPTED_HIGH_ZOOM_SCALE
+            or fixture not in REQUIRED_TILE_FIXTURES
         ):
             continue
-        safe = all(
-            (_json_number(entry.get("rasterFailedCount")) or 0) == 0
-            and (_json_number(entry.get("nativeRenderFailureCount")) or 0) == 0
-            and (_json_number(entry.get("maxSingleBitmapBytes")) or 0) <= 16 * 1024 * 1024
-            for entry in entries
-        )
-        if not safe:
+        grouped.setdefault(int(edge_number), {}).setdefault(str(fixture), []).append(sample)
+    candidates: list[tuple[int, float]] = []
+    for edge, by_fixture in grouped.items():
+        if set(by_fixture) != set(REQUIRED_TILE_FIXTURES):
             continue
-        visible_counts = [_json_number(entry.get("visibleTileCount")) or 0 for entry in entries]
-        if max(visible_counts, default=0) >= 100:
-            continue
-        wall_times = [_json_number(entry.get("totalRasterWallMs")) for entry in entries]
-        valid_wall_times = [value for value in wall_times if value is not None]
-        if valid_wall_times:
-            candidates.append((edge, statistics.median(valid_wall_times)))
+        fixture_medians: list[float] = []
+        safe = True
+        for fixture_entries in by_fixture.values():
+            if any(
+                _json_number(entry.get(field)) is None
+                for entry in fixture_entries
+                for field in (
+                    "totalRasterWallMs",
+                    "rasterFailedCount",
+                    "nativeRenderFailureCount",
+                    "maxSingleBitmapBytes",
+                )
+            ) or (
+                not legacy_samples
+                and any(_json_number(entry.get("oomCount")) is None for entry in fixture_entries)
+            ):
+                safe = False
+                break
+            if any(
+                (_json_number(entry.get("rasterFailedCount")) or 0) > 0
+                or (_json_number(entry.get("nativeRenderFailureCount")) or 0) > 0
+                or (_json_number(entry.get("oomCount")) or 0) > 0
+                or (_json_number(entry.get("maxSingleBitmapBytes")) or 0) > 16 * 1024 * 1024
+                or entry.get("invalidBitmapAllocation") is True
+                or entry.get("benchmarkValid") is False
+                for entry in fixture_entries
+            ):
+                safe = False
+                break
+            wall_times = [_json_number(entry.get("totalRasterWallMs")) for entry in fixture_entries]
+            valid_wall_times = [value for value in wall_times if value is not None]
+            if not valid_wall_times:
+                safe = False
+                break
+            fixture_medians.append(statistics.median(valid_wall_times))
+        if safe and len(fixture_medians) == len(REQUIRED_TILE_FIXTURES):
+            candidates.append((edge, max(fixture_medians)))
     if not candidates:
-        return None
+        return None, "no safe VIEWPORT candidate covered all required fixtures"
     best_time = min(time_value for _, time_value in candidates)
     near_optimal = [edge for edge, time_value in candidates if time_value <= best_time * 1.10]
-    return max(near_optimal)
+    selected = max(near_optimal)
+    return selected, "best worst-fixture viewport raster wall time; larger candidates within 10% tolerance are preferred"
 
 
 def select_base_scale(samples: list[dict[str, object]]) -> float | None:
@@ -565,6 +872,154 @@ def select_base_scale(samples: list[dict[str, object]]) -> float | None:
         and _json_number(sample.get("scale")) is not None
     ]
     return min(readable) if readable else None
+
+
+def _event_timestamp(event: object) -> int | None:
+    if not isinstance(event, dict):
+        return None
+    value = _json_number(event.get("elapsedRealtimeMs"))
+    return int(value) if value is not None else None
+
+
+def _has_required_tile_samples(benchmark: dict[str, object], reasons: list[str]) -> None:
+    tile_samples = benchmark.get("tileRasterSamples")
+    if not isinstance(tile_samples, list):
+        return
+    if not any(sample.get("coverageScope") == "FULL_PAGE" for sample in tile_samples if isinstance(sample, dict)):
+        reasons.append("missing_full_page_tile_benchmark")
+    viewport_samples = [
+        sample for sample in tile_samples
+        if isinstance(sample, dict) and sample.get("coverageScope") == "VIEWPORT"
+    ]
+    viewport_fixtures = {sample.get("fixture") for sample in viewport_samples}
+    if not REQUIRED_TILE_FIXTURES.issubset(viewport_fixtures):
+        reasons.append("missing_required_viewport_tile_fixture")
+    viewport_pairs = {
+        (sample.get("fixture"), int(edge))
+        for sample in viewport_samples
+        if (edge := _json_number(sample.get("tileEdge"))) is not None
+    }
+    required_viewport_pairs = {
+        (fixture, edge)
+        for fixture in REQUIRED_TILE_FIXTURES
+        for edge in REQUIRED_TILE_EDGES
+    }
+    if not required_viewport_pairs.issubset(viewport_pairs):
+        reasons.append("missing_required_viewport_tile_edge")
+
+
+def validate_pdf_benchmark(
+    parsed_log: dict[str, object],
+    benchmark: dict[str, object] | None,
+) -> dict[str, object]:
+    """Apply correctness validity gates without treating renderer slowness as invalid."""
+    benchmark = benchmark or {}
+    reasons: list[str] = []
+    workload = benchmark.get("workload") if isinstance(benchmark.get("workload"), dict) else {}
+    final_scale_event = workload.get("highZoomFinalScale") if isinstance(workload, dict) else None
+    actual_scale = _json_number(final_scale_event.get("actualScale")) if isinstance(final_scale_event, dict) else None
+    target_scale = _json_number(final_scale_event.get("targetScale")) if isinstance(final_scale_event, dict) else None
+    within_tolerance = final_scale_event.get("withinTolerance") is True if isinstance(final_scale_event, dict) else False
+    if (
+        not _within_high_zoom_scale(actual_scale)
+        or not _within_high_zoom_scale(target_scale)
+        or target_scale != TARGET_HIGH_ZOOM_SCALE
+        or not within_tolerance
+    ):
+        reasons.append("representative_scale_out_of_range" if final_scale_event is not None else "missing_high_zoom_final_scale")
+
+    start_event = workload.get("highZoomSettledStart") if isinstance(workload, dict) else None
+    end_event = workload.get("highZoomSettledEnd") if isinstance(workload, dict) else None
+    start_uptime = _event_timestamp(start_event)
+    end_uptime = _event_timestamp(end_event)
+    declared_window = _json_number(end_event.get("observationWindowMs")) if isinstance(end_event, dict) else None
+    if start_uptime is None or end_uptime is None:
+        reasons.append("missing_high_zoom_settled_window")
+    else:
+        if (
+            declared_window is None
+            or int(declared_window) != SETTLED_OBSERVATION_MS
+            or end_uptime < start_uptime
+            or end_uptime - start_uptime < SETTLED_OBSERVATION_MS
+        ):
+            reasons.append("invalid_high_zoom_observation_window")
+        start_scale = _json_number(start_event.get("persistentViewportScale")) if isinstance(start_event, dict) else None
+        end_scale = _json_number(end_event.get("persistentViewportScale")) if isinstance(end_event, dict) else None
+        if not _within_high_zoom_scale(start_scale) or not _within_high_zoom_scale(end_scale):
+            reasons.append("representative_scale_out_of_range")
+
+    demand_states = parsed_log.get("_demandStates")
+    if not isinstance(demand_states, dict):
+        demand_states = {}
+    convergence = _convergence_metrics(
+        demand_states,
+        observation_start=start_uptime,
+        observation_end=(
+            start_uptime + SETTLED_OBSERVATION_MS
+            if start_uptime is not None
+            else end_uptime
+        ),
+    )
+    parsed_log["metrics"]["convergence"] = convergence
+    parsed_log["convergence"] = convergence
+    representative = convergence["representative"]["highZoomSettled"]
+    diagnostics = parsed_log.get("benchmarkDiagnostics")
+    inconsistent_demand = isinstance(diagnostics, dict) and diagnostics.get("inconsistentVisibleDemandRevisions")
+    if inconsistent_demand:
+        reasons.append("inconsistent_visible_demand")
+    if representative is None:
+        if not inconsistent_demand:
+            all_demands = convergence.get("allDemandRevisions", [])
+            candidate_demands = [
+                demand for demand in all_demands
+                if isinstance(demand, dict)
+                and demand.get("publishedUptimeMs") is not None
+                and (start_uptime is None or int(demand["publishedUptimeMs"]) >= start_uptime)
+                and (end_uptime is None or int(demand["publishedUptimeMs"]) <= end_uptime)
+                and int(demand.get("visibleTileCount") or 0) > 4
+            ]
+            if any(
+                demand.get("identityComplete") is not True or demand.get("identityConsistent") is not True
+                for demand in candidate_demands
+            ):
+                reasons.append("incomplete_representative_identity")
+            elif candidate_demands and all(int(demand.get("visibleTileCount") or 0) <= 4 for demand in candidate_demands):
+                reasons.append("trivial_representative_visible_demand")
+            else:
+                reasons.append("missing_representative_high_zoom_settled")
+    else:
+        if not representative.get("identityComplete"):
+            reasons.append("incomplete_representative_identity")
+        if not representative.get("identityConsistent"):
+            reasons.append("inconsistent_representative_identity")
+        if int(representative.get("visibleTileCount") or 0) <= 4:
+            reasons.append("trivial_representative_visible_demand")
+        if not representative.get("visibleDemandConsistent"):
+            reasons.append("inconsistent_visible_demand")
+        if not representative.get("scaleValid"):
+            reasons.append("representative_scale_out_of_range")
+
+    if int(parsed_log.get("malformedBenchmarkLogLineCount", 0) or 0) > 0:
+        reasons.append("malformed_benchmark_required_log_event")
+    if int(benchmark.get("malformedRequiredEventLineCount", 0) or 0) > 0:
+        reasons.append("malformed_benchmark_required_event")
+    _has_required_tile_samples(benchmark, reasons)
+    if isinstance(benchmark.get("baseSamples"), list) and not benchmark["baseSamples"]:
+        reasons.append("missing_base_benchmark_fixture")
+    if isinstance(benchmark.get("tileRasterSamples"), list) and benchmark.get("selectedHighTileEdge") is None:
+        reasons.append("no_safe_high_tile_edge")
+    if isinstance(benchmark.get("baseSamples"), list) and benchmark.get("selectedBaseScale") is None:
+        reasons.append("no_readable_base_scale")
+
+    unique_reasons = list(dict.fromkeys(reasons))
+    return {
+        "benchmarkValid": not unique_reasons,
+        "reason": unique_reasons[0] if unique_reasons else None,
+        "reasons": unique_reasons,
+        "observationWindowMs": SETTLED_OBSERVATION_MS,
+        "actualScale": actual_scale,
+        "representative": representative,
+    }
 
 
 def command(adb: str, serial: str, *args: str, check: bool = True, text: bool = True):
@@ -1058,6 +1513,26 @@ def main() -> int:
         if (artifacts / "pdf-performance.jsonl").is_file() else ""
     )
     benchmark = parse_pdf_performance_events("\n".join((events_text, performance_events_text)))
+    benchmark_validity = validate_pdf_benchmark(parsed_log, benchmark) if args.suite == "pdf-performance" else None
+    if args.suite == "pdf-performance" and run_error is not None and benchmark_validity is not None:
+        benchmark_validity["benchmarkValid"] = False
+        reasons = list(benchmark_validity.get("reasons") or [])
+        reasons.append("device_test_runner_error")
+        benchmark_validity["reasons"] = list(dict.fromkeys(reasons))
+        benchmark_validity["reason"] = benchmark_validity["reasons"][0]
+    if args.suite == "pdf-performance" and benchmark_validity is not None:
+        reasons = list(benchmark_validity.get("reasons") or [])
+        if log_tags_restored is False:
+            reasons.append("debug_log_tags_not_restored")
+        if device_settings_restored is False:
+            reasons.append("device_settings_not_restored")
+        if reasons:
+            benchmark_validity["benchmarkValid"] = False
+            benchmark_validity["reasons"] = list(dict.fromkeys(reasons))
+            benchmark_validity["reason"] = benchmark_validity["reasons"][0]
+    if benchmark_validity is not None:
+        benchmark["benchmarkValid"] = benchmark_validity["benchmarkValid"]
+        benchmark["benchmarkValidity"] = benchmark_validity
     gfxinfo_text = (
         (artifacts / "dumpsys/gfxinfo.txt").read_text(encoding="utf-8", errors="replace")
         if (artifacts / "dumpsys/gfxinfo.txt").is_file() else ""
@@ -1080,19 +1555,27 @@ def main() -> int:
     parsed_log["frame"]["anrCount"] = anr_count
     parsed_log["memory"]["meminfoTotalPssKb"] = meminfo["totalPssKb"]
     parsed_log["memory"]["meminfoNativeHeapKb"] = meminfo["nativeHeapKb"]
-    final_passed = (
-        passed
-        and not has_crash
-        and anr_count == 0
-        and run_error is None
-        and (log_tags_restored is not False)
-        and (device_settings_restored is not False)
-    )
+    instrumentation_passed = passed
+    if args.suite == "pdf-performance":
+        benchmark_valid = bool(benchmark_validity and benchmark_validity.get("benchmarkValid"))
+        final_passed = instrumentation_passed and benchmark_valid and not has_crash and anr_count == 0
+    else:
+        benchmark_valid = None
+        final_passed = (
+            instrumentation_passed
+            and not has_crash
+            and anr_count == 0
+            and run_error is None
+            and (log_tags_restored is not False)
+            and (device_settings_restored is not False)
+        )
     report = {
-        "reportVersion": 2,
+        "reportVersion": 3,
         "runId": run_id,
         "serial": serial,
         "suite": args.suite,
+        "instrumentationPassed": instrumentation_passed,
+        "benchmarkValid": benchmark_valid,
         "passed": final_passed,
         "durationSeconds": round(time.monotonic() - started, 3),
         "videoRecorded": False,

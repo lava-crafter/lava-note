@@ -104,44 +104,80 @@ class PdfViewportPerformanceE2eTest {
         }
         record(fixture, testId, "fast-scroll", mapOf("gestures" to FAST_PANS, "inputFlushTimeouts" to inputFlushTimeouts))
 
-        repeat(PINCH_GESTURES) {
+        var highZoomScale = readPersistedViewportScale(fixture, noteId) ?: 1f
+        var pinchCount = 0
+        while (highZoomScale < MIN_ACCEPTED_HIGH_ZOOM_SCALE && pinchCount < MAX_HIGH_ZOOM_PINCHES) {
+            pinchCount++
             val completed = performPinch(surface)
             Thread.sleep(PINCH_SETTLE_WAIT_MS)
+            highZoomScale = awaitPersistedScaleAfterGesture(fixture, noteId, highZoomScale)
             record(
                 fixture,
                 testId,
                 "pinch",
                 mapOf(
-                    "pinchIndex" to it + 1,
+                    "pinchIndex" to pinchCount,
                     "requestedFactor" to PINCH_FACTOR,
-                    "persistentViewportScale" to readPersistedViewportScale(fixture, noteId),
+                    "persistentViewportScale" to highZoomScale,
                     "gestureCompleted" to completed,
                 ),
             )
+            if (highZoomScale > MAX_ACCEPTED_HIGH_ZOOM_SCALE) break
         }
-        val highZoomScale = awaitPersistedViewportScale(fixture, noteId)
+        highZoomScale = readPersistedViewportScale(fixture, noteId) ?: highZoomScale
+        val withinScaleTolerance = highZoomScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE
         record(
             fixture,
             testId,
-            "high-zoom",
-            mapOf("pinchCount" to PINCH_GESTURES, "persistentViewportScale" to highZoomScale),
+            "high-zoom-final-scale",
+            mapOf(
+                "targetScale" to TARGET_HIGH_ZOOM_SCALE,
+                "actualScale" to highZoomScale,
+                "minAcceptedScale" to MIN_ACCEPTED_HIGH_ZOOM_SCALE,
+                "maxAcceptedScale" to MAX_ACCEPTED_HIGH_ZOOM_SCALE,
+                "withinTolerance" to withinScaleTolerance,
+                "pinchCount" to pinchCount,
+                "persistentViewportScale" to highZoomScale,
+            ),
         )
-        assertTrue(
-            "fixed pinch workload should reach high zoom; actual=$highZoomScale",
-            highZoomScale >= MIN_HIGH_ZOOM_SCALE || highZoomScale >= MAX_CANVAS_SCALE,
-        )
+        if (!withinScaleTolerance) {
+            record(
+                fixture,
+                testId,
+                "benchmark-invalid",
+                mapOf(
+                    "benchmarkValid" to false,
+                    "reason" to "representative_scale_out_of_range",
+                    "actualScale" to highZoomScale,
+                ),
+            )
+            fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-viewport-performance-e2e-invalid")
+            return
+        }
 
         repeat(HIGH_ZOOM_FORWARD_PANS) {
             if (!performPan(surface, -HIGH_ZOOM_PAN_DISTANCE_PX, 280L)) inputFlushTimeouts++
         }
-        waitForSettled(HIGH_ZOOM_SETTLED_PAUSE_MS)
+        waitForSettled(HIGH_ZOOM_PRE_SETTLE_PAUSE_MS)
         record(
             fixture,
             testId,
-            "high-zoom-settled",
+            "high-zoom-settled-start",
             mapOf(
                 "forwardPans" to HIGH_ZOOM_FORWARD_PANS,
-                "settledPauseMs" to HIGH_ZOOM_SETTLED_PAUSE_MS,
+                "targetScale" to TARGET_HIGH_ZOOM_SCALE,
+                "persistentViewportScale" to highZoomScale,
+                "inputFlushTimeouts" to inputFlushTimeouts,
+            ),
+        )
+        Thread.sleep(SETTLED_OBSERVATION_MS)
+        record(
+            fixture,
+            testId,
+            "high-zoom-settled-end",
+            mapOf(
+                "observationWindowMs" to SETTLED_OBSERVATION_MS,
+                "targetScale" to TARGET_HIGH_ZOOM_SCALE,
                 "persistentViewportScale" to readPersistedViewportScale(fixture, noteId),
                 "inputFlushTimeouts" to inputFlushTimeouts,
             ),
@@ -225,17 +261,23 @@ class PdfViewportPerformanceE2eTest {
         }
     }
 
-    private fun awaitPersistedViewportScale(fixture: DeviceTestFixture, noteId: Long): Float {
-        var observed = 0f
-        composeRule.waitUntil(timeoutMillis = VIEWPORT_PERSISTENCE_TIMEOUT_MS) {
-            observed = readPersistedViewportScale(fixture, noteId) ?: 0f
-            observed >= MIN_HIGH_ZOOM_SCALE || observed >= MAX_CANVAS_SCALE
-        }
-        return observed
-    }
-
     private fun waitForSettled(waitMillis: Long) {
         Thread.sleep(waitMillis)
+    }
+
+    private fun awaitPersistedScaleAfterGesture(
+        fixture: DeviceTestFixture,
+        noteId: Long,
+        previousScale: Float,
+    ): Float {
+        var observed = readPersistedViewportScale(fixture, noteId) ?: previousScale
+        runCatching {
+            composeRule.waitUntil(timeoutMillis = PINCH_PERSISTENCE_TIMEOUT_MS) {
+                observed = readPersistedViewportScale(fixture, noteId) ?: observed
+                observed > previousScale + SCALE_CHANGE_EPSILON || observed > MAX_ACCEPTED_HIGH_ZOOM_SCALE
+            }
+        }
+        return observed
     }
 
     private fun record(fixture: DeviceTestFixture, testId: String, event: String, values: Map<String, Any?> = emptyMap()) {
@@ -297,19 +339,22 @@ class PdfViewportPerformanceE2eTest {
         const val FAST_PANS = 2
         const val SLOW_PAN_DISTANCE_PX = 420f
         const val FAST_PAN_DISTANCE_PX = 620f
-        const val PINCH_GESTURES = 9
-        const val PINCH_FACTOR = 1.25f
+        const val TARGET_HIGH_ZOOM_SCALE = 6.75f
+        const val MIN_ACCEPTED_HIGH_ZOOM_SCALE = 6.50f
+        const val MAX_ACCEPTED_HIGH_ZOOM_SCALE = 7.00f
+        const val MAX_HIGH_ZOOM_PINCHES = 24
+        const val PINCH_FACTOR = 1.10f
         const val PINCH_INITIAL_HALF_SPAN_PX = 110f
         const val PINCH_SETTLE_WAIT_MS = 350L
-        const val MIN_HIGH_ZOOM_SCALE = 5.5f
-        const val MAX_CANVAS_SCALE = 10f
+        const val PINCH_PERSISTENCE_TIMEOUT_MS = 3_000L
+        const val SCALE_CHANGE_EPSILON = 0.001f
         const val HIGH_ZOOM_PAN_DISTANCE_PX = 1_200f
         const val HIGH_ZOOM_FORWARD_PANS = 8
         const val HIGH_ZOOM_REVERSE_PANS = 8
         const val REVISIT_PANS = 3
         const val SMALL_SCROLL_DISTANCE_PX = 180f
-        const val HIGH_ZOOM_SETTLED_PAUSE_MS = 2_000L
+        const val HIGH_ZOOM_PRE_SETTLE_PAUSE_MS = 5_000L
+        const val SETTLED_OBSERVATION_MS = 15_000L
         const val REVISIT_SETTLED_PAUSE_MS = 1_000L
-        const val VIEWPORT_PERSISTENCE_TIMEOUT_MS = 15_000L
     }
 }
