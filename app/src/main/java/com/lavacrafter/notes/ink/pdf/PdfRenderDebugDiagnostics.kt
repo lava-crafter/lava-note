@@ -7,6 +7,8 @@ package com.lavacrafter.notes.ink.pdf
  * change scheduling, motion, generation, or cache state.
  */
 data class PdfRenderDebugSnapshot(
+    /** Active renderer path; nullable only for compatibility with older publishers. */
+    val rendererMode: String? = null,
     val noteId: Long?,
     val pageIndex: Int?,
     val viewportId: Long?,
@@ -18,6 +20,19 @@ data class PdfRenderDebugSnapshot(
     val cachedVisibleTileCount: Int,
     val missingVisibleTileCount: Int,
     val observedUptimeMs: Long,
+    val coordinatorVisibleRequiredCount: Int? = null,
+    val coordinatorMissingVisibleCount: Int? = null,
+    val coordinatorGuardRequiredCount: Int? = null,
+    val coordinatorQueuedCount: Int? = null,
+    val coordinatorRenderingKeyPresent: Boolean? = null,
+    val baseCacheEntries: Int? = null,
+    val baseCacheBytes: Long? = null,
+    val highCacheEntries: Int? = null,
+    val highCacheBytes: Long? = null,
+    val pressureReplanCount: Int? = null,
+    val protectedEvictionAttemptCount: Long? = null,
+    val pressureReplanAwaitingRepublish: Boolean? = null,
+    val terminalVisibleFailureCount: Int? = null,
 )
 
 /** Debug-only state export. It does not participate in renderer decisions. */
@@ -43,6 +58,11 @@ object PdfRenderDebugDiagnostics {
             .filter { it.noteId == noteId }
             .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
     }
+
+    /** Read-only page snapshots for a note; useful when multiple canvas layers draw it. */
+    @Synchronized
+    fun snapshotsForNote(noteId: Long): List<PdfRenderDebugSnapshot> =
+        snapshots.values.filter { it.noteId == noteId }
 
     @Synchronized
     fun clear() {

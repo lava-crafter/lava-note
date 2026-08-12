@@ -189,10 +189,13 @@ class PdfViewportPerformanceE2eTest {
         var settledSnapshot: PdfRenderDebugSnapshot? = null
         runCatching {
             composeRule.waitUntil(timeoutMillis = WAIT_FOR_SETTLED_TIMEOUT_MS) {
-                val snapshot = DebugTestDiagnostics.latestPdfRenderSnapshot(noteId)
-                if (snapshot != null &&
-                    snapshot.observedUptimeMs >= inputEndedAt &&
-                    snapshot.isEligibleSettledSnapshot(noteId)
+                val snapshot = DebugTestDiagnostics.pdfRenderSnapshots(noteId)
+                    .asSequence()
+                    .filter { it.rendererMode == "SIMPLE" }
+                    .filter { it.observedUptimeMs >= inputEndedAt }
+                    .filter { it.isEligibleSettledSnapshot(noteId, highZoomScale) }
+                    .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
+                if (snapshot != null
                 ) {
                     settledSnapshot = snapshot
                     true
@@ -237,10 +240,15 @@ class PdfViewportPerformanceE2eTest {
                 "viewportGeneration" to settled.viewportGeneration,
                 "demandRevision" to settled.demandRevision,
                 "motionState" to settled.motionState,
+                "rendererMode" to settled.rendererMode,
                 "effectiveScale" to settled.effectiveScale,
+                "pressureReplanCount" to settled.pressureReplanCount,
+                "pressureReplanAwaitingRepublish" to settled.pressureReplanAwaitingRepublish,
                 "visibleTileCount" to settled.visibleTileCount,
                 "cachedVisibleTileCount" to settled.cachedVisibleTileCount,
                 "missingVisibleTileCount" to settled.missingVisibleTileCount,
+                "coordinatorVisibleRequiredCount" to settled.coordinatorVisibleRequiredCount,
+                "coordinatorMissingVisibleCount" to settled.coordinatorMissingVisibleCount,
                 "snapshotUptimeMs" to settled.observedUptimeMs,
                 "inputEndedAt" to inputEndedAt,
                 "waitToSettledMs" to waitToSettledMs,
@@ -372,10 +380,21 @@ class PdfViewportPerformanceE2eTest {
         )
     }
 
-    private fun PdfRenderDebugSnapshot.isEligibleSettledSnapshot(noteId: Long): Boolean {
+    private fun PdfRenderDebugSnapshot.isEligibleSettledSnapshot(
+        noteId: Long,
+        persistentViewportScale: Float,
+    ): Boolean {
+        val effectiveScaleIsEligible = when (rendererMode) {
+            "SIMPLE" -> effectiveScale != null && (
+                effectiveScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE ||
+                    (pressureReplanCount == 1 && pressureReplanAwaitingRepublish == false)
+                )
+            else -> effectiveScale != null && effectiveScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE
+        }
         return this.noteId == noteId &&
             motionState == "SETTLED" &&
-            effectiveScale != null && effectiveScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE &&
+            persistentViewportScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE &&
+            effectiveScaleIsEligible &&
             visibleTileCount > 4 &&
             pageIndex != null &&
             viewportId != null &&

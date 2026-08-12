@@ -75,4 +75,7 @@ object DebugTestDiagnostics {
     /** Returns the latest renderer-owned snapshot for the benchmark note. */
     fun latestPdfRenderSnapshot(noteId: Long): PdfRenderDebugSnapshot? =
         PdfRenderDebugDiagnostics.latestForNote(noteId)
+
+    fun pdfRenderSnapshots(noteId: Long): List<PdfRenderDebugSnapshot> =
+        PdfRenderDebugDiagnostics.snapshotsForNote(noteId)
 }

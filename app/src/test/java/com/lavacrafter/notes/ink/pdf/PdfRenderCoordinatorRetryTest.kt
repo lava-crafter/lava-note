@@ -13,6 +13,8 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -61,10 +63,17 @@ class PdfRenderCoordinatorRetryTest {
         try {
             val request = request(source, viewportId = 93L)
             coordinator.updateViewportContext(1L, 0, ScrollDirection.None, false, false, 4f, 10L, 93L)
+            val splitChildren = PdfRenderRetryPolicy.splitForRetry(request)
+            splitChildren.forEach { child ->
+                // Keep the child schedules in flight so this legacy-policy test verifies the
+                // pressure recovery decision without letting empty test input reach Pdfium.
+                inFlightRequests(coordinator)[child.cacheKey()] = CompletableDeferred(null)
+            }
 
             invokeScheduleRetryForFailure(coordinator, request, 10L, PdfRenderFailureReason.CACHE_PROTECTED_BUDGET)
 
-            assertTrue(failureCooldowns(coordinator).isEmpty())
+            assertFalse(failureCooldowns(coordinator).containsKey(request.cacheKey()))
+            assertTrue(splitChildren.any { child -> inFlightRequests(coordinator).containsKey(child.cacheKey()) })
             assertEquals(1L, retryCounter(coordinator).get())
             assertEquals(256, coordinator.constrainHighQualityTileSize(93L, 4f, 1024))
         } finally {
@@ -348,6 +357,10 @@ class PdfRenderCoordinatorRetryTest {
     @Suppress("UNCHECKED_CAST")
     private fun failureCooldowns(coordinator: PdfRenderCoordinator) =
         field(coordinator, "failureCooldowns") as ConcurrentHashMap<PdfBitmapCacheKey, Long>
+
+    @Suppress("UNCHECKED_CAST")
+    private fun inFlightRequests(coordinator: PdfRenderCoordinator) =
+        field(coordinator, "inFlightRequests") as ConcurrentHashMap<PdfBitmapCacheKey, Deferred<PdfBitmapSnapshot?>>
 
     @Suppress("UNCHECKED_CAST")
     private fun pressureStates(coordinator: PdfRenderCoordinator) =

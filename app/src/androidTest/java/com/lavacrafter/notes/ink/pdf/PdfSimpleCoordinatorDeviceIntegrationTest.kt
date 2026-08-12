@@ -24,12 +24,14 @@ class PdfSimpleCoordinatorDeviceIntegrationTest {
 
     @Before
     fun setUp() {
+        PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
         source = File(context.cacheDir, "pdf-simple-coordinator.pdf")
         createFixture(source)
     }
 
     @After
     fun tearDown() {
+        PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
         source.delete()
     }
 

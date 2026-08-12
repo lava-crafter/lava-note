@@ -135,7 +135,7 @@ internal class PdfSimpleTileCoordinator(
             demandRevision = currentDemand.revision,
             visibleRequiredCount = visibleKeys.size,
             guardRequiredCount = currentDemand.guardKeys.size,
-            missingVisibleCount = visibleKeys.count { stateLocked(it) == PdfRasterState.ABSENT && !hasTerminalFailureLocked(it) },
+            missingVisibleCount = visibleKeys.count { !isCachedLocked(it) && !hasTerminalFailureLocked(it) },
             queuedCount = queue.size(),
             renderingKey = renderingKey,
             baseCacheEntries = baseCache.entryCount(),
@@ -145,7 +145,17 @@ internal class PdfSimpleTileCoordinator(
             pressureReplanCount = pressureReplanCount,
             protectedEvictionAttemptCount =
                 baseCache.protectedEvictionAttemptCount() + highCache.protectedEvictionAttemptCount(),
+            pressureReplanAwaitingRepublish = currentDemand.revision in pressureReplannedRevisions,
+            terminalVisibleFailureCount = visibleKeys.count(::hasTerminalFailureLocked),
         )
+    }
+
+    /** Read-only demand inspection for draw/planner consistency diagnostics. */
+    fun visibleHighKeys(identity: PdfPageIdentity): Set<PdfHighTileKey> = synchronized(lock) {
+        currentDemand.visibleHigh.asSequence()
+            .map { it.key as PdfHighTileKey }
+            .filter { it.identity == identity }
+            .toCollection(LinkedHashSet())
     }
 
     @Suppress("DEPRECATION")

@@ -188,4 +188,6 @@ internal data class PdfSimpleCoordinatorSnapshot(
     val highCacheBytes: Long,
     val pressureReplanCount: Int,
     val protectedEvictionAttemptCount: Long,
+    val pressureReplanAwaitingRepublish: Boolean,
+    val terminalVisibleFailureCount: Int,
 )

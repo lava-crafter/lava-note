@@ -556,6 +556,22 @@ class HistoryCanvasView : View {
                 ),
             )
         }
+        pageBackgroundRenderer.onSimplePdfDemandPublished = {
+            publishPdfUiUpdate(
+                PdfSnapshotUiUpdate(
+                    scheduleViewportPlan = false,
+                    invalidateCanvas = true,
+                ),
+            )
+        }
+        pageBackgroundRenderer.onSimplePdfPressureReplan = {
+            publishPdfUiUpdate(
+                PdfSnapshotUiUpdate(
+                    scheduleViewportPlan = true,
+                    invalidateCanvas = true,
+                ),
+            )
+        }
     }
 
     /**

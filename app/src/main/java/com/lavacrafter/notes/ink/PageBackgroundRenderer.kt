@@ -71,6 +71,7 @@ import com.lavacrafter.notes.ink.pdf.PdfRendererModeSelector
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSimpleBitmapSnapshot
+import com.lavacrafter.notes.ink.pdf.PdfSimpleCoordinatorSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfSimplePressureReplan
 import com.lavacrafter.notes.ink.pdf.PdfSimpleRasterRequest
 import com.lavacrafter.notes.ink.pdf.PdfSimpleResourceReady
@@ -117,6 +118,13 @@ class PageBackgroundRenderer(context: Context) {
     private data class PdfHighQualityOverlayResult(
         val drawnTileCount: Int,
         val missingTileCount: Int,
+    )
+
+    private data class SimpleScheduledPage(
+        val sourcePath: String,
+        val sourcePageIndex: Int,
+        val scaleBucket: PdfScaleBucketId,
+        val visibleHighKeys: List<PdfHighTileKey>,
     )
 
     private data class PdfDrawTimingDiagnostic(
@@ -195,9 +203,15 @@ class PageBackgroundRenderer(context: Context) {
     private var simplePressureBucket: PdfScaleBucketId? = null
     private var simpleLastMode: PdfRendererMode? = null
     private var simpleLastPressureReplanRevision = Long.MIN_VALUE
+    private var lastSimpleStateSignature: String? = null
+    private var lastSimpleDemandDrawMismatchSignature: String? = null
 
     /** Existing canvas host bridge used to invalidate after Simple Tile cache admission. */
     internal var onSimplePdfResourceReady: (() -> Unit)? = null
+    /** Invalidates after a new Simple demand so cache-hit-only settled plans are observable. */
+    internal var onSimplePdfDemandPublished: (() -> Unit)? = null
+    /** Requests one UI/control-plane plan cycle after an accepted pressure replan. */
+    internal var onSimplePdfPressureReplan: (() -> Unit)? = null
 
     init {
         simpleCoordinator?.addOnResourceReadyListener(simpleReadyListener)
@@ -221,6 +235,8 @@ class PageBackgroundRenderer(context: Context) {
         pdfPresentedHighQualityRegistry.clear()
         simplePressureBucket = null
         simpleLastPressureReplanRevision = Long.MIN_VALUE
+        lastSimpleStateSignature = null
+        lastSimpleDemandDrawMismatchSignature = null
         simpleCoordinator?.clearDemand()
     }
 
@@ -419,6 +435,7 @@ class PageBackgroundRenderer(context: Context) {
         val visibleBase = ArrayList<PdfSimpleRasterRequest>()
         val visibleHigh = ArrayList<PdfSimpleRasterRequest>()
         val guardHigh = ArrayList<PdfSimpleRasterRequest>()
+        val scheduledPages = ArrayList<SimpleScheduledPage>()
         val requiredScale = PdfRenderScalePolicy.targetScale(state.stableRenderScale)
         val selectedBucket = simplePressureBucket ?: PdfScaleBucketPolicy.select(requiredScale)
         val allowHigh = state.pdfMotion.state != PdfViewportMotionState.ZOOM_UNSETTLED &&
@@ -445,7 +462,7 @@ class PageBackgroundRenderer(context: Context) {
                 pageWidthPoints = pageLocal.width,
                 pageHeightPoints = pageLocal.height,
             )
-            if (!allowHigh || spec.index !in state.pdfHighQualityAllowedPages) return@forEach
+            if (!allowHigh) return@forEach
             val planned = PdfTilePlanner.plan(
                 pageRect = pageLocal,
                 visiblePageRect = visibleLocal,
@@ -460,6 +477,12 @@ class PageBackgroundRenderer(context: Context) {
             guardHigh += planned.guardTileKeys.map { key ->
                 PdfSimpleRasterRequest.highTile(key, data.sourceFile, pageLocal)
             }
+            scheduledPages += SimpleScheduledPage(
+                sourcePath = data.sourcePath,
+                sourcePageIndex = data.sourcePageIndex,
+                scaleBucket = selectedBucket,
+                visibleHighKeys = planned.visibleTileKeys,
+            )
         }
 
         coordinator.publishDemand(
@@ -470,6 +493,25 @@ class PageBackgroundRenderer(context: Context) {
                 guardHigh = guardHigh,
             ),
         )
+        // A fully warm demand has no ResourceReady callback. Request a draw through the existing
+        // UI bridge so the draw-only path and its diagnostics reflect the newly published plan.
+        if (BuildConfig.DEBUG) {
+            scheduledPages.forEach { page ->
+                publishSimpleDrawDiagnostics(
+                    noteId = noteId,
+                    sourcePath = page.sourcePath,
+                    sourcePageIndex = page.sourcePageIndex,
+                    viewportId = state.pdfViewportId,
+                    viewportGeneration = state.viewportGeneration,
+                    motionState = state.pdfMotion.state,
+                    scaleBucket = page.scaleBucket,
+                    targetScale = requiredScale,
+                    visibleTileCount = page.visibleHighKeys.size,
+                    cachedVisibleTileCount = page.visibleHighKeys.count { coordinator.getHigh(it) != null },
+                )
+            }
+        }
+        onSimplePdfDemandPublished?.invoke()
     }
 
     private fun nextSimpleDemandRevision(): Long {
@@ -488,10 +530,16 @@ class PageBackgroundRenderer(context: Context) {
     }
 
     private fun onSimplePressureReplan(replan: PdfSimplePressureReplan) {
-        if (replan.suggestedScaleBucket == null || replan.demandRevision == simpleLastPressureReplanRevision) return
+        if (replan.suggestedScaleBucket == null ||
+            replan.demandRevision != simpleDemandRevision ||
+            replan.demandRevision == simpleLastPressureReplanRevision
+        ) return
         simpleLastPressureReplanRevision = replan.demandRevision
         simplePressureBucket = replan.suggestedScaleBucket
         Log.w(TAG, "simplePdfPressureReplan demandRevision=${replan.demandRevision} bucket=${replan.suggestedScaleBucket}")
+        // The coordinator intentionally pauses HIGH work until new demand arrives. Route that
+        // one republish through the UI control plane rather than scheduling from this callback.
+        onSimplePdfPressureReplan?.invoke()
     }
 
     private fun syncSimpleRendererMode() {
@@ -501,6 +549,9 @@ class PageBackgroundRenderer(context: Context) {
         simplePressureBucket = null
         simpleLastPressureReplanRevision = Long.MIN_VALUE
         simpleCoordinator?.clearDemand()
+        if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "pdfRendererMode mode=$mode")
+        }
     }
 
     private fun scheduleVisibleTiles(
@@ -962,6 +1013,16 @@ class PageBackgroundRenderer(context: Context) {
                 sourceRevision = sourceRevision,
                 scaleBucketId = selectedBucket,
             ).visibleTileKeys
+            logSimpleDemandDrawMismatchIfNeeded(
+                coordinator = coordinator,
+                identity = identity,
+                drawKeys = keys,
+                selectedBucket = selectedBucket,
+                pageIndex = pageIndex,
+                viewportRect = viewportRect,
+                visibleLocal = visibleLocal,
+                motionState = state.pdfMotion.state,
+            )
             var highDrawCount = 0
             keys.forEach { key ->
                 val snapshot = coordinator.getHigh(key) ?: return@forEach
@@ -977,6 +1038,7 @@ class PageBackgroundRenderer(context: Context) {
                 viewportGeneration = state.viewportGeneration,
                 motionState = state.pdfMotion.state,
                 scaleBucket = selectedBucket,
+                targetScale = PdfRenderScalePolicy.targetScale(state.stableRenderScale),
                 visibleTileCount = keys.size,
                 cachedVisibleTileCount = highDrawCount,
             )
@@ -1070,12 +1132,15 @@ class PageBackgroundRenderer(context: Context) {
         viewportGeneration: Long,
         motionState: PdfViewportMotionState,
         scaleBucket: PdfScaleBucketId,
+        targetScale: Float,
         visibleTileCount: Int,
         cachedVisibleTileCount: Int,
     ) {
         if (!BuildConfig.DEBUG) return
+        val coordinatorSnapshot = simpleCoordinator?.snapshot()
         PdfRenderDebugDiagnostics.publish(
             PdfRenderDebugSnapshot(
+                rendererMode = PdfRendererMode.SIMPLE.name,
                 noteId = noteId,
                 pageIndex = sourcePageIndex,
                 viewportId = viewportId,
@@ -1087,7 +1152,154 @@ class PageBackgroundRenderer(context: Context) {
                 cachedVisibleTileCount = cachedVisibleTileCount,
                 missingVisibleTileCount = (visibleTileCount - cachedVisibleTileCount).coerceAtLeast(0),
                 observedUptimeMs = SystemClock.elapsedRealtime(),
+                coordinatorVisibleRequiredCount = coordinatorSnapshot?.visibleRequiredCount,
+                coordinatorMissingVisibleCount = coordinatorSnapshot?.missingVisibleCount,
+                coordinatorGuardRequiredCount = coordinatorSnapshot?.guardRequiredCount,
+                coordinatorQueuedCount = coordinatorSnapshot?.queuedCount,
+                coordinatorRenderingKeyPresent = coordinatorSnapshot?.renderingKey != null,
+                baseCacheEntries = coordinatorSnapshot?.baseCacheEntries,
+                baseCacheBytes = coordinatorSnapshot?.baseCacheBytes,
+                highCacheEntries = coordinatorSnapshot?.highCacheEntries,
+                highCacheBytes = coordinatorSnapshot?.highCacheBytes,
+                pressureReplanCount = coordinatorSnapshot?.pressureReplanCount,
+                protectedEvictionAttemptCount = coordinatorSnapshot?.protectedEvictionAttemptCount,
+                pressureReplanAwaitingRepublish = coordinatorSnapshot?.pressureReplanAwaitingRepublish,
+                terminalVisibleFailureCount = coordinatorSnapshot?.terminalVisibleFailureCount,
             ),
+        )
+        logSimplePdfDemandIfNeeded(
+            noteId = noteId,
+            sourcePath = sourcePath,
+            sourcePageIndex = sourcePageIndex,
+            viewportId = viewportId,
+            viewportGeneration = viewportGeneration,
+            motionState = motionState,
+            demandRevision = simpleDemandRevision,
+            targetScale = targetScale,
+            effectiveScale = scaleBucket.rasterScale,
+            visibleTileCount = visibleTileCount,
+            cachedVisibleTileCount = cachedVisibleTileCount,
+            coordinatorSnapshot = coordinatorSnapshot,
+        )
+        logSimpleProgressIfNeeded()
+    }
+
+    private fun logSimplePdfDemandIfNeeded(
+        noteId: Long,
+        sourcePath: String,
+        sourcePageIndex: Int,
+        viewportId: Long,
+        viewportGeneration: Long,
+        motionState: PdfViewportMotionState,
+        demandRevision: Long,
+        targetScale: Float,
+        effectiveScale: Float,
+        visibleTileCount: Int,
+        cachedVisibleTileCount: Int,
+        coordinatorSnapshot: PdfSimpleCoordinatorSnapshot?,
+    ) {
+        val missingVisibleTileCount = (visibleTileCount - cachedVisibleTileCount).coerceAtLeast(0)
+        val demandKey = "simple|$noteId|$sourcePath|$sourcePageIndex|$viewportId"
+        val planSignature = listOf(
+            demandRevision,
+            visibleTileCount,
+            targetScale,
+            effectiveScale,
+            coordinatorSnapshot?.pressureReplanCount,
+            coordinatorSnapshot?.pressureReplanAwaitingRepublish,
+        ).joinToString("|")
+        val metadata = "rendererMode=SIMPLE pressureReplanCount=${coordinatorSnapshot?.pressureReplanCount} " +
+            "pressureReplanAwaitingRepublish=${coordinatorSnapshot?.pressureReplanAwaitingRepublish} " +
+            "coordinatorVisibleRequiredCount=${coordinatorSnapshot?.visibleRequiredCount} " +
+            "coordinatorMissingVisibleCount=${coordinatorSnapshot?.missingVisibleCount}"
+        val observedUptimeMs = SystemClock.elapsedRealtime()
+        if (lastPdfDemandPlanSignatureByPage[demandKey] != planSignature) {
+            lastPdfDemandPlanSignatureByPage[demandKey] = planSignature
+            Log.d(
+                TAG,
+                "pdfDemand phase=plan noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +
+                    "viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$demandRevision " +
+                    "demandPublishedUptimeMs=$observedUptimeMs targetScale=$targetScale requiredScale=$targetScale " +
+                    "effectiveScale=$effectiveScale visibleTileCount=$visibleTileCount " +
+                    "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
+                    "guardTileCount=0 $metadata",
+            )
+        }
+        Log.d(
+            TAG,
+            "pdfDemand phase=progress noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +
+                "viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$demandRevision " +
+                "targetScale=$targetScale requiredScale=$targetScale effectiveScale=$effectiveScale " +
+                "observedUptimeMs=$observedUptimeMs visibleTileCount=$visibleTileCount " +
+                "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
+                "guardTileCount=0 $metadata",
+        )
+        if (visibleTileCount > 0 && cachedVisibleTileCount >= visibleTileCount && missingVisibleTileCount == 0) {
+            Log.d(
+                TAG,
+                "pdfDemand phase=complete noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +
+                    "viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$demandRevision " +
+                    "targetScale=$targetScale requiredScale=$targetScale effectiveScale=$effectiveScale " +
+                    "observedUptimeMs=$observedUptimeMs visibleTileCount=$visibleTileCount " +
+                    "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
+                    "guardTileCount=0 $metadata",
+            )
+        }
+    }
+
+    private fun logSimpleProgressIfNeeded() {
+        val snapshot = simpleCoordinator?.snapshot() ?: return
+        val signature = listOf(
+            simpleDemandRevision,
+            snapshot.visibleRequiredCount,
+            snapshot.missingVisibleCount,
+            snapshot.queuedCount,
+            snapshot.renderingKey != null,
+            snapshot.pressureReplanCount,
+            snapshot.pressureReplanAwaitingRepublish,
+            snapshot.terminalVisibleFailureCount,
+        ).joinToString("|")
+        if (signature == lastSimpleStateSignature) return
+        lastSimpleStateSignature = signature
+        if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(
+                TAG,
+                "simplePdfState mode=SIMPLE demandRevision=${snapshot.demandRevision} " +
+                    "visibleRequired=${snapshot.visibleRequiredCount} missingVisible=${snapshot.missingVisibleCount} " +
+                    "queued=${snapshot.queuedCount} rendering=${snapshot.renderingKey != null} " +
+                    "pressureReplans=${snapshot.pressureReplanCount} " +
+                    "pressureAwaitingRepublish=${snapshot.pressureReplanAwaitingRepublish} " +
+                    "terminalVisibleFailures=${snapshot.terminalVisibleFailureCount}",
+            )
+        }
+    }
+
+    private fun logSimpleDemandDrawMismatchIfNeeded(
+        coordinator: PdfSimpleTileCoordinator,
+        identity: PdfPageIdentity,
+        drawKeys: List<PdfHighTileKey>,
+        selectedBucket: PdfScaleBucketId,
+        pageIndex: Int,
+        viewportRect: RectF?,
+        visibleLocal: PdfPageTileRect,
+        motionState: PdfViewportMotionState,
+    ) {
+        if (motionState == PdfViewportMotionState.ZOOM_UNSETTLED ||
+            motionState == PdfViewportMotionState.REALTIME_INK ||
+            motionState == PdfViewportMotionState.FAR_OR_FAST_MOVE
+        ) return
+        val demandKeys = coordinator.visibleHighKeys(identity)
+        val onlyInDraw = drawKeys.toSet() - demandKeys
+        if (onlyInDraw.isEmpty()) return
+        val signature = "$identity|$selectedBucket|$onlyInDraw|$demandKeys|$simpleDemandRevision|$motionState"
+        if (signature == lastSimpleDemandDrawMismatchSignature) return
+        lastSimpleDemandDrawMismatchSignature = signature
+        Log.w(
+            TAG,
+            "simplePdfDemandDrawMismatch page=$pageIndex identity=$identity bucket=$selectedBucket " +
+                "onlyInDraw=$onlyInDraw onlyInDemand=${demandKeys - drawKeys.toSet()} " +
+                "viewport=$viewportRect visibleLocal=$visibleLocal demandRevision=$simpleDemandRevision " +
+                "motion=$motionState",
         )
     }
 
@@ -2347,6 +2559,7 @@ class PageBackgroundRenderer(context: Context) {
         if (BuildConfig.DEBUG) {
             PdfRenderDebugDiagnostics.publish(
                 PdfRenderDebugSnapshot(
+                    rendererMode = PdfRendererMode.LEGACY.name,
                     noteId = noteId,
                     pageIndex = sourcePageIndex,
                     viewportId = viewportId,

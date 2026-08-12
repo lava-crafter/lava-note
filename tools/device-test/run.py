@@ -40,6 +40,12 @@ PDF_REGRESSION_TEST_CLASSES = (
     "com.lavacrafter.notes.ink.pdf.PdfSimpleCoordinatorDeviceIntegrationTest",
     "com.lavacrafter.notes.data.PdfImportDeviceIntegrationTest",
 )
+PDF_SIMPLE_REGRESSION_TEST_CLASSES = (
+    "com.lavacrafter.notes.ink.pdf.PdfSimpleCoordinatorDeviceIntegrationTest",
+    "com.lavacrafter.notes.ink.pdf.PdfSimpleStationaryConvergenceDeviceTest",
+    "com.lavacrafter.notes.ink.pdf.PdfiumBackendDeviceIntegrationTest",
+    "com.lavacrafter.notes.data.PdfImportDeviceIntegrationTest",
+)
 PDF_PERFORMANCE_LOG_TAGS = (
     "PageBackgroundRenderer",
     "PdfRenderCoordinator",
@@ -212,16 +218,35 @@ def _within_high_zoom_scale(value: float | None) -> bool:
     return value is not None and MIN_ACCEPTED_HIGH_ZOOM_SCALE <= value <= MAX_ACCEPTED_HIGH_ZOOM_SCALE
 
 
+def _renderer_scale_valid(
+    renderer_mode: object,
+    pressure_replan_count: object,
+    pressure_replan_awaiting_republish: object,
+    target_scale: float | None,
+    effective_scale: float | None,
+) -> bool:
+    if not _within_high_zoom_scale(target_scale):
+        return False
+    if _within_high_zoom_scale(effective_scale):
+        return True
+    return (
+        renderer_mode == "SIMPLE"
+        and pressure_replan_count == 1
+        and pressure_replan_awaiting_republish is False
+    )
+
+
 def _demand_identity(fields: dict[str, str]) -> tuple[object, ...] | None:
     note_id = _int_field(fields, "noteId")
     viewport_id = _int_field(fields, "viewportId")
+    viewport_generation = _int_field(fields, "viewportGeneration")
     page_index = _int_field(fields, "pageIndex", "page")
     demand_revision = _int_field(fields, "demandRevision")
-    if viewport_id is None or page_index is None or demand_revision is None:
+    if viewport_id is None or viewport_generation is None or page_index is None or demand_revision is None:
         return None
-    # noteId is an additional collision guard; the required parser identity remains
-    # viewportId + pageIndex + demandRevision.
-    return (note_id, viewport_id, page_index, demand_revision)
+    # A demand revision can remain active across later viewport generations. Keep each
+    # generation separate so post-observation revisits cannot invalidate the settled sample.
+    return (note_id, viewport_id, viewport_generation, page_index, demand_revision)
 
 
 def _new_demand_state(fields: dict[str, str]) -> dict[str, object]:
@@ -234,6 +259,10 @@ def _new_demand_state(fields: dict[str, str]) -> dict[str, object]:
         "demandRevision": _int_field(fields, "demandRevision"),
         "targetScale": _float_field(fields, "targetScale", "requiredScale"),
         "effectiveScale": _float_field(fields, "effectiveScale"),
+        "rendererMode": fields.get("rendererMode"),
+        "pressureReplanCount": _int_field(fields, "pressureReplanCount"),
+        "pressureReplanAwaitingRepublish": _bool_field(fields, "pressureReplanAwaitingRepublish"),
+        "coordinatorMissingVisibleCount": _int_field(fields, "coordinatorMissingVisibleCount"),
         "visibleTileCount": None,
         "initialCachedVisibleTileCount": None,
         "initialMissingVisibleTileCount": None,
@@ -283,6 +312,14 @@ def _merge_demand_identity(state: dict[str, object], fields: dict[str, str]) -> 
             state[key] = value
         elif current != value:
             state["inconsistentIdentity"] = True
+    for key, value in (
+        ("rendererMode", fields.get("rendererMode")),
+        ("pressureReplanCount", _int_field(fields, "pressureReplanCount")),
+        ("pressureReplanAwaitingRepublish", _bool_field(fields, "pressureReplanAwaitingRepublish")),
+        ("coordinatorMissingVisibleCount", _int_field(fields, "coordinatorMissingVisibleCount")),
+    ):
+        if value is not None:
+            state[key] = value
     state["identityComplete"] = all(
         state.get(key) is not None
         for key in (
@@ -404,6 +441,10 @@ def _demand_report(
         ),
         "targetScale": state.get("targetScale"),
         "effectiveScale": state.get("effectiveScale"),
+        "rendererMode": state.get("rendererMode"),
+        "pressureReplanCount": state.get("pressureReplanCount"),
+        "pressureReplanAwaitingRepublish": state.get("pressureReplanAwaitingRepublish"),
+        "coordinatorMissingVisibleCount": state.get("coordinatorMissingVisibleCount"),
         "visibleTileCount": required,
         "initialCached": initial_cached_int,
         "initialMissing": initial_missing_int,
@@ -416,8 +457,13 @@ def _demand_report(
         "identityConsistent": state.get("inconsistentIdentity") is not True,
         "visibleDemandConsistent": state.get("inconsistentVisibleDemand") is not True,
         "scaleConsistent": state.get("inconsistentScale") is not True,
-        "scaleValid": _within_high_zoom_scale(_float_field({"value": str(state.get("effectiveScale"))}, "value")) and
-        _within_high_zoom_scale(_float_field({"value": str(state.get("targetScale"))}, "value")),
+        "scaleValid": _renderer_scale_valid(
+            state.get("rendererMode"),
+            state.get("pressureReplanCount"),
+            state.get("pressureReplanAwaitingRepublish"),
+            _float_field({"value": str(state.get("targetScale"))}, "value"),
+            _float_field({"value": str(state.get("effectiveScale"))}, "value"),
+        ),
         **thresholds,
         "status": "complete" if is_complete else "timeout",
     }
@@ -804,6 +850,18 @@ def _json_number(value: object) -> float | None:
     return None
 
 
+def _bool_field(fields: dict[str, str], key: str) -> bool | None:
+    value = fields.get(key)
+    if value is None:
+        return None
+    normalized = value.lower()
+    if normalized == "true":
+        return True
+    if normalized == "false":
+        return False
+    return None
+
+
 def parse_pdf_performance_events(events_text: str) -> dict[str, object]:
     """Parse structured benchmark events emitted by the opt-in Android tests."""
     tile_samples: list[dict[str, object]] = []
@@ -869,6 +927,18 @@ def parse_pdf_performance_events(events_text: str) -> dict[str, object]:
         if event_payload is None or any(
             field not in event_payload or event_payload.get(field) is None
             for field in required_fields
+        ):
+            malformed_required += 1
+    settled_start = workload["highZoomSettledStart"]
+    if isinstance(settled_start, dict) and settled_start.get("rendererMode") == "SIMPLE":
+        if any(
+            field not in settled_start or settled_start.get(field) is None
+            for field in (
+                "pressureReplanCount",
+                "pressureReplanAwaitingRepublish",
+                "coordinatorVisibleRequiredCount",
+                "coordinatorMissingVisibleCount",
+            )
         ):
             malformed_required += 1
 
@@ -1040,7 +1110,13 @@ def validate_pdf_benchmark(
             reasons.append("settled_start_identity_incomplete")
         start_effective_scale = _event_number(start_event, "effectiveScale")
         start_persistent_scale = _event_number(start_event, "persistentViewportScale")
-        if not _within_high_zoom_scale(start_effective_scale) or not _within_high_zoom_scale(start_persistent_scale):
+        if not _renderer_scale_valid(
+            start_event.get("rendererMode"),
+            int(replan_count) if (replan_count := _event_number(start_event, "pressureReplanCount")) is not None else None,
+            start_event.get("pressureReplanAwaitingRepublish"),
+            start_persistent_scale,
+            start_effective_scale,
+        ):
             reasons.append("settled_start_scale_out_of_range")
         if (_event_number(start_event, "visibleTileCount") or 0) <= 4:
             reasons.append("settled_start_trivial_demand")
@@ -1378,6 +1454,8 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         args += ["-e", "class", ",".join(PDF_PERFORMANCE_TEST_CLASSES), "-e", "pdfPerformance", "true"]
     elif suite == "pdf-regression":
         args += ["-e", "class", ",".join(PDF_REGRESSION_TEST_CLASSES)]
+    elif suite == "pdf-simple-regression":
+        args += ["-e", "class", ",".join(PDF_SIMPLE_REGRESSION_TEST_CLASSES)]
     elif suite in suite_packages:
         args += ["-e", "package", suite_packages[suite]]
     elif suite != "all":

@@ -8,11 +8,12 @@ import org.junit.Test
 class PdfRendererModeSelectorTest {
     @After
     fun resetDebugMode() {
-        PdfRendererModeSelector.setDebugMode(PdfRendererMode.LEGACY)
+        PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
     }
 
     @Test
-    fun releaseAlwaysUsesSimpleAndDebugCanSelectEitherPath() {
+    fun debugDefaultsToSimpleAndCanExplicitlySelectEitherPath() {
+        assertEquals(PdfRendererMode.SIMPLE, PdfRendererModeSelector.current())
         PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
 
         assertEquals(PdfRendererMode.SIMPLE, PdfRendererModeSelector.current())

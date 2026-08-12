@@ -13,7 +13,7 @@ internal enum class PdfRendererMode {
 
 internal object PdfRendererModeSelector {
     @Volatile
-    private var debugMode: PdfRendererMode = PdfRendererMode.LEGACY
+    private var debugMode: PdfRendererMode = PdfRendererMode.SIMPLE
 
     fun current(): PdfRendererMode = if (BuildConfig.DEBUG) debugMode else PdfRendererMode.SIMPLE
 

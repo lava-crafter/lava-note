@@ -26,16 +26,32 @@ class PdfPerformanceParserTest(unittest.TestCase):
         observed=None,
         effective_scale=6.75,
         motion="SETTLED",
+        renderer_mode=None,
+        pressure_replan_count=None,
+        pressure_replan_awaiting_republish=None,
+        coordinator_missing_visible_count=None,
     ):
         timestamp_key = "demandPublishedUptimeMs" if phase == "plan" else "observedUptimeMs"
         timestamp = published if phase == "plan" else observed
+        renderer_fields = ""
+        if renderer_mode is not None:
+            renderer_fields += f" rendererMode={renderer_mode}"
+        if pressure_replan_count is not None:
+            renderer_fields += f" pressureReplanCount={pressure_replan_count}"
+        if pressure_replan_awaiting_republish is not None:
+            renderer_fields += (
+                " pressureReplanAwaitingRepublish="
+                f"{str(pressure_replan_awaiting_republish).lower()}"
+            )
+        if coordinator_missing_visible_count is not None:
+            renderer_fields += f" coordinatorMissingVisibleCount={coordinator_missing_visible_count}"
         return (
             "D/PageBackgroundRenderer(1): pdfDemand "
             f"phase={phase} noteId=1 pageIndex={page} viewportId=1 viewportGeneration={revision} "
             f"motionState={motion} demandRevision={revision} {timestamp_key}={timestamp} "
             f"targetScale=6.75 requiredScale=6.75 effectiveScale={effective_scale} "
             f"visibleTileCount={visible} cachedVisibleTileCount={cached} "
-            f"missingVisibleTileCount={missing} guardTileCount=0"
+            f"missingVisibleTileCount={missing} guardTileCount=0{renderer_fields}"
         )
 
     @staticmethod
@@ -49,7 +65,37 @@ class PdfPerformanceParserTest(unittest.TestCase):
         cached=10,
         missing=90,
         motion="SETTLED",
+        effective_scale=None,
+        renderer_mode=None,
+        pressure_replan_count=None,
+        pressure_replan_awaiting_republish=None,
+        coordinator_missing_visible_count=None,
     ):
+        settled_start = {
+            "step": "pdf-viewport-performance",
+            "event": "high-zoom-settled-start",
+            "elapsedRealtimeMs": 1000,
+            "targetScale": 6.75,
+            "persistentViewportScale": actual_scale,
+            "noteId": 1,
+            "pageIndex": page,
+            "viewportId": 1,
+            "viewportGeneration": revision,
+            "demandRevision": revision,
+            "motionState": motion,
+            "effectiveScale": actual_scale if effective_scale is None else effective_scale,
+            "visibleTileCount": visible,
+            "cachedVisibleTileCount": cached,
+            "missingVisibleTileCount": missing,
+        }
+        if renderer_mode is not None:
+            settled_start.update({
+                "rendererMode": renderer_mode,
+                "pressureReplanCount": pressure_replan_count,
+                "pressureReplanAwaitingRepublish": pressure_replan_awaiting_republish,
+                "coordinatorVisibleRequiredCount": visible,
+                "coordinatorMissingVisibleCount": coordinator_missing_visible_count,
+            })
         return "\n".join(
             json.dumps(payload)
             for payload in (
@@ -61,23 +107,7 @@ class PdfPerformanceParserTest(unittest.TestCase):
                     "actualScale": actual_scale,
                     "withinTolerance": within,
                 },
-                {
-                    "step": "pdf-viewport-performance",
-                    "event": "high-zoom-settled-start",
-                    "elapsedRealtimeMs": 1000,
-                    "targetScale": 6.75,
-                    "persistentViewportScale": actual_scale,
-                    "noteId": 1,
-                    "pageIndex": page,
-                    "viewportId": 1,
-                    "viewportGeneration": revision,
-                    "demandRevision": revision,
-                    "motionState": motion,
-                    "effectiveScale": actual_scale,
-                    "visibleTileCount": visible,
-                    "cachedVisibleTileCount": cached,
-                    "missingVisibleTileCount": missing,
-                },
+                settled_start,
                 {
                     "step": "pdf-viewport-performance",
                     "event": "high-zoom-settled-end",
@@ -338,6 +368,61 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertFalse(validity["benchmarkValid"])
         self.assertEqual("renderer_did_not_enter_settled", validity["reason"])
 
+    def test_simple_completed_single_pressure_replan_accepts_lower_effective_scale(self):
+        logcat = "\n".join((
+            self.demand(
+                revision=54, published=1000, cached=10, missing=90, effective_scale=4.76,
+                renderer_mode="SIMPLE", pressure_replan_count=1,
+                pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
+            ),
+            self.demand(
+                revision=54, published=1000, cached=100, missing=0, phase="complete", observed=3000,
+                effective_scale=4.76, renderer_mode="SIMPLE", pressure_replan_count=1,
+                pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
+            ),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(self.workload_events(
+            revision=54, effective_scale=4.76, renderer_mode="SIMPLE", pressure_replan_count=1,
+            pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
+        ))
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertTrue(validity["benchmarkValid"])
+        self.assertEqual("SIMPLE", validity["representative"]["rendererMode"])
+        self.assertTrue(validity["representative"]["scaleValid"])
+
+    def test_simple_awaiting_or_multiple_pressure_replans_reject_lower_effective_scale(self):
+        for count, awaiting in ((1, True), (2, False)):
+            with self.subTest(count=count, awaiting=awaiting):
+                parsed = run.parse_pdf_performance_log(self.demand(
+                    revision=54, published=1000, effective_scale=4.76, renderer_mode="SIMPLE",
+                    pressure_replan_count=count, pressure_replan_awaiting_republish=awaiting,
+                    coordinator_missing_visible_count=0,
+                ))
+                benchmark = run.parse_pdf_performance_events(self.workload_events(
+                    revision=54, effective_scale=4.76, renderer_mode="SIMPLE",
+                    pressure_replan_count=count, pressure_replan_awaiting_republish=awaiting,
+                    coordinator_missing_visible_count=0,
+                ))
+                benchmark.pop("baseSamples", None)
+                benchmark.pop("tileRasterSamples", None)
+                validity = run.validate_pdf_benchmark(parsed, benchmark)
+                self.assertFalse(validity["benchmarkValid"])
+                self.assertIn("settled_start_scale_out_of_range", validity["reasons"])
+
+    def test_legacy_lower_effective_scale_remains_invalid(self):
+        parsed = run.parse_pdf_performance_log(self.demand(revision=54, published=1000, effective_scale=4.76))
+        benchmark = run.parse_pdf_performance_events(self.workload_events(revision=54, actual_scale=6.75))
+        start = benchmark["workload"]["highZoomSettledStart"]
+        start["effectiveScale"] = 4.76
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertIn("settled_start_scale_out_of_range", validity["reasons"])
+
     def test_raster_draw_cache_and_frame_metrics_aggregate(self):
         logcat = "\n".join((
             "D/PdfRenderCoordinator(1): pdfRasterEvent quality=HIGH outcome=completed "
@@ -409,10 +494,14 @@ class PdfPerformanceParserTest(unittest.TestCase):
     def test_instrumentation_suite_mapping_and_log_tag_restore(self):
         performance_args = run.instrumentation_args("run", "pdf-performance")
         regression_args = run.instrumentation_args("run", "pdf-regression")
+        simple_regression_args = run.instrumentation_args("run", "pdf-simple-regression")
         self.assertIn("pdfPerformance", performance_args)
         self.assertTrue(any("PdfTileRasterBenchmarkDeviceTest" in value for value in performance_args))
         self.assertIn("PdfiumBackendDeviceIntegrationTest", regression_args[-1])
         self.assertIn("PdfSimpleCoordinatorDeviceIntegrationTest", regression_args[-1])
+        self.assertIn("PdfSimpleCoordinatorDeviceIntegrationTest", simple_regression_args[-1])
+        self.assertIn("PdfSimpleStationaryConvergenceDeviceTest", simple_regression_args[-1])
+        self.assertNotIn("Pdfium203CompatibilityDeviceTest", simple_regression_args[-1])
 
         class Result:
             returncode = 0

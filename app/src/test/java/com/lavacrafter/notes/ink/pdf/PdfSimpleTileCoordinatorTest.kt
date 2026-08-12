@@ -241,6 +241,33 @@ class PdfSimpleTileCoordinatorTest {
         }
     }
 
+    @Test
+    fun lowerBucketDemandResumesAfterPressureWithoutAdditionalViewportInput() {
+        val events = Collections.synchronizedList(mutableListOf<PdfSimplePressureReplan>())
+        val rasterizer = FakeRasterizer(
+            results = ArrayDeque(listOf(PdfBackendRenderResult.OutOfMemory)),
+        )
+        val coordinator = coordinator(rasterizer, onPressure = events::add)
+        val original = highRequest(0, PdfScaleBucketId(2_440))
+        val lowerBucket = PdfScaleBucketId(1_952)
+        val replanned = highRequest(0, lowerBucket)
+        try {
+            coordinator.publishDemand(PdfSimpleTileDemand(10L, visibleHigh = listOf(original)))
+            assertTrue(eventually { events.size == 1 })
+            assertTrue(coordinator.snapshot().pressureReplanAwaitingRepublish)
+
+            // The renderer/control-plane bridge publishes this fresh lower-bucket demand; no
+            // coordinator retry or additional viewport input is needed.
+            coordinator.publishDemand(PdfSimpleTileDemand(11L, visibleHigh = listOf(replanned)))
+
+            assertTrue(eventually { coordinator.snapshot().missingVisibleCount == 0 })
+            assertEquals(2, rasterizer.callCount.get())
+            assertFalse(coordinator.snapshot().pressureReplanAwaitingRepublish)
+        } finally {
+            coordinator.close()
+        }
+    }
+
     private fun coordinator(
         rasterizer: FakeRasterizer,
         uptime: () -> Long = { System.currentTimeMillis() },
