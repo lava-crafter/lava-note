@@ -70,6 +70,7 @@ internal sealed interface PdfRasterKey {
 internal enum class PdfTileGuardPolicy(val ringCount: Int) {
     NONE(0),
     ONE_RING(1),
+    DIRECTIONAL_ONE_RING(1),
     ;
 
     companion object {
@@ -82,6 +83,13 @@ internal enum class PdfTileGuardPolicy(val ringCount: Int) {
 
 internal typealias PdfGuardPolicy = PdfTileGuardPolicy
 
+/** Page-local direction for the one-sided SMALL_MOVE guard ring. */
+internal enum class PdfTileGuardDirection {
+    NONE,
+    TOP,
+    BOTTOM,
+}
+
 internal data class PdfTilePlannerRequest(
     val pageRect: PdfPageTileRect,
     val visiblePageRect: PdfPageTileRect,
@@ -90,6 +98,7 @@ internal data class PdfTilePlannerRequest(
     val scaleBucketId: PdfScaleBucketId,
     val fixedTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
     val guardPolicy: PdfTileGuardPolicy = PdfTileGuardPolicy.NONE,
+    val guardDirection: PdfTileGuardDirection = PdfTileGuardDirection.NONE,
 )
 
 internal data class PdfTilePlannerResult(

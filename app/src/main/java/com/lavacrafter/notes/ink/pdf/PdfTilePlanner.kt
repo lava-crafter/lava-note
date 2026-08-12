@@ -18,6 +18,7 @@ internal object PdfTilePlanner {
         scaleBucketId = request.scaleBucketId,
         fixedTileEdgePx = request.fixedTileEdgePx,
         guardPolicy = request.guardPolicy,
+        guardDirection = request.guardDirection,
     )
 
     fun plan(
@@ -28,6 +29,7 @@ internal object PdfTilePlanner {
         scaleBucketId: PdfScaleBucketId,
         fixedTileEdgePx: Int = DEFAULT_HIGH_TILE_EDGE_PX,
         guardPolicy: PdfTileGuardPolicy = PdfTileGuardPolicy.NONE,
+        guardDirection: PdfTileGuardDirection = PdfTileGuardDirection.NONE,
     ): PdfTilePlannerResult {
         require(fixedTileEdgePx > 0) { "fixedTileEdgePx must be positive" }
         require(guardPolicy.ringCount <= 1) { "Only one guard ring is supported" }
@@ -75,10 +77,34 @@ internal object PdfTilePlanner {
         if (guardPolicy == PdfTileGuardPolicy.NONE) return PdfTilePlannerResult(visibleKeys, emptyList())
 
         val guards = ArrayList<PdfHighTileKey>()
-        for (tileY in max(0, firstY - 1)..min(grid.rows - 1, lastY + 1)) {
-            for (tileX in max(0, firstX - 1)..min(grid.columns - 1, lastX + 1)) {
-                if (tileX !in firstX..lastX || tileY !in firstY..lastY) {
-                    guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY)
+        when (guardPolicy) {
+            PdfTileGuardPolicy.NONE -> Unit
+            PdfTileGuardPolicy.ONE_RING -> {
+                for (tileY in max(0, firstY - 1)..min(grid.rows - 1, lastY + 1)) {
+                    for (tileX in max(0, firstX - 1)..min(grid.columns - 1, lastX + 1)) {
+                        if (tileX !in firstX..lastX || tileY !in firstY..lastY) {
+                            guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY)
+                        }
+                    }
+                }
+            }
+            PdfTileGuardPolicy.DIRECTIONAL_ONE_RING -> when (guardDirection) {
+                PdfTileGuardDirection.NONE -> Unit
+                PdfTileGuardDirection.TOP -> {
+                    val tileY = firstY - 1
+                    if (tileY >= 0) {
+                        for (tileX in firstX..lastX) {
+                            guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY)
+                        }
+                    }
+                }
+                PdfTileGuardDirection.BOTTOM -> {
+                    val tileY = lastY + 1
+                    if (tileY < grid.rows) {
+                        for (tileX in firstX..lastX) {
+                            guards += PdfHighTileKey(identity, sourceRevision, scaleBucketId, tileX, tileY)
+                        }
+                    }
                 }
             }
         }

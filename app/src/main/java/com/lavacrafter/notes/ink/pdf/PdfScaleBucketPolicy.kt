@@ -57,3 +57,34 @@ internal object PdfScaleBucketPolicy {
         }) { "Buckets must be ascending and no more than $MAX_LINEAR_OVERSAMPLING apart" }
     }
 }
+
+/**
+ * Holds the last settled Simple Tile bucket across pinch updates. The viewport's live transform
+ * can change on every pinch event, but a new HIGH key space is created only after that gesture
+ * settles. A pressure bucket remains an explicit temporary override.
+ */
+internal class PdfSimpleStableScaleBucket {
+    private var stableBucket: PdfScaleBucketId? = null
+
+    fun selectForScheduling(
+        requiredPhysicalScale: Float,
+        holdStableBucket: Boolean,
+        pressureBucket: PdfScaleBucketId? = null,
+    ): PdfScaleBucketId {
+        pressureBucket?.let { return it }
+        if (holdStableBucket) {
+            return stableBucket ?: PdfScaleBucketPolicy.select(requiredPhysicalScale).also { stableBucket = it }
+        }
+        return PdfScaleBucketPolicy.select(requiredPhysicalScale).also { stableBucket = it }
+    }
+
+    /** Read-only draw-path lookup; it never changes the bucket identity. */
+    fun currentForDrawing(
+        requiredPhysicalScale: Float,
+        pressureBucket: PdfScaleBucketId? = null,
+    ): PdfScaleBucketId = pressureBucket ?: stableBucket ?: PdfScaleBucketPolicy.select(requiredPhysicalScale)
+
+    fun reset() {
+        stableBucket = null
+    }
+}

@@ -70,13 +70,16 @@ import com.lavacrafter.notes.ink.pdf.PdfRendererMode
 import com.lavacrafter.notes.ink.pdf.PdfRendererModeSelector
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketPolicy
+import com.lavacrafter.notes.ink.pdf.PdfSimpleMotionPolicy
 import com.lavacrafter.notes.ink.pdf.PdfSimpleBitmapSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfSimpleCoordinatorSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfSimplePressureReplan
 import com.lavacrafter.notes.ink.pdf.PdfSimpleRasterRequest
 import com.lavacrafter.notes.ink.pdf.PdfSimpleResourceReady
+import com.lavacrafter.notes.ink.pdf.PdfSimpleStableScaleBucket
 import com.lavacrafter.notes.ink.pdf.PdfSimpleTileCoordinator
 import com.lavacrafter.notes.ink.pdf.PdfSimpleTileDemand
+import com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection
 import com.lavacrafter.notes.ink.pdf.PdfTileGuardPolicy
 import com.lavacrafter.notes.ink.pdf.PdfTilePlanner
 import com.lavacrafter.notes.ink.pdf.PdfViewportWorkingSetPolicy
@@ -201,6 +204,7 @@ class PageBackgroundRenderer(context: Context) {
     private var simpleCacheRevision = 0L
     @Volatile
     private var simplePressureBucket: PdfScaleBucketId? = null
+    private val simpleStableScaleBucket = PdfSimpleStableScaleBucket()
     private var simpleLastMode: PdfRendererMode? = null
     private var simpleLastPressureReplanRevision = Long.MIN_VALUE
     private var lastSimpleStateSignature: String? = null
@@ -234,6 +238,7 @@ class PageBackgroundRenderer(context: Context) {
         pdfDisplayLeaseManager.clear()
         pdfPresentedHighQualityRegistry.clear()
         simplePressureBucket = null
+        simpleStableScaleBucket.reset()
         simpleLastPressureReplanRevision = Long.MIN_VALUE
         lastSimpleStateSignature = null
         lastSimpleDemandDrawMismatchSignature = null
@@ -435,13 +440,17 @@ class PageBackgroundRenderer(context: Context) {
         val visibleBase = ArrayList<PdfSimpleRasterRequest>()
         val visibleHigh = ArrayList<PdfSimpleRasterRequest>()
         val guardHigh = ArrayList<PdfSimpleRasterRequest>()
+        val nearPageBase = ArrayList<PdfSimpleRasterRequest>()
         val scheduledPages = ArrayList<SimpleScheduledPage>()
         val requiredScale = PdfRenderScalePolicy.targetScale(state.stableRenderScale)
-        val selectedBucket = simplePressureBucket ?: PdfScaleBucketPolicy.select(requiredScale)
-        val allowHigh = state.pdfMotion.state != PdfViewportMotionState.ZOOM_UNSETTLED &&
-            state.pdfMotion.state != PdfViewportMotionState.REALTIME_INK &&
-            state.pdfMotion.state != PdfViewportMotionState.FAR_OR_FAST_MOVE
-        val useGuardRing = state.pdfMotion.state == PdfViewportMotionState.SETTLED
+        val motionPlan = PdfSimpleMotionPolicy.planFor(state.pdfMotion.state)
+        val selectedBucket = simpleStableScaleBucket.selectForScheduling(
+            requiredPhysicalScale = requiredScale,
+            holdStableBucket = motionPlan.holdStableScaleBucket,
+            pressureBucket = simplePressureBucket,
+        )
+        val guardDirection = simpleGuardDirection(state.scrollDirection)
+        val visiblePageIndices = layout.visiblePageSpecs(viewport).map { it.index }
 
         layout.visiblePageSpecs(viewport).forEach { spec ->
             val data = resolvePageRequestData(state, spec.index) ?: return@forEach
@@ -462,17 +471,25 @@ class PageBackgroundRenderer(context: Context) {
                 pageWidthPoints = pageLocal.width,
                 pageHeightPoints = pageLocal.height,
             )
-            if (!allowHigh) return@forEach
             val planned = PdfTilePlanner.plan(
                 pageRect = pageLocal,
                 visiblePageRect = visibleLocal,
                 identity = identity,
                 sourceRevision = sourceRevision,
                 scaleBucketId = selectedBucket,
-                guardPolicy = if (useGuardRing) PdfTileGuardPolicy.ONE_RING else PdfTileGuardPolicy.NONE,
+                guardPolicy = motionPlan.guardPolicy,
+                guardDirection = guardDirection,
             )
-            visibleHigh += planned.visibleTileKeys.map { key ->
+            val plannedVisibleHigh = planned.visibleTileKeys.map { key ->
                 PdfSimpleRasterRequest.highTile(key, data.sourceFile, pageLocal)
+            }
+            visibleHigh += when {
+                motionPlan.enqueueNewVisibleHigh -> plannedVisibleHigh
+                motionPlan.retainPendingVisibleHigh -> PdfSimpleMotionPolicy.pendingVisibleHigh(
+                    planned = plannedVisibleHigh,
+                    stateForKey = coordinator::state,
+                )
+                else -> emptyList()
             }
             guardHigh += planned.guardTileKeys.map { key ->
                 PdfSimpleRasterRequest.highTile(key, data.sourceFile, pageLocal)
@@ -485,12 +502,34 @@ class PageBackgroundRenderer(context: Context) {
             )
         }
 
+        if (motionPlan.prefetchAdjacentBase) {
+            val firstVisible = visiblePageIndices.minOrNull()
+            val lastVisible = visiblePageIndices.maxOrNull()
+            val demandedBaseKeys = visibleBase.mapTo(LinkedHashSet()) { it.key }
+            listOfNotNull(firstVisible?.minus(1), lastVisible?.plus(1))
+                .filter { it in 0 until layout.pageCount && it !in visiblePageIndices }
+                .distinct()
+                .forEach { pageIndex ->
+                    val data = resolvePageRequestData(state, pageIndex) ?: return@forEach
+                    val identity = PdfPageIdentity(noteId, data.sourcePath, data.sourcePageIndex)
+                    val key = PdfBaseKey(identity, PdfSourceRevision.from(data.sourceFile))
+                    if (!demandedBaseKeys.add(key)) return@forEach
+                    nearPageBase += PdfSimpleRasterRequest.base(
+                        key = key,
+                        sourceFile = data.sourceFile,
+                        pageWidthPoints = data.pageRectLocal.width(),
+                        pageHeightPoints = data.pageRectLocal.height(),
+                    )
+                }
+        }
+
         coordinator.publishDemand(
             PdfSimpleTileDemand(
                 revision = nextSimpleDemandRevision(),
                 visibleBase = visibleBase,
                 visibleHigh = visibleHigh,
                 guardHigh = guardHigh,
+                nearPageBase = nearPageBase,
             ),
         )
         // A fully warm demand has no ResourceReady callback. Request a draw through the existing
@@ -517,6 +556,12 @@ class PageBackgroundRenderer(context: Context) {
     private fun nextSimpleDemandRevision(): Long {
         simpleDemandRevision += 1L
         return simpleDemandRevision
+    }
+
+    private fun simpleGuardDirection(scrollDirection: ScrollDirection): PdfTileGuardDirection = when (scrollDirection) {
+        ScrollDirection.Up -> PdfTileGuardDirection.TOP
+        ScrollDirection.Down -> PdfTileGuardDirection.BOTTOM
+        ScrollDirection.None -> PdfTileGuardDirection.NONE
     }
 
     private fun onSimpleResourceReady(event: PdfSimpleResourceReady) {
@@ -547,6 +592,7 @@ class PageBackgroundRenderer(context: Context) {
         if (simpleLastMode == mode) return
         simpleLastMode = mode
         simplePressureBucket = null
+        simpleStableScaleBucket.reset()
         simpleLastPressureReplanRevision = Long.MIN_VALUE
         simpleCoordinator?.clearDemand()
         if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
@@ -1003,8 +1049,9 @@ class PageBackgroundRenderer(context: Context) {
                 right = visibleRect.right - pageRect.left,
                 bottom = visibleRect.bottom - pageRect.top,
             )
-            val selectedBucket = simplePressureBucket ?: PdfScaleBucketPolicy.select(
-                PdfRenderScalePolicy.targetScale(state.stableRenderScale),
+            val selectedBucket = simpleStableScaleBucket.currentForDrawing(
+                requiredPhysicalScale = PdfRenderScalePolicy.targetScale(state.stableRenderScale),
+                pressureBucket = simplePressureBucket,
             )
             val keys = PdfTilePlanner.plan(
                 pageRect = pageLocal,
@@ -1222,7 +1269,7 @@ class PageBackgroundRenderer(context: Context) {
                     "demandPublishedUptimeMs=$observedUptimeMs targetScale=$targetScale requiredScale=$targetScale " +
                     "effectiveScale=$effectiveScale visibleTileCount=$visibleTileCount " +
                     "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
-                    "guardTileCount=0 $metadata",
+                    "guardTileCount=${coordinatorSnapshot?.guardRequiredCount ?: 0} $metadata",
             )
         }
         Log.d(
@@ -1232,7 +1279,7 @@ class PageBackgroundRenderer(context: Context) {
                 "targetScale=$targetScale requiredScale=$targetScale effectiveScale=$effectiveScale " +
                 "observedUptimeMs=$observedUptimeMs visibleTileCount=$visibleTileCount " +
                 "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
-                "guardTileCount=0 $metadata",
+                "guardTileCount=${coordinatorSnapshot?.guardRequiredCount ?: 0} $metadata",
         )
         if (visibleTileCount > 0 && cachedVisibleTileCount >= visibleTileCount && missingVisibleTileCount == 0) {
             Log.d(
@@ -1242,7 +1289,7 @@ class PageBackgroundRenderer(context: Context) {
                     "targetScale=$targetScale requiredScale=$targetScale effectiveScale=$effectiveScale " +
                     "observedUptimeMs=$observedUptimeMs visibleTileCount=$visibleTileCount " +
                     "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
-                    "guardTileCount=0 $metadata",
+                    "guardTileCount=${coordinatorSnapshot?.guardRequiredCount ?: 0} $metadata",
             )
         }
     }

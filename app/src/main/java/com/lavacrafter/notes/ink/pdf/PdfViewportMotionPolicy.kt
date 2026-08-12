@@ -97,6 +97,81 @@ internal object PdfViewportMotionQualityPolicy {
     }
 }
 
+/** The complete PDF-internal scheduler policy used by the Simple Tile renderer. */
+internal data class PdfSimpleMotionPlan(
+    val enqueueNewVisibleHigh: Boolean,
+    val retainPendingVisibleHigh: Boolean,
+    val guardPolicy: PdfTileGuardPolicy,
+    val holdStableScaleBucket: Boolean,
+    val prefetchAdjacentBase: Boolean,
+)
+
+/**
+ * Maps the public motion classifier to the deliberately small Simple Tile scheduler surface.
+ * Cached HIGH is a draw-path concern and is therefore never required by this demand plan.
+ */
+internal object PdfSimpleMotionPolicy {
+    fun planFor(state: PdfViewportMotionState): PdfSimpleMotionPlan = when (state) {
+        PdfViewportMotionState.SETTLED -> PdfSimpleMotionPlan(
+            enqueueNewVisibleHigh = true,
+            retainPendingVisibleHigh = false,
+            guardPolicy = PdfTileGuardPolicy.ONE_RING,
+            holdStableScaleBucket = false,
+            prefetchAdjacentBase = true,
+        )
+        PdfViewportMotionState.SMALL_MOVE -> PdfSimpleMotionPlan(
+            enqueueNewVisibleHigh = true,
+            retainPendingVisibleHigh = false,
+            guardPolicy = PdfTileGuardPolicy.DIRECTIONAL_ONE_RING,
+            holdStableScaleBucket = false,
+            prefetchAdjacentBase = false,
+        )
+        PdfViewportMotionState.MEDIUM_MOVE -> PdfSimpleMotionPlan(
+            enqueueNewVisibleHigh = true,
+            retainPendingVisibleHigh = false,
+            guardPolicy = PdfTileGuardPolicy.NONE,
+            holdStableScaleBucket = false,
+            prefetchAdjacentBase = false,
+        )
+        PdfViewportMotionState.FAR_OR_FAST_MOVE -> PdfSimpleMotionPlan(
+            enqueueNewVisibleHigh = false,
+            retainPendingVisibleHigh = true,
+            guardPolicy = PdfTileGuardPolicy.NONE,
+            holdStableScaleBucket = false,
+            prefetchAdjacentBase = false,
+        )
+        PdfViewportMotionState.ZOOM_UNSETTLED -> PdfSimpleMotionPlan(
+            enqueueNewVisibleHigh = false,
+            retainPendingVisibleHigh = false,
+            guardPolicy = PdfTileGuardPolicy.NONE,
+            holdStableScaleBucket = true,
+            prefetchAdjacentBase = false,
+        )
+        PdfViewportMotionState.REALTIME_INK -> PdfSimpleMotionPlan(
+            enqueueNewVisibleHigh = false,
+            retainPendingVisibleHigh = false,
+            guardPolicy = PdfTileGuardPolicy.NONE,
+            holdStableScaleBucket = false,
+            prefetchAdjacentBase = false,
+        )
+    }
+
+    /** Preserves only already queued/rendering visible work; cache hits remain draw-path only. */
+    fun pendingVisibleHigh(
+        planned: List<PdfSimpleRasterRequest>,
+        stateForKey: (PdfHighTileKey) -> PdfRasterState,
+    ): List<PdfSimpleRasterRequest> = planned.filter { request ->
+        when (stateForKey(request.key as PdfHighTileKey)) {
+            PdfRasterState.QUEUED,
+            PdfRasterState.RENDERING,
+            -> true
+            PdfRasterState.ABSENT,
+            PdfRasterState.CACHED,
+            -> false
+        }
+    }
+}
+
 internal data class PdfNearbyWholePageRequest(
     val canvasPageIndex: Int,
     val quality: PdfRenderQuality,

@@ -175,6 +175,40 @@ class PdfTilePlannerV2Test {
         assertEquals(listOf(PdfHighTileKey(identity, revision, bucket, 1, 0), PdfHighTileKey(identity, revision, bucket, 0, 1), PdfHighTileKey(identity, revision, bucket, 1, 1)), edge.guardTileKeys)
     }
 
+    @Test
+    fun directionalOneRingIncludesOnlyTheLeadingGridRow() {
+        val page = PdfPageTileRect(0f, 0f, 1_536f, 1_536f)
+        val visible = PdfPageTileRect(513f, 513f, 1_000f, 1_000f)
+
+        val down = PdfTilePlanner.plan(
+            page, visible, identity, revision, bucket,
+            guardPolicy = PdfTileGuardPolicy.DIRECTIONAL_ONE_RING,
+            guardDirection = PdfTileGuardDirection.BOTTOM,
+        )
+        val up = PdfTilePlanner.plan(
+            page, visible, identity, revision, bucket,
+            guardPolicy = PdfTileGuardPolicy.DIRECTIONAL_ONE_RING,
+            guardDirection = PdfTileGuardDirection.TOP,
+        )
+
+        assertEquals(listOf(PdfHighTileKey(identity, revision, bucket, 1, 2)), down.guardTileKeys)
+        assertEquals(listOf(PdfHighTileKey(identity, revision, bucket, 1, 0)), up.guardTileKeys)
+        assertTrue(down.visibleTileKeys.toSet().intersect(down.guardTileKeys.toSet()).isEmpty())
+        assertTrue(up.visibleTileKeys.toSet().intersect(up.guardTileKeys.toSet()).isEmpty())
+    }
+
+    @Test
+    fun directionalGuardWithoutDirectionDoesNotSpeculate() {
+        val page = PdfPageTileRect(0f, 0f, 1_536f, 1_536f)
+
+        val result = PdfTilePlanner.plan(
+            page, PdfPageTileRect(513f, 513f, 1_000f, 1_000f), identity, revision, bucket,
+            guardPolicy = PdfTileGuardPolicy.DIRECTIONAL_ONE_RING,
+        )
+
+        assertTrue(result.guardTileKeys.isEmpty())
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun guardPolicyRejectsMoreThanOneRing() {
         PdfTileGuardPolicy.fromRingCount(2)
