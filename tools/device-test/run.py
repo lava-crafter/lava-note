@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -371,7 +372,8 @@ def _demand_report(
             missing = None if missing_raw is None else max(0, int(missing_raw))
             first_at_end_cached = cached
             first_at_end_missing = missing if missing is not None else max(0, required - cached)
-            duration = max(0, uptime - int(published))
+            duration_origin = observation_start if observation_start is not None else published
+            duration = max(0, uptime - int(duration_origin))
             if thresholds["timeToFirstNewHighMs"] is None and initial_for_first is not None and cached > initial_for_first:
                 thresholds["timeToFirstNewHighMs"] = float(duration)
                 thresholds["timeToFirstHighMs"] = float(duration)
@@ -433,11 +435,76 @@ def _representative_eligible(report: dict[str, object]) -> bool:
     )
 
 
+def _state_matches_identity(state: dict[str, object], identity: dict[str, object]) -> bool:
+    return all(state.get(key) == value for key, value in identity.items())
+
+
+def _event_number(event: object, field: str) -> float | None:
+    if not isinstance(event, dict):
+        return None
+    return _json_number(event.get(field))
+
+
+def _settled_start_identity(event: object) -> dict[str, object] | None:
+    if not isinstance(event, dict):
+        return None
+    identity: dict[str, object] = {}
+    for field in ("noteId", "pageIndex", "viewportId", "viewportGeneration", "demandRevision"):
+        value = _event_number(event, field)
+        identity[field] = int(value) if value is not None else None
+    return identity
+
+
+def _identity_is_complete(identity: dict[str, object] | None) -> bool:
+    return identity is not None and all(value is not None for value in identity.values())
+
+
+def _has_incompatible_identity_during_observation(
+    revisions: dict[object, dict[str, object]],
+    representative_identity: dict[str, object] | None,
+    observation_start: int | None,
+    observation_end: int | None,
+) -> bool:
+    if not _identity_is_complete(representative_identity) or observation_start is None or observation_end is None:
+        return False
+    assert representative_identity is not None
+    for state in revisions.values():
+        if _state_matches_identity(state, representative_identity):
+            continue
+        if state.get("noteId") != representative_identity.get("noteId"):
+            continue
+        state_revision = state.get("demandRevision")
+        representative_revision = representative_identity.get("demandRevision")
+        if (
+            state_revision is not None
+            and representative_revision is not None
+            and int(state_revision) < int(representative_revision)
+        ):
+            continue
+        samples = state.get("samples")
+        sample_times = [
+            int(sample["uptimeMs"])
+            for sample in samples or []
+            if isinstance(sample, dict) and _event_number(sample, "uptimeMs") is not None
+        ]
+        published = state.get("publishedUptimeMs")
+        has_window_sample = any(observation_start <= timestamp <= observation_end for timestamp in sample_times)
+        published_in_window = published is not None and observation_start <= int(published) <= observation_end
+        # A demand published before the settled start is an older concurrent demand; its
+        # progress may legitimately arrive during the observation. Only a newly published
+        # incompatible demand (or an unbound sample with no plan evidence) invalidates the
+        # representative workload.
+        if published_in_window or (published is None and has_window_sample):
+            return True
+    return False
+
+
 def _convergence_metrics(
     revisions: dict[object, dict[str, object]],
     observation_start: int | None = None,
     observation_end: int | None = None,
     candidate_end: int | None = None,
+    representative_identity: dict[str, object] | None = None,
 ) -> dict[str, object]:
     candidate_end = observation_end if candidate_end is None else candidate_end
     all_reports = [
@@ -453,8 +520,16 @@ def _convergence_metrics(
             key=lambda item: int(item[1].get("publishedUptimeMs") or 0),
         )
         if state.get("publishedUptimeMs") is not None
-        and (observation_start is None or int(state["publishedUptimeMs"]) >= observation_start)
+        and (
+            representative_identity is not None
+            or observation_start is None
+            or int(state["publishedUptimeMs"]) >= observation_start
+        )
         and (candidate_end is None or int(state["publishedUptimeMs"]) <= candidate_end)
+        and (
+            representative_identity is None
+            or _state_matches_identity(state, representative_identity)
+        )
     ]
     for report in candidate_reports:
         if _representative_eligible(report):
@@ -760,15 +835,33 @@ def parse_pdf_performance_events(events_text: str) -> dict[str, object]:
     final_scale_events = [event for event in workload_events if event.get("event") == "high-zoom-final-scale"]
     settled_start_events = [event for event in workload_events if event.get("event") == "high-zoom-settled-start"]
     settled_end_events = [event for event in workload_events if event.get("event") == "high-zoom-settled-end"]
+    invalid_events = [event for event in workload_events if event.get("event") == "benchmark-invalid"]
     workload = {
         "events": workload_events,
         "highZoomFinalScale": final_scale_events[-1] if final_scale_events else None,
         "highZoomSettledStart": settled_start_events[-1] if settled_start_events else None,
         "highZoomSettledEnd": settled_end_events[-1] if settled_end_events else None,
+        "benchmarkInvalid": invalid_events[-1] if invalid_events else None,
     }
     required_events = (
         (final_scale_events[-1] if final_scale_events else None, {"actualScale", "targetScale", "withinTolerance"}),
-        (settled_start_events[-1] if settled_start_events else None, {"targetScale", "persistentViewportScale"}),
+        (
+            settled_start_events[-1] if settled_start_events else None,
+            {
+                "targetScale",
+                "persistentViewportScale",
+                "noteId",
+                "pageIndex",
+                "viewportId",
+                "viewportGeneration",
+                "demandRevision",
+                "motionState",
+                "effectiveScale",
+                "visibleTileCount",
+                "cachedVisibleTileCount",
+                "missingVisibleTileCount",
+            },
+        ),
         (settled_end_events[-1] if settled_end_events else None, {"observationWindowMs", "targetScale", "persistentViewportScale"}),
     )
     for event_payload, required_fields in required_events:
@@ -919,6 +1012,11 @@ def validate_pdf_benchmark(
     benchmark = benchmark or {}
     reasons: list[str] = []
     workload = benchmark.get("workload") if isinstance(benchmark.get("workload"), dict) else {}
+    invalid_event = workload.get("benchmarkInvalid") if isinstance(workload, dict) else None
+    if isinstance(invalid_event, dict) and invalid_event.get("benchmarkValid") is False:
+        invalid_reason = invalid_event.get("reason")
+        if isinstance(invalid_reason, str) and invalid_reason:
+            reasons.append(invalid_reason)
     final_scale_event = workload.get("highZoomFinalScale") if isinstance(workload, dict) else None
     actual_scale = _json_number(final_scale_event.get("actualScale")) if isinstance(final_scale_event, dict) else None
     target_scale = _json_number(final_scale_event.get("targetScale")) if isinstance(final_scale_event, dict) else None
@@ -933,6 +1031,18 @@ def validate_pdf_benchmark(
 
     start_event = workload.get("highZoomSettledStart") if isinstance(workload, dict) else None
     end_event = workload.get("highZoomSettledEnd") if isinstance(workload, dict) else None
+    settled_start_identity = _settled_start_identity(start_event)
+    if isinstance(start_event, dict):
+        if start_event.get("motionState") != "SETTLED":
+            reasons.append("settled_start_not_settled")
+        if not _identity_is_complete(settled_start_identity):
+            reasons.append("settled_start_identity_incomplete")
+        start_effective_scale = _event_number(start_event, "effectiveScale")
+        start_persistent_scale = _event_number(start_event, "persistentViewportScale")
+        if not _within_high_zoom_scale(start_effective_scale) or not _within_high_zoom_scale(start_persistent_scale):
+            reasons.append("settled_start_scale_out_of_range")
+        if (_event_number(start_event, "visibleTileCount") or 0) <= 4:
+            reasons.append("settled_start_trivial_demand")
     start_uptime = _event_timestamp(start_event)
     end_uptime = _event_timestamp(end_event)
     declared_window = _json_number(end_event.get("observationWindowMs")) if isinstance(end_event, dict) else None
@@ -958,14 +1068,23 @@ def validate_pdf_benchmark(
     convergence = _convergence_metrics(
         demand_states,
         observation_start=start_uptime,
-        observation_end=(end_uptime + OBSERVATION_EVENT_GRACE_MS if end_uptime is not None else None),
+        observation_end=end_uptime,
         candidate_end=end_uptime,
+        representative_identity=settled_start_identity if isinstance(start_event, dict) else None,
     )
     parsed_log["metrics"]["convergence"] = convergence
     parsed_log["convergence"] = convergence
     representative = convergence["representative"]["highZoomSettled"]
     diagnostics = parsed_log.get("benchmarkDiagnostics")
-    inconsistent_demand = isinstance(diagnostics, dict) and diagnostics.get("inconsistentVisibleDemandRevisions")
+    if isinstance(start_event, dict) and _identity_is_complete(settled_start_identity):
+        inconsistent_demand = any(
+            _state_matches_identity(state, settled_start_identity)
+            and state.get("inconsistentVisibleDemand") is True
+            for state in demand_states.values()
+            if isinstance(state, dict)
+        )
+    else:
+        inconsistent_demand = isinstance(diagnostics, dict) and diagnostics.get("inconsistentVisibleDemandRevisions")
     if inconsistent_demand:
         reasons.append("inconsistent_visible_demand")
     if representative is None:
@@ -986,6 +1105,8 @@ def validate_pdf_benchmark(
                 reasons.append("incomplete_representative_identity")
             elif candidate_demands and all(int(demand.get("visibleTileCount") or 0) <= 4 for demand in candidate_demands):
                 reasons.append("trivial_representative_visible_demand")
+            elif isinstance(start_event, dict) and _identity_is_complete(settled_start_identity):
+                reasons.append("representative_identity_mismatch")
             else:
                 reasons.append("missing_representative_high_zoom_settled")
     else:
@@ -999,6 +1120,25 @@ def validate_pdf_benchmark(
             reasons.append("inconsistent_visible_demand")
         if not representative.get("scaleValid"):
             reasons.append("representative_scale_out_of_range")
+
+    if _has_incompatible_identity_during_observation(
+        demand_states,
+        settled_start_identity,
+        start_uptime,
+        end_uptime,
+    ):
+        reasons.append("representative_identity_changed_during_observation")
+
+    if representative is not None and any(
+        representative.get(field) is not None and float(representative[field]) > SETTLED_OBSERVATION_MS
+        for field in (
+            "timeToFirstNewHighMs",
+            "timeTo50PercentHighMs",
+            "timeTo80PercentHighMs",
+            "timeTo100PercentHighMs",
+        )
+    ):
+        reasons.append("milestone_outside_observation_window")
 
     if int(parsed_log.get("malformedBenchmarkLogLineCount", 0) or 0) > 0:
         reasons.append("malformed_benchmark_required_log_event")
@@ -1203,7 +1343,11 @@ def set_debug_log_tags(adb: str, serial: str) -> dict[str, str]:
 def restore_log_tags(adb: str, serial: str, original: dict[str, str]) -> bool:
     restored = True
     for tag, value in original.items():
-        result = command(adb, serial, "shell", "setprop", f"log.tag.{tag}", value, check=False)
+        # adb drops an empty positional argument for `shell setprop`, while an empty
+        # original property is the normal unset/default state. Send the shell command
+        # as one quoted command so the empty value is preserved.
+        setprop_command = f"setprop {shlex.quote(f'log.tag.{tag}')} {shlex.quote(value)}"
+        result = command(adb, serial, "shell", setprop_command, check=False)
         restored = restored and result.returncode == 0
     return restored
 

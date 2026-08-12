@@ -23,6 +23,7 @@ import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PdfImportService
+import com.lavacrafter.notes.ink.pdf.PdfRenderDebugSnapshot
 import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -167,36 +168,85 @@ class PdfViewportPerformanceE2eTest {
             surface = surface,
             verticalDistance = -SMALL_SCROLL_DISTANCE_PX,
             delayMillis = 240L,
-            afterUp = {
-                record(
-                    fixture,
-                    testId,
-                    "high-zoom-settled-start",
-                    mapOf(
-                        "forwardPans" to HIGH_ZOOM_FORWARD_PANS,
-                        "finalAnchorPan" to true,
-                        "targetScale" to TARGET_HIGH_ZOOM_SCALE,
-                        "persistentViewportScale" to highZoomScale,
-                        "inputFlushTimeouts" to inputFlushTimeouts,
-                    ),
-                )
-            },
         )
-        if (!finalAnchorPanCompleted) {
-            inputFlushTimeouts++
+        if (!finalAnchorPanCompleted) inputFlushTimeouts++
+        val inputEndedAt = android.os.SystemClock.elapsedRealtime()
+        record(
+            fixture,
+            testId,
+            "high-zoom-input-ended",
+            mapOf(
+                "forwardPans" to HIGH_ZOOM_FORWARD_PANS,
+                "finalAnchorPan" to finalAnchorPanCompleted,
+                "targetScale" to TARGET_HIGH_ZOOM_SCALE,
+                "persistentViewportScale" to highZoomScale,
+                "inputEndedAt" to inputEndedAt,
+                "inputFlushTimeouts" to inputFlushTimeouts,
+            ),
+        )
+
+        val settleWaitStartedAt = android.os.SystemClock.elapsedRealtime()
+        var settledSnapshot: PdfRenderDebugSnapshot? = null
+        runCatching {
+            composeRule.waitUntil(timeoutMillis = WAIT_FOR_SETTLED_TIMEOUT_MS) {
+                val snapshot = DebugTestDiagnostics.latestPdfRenderSnapshot(noteId)
+                if (snapshot != null &&
+                    snapshot.observedUptimeMs >= inputEndedAt &&
+                    snapshot.isEligibleSettledSnapshot(noteId)
+                ) {
+                    settledSnapshot = snapshot
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        val waitToSettledMs = android.os.SystemClock.elapsedRealtime() - settleWaitStartedAt
+        if (settledSnapshot == null) {
             record(
                 fixture,
                 testId,
-                "high-zoom-settled-start",
+                "benchmark-invalid",
                 mapOf(
-                    "forwardPans" to HIGH_ZOOM_FORWARD_PANS,
-                    "finalAnchorPan" to false,
-                    "targetScale" to TARGET_HIGH_ZOOM_SCALE,
-                    "persistentViewportScale" to highZoomScale,
-                    "inputFlushTimeouts" to inputFlushTimeouts,
+                    "benchmarkValid" to false,
+                    "reason" to "renderer_did_not_enter_settled",
+                    "waitedMs" to waitToSettledMs,
+                    "lastMotionState" to DebugTestDiagnostics.latestPdfRenderSnapshot(noteId)?.motionState,
+                    "lastViewportGeneration" to DebugTestDiagnostics.latestPdfRenderSnapshot(noteId)?.viewportGeneration,
+                    "lastDemandRevision" to DebugTestDiagnostics.latestPdfRenderSnapshot(noteId)?.demandRevision,
+                    "lastEffectiveScale" to DebugTestDiagnostics.latestPdfRenderSnapshot(noteId)?.effectiveScale,
                 ),
             )
+            fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-viewport-performance-e2e-invalid")
+            return
         }
+
+        val settled = requireNotNull(settledSnapshot)
+        record(
+            fixture,
+            testId,
+            "high-zoom-settled-start",
+            mapOf(
+                "forwardPans" to HIGH_ZOOM_FORWARD_PANS,
+                "finalAnchorPan" to finalAnchorPanCompleted,
+                "targetScale" to TARGET_HIGH_ZOOM_SCALE,
+                "persistentViewportScale" to highZoomScale,
+                "noteId" to settled.noteId,
+                "pageIndex" to settled.pageIndex,
+                "viewportId" to settled.viewportId,
+                "viewportGeneration" to settled.viewportGeneration,
+                "demandRevision" to settled.demandRevision,
+                "motionState" to settled.motionState,
+                "effectiveScale" to settled.effectiveScale,
+                "visibleTileCount" to settled.visibleTileCount,
+                "cachedVisibleTileCount" to settled.cachedVisibleTileCount,
+                "missingVisibleTileCount" to settled.missingVisibleTileCount,
+                "snapshotUptimeMs" to settled.observedUptimeMs,
+                "inputEndedAt" to inputEndedAt,
+                "waitToSettledMs" to waitToSettledMs,
+                "inputFlushTimeouts" to inputFlushTimeouts,
+            ),
+        )
         Thread.sleep(SETTLED_OBSERVATION_MS)
         record(
             fixture,
@@ -239,7 +289,6 @@ class PdfViewportPerformanceE2eTest {
         surface: SemanticsNodeInteraction,
         verticalDistance: Float,
         delayMillis: Long,
-        afterUp: (() -> Unit)? = null,
     ): Boolean {
         return try {
             surface.performTouchInput {
@@ -247,7 +296,6 @@ class PdfViewportPerformanceE2eTest {
                 moveBy(Offset(0f, verticalDistance), delayMillis = delayMillis)
                 advanceEventTime(160L)
                 up()
-                afterUp?.invoke()
             }
             true
         } catch (_: AppNotIdleException) {
@@ -324,6 +372,17 @@ class PdfViewportPerformanceE2eTest {
         )
     }
 
+    private fun PdfRenderDebugSnapshot.isEligibleSettledSnapshot(noteId: Long): Boolean {
+        return this.noteId == noteId &&
+            motionState == "SETTLED" &&
+            effectiveScale != null && effectiveScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE &&
+            visibleTileCount > 4 &&
+            pageIndex != null &&
+            viewportId != null &&
+            viewportGeneration != null &&
+            demandRevision != null
+    }
+
     private fun generatePdf(destination: File) {
         val document = PdfDocument()
         try {
@@ -387,6 +446,7 @@ class PdfViewportPerformanceE2eTest {
         const val REVISIT_PANS = 3
         const val SMALL_SCROLL_DISTANCE_PX = 180f
         const val SETTLED_OBSERVATION_MS = 15_000L
+        const val WAIT_FOR_SETTLED_TIMEOUT_MS = 5_000L
         const val REVISIT_SETTLED_PAUSE_MS = 1_000L
     }
 }

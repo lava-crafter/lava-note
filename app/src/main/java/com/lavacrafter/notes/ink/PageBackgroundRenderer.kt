@@ -41,6 +41,8 @@ import com.lavacrafter.notes.ink.pdf.PdfPageTilePlanner
 import com.lavacrafter.notes.ink.pdf.PdfPageTileRect
 import com.lavacrafter.notes.ink.pdf.PdfPresentedHighQualityRegistry
 import com.lavacrafter.notes.ink.pdf.PdfRenderCoordinator
+import com.lavacrafter.notes.ink.pdf.PdfRenderDebugDiagnostics
+import com.lavacrafter.notes.ink.pdf.PdfRenderDebugSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfRenderQuality
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequest
 import com.lavacrafter.notes.ink.pdf.PdfRenderRequestClass
@@ -1996,6 +1998,23 @@ class PageBackgroundRenderer(context: Context) {
         drawDurationMs: Float?,
         timingSummary: PdfDrawTimingSummary?,
     ) {
+        if (BuildConfig.DEBUG) {
+            PdfRenderDebugDiagnostics.publish(
+                PdfRenderDebugSnapshot(
+                    noteId = noteId,
+                    pageIndex = sourcePageIndex,
+                    viewportId = viewportId,
+                    viewportGeneration = viewportGeneration,
+                    motionState = motionState.name,
+                    demandRevision = viewportGeneration,
+                    effectiveScale = effectiveScale,
+                    visibleTileCount = highRequestCount,
+                    cachedVisibleTileCount = highQualityCacheHits,
+                    missingVisibleTileCount = missingHighQualityTiles,
+                    observedUptimeMs = SystemClock.elapsedRealtime(),
+                ),
+            )
+        }
         if (!isPdfPerformanceDiagnosticsEnabled()) {
             return
         }

@@ -25,20 +25,31 @@ class PdfPerformanceParserTest(unittest.TestCase):
         phase="plan",
         observed=None,
         effective_scale=6.75,
+        motion="SETTLED",
     ):
         timestamp_key = "demandPublishedUptimeMs" if phase == "plan" else "observedUptimeMs"
         timestamp = published if phase == "plan" else observed
         return (
             "D/PageBackgroundRenderer(1): pdfDemand "
             f"phase={phase} noteId=1 pageIndex={page} viewportId=1 viewportGeneration={revision} "
-            f"motionState=SETTLED demandRevision={revision} {timestamp_key}={timestamp} "
+            f"motionState={motion} demandRevision={revision} {timestamp_key}={timestamp} "
             f"targetScale=6.75 requiredScale=6.75 effectiveScale={effective_scale} "
             f"visibleTileCount={visible} cachedVisibleTileCount={cached} "
             f"missingVisibleTileCount={missing} guardTileCount=0"
         )
 
     @staticmethod
-    def workload_events(actual_scale=6.75, within=True):
+    def workload_events(
+        actual_scale=6.75,
+        within=True,
+        *,
+        revision=1,
+        page=2,
+        visible=100,
+        cached=10,
+        missing=90,
+        motion="SETTLED",
+    ):
         return "\n".join(
             json.dumps(payload)
             for payload in (
@@ -56,6 +67,16 @@ class PdfPerformanceParserTest(unittest.TestCase):
                     "elapsedRealtimeMs": 1000,
                     "targetScale": 6.75,
                     "persistentViewportScale": actual_scale,
+                    "noteId": 1,
+                    "pageIndex": page,
+                    "viewportId": 1,
+                    "viewportGeneration": revision,
+                    "demandRevision": revision,
+                    "motionState": motion,
+                    "effectiveScale": actual_scale,
+                    "visibleTileCount": visible,
+                    "cachedVisibleTileCount": cached,
+                    "missingVisibleTileCount": missing,
                 },
                 {
                     "step": "pdf-viewport-performance",
@@ -95,7 +116,9 @@ class PdfPerformanceParserTest(unittest.TestCase):
             self.demand(revision=54, visible=135, published=1300, cached=100, missing=35, phase="progress", observed=16000),
         ))
         parsed = run.parse_pdf_performance_log(logcat)
-        benchmark = run.parse_pdf_performance_events(self.workload_events())
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=135, cached=20, missing=115)
+        )
         benchmark.pop("baseSamples", None)
         benchmark.pop("tileRasterSamples", None)
         validity = run.validate_pdf_benchmark(parsed, benchmark)
@@ -192,6 +215,128 @@ class PdfPerformanceParserTest(unittest.TestCase):
         )))
         representative = run._convergence_metrics(parsed["_demandStates"], 0, 15000)["representative"]["highZoomSettled"]
         self.assertEqual(100, representative["timeToFirstNewHighMs"])
+
+    def test_case_i_settled_after_observation_cannot_make_benchmark_valid(self):
+        logcat = "\n".join((
+            self.demand(revision=54, visible=264, published=1100, cached=0, missing=264, motion="MEDIUM_MOVE"),
+            self.demand(revision=54, visible=264, published=1100, cached=0, missing=264, phase="progress", observed=5000, motion="FAR_OR_FAST_MOVE"),
+            self.demand(revision=54, visible=264, published=1100, cached=0, missing=264, phase="progress", observed=15900, motion="FAR_OR_FAST_MOVE"),
+            self.demand(revision=54, visible=264, published=1100, cached=8, missing=256, phase="progress", observed=16080, motion="SETTLED"),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(
+                revision=54,
+                visible=264,
+                cached=0,
+                missing=264,
+                motion="MEDIUM_MOVE",
+            )
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertIn("settled_start_not_settled", validity["reasons"])
+        self.assertIsNone(representative)
+        self.assertIsNone(parsed["metrics"]["convergence"]["timeToFirstNewHighMs"])
+
+    def test_case_j_settled_start_binds_normal_representative(self):
+        logcat = "\n".join((
+            self.demand(revision=54, visible=100, published=900, cached=10, missing=90),
+            self.demand(revision=54, visible=100, published=900, cached=11, missing=89, phase="progress", observed=1100),
+            self.demand(revision=54, visible=100, published=900, cached=50, missing=50, phase="progress", observed=2000),
+            self.demand(revision=54, visible=100, published=900, cached=80, missing=20, phase="progress", observed=3000),
+            self.demand(revision=54, visible=100, published=900, cached=100, missing=0, phase="progress", observed=4000),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertTrue(validity["benchmarkValid"])
+        self.assertEqual(54, representative["demandRevision"])
+        self.assertEqual(100, representative["timeToFirstNewHighMs"])
+        self.assertEqual(1000, representative["timeTo50PercentHighMs"])
+        self.assertEqual(2000, representative["timeTo80PercentHighMs"])
+        self.assertEqual(3000, representative["timeTo100PercentHighMs"])
+
+    def test_case_k_timeout_uses_last_sample_inside_strict_window(self):
+        logcat = "\n".join((
+            self.demand(revision=54, visible=100, published=1000, cached=10, missing=90),
+            self.demand(revision=54, visible=100, published=1000, cached=40, missing=60, phase="progress", observed=5000),
+            self.demand(revision=54, visible=100, published=1000, cached=70, missing=30, phase="progress", observed=10000),
+            self.demand(revision=54, visible=100, published=1000, cached=90, missing=10, phase="progress", observed=15900),
+            self.demand(revision=54, visible=100, published=1000, cached=100, missing=0, phase="progress", observed=16050),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertTrue(validity["benchmarkValid"])
+        self.assertEqual("timeout", representative["status"])
+        self.assertIsNone(representative["timeTo100PercentHighMs"])
+        self.assertEqual(90, representative["cachedAtObservationEnd"])
+        self.assertEqual(10, representative["missingAtObservationEnd"])
+        self.assertEqual(0.9, representative["completionRatioAtObservationEnd"])
+
+    def test_case_l_milestone_at_sample_after_end_is_excluded(self):
+        logcat = "\n".join((
+            self.demand(revision=54, visible=100, published=1000, cached=10, missing=90),
+            self.demand(revision=54, visible=100, published=1000, cached=100, missing=0, phase="progress", observed=16001),
+        ))
+        parsed = run.parse_pdf_performance_log(logcat)
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        representative = validity["representative"]
+        self.assertTrue(validity["benchmarkValid"])
+        self.assertEqual("timeout", representative["status"])
+        self.assertIsNone(representative["timeTo100PercentHighMs"])
+
+    def test_case_m_representative_revision_mismatch_is_not_replaced(self):
+        parsed = run.parse_pdf_performance_log(
+            self.demand(revision=55, visible=100, published=1100, cached=10, missing=90)
+        )
+        benchmark = run.parse_pdf_performance_events(
+            self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertEqual("representative_identity_mismatch", validity["reason"])
+        self.assertIsNone(validity["representative"])
+
+    def test_renderer_settled_timeout_event_preserves_invalid_reason(self):
+        events = self.workload_events(revision=54, visible=100, cached=10, missing=90)
+        events += "\n" + json.dumps({
+            "step": "pdf-viewport-performance",
+            "event": "benchmark-invalid",
+            "benchmarkValid": False,
+            "reason": "renderer_did_not_enter_settled",
+            "waitedMs": 5000,
+        })
+        benchmark = run.parse_pdf_performance_events(events)
+        parsed = run.parse_pdf_performance_log(
+            self.demand(revision=54, visible=100, published=1000, cached=10, missing=90)
+        )
+        benchmark.pop("baseSamples", None)
+        benchmark.pop("tileRasterSamples", None)
+        validity = run.validate_pdf_benchmark(parsed, benchmark)
+        self.assertFalse(validity["benchmarkValid"])
+        self.assertEqual("renderer_did_not_enter_settled", validity["reason"])
 
     def test_raster_draw_cache_and_frame_metrics_aggregate(self):
         logcat = "\n".join((
