@@ -412,6 +412,7 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertIn("pdfPerformance", performance_args)
         self.assertTrue(any("PdfTileRasterBenchmarkDeviceTest" in value for value in performance_args))
         self.assertIn("PdfiumBackendDeviceIntegrationTest", regression_args[-1])
+        self.assertIn("PdfSimpleCoordinatorDeviceIntegrationTest", regression_args[-1])
 
         class Result:
             returncode = 0

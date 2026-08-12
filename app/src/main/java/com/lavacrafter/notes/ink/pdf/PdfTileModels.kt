@@ -6,9 +6,9 @@ import kotlin.math.roundToInt
 /** Stable identity for source-wide PDF render artifacts. */
 @Serializable
 internal data class PdfBaseKey(
-    val identity: PdfPageIdentity,
-    val sourceRevision: PdfSourceRevision,
-) {
+    override val identity: PdfPageIdentity,
+    override val sourceRevision: PdfSourceRevision,
+) : PdfRasterKey {
     val pageIdentity: PdfPageIdentity get() = identity
 }
 
@@ -51,14 +51,20 @@ internal value class PdfScaleBucketId(val scalePermille: Int) : Comparable<PdfSc
 /** Tile identity excludes viewport state, generation, and tile-edge configuration. */
 @Serializable
 internal data class PdfHighTileKey(
-    val identity: PdfPageIdentity,
-    val sourceRevision: PdfSourceRevision,
+    override val identity: PdfPageIdentity,
+    override val sourceRevision: PdfSourceRevision,
     val scaleBucketId: PdfScaleBucketId,
     val tileX: Int,
     val tileY: Int,
-) {
+) : PdfRasterKey {
     val pageIdentity: PdfPageIdentity get() = identity
     val scaleBucket: PdfScaleBucketId get() = scaleBucketId
+}
+
+/** The complete key space used by the Simple Tile v2 raster queue. */
+internal sealed interface PdfRasterKey {
+    val identity: PdfPageIdentity
+    val sourceRevision: PdfSourceRevision
 }
 
 internal enum class PdfTileGuardPolicy(val ringCount: Int) {

@@ -37,6 +37,7 @@ PDF_PERFORMANCE_TEST_CLASSES = (
 PDF_REGRESSION_TEST_CLASSES = (
     "com.lavacrafter.notes.ink.pdf.Pdfium203CompatibilityDeviceTest",
     "com.lavacrafter.notes.ink.pdf.PdfiumBackendDeviceIntegrationTest",
+    "com.lavacrafter.notes.ink.pdf.PdfSimpleCoordinatorDeviceIntegrationTest",
     "com.lavacrafter.notes.data.PdfImportDeviceIntegrationTest",
 )
 PDF_PERFORMANCE_LOG_TAGS = (
