@@ -177,6 +177,17 @@ internal class PdfSimpleTileCoordinator(
         }
     }
 
+    /** Stops work for a detached viewport while preserving reusable cache entries. */
+    fun clearDemand() {
+        synchronized(lock) {
+            if (closed) return
+            currentDemand = PdfSimpleTileDemand.empty(currentDemand.revision + 1L)
+            queue.clear()
+            failures.clear()
+            pressureReplannedRevisions.clear()
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
             currentDemand = PdfSimpleTileDemand.empty(currentDemand.revision + 1L)
@@ -279,7 +290,7 @@ internal class PdfSimpleTileCoordinator(
                     if (!stillCurrent) {
                         recycleGuard.retire(result.bitmap)
                     } else {
-                        val admission = admitLocked(job.key, result.bitmap)
+                        val admission = admitLocked(job.request, result.bitmap)
                         if (admission == PdfSimpleCacheAdmission.ADMITTED) {
                             failures.remove(job.key)
                             if (job.key in currentDemand.visibleKeys) {
@@ -349,14 +360,14 @@ internal class PdfSimpleTileCoordinator(
         pressureEvent?.let(onPressureReplan)
     }
 
-    private fun admitLocked(key: PdfRasterKey, bitmap: Bitmap): PdfSimpleCacheAdmission = when (key) {
+    private fun admitLocked(request: PdfSimpleRasterRequest, bitmap: Bitmap): PdfSimpleCacheAdmission = when (val key = request.key) {
         is PdfBaseKey -> baseCache.put(
-            PdfSimpleBitmapSnapshot(key, bitmap, uptimeMillis()),
+            PdfSimpleBitmapSnapshot(key, bitmap, request.renderScale, uptimeMillis()),
             protectedKeys = currentVisibleBaseLocked(),
         )
 
         is PdfHighTileKey -> highCache.put(
-            PdfSimpleBitmapSnapshot(key, bitmap, uptimeMillis()),
+            PdfSimpleBitmapSnapshot(key, bitmap, request.renderScale, uptimeMillis()),
             protectedKeys = currentVisibleHighLocked(),
             guardKeys = currentDemand.guardKeys,
         )

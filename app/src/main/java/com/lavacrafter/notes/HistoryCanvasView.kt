@@ -128,6 +128,7 @@ class HistoryCanvasView : View {
     ) : super(context, attrs, defStyleAttr) {
         this.historyRenderer = historyRenderer
         this.pageBackgroundRenderer = pageBackgroundRenderer
+        configureSimplePdfResourceReadyBridge()
     }
 
     private data class PdfHighQualityPageCandidate(
@@ -546,6 +547,17 @@ class HistoryCanvasView : View {
         registerSnapshotListeners()
     }
 
+    private fun configureSimplePdfResourceReadyBridge() {
+        pageBackgroundRenderer.onSimplePdfResourceReady = {
+            publishPdfUiUpdate(
+                PdfSnapshotUiUpdate(
+                    scheduleViewportPlan = false,
+                    invalidateCanvas = true,
+                ),
+            )
+        }
+    }
+
     /**
      * Suspends this view's render runtime while its workspace tab is not visible.
      * Logical document and viewport state stay intact, but shared cache callbacks
@@ -839,6 +851,7 @@ class HistoryCanvasView : View {
     fun trimMemory(level: Int) {
         cancelIdleHistoryPrefetch("trimMemory")
         historyRenderer.trimMemory(level)
+        pageBackgroundRenderer.trimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             pageBackgroundRenderer.clearPrefetchState()
         }

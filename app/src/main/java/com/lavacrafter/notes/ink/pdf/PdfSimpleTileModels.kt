@@ -156,8 +156,17 @@ internal data class PdfSimpleTileDemand(
 internal data class PdfSimpleBitmapSnapshot<K : PdfRasterKey>(
     val key: K,
     val bitmap: Bitmap,
+    /** Effective native scale; BASE can be clamped below its requested policy for huge pages. */
+    val renderScale: Float = when (key) {
+        is PdfHighTileKey -> key.scaleBucketId.rasterScale
+        is PdfBaseKey -> PDF_BASE_RASTER_SCALE
+    },
     val createdAtUptimeMs: Long = SystemClock.elapsedRealtime(),
 ) {
+    init {
+        require(renderScale.isFinite() && renderScale > 0f) { "renderScale must be finite and positive" }
+    }
+
     val allocationBytes: Long = bitmap.allocationByteCount.toLong().coerceAtLeast(bitmap.byteCount.toLong())
 }
 
