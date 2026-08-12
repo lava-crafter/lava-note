@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.graphics.Bitmap
 import java.io.File
+import kotlinx.serialization.Serializable
 
 internal enum class PdfRenderQuality {
     LOW,
@@ -45,6 +46,7 @@ internal val PdfRenderRequestClass.isSpeculative: Boolean
     get() = this == PdfRenderRequestClass.IDLE_GUARD_BAND ||
         this == PdfRenderRequestClass.NEARBY_PREFETCH
 
+@Serializable
 internal data class PdfSourceRevision(
     val canonicalPath: String,
     val fileLength: Long,
@@ -165,6 +167,7 @@ internal data class PdfRenderJob(
     val estimatedBytes: Long = request.reservedBitmapBytes(),
 )
 
+@Serializable
 internal data class PdfPageIdentity(
     val noteId: Long,
     val sourcePath: String,
