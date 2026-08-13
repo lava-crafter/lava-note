@@ -60,6 +60,52 @@ class CanvasViewportMotionTrackerTest {
     }
 
     @Test
+    fun fastMotionReachesSettledFromStoppedSample() {
+        val tracker = CanvasViewportMotionTracker()
+        tracker.resolve(input())
+        val fast = tracker.resolve(
+            input(
+                rect = RectF(0f, 400f, 100f, 500f),
+                moving = true,
+                fastScrolling = true,
+                velocityY = 500f,
+            ),
+        )
+        val stopped = tracker.resolve(
+            input(
+                rect = RectF(0f, 400f, 100f, 500f),
+                velocityY = 0f,
+            ),
+        )
+
+        assertEquals(CanvasViewportMotionState.FarOrFastMove, fast.state)
+        assertEquals(CanvasViewportMotionState.Settled, stopped.state)
+        assertEquals(fast.anchorGeneration + 1L, stopped.anchorGeneration)
+    }
+
+    @Test
+    fun touchEndedWhileFlingContinuesRemainsFast() {
+        val tracker = CanvasViewportMotionTracker()
+        tracker.resolve(input())
+
+        assertEquals(
+            CanvasViewportMotionState.FarOrFastMove,
+            tracker.resolve(input(moving = true, fastScrolling = true, velocityY = 500f)).state,
+        )
+    }
+
+    @Test
+    fun duplicateStoppedSampleDoesNotAdvanceAnchor() {
+        val tracker = CanvasViewportMotionTracker()
+        tracker.resolve(input())
+        val first = tracker.resolve(input(rect = RectF(0f, 400f, 100f, 500f)))
+        val second = tracker.resolve(input(rect = RectF(0f, 400f, 100f, 500f)))
+
+        assertEquals(CanvasViewportMotionState.Settled, first.state)
+        assertEquals(first.anchorGeneration, second.anchorGeneration)
+    }
+
+    @Test
     fun liveZoomDoesNotAdvanceStableAnchorGeneration() {
         val tracker = CanvasViewportMotionTracker()
         val settled = tracker.resolve(input())
@@ -98,6 +144,7 @@ class CanvasViewportMotionTrackerTest {
         zoom: Boolean = false,
         realtime: Boolean = false,
         liveScale: Float = 1f,
+        velocityY: Float = 0f,
     ) = CanvasViewportMotionInput(
         viewportRect = rect,
         stableScale = 1f,
@@ -105,6 +152,7 @@ class CanvasViewportMotionTrackerTest {
         isMoving = moving,
         isFastScrolling = fastScrolling,
         zoomUnsettled = zoom,
-        realtimeInk = realtime,
-    )
+            realtimeInk = realtime,
+            documentVelocityY = velocityY,
+        )
 }

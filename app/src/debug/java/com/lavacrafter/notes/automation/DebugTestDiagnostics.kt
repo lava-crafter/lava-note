@@ -78,4 +78,7 @@ object DebugTestDiagnostics {
 
     fun pdfRenderSnapshots(noteId: Long): List<PdfRenderDebugSnapshot> =
         PdfRenderDebugDiagnostics.snapshotsForNote(noteId)
+
+    fun pdfRenderSnapshotHistory(noteId: Long): List<PdfRenderDebugSnapshot> =
+        PdfRenderDebugDiagnostics.snapshotHistoryForNote(noteId)
 }

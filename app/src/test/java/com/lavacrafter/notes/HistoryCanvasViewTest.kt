@@ -556,7 +556,7 @@ class HistoryCanvasViewTest {
     }
 
     @Test
-    fun coordinatorOwnedPdfDoesNotScheduleLegacyViewportWakeups() {
+    fun coordinatorOwnedPdfSettleRequestsPublicViewportWakeup() {
         val view = pdfConfiguredHistoryCanvasView()
         var triggerCount = 0
         view.requireCanvasRenderMotion()
@@ -564,8 +564,9 @@ class HistoryCanvasViewTest {
 
         view.setInteracting(true)
         view.setInteracting(false)
+        runPrivateRunnable(view, "settleInvalidateRunnable")
 
-        assertEquals(0, triggerCount)
+        assertEquals(1, triggerCount)
         assertFalse(getPrivateBoolean(view, "pendingPdfViewportSchedule"))
     }
 

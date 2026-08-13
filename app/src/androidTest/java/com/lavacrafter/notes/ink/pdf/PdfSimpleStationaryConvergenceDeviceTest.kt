@@ -188,4 +188,5 @@ class PdfSimpleStationaryConvergenceDeviceTest {
             document.close()
         }
     }
+
 }

@@ -43,8 +43,13 @@ PDF_REGRESSION_TEST_CLASSES = (
 PDF_SIMPLE_REGRESSION_TEST_CLASSES = (
     "com.lavacrafter.notes.ink.pdf.PdfSimpleCoordinatorDeviceIntegrationTest",
     "com.lavacrafter.notes.ink.pdf.PdfSimpleStationaryConvergenceDeviceTest",
+    "com.lavacrafter.notes.ink.pdf.PdfSimpleFastScrollTapStopConvergenceDeviceTest",
     "com.lavacrafter.notes.ink.pdf.PdfiumBackendDeviceIntegrationTest",
     "com.lavacrafter.notes.data.PdfImportDeviceIntegrationTest",
+)
+
+PDF_MOTION_REGRESSION_TEST_CLASSES = (
+    "com.lavacrafter.notes.ink.pdf.PdfSimpleFastScrollTapStopConvergenceDeviceTest",
 )
 PDF_PERFORMANCE_LOG_TAGS = (
     "PageBackgroundRenderer",
@@ -1456,6 +1461,8 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         args += ["-e", "class", ",".join(PDF_REGRESSION_TEST_CLASSES)]
     elif suite == "pdf-simple-regression":
         args += ["-e", "class", ",".join(PDF_SIMPLE_REGRESSION_TEST_CLASSES)]
+    elif suite == "pdf-motion-regression":
+        args += ["-e", "class", ",".join(PDF_MOTION_REGRESSION_TEST_CLASSES)]
     elif suite in suite_packages:
         args += ["-e", "package", suite_packages[suite]]
     elif suite != "all":

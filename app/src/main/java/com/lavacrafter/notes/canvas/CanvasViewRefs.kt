@@ -27,6 +27,7 @@ import com.lavacrafter.notes.LowLatencyInProgressStrokesHost
 import com.lavacrafter.notes.SelectionOverlayView
 import com.lavacrafter.notes.math.MathOverlayView
 import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
+import com.lavacrafter.notes.canvas.ui.CanvasPersistentLayerHost
 
 @Stable
 internal class CanvasViewRefs {
@@ -38,6 +39,7 @@ internal class CanvasViewRefs {
     val selectionOverlayViewRef = mutableStateOf<SelectionOverlayView?>(null)
     val inProgressViewRef = mutableStateOf<InProgressStrokesView?>(null)
     val lowLatencyHostRef = mutableStateOf<LowLatencyInProgressStrokesHost?>(null)
+    val persistentLayerHostRef = mutableStateOf<CanvasPersistentLayerHost?>(null)
 }
 
 @Composable

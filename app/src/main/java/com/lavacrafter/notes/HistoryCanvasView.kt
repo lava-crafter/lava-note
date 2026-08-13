@@ -245,7 +245,7 @@ class HistoryCanvasView : View {
         if (!isInteracting) {
             logDebug("pdfSettleRefresh: fired reason=settled")
             cancelSnapshotInvalidate()
-            if (onCoordinatedPdfViewportTrigger == null) schedulePdfViewportPlan()
+            schedulePdfViewportPlan()
             postInvalidateOnAnimation()
         } else {
             logDebug("pdfSettleRefresh: skipped reason=interacting")
@@ -921,6 +921,29 @@ class HistoryCanvasView : View {
         forceViewportCatchUpAfterInteraction = true
         cancelSettleInvalidate()
         postInvalidateOnAnimation()
+    }
+
+    /** Clears the view-local fling tail before the shared coordinator receives a stopped sample. */
+    internal fun markViewportMotionStopped() {
+        cancelFastScrollSettle()
+        isFastScrolling = false
+        scrollVelocityY = 0f
+        scrollDirection = ScrollDirection.None
+        smoothedViewportVelocityX = 0f
+        smoothedViewportVelocityY = 0f
+        setInteracting(false)
+        lastViewportSettledUptimeMs = SystemClock.uptimeMillis()
+    }
+
+    /** Applies the final physical viewport without waking the coordinator with the old motion. */
+    internal fun applyStoppedViewport(transform: CanvasViewportTransform, rect: RectF) {
+        applyingRenderInputs = true
+        try {
+            setViewportTransform(transform)
+            viewportRect = rect
+        } finally {
+            applyingRenderInputs = false
+        }
     }
 
     fun markRealtimeInputActive() {

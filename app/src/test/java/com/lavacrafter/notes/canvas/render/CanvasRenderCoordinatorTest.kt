@@ -67,6 +67,43 @@ class CanvasRenderCoordinatorTest {
     }
 
     @Test
+    fun interactionEndedAloneDoesNotGuessSettled() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(
+            CanvasRenderEvent.ScenePublished(fixture.scene),
+            fixture.motionInput.copy(isMoving = true, isFastScrolling = true),
+        )
+        fixture.runUi()
+
+        fixture.coordinator.dispatch(CanvasRenderEvent.InteractionEnded)
+        fixture.runUi()
+
+        assertEquals(CanvasViewportMotionState.FarOrFastMove, participant.lastMotion?.state)
+    }
+
+    @Test
+    fun interactionEndedWithStoppedInputResolvesSettled() {
+        val fixture = fixture(withPdf = true)
+        val participant = RecordingParticipant(CanvasRenderResourceKind.Pdf)
+        fixture.coordinator.register(participant)
+        fixture.coordinator.dispatch(
+            CanvasRenderEvent.ScenePublished(fixture.scene),
+            fixture.motionInput.copy(isMoving = true, isFastScrolling = true),
+        )
+        fixture.runUi()
+
+        fixture.coordinator.dispatch(
+            CanvasRenderEvent.InteractionEnded,
+            fixture.motionInput.copy(isMoving = false, isFastScrolling = false),
+        )
+        fixture.runUi()
+
+        assertEquals(CanvasViewportMotionState.Settled, participant.lastMotion?.state)
+    }
+
+    @Test
     fun validPdfResourceReadyReachesPdfParticipantAndInvalidatesPdf() {
         val fixture = fixture(withPdf = true)
         val participant = RecordingParticipant(

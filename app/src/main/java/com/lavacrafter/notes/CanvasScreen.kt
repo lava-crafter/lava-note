@@ -45,6 +45,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.activity.compose.BackHandler
 import android.view.WindowManager
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
+import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -227,6 +228,7 @@ internal fun CanvasScreen(
     val selectionOverlayViewRef = viewRefs.selectionOverlayViewRef
     val inProgressViewRef = viewRefs.inProgressViewRef
     val lowLatencyHostRef = viewRefs.lowLatencyHostRef
+    val persistentLayerHostRef = viewRefs.persistentLayerHostRef
     val pageBackgroundCanvasViewRef = viewRefs.pageBackgroundCanvasViewRef
     val historyCanvasViewRef = viewRefs.historyCanvasViewRef
     val finishedStrokeHandoffOverlayRef = viewRefs.finishedStrokeHandoffOverlayRef
@@ -282,6 +284,23 @@ internal fun CanvasScreen(
     val noteContentFileStore = remember(contentRepository) { contentRepository.noteContentFileStore() }
     val canvasConfig = defaultCanvasConfig
     val canvasPageGapPx = with(density) { 18.dp.toPx() }
+    fun publishFinalViewportMotion(reason: String) {
+        val position = canvasUiState.preciseViewportPosition()
+        persistentLayerHostRef.value?.dispatchFinalStoppedMotion(
+            reason = reason,
+            viewportTransform = CanvasViewportTransform(
+                scale = position.scale,
+                offsetX = PreciseViewport.offsetX(position),
+                offsetY = PreciseViewport.offsetY(position),
+                screenOriginDocumentX = position.screenOriginDocumentX,
+                screenOriginDocumentY = position.screenOriginDocumentY,
+            ),
+        )
+    }
+    fun publishSettledViewportMotion() {
+        publishFinalViewportMotion("touch_stop")
+        viewportPersistenceCoordinator.onSettled()
+    }
     val session = rememberCanvasSession(
         noteId = noteId,
         contentRepository = contentRepository,
@@ -305,7 +324,8 @@ internal fun CanvasScreen(
         branchDocumentStateProvider = branchDocumentStateProvider,
         onBranchActivated = onBranchActivated,
         onBranchDeleted = onBranchDeleted,
-        onViewportSettled = viewportPersistenceCoordinator::onSettled,
+        onViewportSettled = ::publishSettledViewportMotion,
+        onViewportMotionStopped = ::publishFinalViewportMotion,
     )
     CanvasHistoryRuntimeEffect(
         retainedHistoryCoordinator = retainedHistoryCoordinator,
@@ -1434,7 +1454,7 @@ internal fun CanvasScreen(
                 endViewportTouchInteraction()
             },
             springBackViewportIfNeeded = viewportController::springBackIfNeeded,
-            onViewportSettled = viewportPersistenceCoordinator::onSettled,
+            onViewportSettled = ::publishSettledViewportMotion,
             canStartViewportFling = {
                 canvasDimensions != null && pageLayout != null && !viewportController.hasDirectTouchOverscroll()
             },
@@ -1550,6 +1570,7 @@ internal fun CanvasScreen(
                         }
                     },
                     onPageBackgroundCanvasViewCreated = { pageBackgroundCanvasViewRef.value = it },
+                    onPersistentLayerHostCreated = { persistentLayerHostRef.value = it },
                     onHistoryStrokeIdsRendered = { renderedStrokeIds -> onHistoryStrokeIdsRendered(renderedStrokeIds) },
                     onHandoffOverlayStrokeIdsRendered = { renderedStrokeIds -> onHandoffOverlayStrokeIdsRendered(renderedStrokeIds) },
                     onMathOverlayViewCreated = { mathOverlayViewRef.value = it },
@@ -1624,7 +1645,11 @@ internal fun CanvasScreen(
                             motionAction
                         }
                         if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                            val flingWasActive = viewportFlingJob != null
                             viewportController.cancelFling()
+                            if (flingWasActive && isTouchPointer && !isStylusOrEraser) {
+                                publishFinalViewportMotion("tap_abort")
+                            }
                         }
                         val fastScrollGutterHit = action == CanvasPointerAction.Down &&
                             fastScrollState.interactive &&

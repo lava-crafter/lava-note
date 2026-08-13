@@ -501,6 +501,7 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertIn("PdfSimpleCoordinatorDeviceIntegrationTest", regression_args[-1])
         self.assertIn("PdfSimpleCoordinatorDeviceIntegrationTest", simple_regression_args[-1])
         self.assertIn("PdfSimpleStationaryConvergenceDeviceTest", simple_regression_args[-1])
+        self.assertIn("PdfSimpleFastScrollTapStopConvergenceDeviceTest", simple_regression_args[-1])
         self.assertNotIn("Pdfium203CompatibilityDeviceTest", simple_regression_args[-1])
 
         class Result:
