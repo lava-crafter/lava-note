@@ -26,11 +26,9 @@ import com.lavacrafter.notes.data.PdfImportService
 import java.io.File
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,19 +37,9 @@ import org.junit.runner.RunWith
 @LargeTest
 @RunWith(AndroidJUnit4::class)
 @OptIn(ExperimentalSerializationApi::class)
-class PdfSimpleFastScrollTapStopConvergenceDeviceTest {
+class PdfFastScrollTapStopConvergenceDeviceTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
-
-    @Before
-    fun selectSimpleRenderer() {
-        PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
-    }
-
-    @After
-    fun restoreRendererMode() {
-        PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
-    }
 
     @Test
     fun fastScrollTapStopSettlesAndCatchesUpWithoutExtraInput() {
@@ -205,7 +193,7 @@ class PdfSimpleFastScrollTapStopConvergenceDeviceTest {
         composeRule.waitUntil(5_000L) {
             result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
                 .asSequence()
-                .filter { it.rendererMode == PdfRendererMode.SIMPLE.name }
+                .filter { it.rendererMode == "CANONICAL" }
                 .filter { it.observedUptimeMs >= notBeforeUptimeMs }
                 .filter(predicate)
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
@@ -227,7 +215,7 @@ class PdfSimpleFastScrollTapStopConvergenceDeviceTest {
         var stableSinceUptimeMs = 0L
         composeRule.waitUntil(15_000L) {
             val snapshots = DebugTestDiagnostics.pdfRenderSnapshots(noteId)
-                .filter { it.rendererMode == PdfRendererMode.SIMPLE.name }
+                .filter { it.rendererMode == "CANONICAL" }
             val activeViewportId = snapshots
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
                 ?.viewportId
@@ -288,7 +276,7 @@ class PdfSimpleFastScrollTapStopConvergenceDeviceTest {
         // this bound covers its natural stop as well as the post-stop PDF demand publication.
         composeRule.waitUntil(STOP_CONVERGENCE_TIMEOUT_MS) {
             result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
-                .filter { it.rendererMode == PdfRendererMode.SIMPLE.name }
+                .filter { it.rendererMode == "CANONICAL" }
                 .filter { it.observedUptimeMs >= notBeforeUptimeMs }
                 .filter { it.motionState == PdfViewportMotionState.SETTLED.name }
                 .filter { (it.demandRevision ?: Long.MIN_VALUE) > fastRevision }
@@ -311,7 +299,7 @@ class PdfSimpleFastScrollTapStopConvergenceDeviceTest {
         var result = emptyList<PdfRenderDebugSnapshot>()
         composeRule.waitUntil(10_000L) {
             result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
-                .filter { it.rendererMode == PdfRendererMode.SIMPLE.name }
+                .filter { it.rendererMode == "CANONICAL" }
                 .filter { it.motionState == PdfViewportMotionState.SETTLED.name }
                 .filter { (it.demandRevision ?: Long.MIN_VALUE) > fastRevision }
                 .groupBy { it.pageIndex }
@@ -330,7 +318,7 @@ class PdfSimpleFastScrollTapStopConvergenceDeviceTest {
     private fun finalMissing(noteId: Long, settled: List<PdfRenderDebugSnapshot>): Int {
         val generation = settled.mapNotNull { it.viewportGeneration }.maxOrNull()
         return DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
-            .filter { it.rendererMode == PdfRendererMode.SIMPLE.name }
+            .filter { it.rendererMode == "CANONICAL" }
             .filter { generation == null || it.viewportGeneration == generation }
             .groupBy { it.pageIndex }
             .values

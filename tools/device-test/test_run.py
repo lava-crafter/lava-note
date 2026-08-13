@@ -372,37 +372,37 @@ class PdfPerformanceParserTest(unittest.TestCase):
         logcat = "\n".join((
             self.demand(
                 revision=54, published=1000, cached=10, missing=90, effective_scale=4.76,
-                renderer_mode="SIMPLE", pressure_replan_count=1,
+                renderer_mode="CANONICAL", pressure_replan_count=1,
                 pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
             ),
             self.demand(
                 revision=54, published=1000, cached=100, missing=0, phase="complete", observed=3000,
-                effective_scale=4.76, renderer_mode="SIMPLE", pressure_replan_count=1,
+                effective_scale=4.76, renderer_mode="CANONICAL", pressure_replan_count=1,
                 pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
             ),
         ))
         parsed = run.parse_pdf_performance_log(logcat)
         benchmark = run.parse_pdf_performance_events(self.workload_events(
-            revision=54, effective_scale=4.76, renderer_mode="SIMPLE", pressure_replan_count=1,
+            revision=54, effective_scale=4.76, renderer_mode="CANONICAL", pressure_replan_count=1,
             pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
         ))
         benchmark.pop("baseSamples", None)
         benchmark.pop("tileRasterSamples", None)
         validity = run.validate_pdf_benchmark(parsed, benchmark)
         self.assertTrue(validity["benchmarkValid"])
-        self.assertEqual("SIMPLE", validity["representative"]["rendererMode"])
+        self.assertEqual("CANONICAL", validity["representative"]["rendererMode"])
         self.assertTrue(validity["representative"]["scaleValid"])
 
     def test_simple_awaiting_or_multiple_pressure_replans_reject_lower_effective_scale(self):
         for count, awaiting in ((1, True), (2, False)):
             with self.subTest(count=count, awaiting=awaiting):
                 parsed = run.parse_pdf_performance_log(self.demand(
-                    revision=54, published=1000, effective_scale=4.76, renderer_mode="SIMPLE",
+                    revision=54, published=1000, effective_scale=4.76, renderer_mode="CANONICAL",
                     pressure_replan_count=count, pressure_replan_awaiting_republish=awaiting,
                     coordinator_missing_visible_count=0,
                 ))
                 benchmark = run.parse_pdf_performance_events(self.workload_events(
-                    revision=54, effective_scale=4.76, renderer_mode="SIMPLE",
+                    revision=54, effective_scale=4.76, renderer_mode="CANONICAL",
                     pressure_replan_count=count, pressure_replan_awaiting_republish=awaiting,
                     coordinator_missing_visible_count=0,
                 ))
@@ -494,15 +494,13 @@ class PdfPerformanceParserTest(unittest.TestCase):
     def test_instrumentation_suite_mapping_and_log_tag_restore(self):
         performance_args = run.instrumentation_args("run", "pdf-performance")
         regression_args = run.instrumentation_args("run", "pdf-regression")
-        simple_regression_args = run.instrumentation_args("run", "pdf-simple-regression")
         self.assertIn("pdfPerformance", performance_args)
         self.assertTrue(any("PdfTileRasterBenchmarkDeviceTest" in value for value in performance_args))
         self.assertIn("PdfiumBackendDeviceIntegrationTest", regression_args[-1])
-        self.assertIn("PdfSimpleCoordinatorDeviceIntegrationTest", regression_args[-1])
-        self.assertIn("PdfSimpleCoordinatorDeviceIntegrationTest", simple_regression_args[-1])
-        self.assertIn("PdfSimpleStationaryConvergenceDeviceTest", simple_regression_args[-1])
-        self.assertIn("PdfSimpleFastScrollTapStopConvergenceDeviceTest", simple_regression_args[-1])
-        self.assertNotIn("Pdfium203CompatibilityDeviceTest", simple_regression_args[-1])
+        self.assertIn("PdfCoordinatorDeviceIntegrationTest", regression_args[-1])
+        self.assertIn("PdfStationaryConvergenceDeviceTest", regression_args[-1])
+        self.assertIn("PdfFastScrollTapStopConvergenceDeviceTest", regression_args[-1])
+        self.assertIn("Pdfium203CompatibilityDeviceTest", regression_args[-1])
 
         class Result:
             returncode = 0

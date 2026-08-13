@@ -4,8 +4,8 @@ import java.util.PriorityQueue
 import java.util.concurrent.atomic.AtomicLong
 
 internal data class PdfRasterQueueJob(
-    val request: PdfSimpleRasterRequest,
-    val priority: PdfSimpleRasterPriority,
+    val request: PdfRasterRequest,
+    val priority: PdfRasterPriority,
     val demandRevision: Long,
     val sequence: Long,
 ) {
@@ -23,8 +23,8 @@ internal class PdfRasterQueue {
     )
 
     fun offer(
-        request: PdfSimpleRasterRequest,
-        priority: PdfSimpleRasterPriority,
+        request: PdfRasterRequest,
+        priority: PdfRasterPriority,
         demandRevision: Long,
     ): Boolean {
         val existing = byKey[request.key]
@@ -77,7 +77,7 @@ internal class PdfRasterQueue {
     }
 }
 
-internal object PdfSimpleDemandScheduler {
+internal object PdfDemandScheduler {
     fun missing(
         required: Set<PdfRasterKey>,
         cached: Set<PdfRasterKey>,

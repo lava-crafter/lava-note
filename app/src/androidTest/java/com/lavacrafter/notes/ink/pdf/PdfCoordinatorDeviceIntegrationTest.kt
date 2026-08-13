@@ -18,20 +18,18 @@ import org.junit.runner.RunWith
 
 @LargeTest
 @RunWith(AndroidJUnit4::class)
-class PdfSimpleCoordinatorDeviceIntegrationTest {
+class PdfCoordinatorDeviceIntegrationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private lateinit var source: File
 
     @Before
     fun setUp() {
-        PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
         source = File(context.cacheDir, "pdf-simple-coordinator.pdf")
         createFixture(source)
     }
 
     @After
     fun tearDown() {
-        PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
         source.delete()
     }
 
@@ -39,25 +37,25 @@ class PdfSimpleCoordinatorDeviceIntegrationTest {
     fun realBitmapRendersCachesEvictsAndRecyclesSafely() {
         val revision = PdfSourceRevision.from(source)
         val identity = PdfPageIdentity(33L, source.absolutePath, 0)
-        val baseRequest = PdfSimpleRasterRequest.base(
+        val baseRequest = PdfRasterRequest.base(
             key = PdfBaseKey(identity, revision),
             sourceFile = source,
             pageWidthPoints = 612f,
             pageHeightPoints = 792f,
         )
         val pageRect = PdfPageTileRect(0f, 0f, 612f, 792f)
-        val firstHigh = PdfSimpleRasterRequest.highTile(
+        val firstHigh = PdfRasterRequest.highTile(
             key = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0),
             sourceFile = source,
             pageRect = pageRect,
         )
-        val secondHigh = PdfSimpleRasterRequest.highTile(
+        val secondHigh = PdfRasterRequest.highTile(
             key = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 1, 0),
             sourceFile = source,
             pageRect = pageRect,
         )
-        val rasterizer = PdfSimplePdfiumRasterizer(context)
-        val coordinator = PdfSimpleTileCoordinator(
+        val rasterizer = PdfPdfiumRasterizer(context)
+        val coordinator = PdfRenderCoordinator(
             rasterizer = rasterizer,
             baseCacheBytes = 2L * 1024L * 1024L,
             highCacheBytes = 1_100_000L,
@@ -65,7 +63,7 @@ class PdfSimpleCoordinatorDeviceIntegrationTest {
         var coordinatorClosed = false
         try {
             coordinator.publishDemand(
-                PdfSimpleTileDemand(1L, visibleBase = listOf(baseRequest), visibleHigh = listOf(firstHigh)),
+                PdfTileDemand(1L, visibleBase = listOf(baseRequest), visibleHigh = listOf(firstHigh)),
             )
             assertTrue(eventually {
                 coordinator.state(baseRequest.key) == PdfRasterState.CACHED &&
@@ -79,7 +77,7 @@ class PdfSimpleCoordinatorDeviceIntegrationTest {
             assertEquals(Color.BLUE, first.bitmap.getPixel(120, 120))
 
             val drawPass = coordinator.acquireDrawPass()
-            coordinator.publishDemand(PdfSimpleTileDemand(2L, visibleHigh = listOf(secondHigh)))
+            coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(secondHigh)))
             assertTrue(eventually { coordinator.state(secondHigh.key) == PdfRasterState.CACHED })
             assertNull(coordinator.getHigh(firstHigh.key))
             assertFalse("Evicted bitmap recycled during active draw", first.bitmap.isRecycled)
@@ -93,7 +91,7 @@ class PdfSimpleCoordinatorDeviceIntegrationTest {
             assertTrue(second.bitmap.isRecycled)
 
             // Closing the source handle must allow a clean reopen and another native raster.
-            val reopenRasterizer = PdfSimplePdfiumRasterizer(context)
+            val reopenRasterizer = PdfPdfiumRasterizer(context)
             try {
                 val opened = reopenRasterizer.rasterize(baseRequest) { false }
                 assertTrue(opened is PdfBackendRenderResult.Success)

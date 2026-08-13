@@ -191,7 +191,7 @@ class PdfViewportPerformanceE2eTest {
             composeRule.waitUntil(timeoutMillis = WAIT_FOR_SETTLED_TIMEOUT_MS) {
                 val snapshot = DebugTestDiagnostics.pdfRenderSnapshots(noteId)
                     .asSequence()
-                    .filter { it.rendererMode == "SIMPLE" }
+                    .filter { it.rendererMode == "CANONICAL" }
                     .filter { it.observedUptimeMs >= inputEndedAt }
                     .filter { it.isEligibleSettledSnapshot(noteId, highZoomScale) }
                     .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)

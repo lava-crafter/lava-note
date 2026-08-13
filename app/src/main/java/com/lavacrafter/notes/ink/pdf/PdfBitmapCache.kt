@@ -3,13 +3,13 @@ package com.lavacrafter.notes.ink.pdf
 import android.graphics.Bitmap
 import java.util.LinkedHashMap
 
-internal enum class PdfSimpleCacheAdmission {
+internal enum class PdfCacheAdmission {
     ADMITTED,
     TOO_LARGE,
     PROTECTED_NO_SPACE,
 }
 
-internal open class PdfSimpleBitmapCache<K : PdfRasterKey>(
+internal open class PdfBitmapCache<K : PdfRasterKey>(
     val budgetBytes: Long,
     private val recycleGuard: PdfBitmapRecycleGuard,
     private val preferGuardVictims: Boolean,
@@ -19,12 +19,12 @@ internal open class PdfSimpleBitmapCache<K : PdfRasterKey>(
     }
 
     private val lock = Any()
-    private val entries = LinkedHashMap<K, PdfSimpleBitmapSnapshot<K>>(16, 0.75f, true)
+    private val entries = LinkedHashMap<K, PdfBitmapSnapshot<K>>(16, 0.75f, true)
     private var residentBytes = 0L
     private var evictionCount = 0L
     private var protectedEvictionAttemptCount = 0L
 
-    fun get(key: K): PdfSimpleBitmapSnapshot<K>? = synchronized(lock) {
+    fun get(key: K): PdfBitmapSnapshot<K>? = synchronized(lock) {
         val snapshot = entries[key] ?: return@synchronized null
         if (snapshot.bitmap.isRecycled) {
             entries.remove(key)
@@ -38,13 +38,13 @@ internal open class PdfSimpleBitmapCache<K : PdfRasterKey>(
     fun contains(key: K): Boolean = get(key) != null
 
     fun put(
-        snapshot: PdfSimpleBitmapSnapshot<K>,
+        snapshot: PdfBitmapSnapshot<K>,
         protectedKeys: Set<K>,
         guardKeys: Set<K> = emptySet(),
-    ): PdfSimpleCacheAdmission {
-        if (snapshot.bitmap.isRecycled) return PdfSimpleCacheAdmission.TOO_LARGE
+    ): PdfCacheAdmission {
+        if (snapshot.bitmap.isRecycled) return PdfCacheAdmission.TOO_LARGE
         val incomingBytes = snapshot.allocationBytes
-        if (incomingBytes > budgetBytes) return PdfSimpleCacheAdmission.TOO_LARGE
+        if (incomingBytes > budgetBytes) return PdfCacheAdmission.TOO_LARGE
         val retired = ArrayList<Bitmap>()
         val result = synchronized(lock) {
             val existing = entries[snapshot.key]
@@ -52,7 +52,7 @@ internal open class PdfSimpleBitmapCache<K : PdfRasterKey>(
             while (projectedBytes > budgetBytes) {
                 val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
                 if (victim == null) {
-                    return@synchronized PdfSimpleCacheAdmission.PROTECTED_NO_SPACE
+                    return@synchronized PdfCacheAdmission.PROTECTED_NO_SPACE
                 }
                 entries.remove(victim.key)
                 val victimBytes = victim.allocationBytes
@@ -67,7 +67,7 @@ internal open class PdfSimpleBitmapCache<K : PdfRasterKey>(
             }
             entries[snapshot.key] = snapshot
             residentBytes += incomingBytes
-            PdfSimpleCacheAdmission.ADMITTED
+            PdfCacheAdmission.ADMITTED
         }
         retired.forEach(recycleGuard::retire)
         return result
@@ -141,7 +141,7 @@ internal open class PdfSimpleBitmapCache<K : PdfRasterKey>(
         incomingKey: K,
         protectedKeys: Set<K>,
         guardKeys: Set<K>,
-    ): PdfSimpleBitmapSnapshot<K>? {
+    ): PdfBitmapSnapshot<K>? {
         if (preferGuardVictims) {
             entries.entries.firstOrNull {
                 it.key != incomingKey && it.key !in protectedKeys && it.key in guardKeys
@@ -156,9 +156,9 @@ internal open class PdfSimpleBitmapCache<K : PdfRasterKey>(
 internal class PdfBaseCache(
     budgetBytes: Long,
     recycleGuard: PdfBitmapRecycleGuard,
-) : PdfSimpleBitmapCache<PdfBaseKey>(budgetBytes, recycleGuard, preferGuardVictims = false)
+) : PdfBitmapCache<PdfBaseKey>(budgetBytes, recycleGuard, preferGuardVictims = false)
 
 internal class PdfHighTileCache(
     budgetBytes: Long,
     recycleGuard: PdfBitmapRecycleGuard,
-) : PdfSimpleBitmapCache<PdfHighTileKey>(budgetBytes, recycleGuard, preferGuardVictims = true)
+) : PdfBitmapCache<PdfHighTileKey>(budgetBytes, recycleGuard, preferGuardVictims = true)

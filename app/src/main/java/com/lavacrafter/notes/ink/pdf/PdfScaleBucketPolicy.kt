@@ -59,11 +59,11 @@ internal object PdfScaleBucketPolicy {
 }
 
 /**
- * Holds the last settled Simple Tile bucket across pinch updates. The viewport's live transform
+ * Holds the last settled PDF Tile bucket across pinch updates. The viewport's live transform
  * can change on every pinch event, but a new HIGH key space is created only after that gesture
  * settles. A pressure bucket remains an explicit temporary override.
  */
-internal class PdfSimpleStableScaleBucket {
+internal class PdfStableScaleBucket {
     private var stableBucket: PdfScaleBucketId? = null
 
     fun selectForScheduling(

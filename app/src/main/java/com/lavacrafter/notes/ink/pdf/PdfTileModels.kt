@@ -1,114 +1,193 @@
 package com.lavacrafter.notes.ink.pdf
 
-import kotlinx.serialization.Serializable
-import kotlin.math.roundToInt
+import android.graphics.Bitmap
+import android.os.SystemClock
+import java.io.File
+import kotlin.math.min
 
-/** Stable identity for source-wide PDF render artifacts. */
-@Serializable
-internal data class PdfBaseKey(
-    override val identity: PdfPageIdentity,
-    override val sourceRevision: PdfSourceRevision,
-) : PdfRasterKey {
-    val pageIdentity: PdfPageIdentity get() = identity
+internal const val PDF_BASE_RASTER_SCALE: Float = 0.75f
+
+internal enum class PdfRasterState {
+    ABSENT,
+    QUEUED,
+    RENDERING,
+    CACHED,
 }
 
-/**
- * A discrete raster-scale identity. [scalePermille] deliberately avoids Float equality in keys.
- */
-@JvmInline
-@Serializable
-internal value class PdfScaleBucketId(val scalePermille: Int) : Comparable<PdfScaleBucketId> {
+internal enum class PdfRasterPriority(val order: Int) {
+    VISIBLE_BASE(0),
+    VISIBLE_HIGH(1),
+    GUARD_HIGH(2),
+    NEAR_PAGE_BASE(3),
+}
+
+internal enum class PdfRasterFailureReason {
+    INVALID_SOURCE_OR_PAGE,
+    RENDER_ERROR,
+    OUT_OF_MEMORY,
+    CACHE_ADMISSION,
+}
+
+internal data class PdfRasterFailure(
+    val reason: PdfRasterFailureReason,
+    val failedAtUptimeMs: Long,
+    val demandRevision: Long,
+    val terminal: Boolean,
+)
+
+/** Fully resolved native raster geometry for one BASE page or fixed HIGH tile. */
+internal data class PdfRasterRequest(
+    val key: PdfRasterKey,
+    val sourceFile: File,
+    val widthPx: Int,
+    val heightPx: Int,
+    val renderScale: Float,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+) {
     init {
-        require(scalePermille > 0) { "scalePermille must be positive" }
+        require(widthPx > 0 && heightPx > 0) { "Raster dimensions must be positive" }
+        require(widthPx <= PdfRenderScalePolicy.MAX_RENDER_DIMENSION) { "Raster width exceeds backend limit" }
+        require(heightPx <= PdfRenderScalePolicy.MAX_RENDER_DIMENSION) { "Raster height exceeds backend limit" }
+        require(renderScale.isFinite() && renderScale > 0f) { "renderScale must be finite and positive" }
     }
 
-    val id: Int get() = scalePermille
-    val value: Int get() = scalePermille
-    val rasterScale: Float get() = scalePermille / PERMILLE.toFloat()
-    val scale: Float get() = rasterScale
-    val rasterScaleFloat: Float get() = rasterScale
-
-    override fun compareTo(other: PdfScaleBucketId): Int = scalePermille.compareTo(other.scalePermille)
+    val estimatedBytes: Long
+        get() = widthPx.toLong() * heightPx.toLong() * 4L
 
     companion object {
-        const val PERMILLE: Int = 1_000
+        fun base(
+            key: PdfBaseKey,
+            sourceFile: File,
+            pageWidthPoints: Float,
+            pageHeightPoints: Float,
+            rasterScale: Float = PDF_BASE_RASTER_SCALE,
+        ): PdfRasterRequest {
+            val size = PdfRenderScalePolicy.fitWholePage(
+                pageWidthPoints = pageWidthPoints,
+                pageHeightPoints = pageHeightPoints,
+                requestedScale = rasterScale,
+            )
+            return PdfRasterRequest(
+                key = key,
+                sourceFile = sourceFile,
+                widthPx = size.widthPx,
+                heightPx = size.heightPx,
+                renderScale = size.scale,
+            )
+        }
 
-        fun fromRasterScale(rasterScale: Float): PdfScaleBucketId {
-            require(rasterScale.isFinite() && rasterScale > 0f) { "rasterScale must be finite and positive" }
-            val scaled = rasterScale.toDouble() * PERMILLE.toDouble()
-            require(scaled.isFinite() && scaled <= Int.MAX_VALUE.toDouble()) {
-                "rasterScale is too large to represent in permille: $rasterScale"
+        fun highTile(
+            key: PdfHighTileKey,
+            sourceFile: File,
+            pageRect: PdfPageTileRect,
+            fixedTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
+        ): PdfRasterRequest {
+            require(fixedTileEdgePx > 0) { "fixedTileEdgePx must be positive" }
+            val grid = PdfTilePlanner.gridSize(pageRect, key.scaleBucketId, fixedTileEdgePx)
+            require(key.tileX in 0 until grid.columns && key.tileY in 0 until grid.rows) {
+                "Tile key is outside the page grid"
             }
-            return PdfScaleBucketId(scaled.roundToInt())
+            val leftPx = key.tileX * fixedTileEdgePx
+            val topPx = key.tileY * fixedTileEdgePx
+            val rightPx = min(leftPx + fixedTileEdgePx, grid.pageWidthPx)
+            val bottomPx = min(topPx + fixedTileEdgePx, grid.pageHeightPx)
+            return PdfRasterRequest(
+                key = key,
+                sourceFile = sourceFile,
+                widthPx = rightPx - leftPx,
+                heightPx = bottomPx - topPx,
+                renderScale = key.scaleBucketId.rasterScale,
+                offsetX = -leftPx.toFloat(),
+                offsetY = -topPx.toFloat(),
+            )
         }
-
-        fun fromScale(rasterScale: Float): PdfScaleBucketId = fromRasterScale(rasterScale)
-
-        fun fromPermille(scalePermille: Int): PdfScaleBucketId = PdfScaleBucketId(scalePermille)
     }
 }
 
-/** Tile identity excludes viewport state, generation, and tile-edge configuration. */
-@Serializable
-internal data class PdfHighTileKey(
-    override val identity: PdfPageIdentity,
-    override val sourceRevision: PdfSourceRevision,
-    val scaleBucketId: PdfScaleBucketId,
-    val tileX: Int,
-    val tileY: Int,
-) : PdfRasterKey {
-    val pageIdentity: PdfPageIdentity get() = identity
-    val scaleBucket: PdfScaleBucketId get() = scaleBucketId
-}
+/** One immutable demand revision. Categories are disjoint and directly drive queue priority. */
+internal data class PdfTileDemand(
+    val revision: Long,
+    val visibleBase: List<PdfRasterRequest> = emptyList(),
+    val visibleHigh: List<PdfRasterRequest> = emptyList(),
+    val guardHigh: List<PdfRasterRequest> = emptyList(),
+    val nearPageBase: List<PdfRasterRequest> = emptyList(),
+) {
+    init {
+        require(visibleBase.all { it.key is PdfBaseKey }) { "visibleBase accepts only PdfBaseKey" }
+        require(nearPageBase.all { it.key is PdfBaseKey }) { "nearPageBase accepts only PdfBaseKey" }
+        require(visibleHigh.all { it.key is PdfHighTileKey }) { "visibleHigh accepts only PdfHighTileKey" }
+        require(guardHigh.all { it.key is PdfHighTileKey }) { "guardHigh accepts only PdfHighTileKey" }
+        val categorized = listOf(visibleBase, visibleHigh, guardHigh, nearPageBase)
+        require(categorized.all { requests -> requests.map { it.key }.toSet().size == requests.size }) {
+            "A demand category cannot contain duplicate keys"
+        }
+        val allKeys = categorized.flatten().map { it.key }
+        require(allKeys.toSet().size == allKeys.size) { "Demand categories must be disjoint" }
+        require(allKeys.groupBy { it.sourceRevision.canonicalPath }.values.all { sameSource ->
+            sameSource.map { it.sourceRevision }.distinct().size == 1
+        }) { "One demand cannot mix revisions of the same source" }
+    }
 
-/** The complete key space used by the Simple Tile v2 raster queue. */
-internal sealed interface PdfRasterKey {
-    val identity: PdfPageIdentity
-    val sourceRevision: PdfSourceRevision
-}
-
-internal enum class PdfTileGuardPolicy(val ringCount: Int) {
-    NONE(0),
-    ONE_RING(1),
-    DIRECTIONAL_ONE_RING(1),
-    ;
+    internal val requestsByKey: Map<PdfRasterKey, PdfRasterRequest> by lazy(LazyThreadSafetyMode.NONE) {
+        (visibleBase + visibleHigh + guardHigh + nearPageBase).associateBy { it.key }
+    }
+    internal val priorityByKey: Map<PdfRasterKey, PdfRasterPriority> by lazy(LazyThreadSafetyMode.NONE) {
+        buildMap {
+            visibleBase.forEach { put(it.key, PdfRasterPriority.VISIBLE_BASE) }
+            visibleHigh.forEach { put(it.key, PdfRasterPriority.VISIBLE_HIGH) }
+            guardHigh.forEach { put(it.key, PdfRasterPriority.GUARD_HIGH) }
+            nearPageBase.forEach { put(it.key, PdfRasterPriority.NEAR_PAGE_BASE) }
+        }
+    }
+    internal val visibleKeys: Set<PdfRasterKey> by lazy(LazyThreadSafetyMode.NONE) {
+        (visibleBase + visibleHigh).mapTo(LinkedHashSet()) { it.key }
+    }
+    internal val guardKeys: Set<PdfHighTileKey> by lazy(LazyThreadSafetyMode.NONE) {
+        guardHigh.mapTo(LinkedHashSet()) { it.key as PdfHighTileKey }
+    }
+    internal val requiredKeys: Set<PdfRasterKey> get() = requestsByKey.keys
 
     companion object {
-        fun fromRingCount(ringCount: Int): PdfTileGuardPolicy {
-            require(ringCount in 0..1) { "Only one guard ring is supported" }
-            return if (ringCount == 0) NONE else ONE_RING
-        }
+        fun empty(revision: Long): PdfTileDemand = PdfTileDemand(revision)
     }
 }
 
-internal typealias PdfGuardPolicy = PdfTileGuardPolicy
+internal data class PdfBitmapSnapshot<K : PdfRasterKey>(
+    val key: K,
+    val bitmap: Bitmap,
+    /** Effective native scale; BASE can be clamped below its requested policy for huge pages. */
+    val renderScale: Float = when (key) {
+        is PdfHighTileKey -> key.scaleBucketId.rasterScale
+        is PdfBaseKey -> PDF_BASE_RASTER_SCALE
+    },
+    val createdAtUptimeMs: Long = SystemClock.elapsedRealtime(),
+) {
+    init {
+        require(renderScale.isFinite() && renderScale > 0f) { "renderScale must be finite and positive" }
+    }
 
-/** Page-local direction for the one-sided SMALL_MOVE guard ring. */
-internal enum class PdfTileGuardDirection {
-    NONE,
-    TOP,
-    BOTTOM,
+    val allocationBytes: Long = bitmap.allocationByteCount.toLong().coerceAtLeast(bitmap.byteCount.toLong())
 }
 
-internal data class PdfTilePlannerRequest(
-    val pageRect: PdfPageTileRect,
-    val visiblePageRect: PdfPageTileRect,
-    val identity: PdfPageIdentity,
-    val sourceRevision: PdfSourceRevision,
-    val scaleBucketId: PdfScaleBucketId,
-    val fixedTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
-    val guardPolicy: PdfTileGuardPolicy = PdfTileGuardPolicy.NONE,
-    val guardDirection: PdfTileGuardDirection = PdfTileGuardDirection.NONE,
+internal data class PdfResourceReady(
+    val key: PdfRasterKey,
+    val demandRevision: Long,
 )
 
-internal data class PdfTilePlannerResult(
-    val visibleTileKeys: List<PdfHighTileKey>,
-    val guardTileKeys: List<PdfHighTileKey>,
-)
-
-internal data class PdfTileGridSize(
-    val columns: Int,
-    val rows: Int,
-    val pageWidthPx: Int,
-    val pageHeightPx: Int,
+internal data class PdfCoordinatorSnapshot(
+    val demandRevision: Long,
+    val visibleRequiredCount: Int,
+    val guardRequiredCount: Int,
+    val missingVisibleCount: Int,
+    val queuedCount: Int,
+    val renderingKey: PdfRasterKey?,
+    val baseCacheEntries: Int,
+    val baseCacheBytes: Long,
+    val highCacheEntries: Int,
+    val highCacheBytes: Long,
+    val pressureReplanCount: Int,
+    val protectedEvictionAttemptCount: Long,
+    val pressureReplanAwaitingRepublish: Boolean,
+    val terminalVisibleFailureCount: Int,
 )

@@ -5,9 +5,9 @@ import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import java.util.LinkedHashMap
 
-internal interface PdfSimpleRasterizer : AutoCloseable {
+internal interface PdfRasterizer : AutoCloseable {
     fun rasterize(
-        request: PdfSimpleRasterRequest,
+        request: PdfRasterRequest,
         isCanceled: () -> Boolean,
     ): PdfBackendRenderResult
 
@@ -16,8 +16,8 @@ internal interface PdfSimpleRasterizer : AutoCloseable {
     override fun close() = Unit
 }
 
-/** Typed Pdfium implementation used only by the one-worker Simple Tile coordinator. */
-internal class PdfSimplePdfiumRasterizer(context: Context) : PdfSimpleRasterizer {
+/** Typed Pdfium implementation used only by the one-worker PDF Tile coordinator. */
+internal class PdfPdfiumRasterizer(context: Context) : PdfRasterizer {
     private companion object {
         const val DOCUMENT_HOLD_LIMIT: Int = 4
     }
@@ -28,7 +28,7 @@ internal class PdfSimplePdfiumRasterizer(context: Context) : PdfSimpleRasterizer
     private var closed = false
 
     override fun rasterize(
-        request: PdfSimpleRasterRequest,
+        request: PdfRasterRequest,
         isCanceled: () -> Boolean,
     ): PdfBackendRenderResult {
         if (isCanceled()) return PdfBackendRenderResult.StaleOrCanceled
@@ -62,7 +62,7 @@ internal class PdfSimplePdfiumRasterizer(context: Context) : PdfSimpleRasterizer
         toClose.forEach(PdfiumDocumentHandle::close)
     }
 
-    private fun obtainHandle(request: PdfSimpleRasterRequest): PdfiumDocumentHandle? {
+    private fun obtainHandle(request: PdfRasterRequest): PdfiumDocumentHandle? {
         val evicted = ArrayList<PdfiumDocumentHandle>()
         val handle = synchronized(handleLock) {
             if (closed) return null

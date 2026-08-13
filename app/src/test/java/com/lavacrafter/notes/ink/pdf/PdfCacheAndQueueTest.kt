@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
-class PdfSimpleCacheAndQueueTest {
+class PdfCacheAndQueueTest {
     private val identity = PdfPageIdentity(7L, "/tmp/simple.pdf", 0)
     private val revision = PdfSourceRevision("/tmp/simple.pdf", 10L, 20L)
 
@@ -22,7 +22,7 @@ class PdfSimpleCacheAndQueueTest {
     fun demandDifferenceDoesNotLetCacheHitsStarveLaterMissingKey() {
         val keys = (0..100).map { highKey(it) }
 
-        val missing = PdfSimpleDemandScheduler.missing(
+        val missing = PdfDemandScheduler.missing(
             required = keys.toSet(),
             cached = keys.take(100).toSet(),
             queued = emptySet(),
@@ -39,9 +39,9 @@ class PdfSimpleCacheAndQueueTest {
         val guard = request(highKey(0), source)
         val visible = request(highKey(1), source)
 
-        repeat(100) { queue.offer(guard, PdfSimpleRasterPriority.GUARD_HIGH, demandRevision = 1L) }
-        queue.offer(guard, PdfSimpleRasterPriority.VISIBLE_HIGH, demandRevision = 2L)
-        queue.offer(visible, PdfSimpleRasterPriority.VISIBLE_HIGH, demandRevision = 1L)
+        repeat(100) { queue.offer(guard, PdfRasterPriority.GUARD_HIGH, demandRevision = 1L) }
+        queue.offer(guard, PdfRasterPriority.VISIBLE_HIGH, demandRevision = 2L)
+        queue.offer(visible, PdfRasterPriority.VISIBLE_HIGH, demandRevision = 1L)
 
         assertEquals(2, queue.size())
         assertEquals(guard.key, queue.poll()?.key)
@@ -56,11 +56,11 @@ class PdfSimpleCacheAndQueueTest {
         val retained = snapshot(highKey(0))
         val guardSnapshot = snapshot(highKey(1))
         val incoming = snapshot(highKey(2))
-        assertEquals(PdfSimpleCacheAdmission.ADMITTED, cache.put(retained, emptySet()))
-        assertEquals(PdfSimpleCacheAdmission.ADMITTED, cache.put(guardSnapshot, emptySet()))
+        assertEquals(PdfCacheAdmission.ADMITTED, cache.put(retained, emptySet()))
+        assertEquals(PdfCacheAdmission.ADMITTED, cache.put(guardSnapshot, emptySet()))
 
         assertEquals(
-            PdfSimpleCacheAdmission.ADMITTED,
+            PdfCacheAdmission.ADMITTED,
             cache.put(incoming, protectedKeys = emptySet(), guardKeys = setOf(guardSnapshot.key)),
         )
 
@@ -81,7 +81,7 @@ class PdfSimpleCacheAndQueueTest {
 
         val result = cache.put(incoming, protectedKeys = setOf(visible.key))
 
-        assertEquals(PdfSimpleCacheAdmission.PROTECTED_NO_SPACE, result)
+        assertEquals(PdfCacheAdmission.PROTECTED_NO_SPACE, result)
         assertSame(visible, cache.get(visible.key))
         assertFalse(visible.bitmap.isRecycled)
         assertEquals(0L, cache.protectedEvictionAttemptCount())
@@ -93,7 +93,7 @@ class PdfSimpleCacheAndQueueTest {
     fun trimRemovesEntryNowButDefersRecycleUntilDrawPassEnds() {
         val guard = PdfBitmapRecycleGuard()
         val cache = PdfBaseCache(bitmapBytes(4), guard)
-        val snapshot = PdfSimpleBitmapSnapshot(PdfBaseKey(identity, revision), bitmap())
+        val snapshot = PdfBitmapSnapshot(PdfBaseKey(identity, revision), bitmap())
         cache.put(snapshot, emptySet())
         val drawPass = guard.acquireDrawPass()
 
@@ -126,13 +126,13 @@ class PdfSimpleCacheAndQueueTest {
     @Test
     fun rasterRequestFactoriesUseFixedBaseAndPageAnchoredTileGeometry() {
         val source = File(identity.sourcePath)
-        val base = PdfSimpleRasterRequest.base(
+        val base = PdfRasterRequest.base(
             key = PdfBaseKey(identity, revision),
             sourceFile = source,
             pageWidthPoints = 612f,
             pageHeightPoints = 792f,
         )
-        val edge = PdfSimpleRasterRequest.highTile(
+        val edge = PdfRasterRequest.highTile(
             key = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 1, 1),
             sourceFile = source,
             pageRect = PdfPageTileRect(0f, 0f, 612f, 792f),
@@ -149,7 +149,7 @@ class PdfSimpleCacheAndQueueTest {
 
     private fun highKey(x: Int) = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), x, 0)
 
-    private fun request(key: PdfRasterKey, source: File) = PdfSimpleRasterRequest(
+    private fun request(key: PdfRasterKey, source: File) = PdfRasterRequest(
         key = key,
         sourceFile = source,
         widthPx = 4,
@@ -157,7 +157,7 @@ class PdfSimpleCacheAndQueueTest {
         renderScale = 1f,
     )
 
-    private fun snapshot(key: PdfHighTileKey) = PdfSimpleBitmapSnapshot(key, bitmap())
+    private fun snapshot(key: PdfHighTileKey) = PdfBitmapSnapshot(key, bitmap())
     private fun bitmap(): Bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
     private fun bitmapBytes(edge: Int): Long = edge.toLong() * edge * 4L
 }

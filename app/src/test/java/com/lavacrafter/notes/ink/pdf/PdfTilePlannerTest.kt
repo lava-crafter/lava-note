@@ -11,7 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class PdfTilePlannerV2Test {
+class PdfTilePlannerTest {
     private val identity = PdfPageIdentity(42L, "/documents/example.pdf", 3)
     private val revision = PdfSourceRevision("/documents/example.pdf", 100L, 200L)
     private val bucket = PdfScaleBucketId.fromRasterScale(1f)

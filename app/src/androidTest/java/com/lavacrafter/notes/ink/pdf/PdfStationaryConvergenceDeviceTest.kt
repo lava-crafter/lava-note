@@ -25,10 +25,8 @@ import com.lavacrafter.notes.data.PdfImportService
 import java.io.File
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,19 +38,9 @@ import org.junit.runner.RunWith
 @LargeTest
 @RunWith(AndroidJUnit4::class)
 @OptIn(ExperimentalSerializationApi::class)
-class PdfSimpleStationaryConvergenceDeviceTest {
+class PdfStationaryConvergenceDeviceTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
-
-    @Before
-    fun selectSimpleRenderer() {
-        PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
-    }
-
-    @After
-    fun restoreRendererMode() {
-        PdfRendererModeSelector.setDebugMode(PdfRendererMode.SIMPLE)
-    }
 
     @Test
     fun settledAndPanStoppedViewportsConvergeWithoutFurtherInput() {
@@ -88,7 +76,7 @@ class PdfSimpleStationaryConvergenceDeviceTest {
         awaitComplete(noteId, afterPan)
 
         val final = requireNotNull(DebugTestDiagnostics.latestPdfRenderSnapshot(noteId))
-        assertEquals("SIMPLE", final.rendererMode)
+        assertEquals("CANONICAL", final.rendererMode)
         assertEquals(0, final.missingVisibleTileCount)
         assertEquals(0L, final.protectedEvictionAttemptCount)
         assertTrue(final.coordinatorVisibleRequiredCount ?: 0 > 0)
@@ -119,10 +107,10 @@ class PdfSimpleStationaryConvergenceDeviceTest {
         val deadline = SystemClock.elapsedRealtime() + 10_000L
         while (SystemClock.elapsedRealtime() < deadline) {
             val snapshot = DebugTestDiagnostics.pdfRenderSnapshots(noteId)
-                .filter { it.rendererMode == "SIMPLE" }
+                .filter { it.rendererMode == "CANONICAL" }
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
             last = snapshot
-            if (snapshot?.rendererMode == "SIMPLE" &&
+            if (snapshot?.rendererMode == "CANONICAL" &&
                 snapshot.visibleTileCount > 0 &&
                 snapshot.viewportGeneration != null &&
                 snapshot.effectiveScale != null
@@ -142,7 +130,7 @@ class PdfSimpleStationaryConvergenceDeviceTest {
     private fun awaitComplete(noteId: Long, settled: PdfRenderDebugSnapshot) {
         composeRule.waitUntil(10_000L) {
             DebugTestDiagnostics.pdfRenderSnapshots(noteId).any { snapshot ->
-                snapshot.rendererMode == "SIMPLE" &&
+                snapshot.rendererMode == "CANONICAL" &&
                 snapshot.pageIndex == settled.pageIndex &&
                     snapshot.viewportGeneration == settled.viewportGeneration &&
                     snapshot.effectiveScale == settled.effectiveScale &&

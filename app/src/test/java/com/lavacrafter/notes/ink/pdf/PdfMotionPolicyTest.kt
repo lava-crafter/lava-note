@@ -5,14 +5,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class PdfSimpleMotionPolicyTest {
+class PdfMotionPolicyTest {
     @Test
     fun policyRestrictsSpeculationToSettledAndSmallMove() {
-        val settled = PdfSimpleMotionPolicy.planFor(PdfViewportMotionState.SETTLED)
-        val small = PdfSimpleMotionPolicy.planFor(PdfViewportMotionState.SMALL_MOVE)
-        val medium = PdfSimpleMotionPolicy.planFor(PdfViewportMotionState.MEDIUM_MOVE)
-        val fast = PdfSimpleMotionPolicy.planFor(PdfViewportMotionState.FAR_OR_FAST_MOVE)
-        val realtimeInk = PdfSimpleMotionPolicy.planFor(PdfViewportMotionState.REALTIME_INK)
+        val settled = PdfMotionPolicy.planFor(PdfViewportMotionState.SETTLED)
+        val small = PdfMotionPolicy.planFor(PdfViewportMotionState.SMALL_MOVE)
+        val medium = PdfMotionPolicy.planFor(PdfViewportMotionState.MEDIUM_MOVE)
+        val fast = PdfMotionPolicy.planFor(PdfViewportMotionState.FAR_OR_FAST_MOVE)
+        val realtimeInk = PdfMotionPolicy.planFor(PdfViewportMotionState.REALTIME_INK)
 
         assertEquals(PdfTileGuardPolicy.ONE_RING, settled.guardPolicy)
         assertTrue(settled.prefetchAdjacentBase)
@@ -25,12 +25,12 @@ class PdfSimpleMotionPolicyTest {
         assertEquals(PdfTileGuardPolicy.NONE, fast.guardPolicy)
         assertFalse(realtimeInk.enqueueNewVisibleHigh)
         assertEquals(PdfTileGuardPolicy.NONE, realtimeInk.guardPolicy)
-        assertTrue(PdfSimpleMotionPolicy.planFor(PdfViewportMotionState.ZOOM_UNSETTLED).holdStableScaleBucket)
+        assertTrue(PdfMotionPolicy.planFor(PdfViewportMotionState.ZOOM_UNSETTLED).holdStableScaleBucket)
     }
 
     @Test
     fun unsettledPinchKeepsOneStableBucketUntilItSettles() {
-        val buckets = PdfSimpleStableScaleBucket()
+        val buckets = PdfStableScaleBucket()
         val initial = buckets.selectForScheduling(1f, holdStableBucket = false)
 
         repeat(100) { index ->
@@ -54,7 +54,7 @@ class PdfSimpleMotionPolicyTest {
         val revision = PdfSourceRevision("/tmp/simple.pdf", 1L, 1L)
         val source = java.io.File("/tmp/simple.pdf")
         val requests = (0..3).map { tileX ->
-            PdfSimpleRasterRequest(
+            PdfRasterRequest(
                 key = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), tileX, 0),
                 sourceFile = source,
                 widthPx = 1,
@@ -63,7 +63,7 @@ class PdfSimpleMotionPolicyTest {
             )
         }
 
-        val retained = PdfSimpleMotionPolicy.pendingVisibleHigh(requests) { key ->
+        val retained = PdfMotionPolicy.pendingVisibleHigh(requests) { key ->
             when (key.tileX) {
                 0 -> PdfRasterState.QUEUED
                 1 -> PdfRasterState.RENDERING

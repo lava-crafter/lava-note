@@ -37,19 +37,14 @@ PDF_PERFORMANCE_TEST_CLASSES = (
 PDF_REGRESSION_TEST_CLASSES = (
     "com.lavacrafter.notes.ink.pdf.Pdfium203CompatibilityDeviceTest",
     "com.lavacrafter.notes.ink.pdf.PdfiumBackendDeviceIntegrationTest",
-    "com.lavacrafter.notes.ink.pdf.PdfSimpleCoordinatorDeviceIntegrationTest",
-    "com.lavacrafter.notes.data.PdfImportDeviceIntegrationTest",
-)
-PDF_SIMPLE_REGRESSION_TEST_CLASSES = (
-    "com.lavacrafter.notes.ink.pdf.PdfSimpleCoordinatorDeviceIntegrationTest",
-    "com.lavacrafter.notes.ink.pdf.PdfSimpleStationaryConvergenceDeviceTest",
-    "com.lavacrafter.notes.ink.pdf.PdfSimpleFastScrollTapStopConvergenceDeviceTest",
-    "com.lavacrafter.notes.ink.pdf.PdfiumBackendDeviceIntegrationTest",
+    "com.lavacrafter.notes.ink.pdf.PdfCoordinatorDeviceIntegrationTest",
+    "com.lavacrafter.notes.ink.pdf.PdfStationaryConvergenceDeviceTest",
+    "com.lavacrafter.notes.ink.pdf.PdfFastScrollTapStopConvergenceDeviceTest",
     "com.lavacrafter.notes.data.PdfImportDeviceIntegrationTest",
 )
 
 PDF_MOTION_REGRESSION_TEST_CLASSES = (
-    "com.lavacrafter.notes.ink.pdf.PdfSimpleFastScrollTapStopConvergenceDeviceTest",
+    "com.lavacrafter.notes.ink.pdf.PdfFastScrollTapStopConvergenceDeviceTest",
 )
 PDF_PERFORMANCE_LOG_TAGS = (
     "PageBackgroundRenderer",
@@ -235,7 +230,7 @@ def _renderer_scale_valid(
     if _within_high_zoom_scale(effective_scale):
         return True
     return (
-        renderer_mode == "SIMPLE"
+        renderer_mode == "CANONICAL"
         and pressure_replan_count == 1
         and pressure_replan_awaiting_republish is False
     )
@@ -935,7 +930,7 @@ def parse_pdf_performance_events(events_text: str) -> dict[str, object]:
         ):
             malformed_required += 1
     settled_start = workload["highZoomSettledStart"]
-    if isinstance(settled_start, dict) and settled_start.get("rendererMode") == "SIMPLE":
+    if isinstance(settled_start, dict) and settled_start.get("rendererMode") == "CANONICAL":
         if any(
             field not in settled_start or settled_start.get(field) is None
             for field in (
@@ -1459,8 +1454,6 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         args += ["-e", "class", ",".join(PDF_PERFORMANCE_TEST_CLASSES), "-e", "pdfPerformance", "true"]
     elif suite == "pdf-regression":
         args += ["-e", "class", ",".join(PDF_REGRESSION_TEST_CLASSES)]
-    elif suite == "pdf-simple-regression":
-        args += ["-e", "class", ",".join(PDF_SIMPLE_REGRESSION_TEST_CLASSES)]
     elif suite == "pdf-motion-regression":
         args += ["-e", "class", ",".join(PDF_MOTION_REGRESSION_TEST_CLASSES)]
     elif suite in suite_packages:
