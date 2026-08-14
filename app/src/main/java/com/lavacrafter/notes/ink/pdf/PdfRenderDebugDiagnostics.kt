@@ -7,8 +7,6 @@ package com.lavacrafter.notes.ink.pdf
  * change scheduling, motion, generation, or cache state.
  */
 data class PdfRenderDebugSnapshot(
-    /** Active renderer path; nullable only for compatibility with older publishers. */
-    val rendererMode: String? = null,
     val noteId: Long?,
     val pageIndex: Int?,
     val viewportId: Long?,
@@ -29,9 +27,9 @@ data class PdfRenderDebugSnapshot(
     val baseCacheBytes: Long? = null,
     val highCacheEntries: Int? = null,
     val highCacheBytes: Long? = null,
-    val pressureReplanCount: Int? = null,
+    val pressureReplanCount: Int,
     val protectedEvictionAttemptCount: Long? = null,
-    val pressureReplanAwaitingRepublish: Boolean? = null,
+    val pressureReplanAwaitingRepublish: Boolean,
     val terminalVisibleFailureCount: Int? = null,
 )
 

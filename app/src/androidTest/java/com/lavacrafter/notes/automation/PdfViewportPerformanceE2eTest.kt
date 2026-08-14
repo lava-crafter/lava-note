@@ -191,7 +191,6 @@ class PdfViewportPerformanceE2eTest {
             composeRule.waitUntil(timeoutMillis = WAIT_FOR_SETTLED_TIMEOUT_MS) {
                 val snapshot = DebugTestDiagnostics.pdfRenderSnapshots(noteId)
                     .asSequence()
-                    .filter { it.rendererMode == "CANONICAL" }
                     .filter { it.observedUptimeMs >= inputEndedAt }
                     .filter { it.isEligibleSettledSnapshot(noteId, highZoomScale) }
                     .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
@@ -240,7 +239,6 @@ class PdfViewportPerformanceE2eTest {
                 "viewportGeneration" to settled.viewportGeneration,
                 "demandRevision" to settled.demandRevision,
                 "motionState" to settled.motionState,
-                "rendererMode" to settled.rendererMode,
                 "effectiveScale" to settled.effectiveScale,
                 "pressureReplanCount" to settled.pressureReplanCount,
                 "pressureReplanAwaitingRepublish" to settled.pressureReplanAwaitingRepublish,
@@ -384,13 +382,10 @@ class PdfViewportPerformanceE2eTest {
         noteId: Long,
         persistentViewportScale: Float,
     ): Boolean {
-        val effectiveScaleIsEligible = when (rendererMode) {
-            "SIMPLE" -> effectiveScale != null && (
-                effectiveScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE ||
-                    (pressureReplanCount == 1 && pressureReplanAwaitingRepublish == false)
-                )
-            else -> effectiveScale != null && effectiveScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE
-        }
+        val effectiveScaleIsEligible = effectiveScale != null && (
+            effectiveScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE ||
+                (pressureReplanCount == 1 && !pressureReplanAwaitingRepublish)
+            )
         return this.noteId == noteId &&
             motionState == "SETTLED" &&
             persistentViewportScale in MIN_ACCEPTED_HIGH_ZOOM_SCALE..MAX_ACCEPTED_HIGH_ZOOM_SCALE &&

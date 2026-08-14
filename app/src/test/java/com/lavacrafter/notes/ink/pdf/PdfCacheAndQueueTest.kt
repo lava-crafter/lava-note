@@ -84,7 +84,7 @@ class PdfCacheAndQueueTest {
         assertEquals(PdfCacheAdmission.PROTECTED_NO_SPACE, result)
         assertSame(visible, cache.get(visible.key))
         assertFalse(visible.bitmap.isRecycled)
-        assertEquals(0L, cache.protectedEvictionAttemptCount())
+        assertEquals(1L, cache.protectedEvictionAttemptCount())
         incoming.bitmap.recycle()
         cache.clear()
     }

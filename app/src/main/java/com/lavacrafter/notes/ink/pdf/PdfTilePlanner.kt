@@ -5,7 +5,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-/** Pure v2 planner for a fixed, page-anchored high-quality tile grid. */
+/** Pure planner for a fixed, page-anchored high-quality tile grid. */
 internal object PdfTilePlanner {
     const val HIGH_TILE_EDGE_PX: Int = 512
     const val DEFAULT_HIGH_TILE_EDGE_PX: Int = HIGH_TILE_EDGE_PX

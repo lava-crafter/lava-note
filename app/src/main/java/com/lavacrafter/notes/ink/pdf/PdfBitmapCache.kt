@@ -21,16 +21,23 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
     private val lock = Any()
     private val entries = LinkedHashMap<K, PdfBitmapSnapshot<K>>(16, 0.75f, true)
     private var residentBytes = 0L
+    private var cacheHitCount = 0L
+    private var cacheMissCount = 0L
     private var evictionCount = 0L
     private var protectedEvictionAttemptCount = 0L
 
     fun get(key: K): PdfBitmapSnapshot<K>? = synchronized(lock) {
-        val snapshot = entries[key] ?: return@synchronized null
+        val snapshot = entries[key] ?: run {
+            cacheMissCount += 1L
+            return@synchronized null
+        }
         if (snapshot.bitmap.isRecycled) {
             entries.remove(key)
             residentBytes = (residentBytes - snapshot.allocationBytes).coerceAtLeast(0L)
+            cacheMissCount += 1L
             null
         } else {
+            cacheHitCount += 1L
             snapshot
         }
     }
@@ -52,6 +59,7 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
             while (projectedBytes > budgetBytes) {
                 val victim = selectVictimLocked(snapshot.key, protectedKeys, guardKeys)
                 if (victim == null) {
+                    protectedEvictionAttemptCount += 1L
                     return@synchronized PdfCacheAdmission.PROTECTED_NO_SPACE
                 }
                 entries.remove(victim.key)
@@ -117,6 +125,8 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
     fun entryCount(): Int = synchronized(lock) { entries.size }
     fun residentBytes(): Long = synchronized(lock) { residentBytes }
     fun evictionCount(): Long = synchronized(lock) { evictionCount }
+    fun cacheHitCount(): Long = synchronized(lock) { cacheHitCount }
+    fun cacheMissCount(): Long = synchronized(lock) { cacheMissCount }
     fun protectedEvictionAttemptCount(): Long = synchronized(lock) { protectedEvictionAttemptCount }
 
     private fun evictMatching(protectedKeys: Set<K>, predicate: (K) -> Boolean): Int {

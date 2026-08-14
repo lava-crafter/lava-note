@@ -378,10 +378,13 @@ class PageBackgroundRenderer(context: Context) {
         viewportRect: RectF?,
         state: InkHistoryRenderState,
     ) {
+        val drawStartedNanos = SystemClock.elapsedRealtimeNanos()
         val pageContent = state.pageLayout?.pageSpec(pageIndex)?.content
             ?: state.pageContentsByPageIndex[pageIndex]
         val coordinator = pdfCoordinator
         val drawPass = coordinator?.acquireDrawPass()
+        var baseDrawCount = 0
+        var highDrawCount = 0
         try {
             drawPaperBackground(canvas, pageRect)
             pageContent?.background?.let { background -> drawPageTemplate(canvas, pageRect, background) }
@@ -402,6 +405,7 @@ class PageBackgroundRenderer(context: Context) {
             val base = coordinator.getBase(PdfBaseKey(identity, sourceRevision))
             if (base != null) {
                 drawBaseBitmap(canvas, base, pageRect, visibleRect)
+                baseDrawCount = 1
             }
 
             val pageLocal = PdfPageTileRect(0f, 0f, pageRect.width(), pageRect.height())
@@ -432,7 +436,6 @@ class PageBackgroundRenderer(context: Context) {
                 visibleLocal = visibleLocal,
                 motionState = state.pdfMotion.state,
             )
-            var highDrawCount = 0
             keys.forEach { key ->
                 val snapshot = coordinator.getHigh(key) ?: return@forEach
                 if (drawHighTileBitmap(canvas, snapshot, pageRect, visibleRect, pageLocal)) {
@@ -453,6 +456,14 @@ class PageBackgroundRenderer(context: Context) {
             )
         } finally {
             drawPass?.close()
+            if (BuildConfig.DEBUG && pageContent?.type == PageContentType.PDF && Log.isLoggable(TAG, Log.DEBUG)) {
+                val drawDurationMs = (SystemClock.elapsedRealtimeNanos() - drawStartedNanos) / 1_000_000.0
+                Log.d(
+                    TAG,
+                    "pdfDrawResult baseDrawCount=$baseDrawCount highTileDrawCount=$highDrawCount " +
+                        "drawDurationMs=$drawDurationMs",
+                )
+            }
         }
     }
 
@@ -546,10 +557,9 @@ class PageBackgroundRenderer(context: Context) {
         cachedVisibleTileCount: Int,
     ) {
         if (!BuildConfig.DEBUG) return
-        val coordinatorSnapshot = pdfCoordinator?.snapshot()
+        val coordinatorSnapshot = pdfCoordinator?.snapshot() ?: return
         PdfRenderDebugDiagnostics.publish(
             PdfRenderDebugSnapshot(
-                rendererMode = "CANONICAL",
                 noteId = noteId,
                 pageIndex = sourcePageIndex,
                 viewportId = viewportId,
@@ -561,19 +571,19 @@ class PageBackgroundRenderer(context: Context) {
                 cachedVisibleTileCount = cachedVisibleTileCount,
                 missingVisibleTileCount = (visibleTileCount - cachedVisibleTileCount).coerceAtLeast(0),
                 observedUptimeMs = SystemClock.elapsedRealtime(),
-                coordinatorVisibleRequiredCount = coordinatorSnapshot?.visibleRequiredCount,
-                coordinatorMissingVisibleCount = coordinatorSnapshot?.missingVisibleCount,
-                coordinatorGuardRequiredCount = coordinatorSnapshot?.guardRequiredCount,
-                coordinatorQueuedCount = coordinatorSnapshot?.queuedCount,
-                coordinatorRenderingKeyPresent = coordinatorSnapshot?.renderingKey != null,
-                baseCacheEntries = coordinatorSnapshot?.baseCacheEntries,
-                baseCacheBytes = coordinatorSnapshot?.baseCacheBytes,
-                highCacheEntries = coordinatorSnapshot?.highCacheEntries,
-                highCacheBytes = coordinatorSnapshot?.highCacheBytes,
-                pressureReplanCount = coordinatorSnapshot?.pressureReplanCount,
-                protectedEvictionAttemptCount = coordinatorSnapshot?.protectedEvictionAttemptCount,
-                pressureReplanAwaitingRepublish = coordinatorSnapshot?.pressureReplanAwaitingRepublish,
-                terminalVisibleFailureCount = coordinatorSnapshot?.terminalVisibleFailureCount,
+                coordinatorVisibleRequiredCount = coordinatorSnapshot.visibleRequiredCount,
+                coordinatorMissingVisibleCount = coordinatorSnapshot.missingVisibleCount,
+                coordinatorGuardRequiredCount = coordinatorSnapshot.guardRequiredCount,
+                coordinatorQueuedCount = coordinatorSnapshot.queuedCount,
+                coordinatorRenderingKeyPresent = coordinatorSnapshot.renderingKey != null,
+                baseCacheEntries = coordinatorSnapshot.baseCacheEntries,
+                baseCacheBytes = coordinatorSnapshot.baseCacheBytes,
+                highCacheEntries = coordinatorSnapshot.highCacheEntries,
+                highCacheBytes = coordinatorSnapshot.highCacheBytes,
+                pressureReplanCount = coordinatorSnapshot.pressureReplanCount,
+                protectedEvictionAttemptCount = coordinatorSnapshot.protectedEvictionAttemptCount,
+                pressureReplanAwaitingRepublish = coordinatorSnapshot.pressureReplanAwaitingRepublish,
+                terminalVisibleFailureCount = coordinatorSnapshot.terminalVisibleFailureCount,
             ),
         )
         logPdfDemandIfNeeded(
@@ -608,7 +618,7 @@ class PageBackgroundRenderer(context: Context) {
         coordinatorSnapshot: PdfCoordinatorSnapshot?,
     ) {
         val missingVisibleTileCount = (visibleTileCount - cachedVisibleTileCount).coerceAtLeast(0)
-        val demandKey = "simple|$noteId|$sourcePath|$sourcePageIndex|$viewportId"
+        val demandKey = "pdf|$noteId|$sourcePath|$sourcePageIndex|$viewportId"
         val planSignature = listOf(
             demandRevision,
             visibleTileCount,
@@ -617,7 +627,7 @@ class PageBackgroundRenderer(context: Context) {
             coordinatorSnapshot?.pressureReplanCount,
             coordinatorSnapshot?.pressureReplanAwaitingRepublish,
         ).joinToString("|")
-        val metadata = "rendererMode=CANONICAL pressureReplanCount=${coordinatorSnapshot?.pressureReplanCount} " +
+        val metadata = "pressureReplanCount=${coordinatorSnapshot?.pressureReplanCount} " +
             "pressureReplanAwaitingRepublish=${coordinatorSnapshot?.pressureReplanAwaitingRepublish} " +
             "coordinatorVisibleRequiredCount=${coordinatorSnapshot?.visibleRequiredCount} " +
             "coordinatorMissingVisibleCount=${coordinatorSnapshot?.missingVisibleCount}"
@@ -628,7 +638,7 @@ class PageBackgroundRenderer(context: Context) {
                 TAG,
                 "pdfDemand phase=plan noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +
                     "viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$demandRevision " +
-                    "demandPublishedUptimeMs=$observedUptimeMs targetScale=$targetScale requiredScale=$targetScale " +
+                    "demandPublishedUptimeMs=$observedUptimeMs targetScale=$targetScale " +
                     "effectiveScale=$effectiveScale visibleTileCount=$visibleTileCount " +
                     "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
                     "guardTileCount=${coordinatorSnapshot?.guardRequiredCount ?: 0} $metadata",
@@ -638,7 +648,7 @@ class PageBackgroundRenderer(context: Context) {
             TAG,
             "pdfDemand phase=progress noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +
                 "viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$demandRevision " +
-                "targetScale=$targetScale requiredScale=$targetScale effectiveScale=$effectiveScale " +
+                "targetScale=$targetScale effectiveScale=$effectiveScale " +
                 "observedUptimeMs=$observedUptimeMs visibleTileCount=$visibleTileCount " +
                 "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
                 "guardTileCount=${coordinatorSnapshot?.guardRequiredCount ?: 0} $metadata",
@@ -648,7 +658,7 @@ class PageBackgroundRenderer(context: Context) {
                 TAG,
                 "pdfDemand phase=complete noteId=$noteId pageIndex=$sourcePageIndex viewportId=$viewportId " +
                     "viewportGeneration=$viewportGeneration motionState=${motionState.name} demandRevision=$demandRevision " +
-                    "targetScale=$targetScale requiredScale=$targetScale effectiveScale=$effectiveScale " +
+                    "targetScale=$targetScale effectiveScale=$effectiveScale " +
                     "observedUptimeMs=$observedUptimeMs visibleTileCount=$visibleTileCount " +
                     "cachedVisibleTileCount=$cachedVisibleTileCount missingVisibleTileCount=$missingVisibleTileCount " +
                     "guardTileCount=${coordinatorSnapshot?.guardRequiredCount ?: 0} $metadata",
@@ -664,7 +674,14 @@ class PageBackgroundRenderer(context: Context) {
             snapshot.missingVisibleCount,
             snapshot.queuedCount,
             snapshot.renderingKey != null,
+            snapshot.baseCacheHitCount,
+            snapshot.baseCacheMissCount,
+            snapshot.baseCacheEvictionCount,
+            snapshot.highCacheHitCount,
+            snapshot.highCacheMissCount,
+            snapshot.highCacheEvictionCount,
             snapshot.pressureReplanCount,
+            snapshot.protectedEvictionAttemptCount,
             snapshot.pressureReplanAwaitingRepublish,
             snapshot.terminalVisibleFailureCount,
         ).joinToString("|")
@@ -673,9 +690,16 @@ class PageBackgroundRenderer(context: Context) {
         if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(
                 TAG,
-                "pdfState mode=CANONICAL demandRevision=${snapshot.demandRevision} " +
+                "pdfState demandRevision=${snapshot.demandRevision} " +
                     "visibleRequired=${snapshot.visibleRequiredCount} missingVisible=${snapshot.missingVisibleCount} " +
                     "queued=${snapshot.queuedCount} rendering=${snapshot.renderingKey != null} " +
+                    "baseCacheEntries=${snapshot.baseCacheEntries} baseCacheBytes=${snapshot.baseCacheBytes} " +
+                    "baseCacheHitCount=${snapshot.baseCacheHitCount} baseCacheMissCount=${snapshot.baseCacheMissCount} " +
+                    "baseCacheEvictionCount=${snapshot.baseCacheEvictionCount} " +
+                    "highCacheEntries=${snapshot.highCacheEntries} highCacheBytes=${snapshot.highCacheBytes} " +
+                    "highCacheHitCount=${snapshot.highCacheHitCount} highCacheMissCount=${snapshot.highCacheMissCount} " +
+                    "highCacheEvictionCount=${snapshot.highCacheEvictionCount} " +
+                    "protectedEvictionAttemptCount=${snapshot.protectedEvictionAttemptCount} " +
                     "pressureReplans=${snapshot.pressureReplanCount} " +
                     "pressureAwaitingRepublish=${snapshot.pressureReplanAwaitingRepublish} " +
                     "terminalVisibleFailures=${snapshot.terminalVisibleFailureCount}",

@@ -1,6 +1,6 @@
 package com.lavacrafter.notes.ink.pdf
 
-/** Fixed, bounded scale selection for v2 high-quality PDF tiles. */
+/** Fixed, bounded scale selection for canonical high-quality PDF tiles. */
 internal object PdfScaleBucketPolicy {
     const val MAX_LINEAR_OVERSAMPLING: Float = 1.25f
 

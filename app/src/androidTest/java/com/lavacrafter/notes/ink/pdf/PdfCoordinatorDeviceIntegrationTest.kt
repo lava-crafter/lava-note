@@ -24,7 +24,7 @@ class PdfCoordinatorDeviceIntegrationTest {
 
     @Before
     fun setUp() {
-        source = File(context.cacheDir, "pdf-simple-coordinator.pdf")
+        source = File(context.cacheDir, "pdf-coordinator.pdf")
         createFixture(source)
     }
 

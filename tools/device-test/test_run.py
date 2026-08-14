@@ -26,32 +26,23 @@ class PdfPerformanceParserTest(unittest.TestCase):
         observed=None,
         effective_scale=6.75,
         motion="SETTLED",
-        renderer_mode=None,
-        pressure_replan_count=None,
-        pressure_replan_awaiting_republish=None,
-        coordinator_missing_visible_count=None,
+        pressure_replan_count=0,
+        pressure_replan_awaiting_republish=False,
+        coordinator_missing_visible_count=0,
     ):
         timestamp_key = "demandPublishedUptimeMs" if phase == "plan" else "observedUptimeMs"
         timestamp = published if phase == "plan" else observed
-        renderer_fields = ""
-        if renderer_mode is not None:
-            renderer_fields += f" rendererMode={renderer_mode}"
-        if pressure_replan_count is not None:
-            renderer_fields += f" pressureReplanCount={pressure_replan_count}"
-        if pressure_replan_awaiting_republish is not None:
-            renderer_fields += (
-                " pressureReplanAwaitingRepublish="
-                f"{str(pressure_replan_awaiting_republish).lower()}"
-            )
-        if coordinator_missing_visible_count is not None:
-            renderer_fields += f" coordinatorMissingVisibleCount={coordinator_missing_visible_count}"
         return (
             "D/PageBackgroundRenderer(1): pdfDemand "
             f"phase={phase} noteId=1 pageIndex={page} viewportId=1 viewportGeneration={revision} "
             f"motionState={motion} demandRevision={revision} {timestamp_key}={timestamp} "
-            f"targetScale=6.75 requiredScale=6.75 effectiveScale={effective_scale} "
+            f"targetScale=6.75 effectiveScale={effective_scale} "
             f"visibleTileCount={visible} cachedVisibleTileCount={cached} "
-            f"missingVisibleTileCount={missing} guardTileCount=0{renderer_fields}"
+            f"missingVisibleTileCount={missing} guardTileCount=0 "
+            f"pressureReplanCount={pressure_replan_count} "
+            "pressureReplanAwaitingRepublish="
+            f"{str(pressure_replan_awaiting_republish).lower()} "
+            f"coordinatorMissingVisibleCount={coordinator_missing_visible_count}"
         )
 
     @staticmethod
@@ -66,10 +57,9 @@ class PdfPerformanceParserTest(unittest.TestCase):
         missing=90,
         motion="SETTLED",
         effective_scale=None,
-        renderer_mode=None,
-        pressure_replan_count=None,
-        pressure_replan_awaiting_republish=None,
-        coordinator_missing_visible_count=None,
+        pressure_replan_count=0,
+        pressure_replan_awaiting_republish=False,
+        coordinator_missing_visible_count=0,
     ):
         settled_start = {
             "step": "pdf-viewport-performance",
@@ -88,14 +78,12 @@ class PdfPerformanceParserTest(unittest.TestCase):
             "cachedVisibleTileCount": cached,
             "missingVisibleTileCount": missing,
         }
-        if renderer_mode is not None:
-            settled_start.update({
-                "rendererMode": renderer_mode,
-                "pressureReplanCount": pressure_replan_count,
-                "pressureReplanAwaitingRepublish": pressure_replan_awaiting_republish,
-                "coordinatorVisibleRequiredCount": visible,
-                "coordinatorMissingVisibleCount": coordinator_missing_visible_count,
-            })
+        settled_start.update({
+            "pressureReplanCount": pressure_replan_count,
+            "pressureReplanAwaitingRepublish": pressure_replan_awaiting_republish,
+            "coordinatorVisibleRequiredCount": visible,
+            "coordinatorMissingVisibleCount": coordinator_missing_visible_count,
+        })
         return "\n".join(
             json.dumps(payload)
             for payload in (
@@ -129,10 +117,10 @@ class PdfPerformanceParserTest(unittest.TestCase):
             "not a structured line\n"
         )
 
-        self.assertEqual(2, parsed["demand"]["visibleTileCount"])
-        self.assertEqual(1, parsed["demand"]["guardTileCount"])
-        self.assertEqual(2, parsed["draw"]["drawCount"])
-        self.assertEqual(3, parsed["draw"]["drawDurationP50Ms"])
+        self.assertEqual(2, parsed["metrics"]["demand"]["visibleTileCount"])
+        self.assertEqual(1, parsed["metrics"]["demand"]["guardTileCount"])
+        self.assertEqual(2, parsed["metrics"]["draw"]["drawCount"])
+        self.assertEqual(3, parsed["metrics"]["draw"]["drawDurationP50Ms"])
         self.assertEqual(1, parsed["malformedLogLineCount"])
 
     def test_case_a_trivial_complete_demands_do_not_hide_representative_timeout(self):
@@ -184,7 +172,7 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertEqual(2, parsed["benchmarkDiagnostics"]["demandIdentityCount"])
         self.assertEqual(
             {1, 2},
-            {item["pageIndex"] for item in parsed["convergence"]["allDemandRevisions"]},
+            {item["pageIndex"] for item in parsed["metrics"]["convergence"]["allDemandRevisions"]},
         )
 
     def test_case_d_wrong_zoom_invalidates_benchmark(self):
@@ -368,41 +356,40 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertFalse(validity["benchmarkValid"])
         self.assertEqual("renderer_did_not_enter_settled", validity["reason"])
 
-    def test_simple_completed_single_pressure_replan_accepts_lower_effective_scale(self):
+    def test_completed_single_pressure_replan_accepts_lower_effective_scale(self):
         logcat = "\n".join((
             self.demand(
                 revision=54, published=1000, cached=10, missing=90, effective_scale=4.76,
-                renderer_mode="CANONICAL", pressure_replan_count=1,
+                pressure_replan_count=1,
                 pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
             ),
             self.demand(
                 revision=54, published=1000, cached=100, missing=0, phase="complete", observed=3000,
-                effective_scale=4.76, renderer_mode="CANONICAL", pressure_replan_count=1,
+                effective_scale=4.76, pressure_replan_count=1,
                 pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
             ),
         ))
         parsed = run.parse_pdf_performance_log(logcat)
         benchmark = run.parse_pdf_performance_events(self.workload_events(
-            revision=54, effective_scale=4.76, renderer_mode="CANONICAL", pressure_replan_count=1,
+            revision=54, effective_scale=4.76, pressure_replan_count=1,
             pressure_replan_awaiting_republish=False, coordinator_missing_visible_count=0,
         ))
         benchmark.pop("baseSamples", None)
         benchmark.pop("tileRasterSamples", None)
         validity = run.validate_pdf_benchmark(parsed, benchmark)
         self.assertTrue(validity["benchmarkValid"])
-        self.assertEqual("CANONICAL", validity["representative"]["rendererMode"])
         self.assertTrue(validity["representative"]["scaleValid"])
 
-    def test_simple_awaiting_or_multiple_pressure_replans_reject_lower_effective_scale(self):
+    def test_awaiting_or_multiple_pressure_replans_reject_lower_effective_scale(self):
         for count, awaiting in ((1, True), (2, False)):
             with self.subTest(count=count, awaiting=awaiting):
                 parsed = run.parse_pdf_performance_log(self.demand(
-                    revision=54, published=1000, effective_scale=4.76, renderer_mode="CANONICAL",
+                    revision=54, published=1000, effective_scale=4.76,
                     pressure_replan_count=count, pressure_replan_awaiting_republish=awaiting,
                     coordinator_missing_visible_count=0,
                 ))
                 benchmark = run.parse_pdf_performance_events(self.workload_events(
-                    revision=54, effective_scale=4.76, renderer_mode="CANONICAL",
+                    revision=54, effective_scale=4.76,
                     pressure_replan_count=count, pressure_replan_awaiting_republish=awaiting,
                     coordinator_missing_visible_count=0,
                 ))
@@ -412,7 +399,7 @@ class PdfPerformanceParserTest(unittest.TestCase):
                 self.assertFalse(validity["benchmarkValid"])
                 self.assertIn("settled_start_scale_out_of_range", validity["reasons"])
 
-    def test_legacy_lower_effective_scale_remains_invalid(self):
+    def test_lower_effective_scale_without_completed_pressure_replan_is_invalid(self):
         parsed = run.parse_pdf_performance_log(self.demand(revision=54, published=1000, effective_scale=4.76))
         benchmark = run.parse_pdf_performance_events(self.workload_events(revision=54, actual_scale=6.75))
         start = benchmark["workload"]["highZoomSettledStart"]
@@ -423,6 +410,23 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertFalse(validity["benchmarkValid"])
         self.assertIn("settled_start_scale_out_of_range", validity["reasons"])
 
+    def test_missing_pressure_fields_are_malformed(self):
+        logcat = self.demand().replace(" pressureReplanCount=0", "").replace(
+            " pressureReplanAwaitingRepublish=false", ""
+        )
+        parsed = run.parse_pdf_performance_log(logcat)
+        self.assertEqual(1, parsed["malformedBenchmarkLogLineCount"])
+
+        events = self.workload_events()
+        payloads = [json.loads(line) for line in events.splitlines()]
+        settled_start = payloads[1]
+        settled_start.pop("pressureReplanCount")
+        settled_start.pop("pressureReplanAwaitingRepublish")
+        parsed_events = run.parse_pdf_performance_events(
+            "\n".join(json.dumps(payload) for payload in payloads)
+        )
+        self.assertEqual(1, parsed_events["malformedRequiredEventLineCount"])
+
     def test_raster_draw_cache_and_frame_metrics_aggregate(self):
         logcat = "\n".join((
             "D/PdfRenderCoordinator(1): pdfRasterEvent quality=HIGH outcome=completed "
@@ -431,9 +435,10 @@ class PdfPerformanceParserTest(unittest.TestCase):
             "durationMs=8 bytes=0 nativeCall=true canceledBeforeStart=false",
             "D/PdfRenderCoordinator(1): pdfRasterEvent quality=HIGH outcome=canceled "
             "durationMs=0 bytes=0 nativeCall=false canceledBeforeStart=true",
-            "D/PdfRenderCoordinator(1): pdfCacheEvent quality=HIGH event=hit entries=2 cacheBytes=1000",
-            "D/PdfRenderCoordinator(1): pdfCacheEvent quality=HIGH event=miss entries=2 cacheBytes=1000",
-            "D/PdfRenderCoordinator(1): pdfCacheEvent quality=HIGH event=eviction evicted=true entries=1 cacheBytes=500",
+            "D/PageBackgroundRenderer(1): pdfState baseCacheEntries=1 baseCacheBytes=100 "
+            "baseCacheHitCount=2 baseCacheMissCount=3 baseCacheEvictionCount=1 "
+            "highCacheEntries=2 highCacheBytes=1000 highCacheHitCount=4 highCacheMissCount=5 "
+            "highCacheEvictionCount=6 protectedEvictionAttemptCount=0",
             "D/PageBackgroundRenderer(1): pdfDrawResult baseDrawCount=1 highTileDrawCount=2 "
             "drawDurationMs=18 visibleTileCount=2 cachedVisibleTileCount=2 missingVisibleTileCount=0 guardTileCount=1",
             "I/Choreographer(1): Skipped 3 frames!",
@@ -446,9 +451,9 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertEqual(1, metrics["raster"]["rasterFailedCount"])
         self.assertEqual(1, metrics["raster"]["rasterCanceledBeforeStartCount"])
         self.assertEqual(100, metrics["raster"]["rasterBytes"])
-        self.assertEqual(1, metrics["cache"]["cacheHitCount"])
-        self.assertEqual(1, metrics["cache"]["cacheMissCount"])
-        self.assertEqual(1, metrics["cache"]["evictionCount"])
+        self.assertEqual(6, metrics["cache"]["cacheHitCount"])
+        self.assertEqual(8, metrics["cache"]["cacheMissCount"])
+        self.assertEqual(7, metrics["cache"]["evictionCount"])
         self.assertEqual(3, metrics["frame"]["skippedFrames"])
         self.assertEqual(18, metrics["draw"]["drawDurationP50Ms"])
 
@@ -466,7 +471,8 @@ class PdfPerformanceParserTest(unittest.TestCase):
                     '{"step":"pdf-tile-raster-benchmark","event":"tile-sample",'
                     f'"fixture":"{fixture}","tileEdge":{edge},"scale":6.75,'
                     f'"visibleTileCount":{120 if edge == 384 else 40},"totalRasterWallMs":{wall},'
-                    '"rasterFailedCount":0,"nativeRenderFailureCount":0,"maxSingleBitmapBytes":4194304}'
+                    '"rasterFailedCount":0,"nativeRenderFailureCount":0,"maxSingleBitmapBytes":4194304,'
+                    '"oomCount":0,"coverageScope":"VIEWPORT"}'
                 )
         lines.append(
             '{"step":"pdf-tile-raster-benchmark","event":"base-sample",'

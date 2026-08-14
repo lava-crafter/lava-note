@@ -45,10 +45,10 @@ class PdfStationaryConvergenceDeviceTest {
     @Test
     fun settledAndPanStoppedViewportsConvergeWithoutFurtherInput() {
         val fixture = DeviceTestFixture()
-        val testId = "PDF-SIMPLE-STATIONARY-CONVERGENCE-01"
+        val testId = "PDF-STATIONARY-CONVERGENCE-01"
         fixture.reset(TestRun.runId, testId)
-        val noteId = fixture.seedNote(TestRun.runId, testId, "Simple stationary convergence")
-        val source = File(fixture.context.cacheDir, "pdf-simple-stationary-convergence.pdf")
+        val noteId = fixture.seedNote(TestRun.runId, testId, "PDF stationary convergence")
+        val source = File(fixture.context.cacheDir, "pdf-stationary-convergence.pdf")
         createFixture(source)
         importFixture(fixture, noteId, source)
 
@@ -76,7 +76,6 @@ class PdfStationaryConvergenceDeviceTest {
         awaitComplete(noteId, afterPan)
 
         val final = requireNotNull(DebugTestDiagnostics.latestPdfRenderSnapshot(noteId))
-        assertEquals("CANONICAL", final.rendererMode)
         assertEquals(0, final.missingVisibleTileCount)
         assertEquals(0L, final.protectedEvictionAttemptCount)
         assertTrue(final.coordinatorVisibleRequiredCount ?: 0 > 0)
@@ -86,10 +85,9 @@ class PdfStationaryConvergenceDeviceTest {
             fixture.context,
             TestRun.runId,
             testId,
-            "pdf-simple",
+            "pdf",
             "stationary-converged",
             mapOf(
-                "rendererMode" to final.rendererMode,
                 "pageIndex" to final.pageIndex,
                 "viewportGeneration" to final.viewportGeneration,
                 "effectiveScale" to final.effectiveScale,
@@ -98,7 +96,7 @@ class PdfStationaryConvergenceDeviceTest {
                 "protectedEvictionAttemptCount" to final.protectedEvictionAttemptCount,
             ),
         )
-        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-simple-stationary-convergence")
+        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-stationary-convergence")
     }
 
     private fun awaitSettledSnapshot(noteId: Long): PdfRenderDebugSnapshot {
@@ -107,10 +105,9 @@ class PdfStationaryConvergenceDeviceTest {
         val deadline = SystemClock.elapsedRealtime() + 10_000L
         while (SystemClock.elapsedRealtime() < deadline) {
             val snapshot = DebugTestDiagnostics.pdfRenderSnapshots(noteId)
-                .filter { it.rendererMode == "CANONICAL" }
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
             last = snapshot
-            if (snapshot?.rendererMode == "CANONICAL" &&
+            if (snapshot != null &&
                 snapshot.visibleTileCount > 0 &&
                 snapshot.viewportGeneration != null &&
                 snapshot.effectiveScale != null
@@ -121,7 +118,7 @@ class PdfStationaryConvergenceDeviceTest {
             Thread.sleep(50L)
         }
         assertTrue(
-            "No settled SIMPLE snapshot; last=$last",
+            "No settled PDF snapshot; last=$last",
             result != null,
         )
         return requireNotNull(result)
@@ -130,7 +127,6 @@ class PdfStationaryConvergenceDeviceTest {
     private fun awaitComplete(noteId: Long, settled: PdfRenderDebugSnapshot) {
         composeRule.waitUntil(10_000L) {
             DebugTestDiagnostics.pdfRenderSnapshots(noteId).any { snapshot ->
-                snapshot.rendererMode == "CANONICAL" &&
                 snapshot.pageIndex == settled.pageIndex &&
                     snapshot.viewportGeneration == settled.viewportGeneration &&
                     snapshot.effectiveScale == settled.effectiveScale &&
@@ -162,7 +158,7 @@ class PdfStationaryConvergenceDeviceTest {
                 val page = document.startPage(PdfDocument.PageInfo.Builder(612, 792, index + 1).create())
                 page.canvas.drawColor(Color.WHITE)
                 page.canvas.drawText(
-                    "Simple page ${index + 1}",
+                    "PDF page ${index + 1}",
                     48f,
                     84f,
                     Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(20, 60, 120); textSize = 30f },

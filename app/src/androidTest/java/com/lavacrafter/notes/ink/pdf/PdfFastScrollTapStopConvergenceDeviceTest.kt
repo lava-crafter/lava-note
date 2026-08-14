@@ -44,9 +44,9 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
     @Test
     fun fastScrollTapStopSettlesAndCatchesUpWithoutExtraInput() {
         val fixture = DeviceTestFixture()
-        val testId = "PDF-SIMPLE-FAST-TAP-STOP-CONVERGENCE-01"
+        val testId = "PDF-FAST-TAP-STOP-CONVERGENCE-01"
         fixture.reset(TestRun.runId, testId)
-        val opened = openFixture(fixture, testId, "Simple fast tap-stop convergence", "pdf-simple-fast-tap-stop.pdf")
+        val opened = openFixture(fixture, testId, "PDF fast tap-stop convergence", "pdf-fast-tap-stop.pdf")
 
         val flingReleasedAt = SystemClock.elapsedRealtime()
         performFastFling(opened.surface)
@@ -99,15 +99,15 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             ),
         )
         assertEquals(0, finalMissing(opened.noteId, complete))
-        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-simple-fast-tap-stop-convergence")
+        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-fast-tap-stop-convergence")
     }
 
     @Test
     fun fastScrollNaturalStopSettlesAndCatchesUpWithoutExtraInput() {
         val fixture = DeviceTestFixture()
-        val testId = "PDF-SIMPLE-FAST-NATURAL-STOP-CONVERGENCE-01"
+        val testId = "PDF-FAST-NATURAL-STOP-CONVERGENCE-01"
         fixture.reset(TestRun.runId, testId)
-        val opened = openFixture(fixture, testId, "Simple fast natural-stop convergence", "pdf-simple-fast-natural-stop.pdf")
+        val opened = openFixture(fixture, testId, "PDF fast natural-stop convergence", "pdf-fast-natural-stop.pdf")
 
         val flingReleasedAt = SystemClock.elapsedRealtime()
         performFastFling(opened.surface)
@@ -144,7 +144,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             ),
         )
         assertEquals(0, finalMissing(opened.noteId, complete))
-        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-simple-fast-natural-stop-convergence")
+        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-fast-natural-stop-convergence")
     }
 
     private fun openFixture(
@@ -193,13 +193,12 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         composeRule.waitUntil(5_000L) {
             result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
                 .asSequence()
-                .filter { it.rendererMode == "CANONICAL" }
                 .filter { it.observedUptimeMs >= notBeforeUptimeMs }
                 .filter(predicate)
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
             result != null
         }
-        assertNotNull("Expected SIMPLE motion snapshot for note=$noteId", result)
+        assertNotNull("Expected PDF motion snapshot for note=$noteId", result)
         return requireNotNull(result)
     }
 
@@ -215,7 +214,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         var stableSinceUptimeMs = 0L
         composeRule.waitUntil(15_000L) {
             val snapshots = DebugTestDiagnostics.pdfRenderSnapshots(noteId)
-                .filter { it.rendererMode == "CANONICAL" }
             val activeViewportId = snapshots
                 .maxByOrNull(PdfRenderDebugSnapshot::observedUptimeMs)
                 ?.viewportId
@@ -276,7 +274,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         // this bound covers its natural stop as well as the post-stop PDF demand publication.
         composeRule.waitUntil(STOP_CONVERGENCE_TIMEOUT_MS) {
             result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
-                .filter { it.rendererMode == "CANONICAL" }
                 .filter { it.observedUptimeMs >= notBeforeUptimeMs }
                 .filter { it.motionState == PdfViewportMotionState.SETTLED.name }
                 .filter { (it.demandRevision ?: Long.MIN_VALUE) > fastRevision }
@@ -299,7 +296,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         var result = emptyList<PdfRenderDebugSnapshot>()
         composeRule.waitUntil(10_000L) {
             result = DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
-                .filter { it.rendererMode == "CANONICAL" }
                 .filter { it.motionState == PdfViewportMotionState.SETTLED.name }
                 .filter { (it.demandRevision ?: Long.MIN_VALUE) > fastRevision }
                 .groupBy { it.pageIndex }
@@ -318,7 +314,6 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
     private fun finalMissing(noteId: Long, settled: List<PdfRenderDebugSnapshot>): Int {
         val generation = settled.mapNotNull { it.viewportGeneration }.maxOrNull()
         return DebugTestDiagnostics.pdfRenderSnapshotHistory(noteId)
-            .filter { it.rendererMode == "CANONICAL" }
             .filter { generation == null || it.viewportGeneration == generation }
             .groupBy { it.pageIndex }
             .values

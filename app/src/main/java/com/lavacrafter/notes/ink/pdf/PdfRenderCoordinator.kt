@@ -4,6 +4,8 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.util.Log
+import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import java.util.LinkedHashSet
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +35,7 @@ internal class PdfRenderCoordinator(
     private val onPressureReplan: (PdfPressureReplan) -> Unit = {},
 ) : AutoCloseable {
     companion object {
+        private const val TAG: String = "PdfRenderCoordinator"
         const val BASE_CACHE_RATIO: Float = 0.25f
         const val HIGH_CACHE_RATIO: Float = 0.75f
         const val DEFAULT_FAILURE_COOLDOWN_MS: Long = 2_000L
@@ -140,8 +143,14 @@ internal class PdfRenderCoordinator(
             renderingKey = renderingKey,
             baseCacheEntries = baseCache.entryCount(),
             baseCacheBytes = baseCache.residentBytes(),
+            baseCacheHitCount = baseCache.cacheHitCount(),
+            baseCacheMissCount = baseCache.cacheMissCount(),
+            baseCacheEvictionCount = baseCache.evictionCount(),
             highCacheEntries = highCache.entryCount(),
             highCacheBytes = highCache.residentBytes(),
+            highCacheHitCount = highCache.cacheHitCount(),
+            highCacheMissCount = highCache.cacheMissCount(),
+            highCacheEvictionCount = highCache.evictionCount(),
             pressureReplanCount = pressureReplanCount,
             protectedEvictionAttemptCount =
                 baseCache.protectedEvictionAttemptCount() + highCache.protectedEvictionAttemptCount(),
@@ -270,13 +279,30 @@ internal class PdfRenderCoordinator(
     }
 
     private fun render(job: PdfRasterQueueJob) {
+        val startedNanos = SystemClock.elapsedRealtimeNanos()
         val result = rasterizer.rasterize(job.request) {
             synchronized(lock) {
                 closed || renderingKey != job.key || job.key !in currentDemand.requiredKeys ||
-                    latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
+                latestRevisionByPath[job.key.sourceRevision.canonicalPath] != job.key.sourceRevision
             }
         }
+        val bytes = (result as? PdfBackendRenderResult.Success)?.bitmap?.allocationByteCount ?: 0
         complete(job, result)
+        if (BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)) {
+            val outcome = when (result) {
+                is PdfBackendRenderResult.Success -> "completed"
+                PdfBackendRenderResult.OutOfMemory -> "out_of_memory"
+                is PdfBackendRenderResult.RenderError -> "failed"
+                PdfBackendRenderResult.InvalidSourceOrPage -> "invalid_source_or_page"
+                PdfBackendRenderResult.StaleOrCanceled -> "canceled"
+            }
+            val durationMs = (SystemClock.elapsedRealtimeNanos() - startedNanos) / 1_000_000.0
+            Log.d(
+                TAG,
+                "pdfRasterEvent quality=${if (job.key is PdfBaseKey) "BASE" else "HIGH"} outcome=$outcome " +
+                    "durationMs=$durationMs bytes=$bytes nativeCall=true canceledBeforeStart=false",
+            )
+        }
     }
 
     private fun complete(job: PdfRasterQueueJob, result: PdfBackendRenderResult) {

@@ -204,22 +204,14 @@ def parse_meminfo(text: str) -> dict[str, int | None]:
 
 
 def _revision_timestamp(fields: dict[str, str]) -> int | None:
-    return _int_field(
-        fields,
-        "demandPublishedUptimeMs",
-        "publishedUptimeMs",
-        "observedUptimeMs",
-        "snapshotUptimeMs",
-        "planUptimeMs",
-    )
+    return _int_field(fields, "demandPublishedUptimeMs", "observedUptimeMs")
 
 
 def _within_high_zoom_scale(value: float | None) -> bool:
     return value is not None and MIN_ACCEPTED_HIGH_ZOOM_SCALE <= value <= MAX_ACCEPTED_HIGH_ZOOM_SCALE
 
 
-def _renderer_scale_valid(
-    renderer_mode: object,
+def _effective_scale_valid(
     pressure_replan_count: object,
     pressure_replan_awaiting_republish: object,
     target_scale: float | None,
@@ -230,8 +222,7 @@ def _renderer_scale_valid(
     if _within_high_zoom_scale(effective_scale):
         return True
     return (
-        renderer_mode == "CANONICAL"
-        and pressure_replan_count == 1
+        pressure_replan_count == 1
         and pressure_replan_awaiting_republish is False
     )
 
@@ -240,7 +231,7 @@ def _demand_identity(fields: dict[str, str]) -> tuple[object, ...] | None:
     note_id = _int_field(fields, "noteId")
     viewport_id = _int_field(fields, "viewportId")
     viewport_generation = _int_field(fields, "viewportGeneration")
-    page_index = _int_field(fields, "pageIndex", "page")
+    page_index = _int_field(fields, "pageIndex")
     demand_revision = _int_field(fields, "demandRevision")
     if viewport_id is None or viewport_generation is None or page_index is None or demand_revision is None:
         return None
@@ -252,14 +243,13 @@ def _demand_identity(fields: dict[str, str]) -> tuple[object, ...] | None:
 def _new_demand_state(fields: dict[str, str]) -> dict[str, object]:
     return {
         "noteId": _int_field(fields, "noteId"),
-        "pageIndex": _int_field(fields, "pageIndex", "page"),
+        "pageIndex": _int_field(fields, "pageIndex"),
         "viewportId": _int_field(fields, "viewportId"),
         "viewportGeneration": _int_field(fields, "viewportGeneration"),
         "motionState": fields.get("motionState"),
         "demandRevision": _int_field(fields, "demandRevision"),
-        "targetScale": _float_field(fields, "targetScale", "requiredScale"),
+        "targetScale": _float_field(fields, "targetScale"),
         "effectiveScale": _float_field(fields, "effectiveScale"),
-        "rendererMode": fields.get("rendererMode"),
         "pressureReplanCount": _int_field(fields, "pressureReplanCount"),
         "pressureReplanAwaitingRepublish": _bool_field(fields, "pressureReplanAwaitingRepublish"),
         "coordinatorMissingVisibleCount": _int_field(fields, "coordinatorMissingVisibleCount"),
@@ -273,12 +263,12 @@ def _new_demand_state(fields: dict[str, str]) -> dict[str, object]:
             value is not None
             for value in (
                 _int_field(fields, "noteId"),
-                _int_field(fields, "pageIndex", "page"),
+                _int_field(fields, "pageIndex"),
                 _int_field(fields, "viewportId"),
                 _int_field(fields, "viewportGeneration"),
                 fields.get("motionState"),
                 _int_field(fields, "demandRevision"),
-                _float_field(fields, "targetScale", "requiredScale"),
+                _float_field(fields, "targetScale"),
                 _float_field(fields, "effectiveScale"),
             )
         ),
@@ -291,12 +281,12 @@ def _new_demand_state(fields: dict[str, str]) -> dict[str, object]:
 def _merge_demand_identity(state: dict[str, object], fields: dict[str, str]) -> None:
     for key, value in (
         ("noteId", _int_field(fields, "noteId")),
-        ("pageIndex", _int_field(fields, "pageIndex", "page")),
+        ("pageIndex", _int_field(fields, "pageIndex")),
         ("viewportId", _int_field(fields, "viewportId")),
         ("viewportGeneration", _int_field(fields, "viewportGeneration")),
         ("motionState", fields.get("motionState")),
         ("demandRevision", _int_field(fields, "demandRevision")),
-        ("targetScale", _float_field(fields, "targetScale", "requiredScale")),
+        ("targetScale", _float_field(fields, "targetScale")),
         ("effectiveScale", _float_field(fields, "effectiveScale")),
     ):
         if value is None:
@@ -313,7 +303,6 @@ def _merge_demand_identity(state: dict[str, object], fields: dict[str, str]) -> 
         elif current != value:
             state["inconsistentIdentity"] = True
     for key, value in (
-        ("rendererMode", fields.get("rendererMode")),
         ("pressureReplanCount", _int_field(fields, "pressureReplanCount")),
         ("pressureReplanAwaitingRepublish", _bool_field(fields, "pressureReplanAwaitingRepublish")),
         ("coordinatorMissingVisibleCount", _int_field(fields, "coordinatorMissingVisibleCount")),
@@ -441,7 +430,6 @@ def _demand_report(
         ),
         "targetScale": state.get("targetScale"),
         "effectiveScale": state.get("effectiveScale"),
-        "rendererMode": state.get("rendererMode"),
         "pressureReplanCount": state.get("pressureReplanCount"),
         "pressureReplanAwaitingRepublish": state.get("pressureReplanAwaitingRepublish"),
         "coordinatorMissingVisibleCount": state.get("coordinatorMissingVisibleCount"),
@@ -457,8 +445,7 @@ def _demand_report(
         "identityConsistent": state.get("inconsistentIdentity") is not True,
         "visibleDemandConsistent": state.get("inconsistentVisibleDemand") is not True,
         "scaleConsistent": state.get("inconsistentScale") is not True,
-        "scaleValid": _renderer_scale_valid(
-            state.get("rendererMode"),
+        "scaleValid": _effective_scale_valid(
             state.get("pressureReplanCount"),
             state.get("pressureReplanAwaitingRepublish"),
             _float_field({"value": str(state.get("targetScale"))}, "value"),
@@ -606,9 +593,6 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
     revisions: dict[object, dict[str, object]] = {}
     raster_durations: list[float] = []
     draw_durations: list[float] = []
-    raster_event_seen = False
-    cache_event_seen = False
-    raster_summary_fallback: list[dict[str, float | int]] = []
     malformed_lines = 0
     malformed_required_lines = 0
 
@@ -622,8 +606,7 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
                 "pdfDemand ",
                 "pdfDrawResult ",
                 "pdfRasterEvent ",
-                "pdfCacheEvent ",
-                "renderBatchSummary ",
+                "pdfState ",
             )
         )
         if is_pdf_line and not fields:
@@ -638,25 +621,28 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
 
         if "pdfDemand " in line:
             phase = fields.get("phase")
-            visible = _int_field(fields, "visibleTileCount", "demand")
-            cached = _int_field(fields, "cachedVisibleTileCount", "cached")
-            missing = _int_field(fields, "missingVisibleTileCount", "missing")
-            guard = _int_field(fields, "guardTileCount", "guard")
+            visible = _int_field(fields, "visibleTileCount")
+            cached = _int_field(fields, "cachedVisibleTileCount")
+            missing = _int_field(fields, "missingVisibleTileCount")
+            guard = _int_field(fields, "guardTileCount")
             revision = _int_field(fields, "demandRevision")
             timestamp = _revision_timestamp(fields)
             required_fields_present = (
                 phase in {"plan", "progress", "complete"}
                 and revision is not None
                 and _int_field(fields, "noteId") is not None
-                and _int_field(fields, "pageIndex", "page") is not None
+                and _int_field(fields, "pageIndex") is not None
                 and _int_field(fields, "viewportId") is not None
                 and _int_field(fields, "viewportGeneration") is not None
                 and fields.get("motionState") is not None
-                and _float_field(fields, "targetScale", "requiredScale") is not None
+                and _float_field(fields, "targetScale") is not None
                 and _float_field(fields, "effectiveScale") is not None
                 and visible is not None
                 and guard is not None
                 and timestamp is not None
+                and (_int_field(fields, "pressureReplanCount") is not None)
+                and _int_field(fields, "pressureReplanCount") >= 0
+                and _bool_field(fields, "pressureReplanAwaitingRepublish") is not None
             )
             if phase in {"progress", "complete"} and (cached is None or missing is None):
                 required_fields_present = False
@@ -670,33 +656,35 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
                     "guardTileCount": max(0, guard or 0),
                 }
                 demand_samples.append(sample)
-            if revision is not None and revision >= 0:
+            if required_fields_present and revision is not None and revision >= 0:
                 identity = _demand_identity(fields)
-                key: object = identity if identity is not None else ("legacy", revision)
-                state = revisions.setdefault(key, _new_demand_state(fields))
-                _merge_demand_identity(state, fields)
-                _merge_visible_count(state, visible)
-                if guard is not None and state.get("guardTileCount") is None:
-                    state["guardTileCount"] = max(0, guard)
-                if phase == "plan" and timestamp is not None:
-                    current = state.get("publishedUptimeMs")
-                    state["publishedUptimeMs"] = timestamp if current is None else min(int(current), timestamp)
-                    if cached is not None and state.get("initialCachedVisibleTileCount") is None:
-                        state["initialCachedVisibleTileCount"] = max(0, cached)
-                    if missing is not None and state.get("initialMissingVisibleTileCount") is None:
-                        state["initialMissingVisibleTileCount"] = max(0, missing)
-                if phase in {"progress", "complete"} and timestamp is not None:
-                    sample = {
-                        "uptimeMs": timestamp,
-                        "visibleTileCount": max(0, visible or 0) if visible is not None else None,
-                        "cachedVisibleTileCount": max(0, cached or 0) if cached is not None else None,
-                        "missingVisibleTileCount": max(0, missing or 0) if missing is not None else None,
-                        "hasMissingVisibleTileCount": missing is not None,
-                        "motionState": fields.get("motionState"),
-                    }
-                    state_samples = state.get("samples")
-                    if isinstance(state_samples, list):
-                        state_samples.append(sample)
+                if identity is None:
+                    malformed_required_lines += 1
+                else:
+                    state = revisions.setdefault(identity, _new_demand_state(fields))
+                    _merge_demand_identity(state, fields)
+                    _merge_visible_count(state, visible)
+                    if guard is not None and state.get("guardTileCount") is None:
+                        state["guardTileCount"] = max(0, guard)
+                    if phase == "plan" and timestamp is not None:
+                        current = state.get("publishedUptimeMs")
+                        state["publishedUptimeMs"] = timestamp if current is None else min(int(current), timestamp)
+                        if cached is not None and state.get("initialCachedVisibleTileCount") is None:
+                            state["initialCachedVisibleTileCount"] = max(0, cached)
+                        if missing is not None and state.get("initialMissingVisibleTileCount") is None:
+                            state["initialMissingVisibleTileCount"] = max(0, missing)
+                    if phase in {"progress", "complete"} and timestamp is not None:
+                        sample = {
+                            "uptimeMs": timestamp,
+                            "visibleTileCount": max(0, visible or 0) if visible is not None else None,
+                            "cachedVisibleTileCount": max(0, cached or 0) if cached is not None else None,
+                            "missingVisibleTileCount": max(0, missing or 0) if missing is not None else None,
+                            "hasMissingVisibleTileCount": missing is not None,
+                            "motionState": fields.get("motionState"),
+                        }
+                        state_samples = state.get("samples")
+                        if isinstance(state_samples, list):
+                            state_samples.append(sample)
 
         if "pdfDrawResult " in line:
             if not fields:
@@ -725,7 +713,6 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
         if "pdfRasterEvent " in line:
             if not fields:
                 malformed_required_lines += 1
-            raster_event_seen = True
             raster = metrics["raster"]
             native_call = fields.get("nativeCall", "true").lower() == "true"
             canceled_before_start = fields.get("canceledBeforeStart", "false").lower() == "true"
@@ -740,56 +727,29 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
                 raster["rasterBytes"] = int(raster["rasterBytes"]) + max(0, _int_field(fields, "bytes") or 0)
                 if outcome == "completed":
                     raster["rasterCompletedCount"] = int(raster["rasterCompletedCount"]) + 1
-                elif outcome in {"failed", "error"}:
+                elif outcome in {"failed", "error", "out_of_memory", "invalid_source_or_page"}:
                     raster["rasterFailedCount"] = int(raster["rasterFailedCount"]) + 1
 
-        if "renderBatchSummary " in line and fields.get("kind") == "raster":
-            raster_summary_fallback.append({
-                "count": _int_field(fields, "count") or 0,
-                "avgMs": _float_field(fields, "avgMs") or 0.0,
-                "maxMs": _float_field(fields, "maxMs") or 0.0,
-                "bytes": _int_field(fields, "bytes") or 0,
-            })
-
-        if "pdfCacheEvent " in line:
-            if not fields:
-                malformed_required_lines += 1
-            cache_event_seen = True
+        if "pdfState " in line:
             cache = metrics["cache"]
-            event = fields.get("event", "")
-            quality = fields.get("quality", "").upper()
-            if event == "hit":
-                cache["cacheHitCount"] = int(cache["cacheHitCount"]) + 1
-            elif event == "miss":
-                cache["cacheMissCount"] = int(cache["cacheMissCount"]) + 1
-            elif event == "protectedEvictionAttempt" or fields.get("protectedEvictionAttempt", "false").lower() == "true":
-                cache["protectedEvictionAttemptCount"] = int(cache["protectedEvictionAttemptCount"]) + 1
-            if event == "eviction" and fields.get("evicted", "false").lower() == "true":
-                cache["evictionCount"] = int(cache["evictionCount"]) + 1
-            entries = _int_field(fields, "entries")
-            bytes_value = _int_field(fields, "cacheBytes")
-            if entries is not None or bytes_value is not None:
-                if quality in {"LOW", "MEDIUM", "BASE"}:
-                    cache["baseCacheEntries"] = max(int(cache["baseCacheEntries"]), entries or 0)
-                    cache["baseCacheBytes"] = max(int(cache["baseCacheBytes"]), bytes_value or 0)
-                if quality in {"HIGH", "NEAR_HIGH"}:
-                    cache["highCacheEntries"] = max(int(cache["highCacheEntries"]), entries or 0)
-                    cache["highCacheBytes"] = max(int(cache["highCacheBytes"]), bytes_value or 0)
-
-    if not raster_event_seen and raster_summary_fallback:
-        raster = metrics["raster"]
-        raster["rasterRequestCount"] = sum(int(item["count"]) for item in raster_summary_fallback)
-        raster["rasterCompletedCount"] = raster["rasterRequestCount"]
-        raster["rasterBytes"] = sum(int(item["bytes"]) for item in raster_summary_fallback)
-        raster_durations.extend(
-            [float(item["avgMs"]) for item in raster_summary_fallback if float(item["avgMs"]) >= 0]
-        )
-        raster["rasterDurationMaxMs"] = _rounded(max(float(item["maxMs"]) for item in raster_summary_fallback))
-
-    if not cache_event_seen:
-        cache = metrics["cache"]
-        cache["cacheHitCount"] = sum(sample["cachedVisibleTileCount"] for sample in demand_samples)
-        cache["cacheMissCount"] = sum(sample["missingVisibleTileCount"] for sample in demand_samples)
+            for metric, field in (
+                ("baseCacheEntries", "baseCacheEntries"),
+                ("baseCacheBytes", "baseCacheBytes"),
+                ("highCacheEntries", "highCacheEntries"),
+                ("highCacheBytes", "highCacheBytes"),
+            ):
+                value = _int_field(fields, field)
+                if value is not None:
+                    cache[metric] = max(int(cache[metric]), value)
+            for metric, fields_to_sum in (
+                ("cacheHitCount", ("baseCacheHitCount", "highCacheHitCount")),
+                ("cacheMissCount", ("baseCacheMissCount", "highCacheMissCount")),
+                ("evictionCount", ("baseCacheEvictionCount", "highCacheEvictionCount")),
+                ("protectedEvictionAttemptCount", ("protectedEvictionAttemptCount",)),
+            ):
+                values = [_int_field(fields, field) for field in fields_to_sum]
+                if all(value is not None for value in values):
+                    cache[metric] = max(int(cache[metric]), sum(int(value) for value in values))
 
     if demand_samples:
         demand = metrics["demand"]
@@ -830,9 +790,6 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
         },
         "_demandStates": revisions,
     }
-    # Keep the metric groups at the top level as well: this makes the report easy to inspect and
-    # preserves the small parser API used by earlier device-test scripts.
-    result.update(metrics)
     return result
 
 
@@ -919,6 +876,10 @@ def parse_pdf_performance_events(events_text: str) -> dict[str, object]:
                 "visibleTileCount",
                 "cachedVisibleTileCount",
                 "missingVisibleTileCount",
+                "pressureReplanCount",
+                "pressureReplanAwaitingRepublish",
+                "coordinatorVisibleRequiredCount",
+                "coordinatorMissingVisibleCount",
             },
         ),
         (settled_end_events[-1] if settled_end_events else None, {"observationWindowMs", "targetScale", "persistentViewportScale"}),
@@ -929,19 +890,21 @@ def parse_pdf_performance_events(events_text: str) -> dict[str, object]:
             for field in required_fields
         ):
             malformed_required += 1
-    settled_start = workload["highZoomSettledStart"]
-    if isinstance(settled_start, dict) and settled_start.get("rendererMode") == "CANONICAL":
-        if any(
-            field not in settled_start or settled_start.get(field) is None
-            for field in (
-                "pressureReplanCount",
-                "pressureReplanAwaitingRepublish",
-                "coordinatorVisibleRequiredCount",
-                "coordinatorMissingVisibleCount",
+    if isinstance(settled_start_events[-1] if settled_start_events else None, dict):
+        settled_start = settled_start_events[-1]
+        pressure_replan_count = _json_number(settled_start.get("pressureReplanCount"))
+        if (
+            ("pressureReplanCount" in settled_start and (
+                pressure_replan_count is None
+                or int(pressure_replan_count) != pressure_replan_count
+                or pressure_replan_count < 0
+            ))
+            or (
+                "pressureReplanAwaitingRepublish" in settled_start
+                and not isinstance(settled_start.get("pressureReplanAwaitingRepublish"), bool)
             )
         ):
             malformed_required += 1
-
     high_edge, selection_reason = select_high_tile_edge_with_reason(tile_samples)
     base_scale = select_base_scale(base_samples)
     return {
@@ -962,13 +925,7 @@ def select_high_tile_edge(samples: list[dict[str, object]]) -> int | None:
 
 def select_high_tile_edge_with_reason(samples: list[dict[str, object]]) -> tuple[int | None, str]:
     """Select HIGH edge from viewport-only raster samples using the Phase 3 rule."""
-    explicit_viewport_samples = [sample for sample in samples if sample.get("coverageScope") == "VIEWPORT"]
-    # Keep old host fixtures readable while making an explicit FULL_PAGE sample
-    # ineligible. New device samples always carry coverageScope.
-    legacy_samples = not explicit_viewport_samples
-    viewport_samples = explicit_viewport_samples or [
-        sample for sample in samples if "coverageScope" not in sample
-    ]
+    viewport_samples = [sample for sample in samples if sample.get("coverageScope") == "VIEWPORT"]
     grouped: dict[int, dict[str, list[dict[str, object]]]] = {}
     for sample in viewport_samples:
         edge_number = _json_number(sample.get("tileEdge"))
@@ -998,10 +955,7 @@ def select_high_tile_edge_with_reason(samples: list[dict[str, object]]) -> tuple
                     "nativeRenderFailureCount",
                     "maxSingleBitmapBytes",
                 )
-            ) or (
-                not legacy_samples
-                and any(_json_number(entry.get("oomCount")) is None for entry in fixture_entries)
-            ):
+            ) or any(_json_number(entry.get("oomCount")) is None for entry in fixture_entries):
                 safe = False
                 break
             if any(
@@ -1110,8 +1064,7 @@ def validate_pdf_benchmark(
             reasons.append("settled_start_identity_incomplete")
         start_effective_scale = _event_number(start_event, "effectiveScale")
         start_persistent_scale = _event_number(start_event, "persistentViewportScale")
-        if not _renderer_scale_valid(
-            start_event.get("rendererMode"),
+        if not _effective_scale_valid(
             int(replan_count) if (replan_count := _event_number(start_event, "pressureReplanCount")) is not None else None,
             start_event.get("pressureReplanAwaitingRepublish"),
             start_persistent_scale,
