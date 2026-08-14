@@ -297,8 +297,8 @@ internal fun CanvasScreen(
             ),
         )
     }
-    fun publishSettledViewportMotion() {
-        publishFinalViewportMotion("touch_stop")
+    fun publishSettledViewportMotion(reason: String = "touch_stop") {
+        publishFinalViewportMotion(reason)
         viewportPersistenceCoordinator.onSettled()
     }
     val session = rememberCanvasSession(
@@ -1183,6 +1183,19 @@ internal fun CanvasScreen(
         }
 
         val fastScrollState = rememberCanvasFastScrollState()
+        fun finishFastScrollInteraction(
+            pointerId: Int? = null,
+            reason: String = "fast_scroll_stop",
+        ): Boolean {
+            if (!canvasFastScrollInteraction.finish(pointerId)) return false
+            fastScrollState.onDragStateChange(
+                dragging = false,
+                cancelViewportFling = viewportController::cancelFling,
+                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
+            )
+            publishSettledViewportMotion(reason)
+            return true
+        }
         val fastScrollDraggingState = rememberUpdatedState(fastScrollState.dragging)
         val currentScale = routeMetrics.currentScale
         val fastScrollDocumentHeightPx = viewportController.currentDocumentHeightPx()
@@ -1659,14 +1672,9 @@ internal fun CanvasScreen(
                         if (
                             rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
                                 isStylusOrEraser &&
-                                canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll &&
-                                canvasFastScrollInteraction.finish()
+                                canvasInputOwnership.activeOwner() == CanvasInputOwner.FastScroll
                         ) {
-                            fastScrollState.onDragStateChange(
-                                dragging = false,
-                                cancelViewportFling = viewportController::cancelFling,
-                                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-                            )
+                            finishFastScrollInteraction(reason = "fast_scroll_stylus_interrupt")
                         }
                         val previousInputOwner = canvasInputOwnership.activeOwner()
                         val inputOwner = canvasInputOwnership.route(
@@ -1679,12 +1687,7 @@ internal fun CanvasScreen(
                             isPalmLikeTouch = isPalmLikeTouch,
                         )
                         if (inputOwner == CanvasInputOwner.Palm && previousInputOwner == CanvasInputOwner.FastScroll) {
-                            canvasFastScrollInteraction.finish()
-                            fastScrollState.onDragStateChange(
-                                dragging = false,
-                                cancelViewportFling = viewportController::cancelFling,
-                                setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-                            )
+                            finishFastScrollInteraction(reason = "fast_scroll_palm_ownership_change")
                         }
                         if (inputOwner == CanvasInputOwner.FastScroll) {
                             val track = fastScrollTrack
@@ -1735,13 +1738,14 @@ internal fun CanvasScreen(
                                 CanvasPointerAction.Up,
                                 CanvasPointerAction.Cancel -> {
                                     val pointerId = if (action == CanvasPointerAction.Cancel) null else rawEvent.getPointerId(pointerIndex)
-                                    if (canvasFastScrollInteraction.finish(pointerId)) {
-                                        fastScrollState.onDragStateChange(
-                                            dragging = false,
-                                            cancelViewportFling = viewportController::cancelFling,
-                                            setHistoryCanvasInteracting = ::setHistoryCanvasInteracting,
-                                        )
-                                    }
+                                    finishFastScrollInteraction(
+                                        pointerId = pointerId,
+                                        reason = if (action == CanvasPointerAction.Up) {
+                                            "fast_scroll_release"
+                                        } else {
+                                            "fast_scroll_cancel"
+                                        },
+                                    )
                                 }
 
                                 CanvasPointerAction.Other -> Unit
