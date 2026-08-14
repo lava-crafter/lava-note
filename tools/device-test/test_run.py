@@ -444,7 +444,11 @@ class PdfPerformanceParserTest(unittest.TestCase):
             "I/Choreographer(1): Skipped 3 frames!",
         ))
 
-        metrics = run.parse_pdf_performance_log(logcat)["metrics"]
+        parsed = run.parse_pdf_performance_log(logcat)
+        self.assertNotIn("frame", parsed)
+        metrics = parsed["metrics"]
+        self.assertNotIn("memory", parsed)
+        self.assertIn("memory", metrics)
 
         self.assertEqual(2, metrics["raster"]["rasterRequestCount"])
         self.assertEqual(1, metrics["raster"]["rasterCompletedCount"])

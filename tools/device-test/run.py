@@ -1726,12 +1726,12 @@ def main() -> int:
     anr_count = logcat.count(f"ANR in {APP_PACKAGE}")
     gfxinfo = parse_gfxinfo(gfxinfo_text)
     meminfo = parse_meminfo(meminfo_text)
-    parsed_log["frame"]["gfxinfoJankyFrames"] = gfxinfo["jankyFrames"]
-    parsed_log["frame"]["gfxinfoTotalFrames"] = gfxinfo["totalFrames"]
-    parsed_log["frame"]["crashCount"] = 1 if has_crash else 0
-    parsed_log["frame"]["anrCount"] = anr_count
-    parsed_log["memory"]["meminfoTotalPssKb"] = meminfo["totalPssKb"]
-    parsed_log["memory"]["meminfoNativeHeapKb"] = meminfo["nativeHeapKb"]
+    parsed_log["metrics"]["frame"]["gfxinfoJankyFrames"] = gfxinfo["jankyFrames"]
+    parsed_log["metrics"]["frame"]["gfxinfoTotalFrames"] = gfxinfo["totalFrames"]
+    parsed_log["metrics"]["frame"]["crashCount"] = 1 if has_crash else 0
+    parsed_log["metrics"]["frame"]["anrCount"] = anr_count
+    parsed_log["metrics"]["memory"]["meminfoTotalPssKb"] = meminfo["totalPssKb"]
+    parsed_log["metrics"]["memory"]["meminfoNativeHeapKb"] = meminfo["nativeHeapKb"]
     instrumentation_passed = passed
     if args.suite == "pdf-performance":
         benchmark_valid = bool(benchmark_validity and benchmark_validity.get("benchmarkValid"))
